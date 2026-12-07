@@ -40,15 +40,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -2364,6 +2364,15 @@ export function registerImplTools(tools, H) {
     const judged = judgeDelta(record, candidate);
     if (judged.refused) return refuse(judged.refused, count);
     return { new_sigs: judged.new_sigs, baseline_count: count, dependency_changes: dependencyChanges(s, b, c) };
+  };
+  // A host row's new failure signatures as they are stored: the shared mapping (Orb.signatureDisplay) over the row's own
+  // log, with the run's secret set, exactly as a container receipt stores them.
+  const hostDisplayNew = (c, newSigs, secretModel) => {
+    if (!newSigs?.length) return newSigs;
+    let text = "";
+    try { text = fs.readFileSync(c.log, "utf8"); } catch {}
+    const shown = Orb.signatureDisplay({ observationOf }, { exit: c.exit, killed: !!c.timed_out, text }, secretModel);
+    return shown.displayNew(observationOf({ exit: c.exit, timed_out: !!c.timed_out, output: text }), newSigs);
   };
   // Both sides of a versioned host delta, read from their logs by the comparator's logObservation (the observationOf
   // the container's observation uses), so the same output gives the same signatures and verdict on host and container.
@@ -6151,6 +6160,13 @@ export function registerImplTools(tools, H) {
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
+      const secretModel = observationOf && [...(r.verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])].some((c) => c.exit !== 0) ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
+      const shownDelta = (c, d) => d && secretModel ? { ...d, new_sigs: hostDisplayNew(c, d.new_sigs, secretModel) } : d;
+      const shownRow = (c) => !secretModel || c.exit === 0 ? c : {
+        ...c,
+        ...(Array.isArray(c.sigs) && c.sigs.length ? { sigs: hostDisplayNew(c, c.sigs, secretModel) } : {}),
+        ...(Array.isArray(c.failure_evidence?.sigs) && c.failure_evidence.sigs.length ? { failure_evidence: { ...c.failure_evidence, sigs: hostDisplayNew(c, c.failure_evidence.sigs, secretModel) } } : {}),
+      };
       if (multi(pre)) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
@@ -6225,7 +6241,7 @@ export function registerImplTools(tools, H) {
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
         // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
-        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => internEnv(s, { ...b, sigs: b.sigs ?? [] })) };
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => { const row = typeof b.digest === "string" ? shownRow(b) : b; return internEnv(s, { ...row, sigs: row.sigs ?? [] }); }) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;
@@ -6239,7 +6255,7 @@ export function registerImplTools(tools, H) {
       // signature lines in one run) no longer spawns an unfixable "make the whole suite pass" task. AC merge checks
       // and local checks never use the baseline (an AC is expected to fail before its step lands).
       const preexisting = [];
-      const delta = (c) => verificationDelta(s, s.verification_baseline, c);
+      const delta = (c) => shownDelta(c, verificationDelta(s, s.verification_baseline, c));
       const deltas = new Map();
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {
@@ -6340,7 +6356,7 @@ export function registerImplTools(tools, H) {
         conflicts,
         errors: r.errors ?? [],
         verification: (r.verification ?? []).map((c) => internEnv(s, {
-          ...c,
+          ...shownRow(c),
           cmd: c.cmd,
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
