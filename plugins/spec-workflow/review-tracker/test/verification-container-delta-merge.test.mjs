@@ -28,7 +28,8 @@ Object.assign(process.env, {
   REVIEW_TRACKER_COMPANION_ROOT: path.join(TRACKER, "companions"),
 });
 const { tools } = await import("../server/review-tracker.mjs");
-const { call } = drivers(tools);
+const D = drivers(tools);
+const { call } = D;
 const dock = installFakeDocker(root, {});
 
 const TYPECHECK = "npm run typecheck";
@@ -44,14 +45,26 @@ const canonical = (value) => Array.isArray(value) ? `[${value.map(canonical).joi
   : value && typeof value === "object" ? `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`
   : JSON.stringify(value);
 
-// A fake `npm` first on PATH: its first run prints `base` (the merge's baseline, on the base), every later run prints
-// `merged`; each run is logged. Both outputs exit with `exit`.
+// The file wave 1's lane lands: a tree that holds it is the candidate, any other is the base.
+const LANDED = "src/f1.txt";
+// In front of the fake docker: a container check of a deployment whose snapshot lacks the landed file (a deployment of
+// the base, not of the candidate) answers with a new compiler failure, so only a check of the merged head can be credited.
+const snapshotDocker = path.join(root, "snapshot-docker");
+write(path.join(snapshotDocker, "base.out"), RED_PLUS_TS2322);
+write(path.join(snapshotDocker, "docker"), `#!/bin/sh
+case " $* " in *" exec "*) [ -e "${LANDED}" ] || [ -n "$(find . -maxdepth 3 -path "*/${LANDED}" -print -quit)" ] || { cat "${path.join(snapshotDocker, "base.out")}"; exit 2; } ;; esac
+exec "${path.join(dock.dir, "docker")}" "$@"
+`);
+fs.chmodSync(path.join(snapshotDocker, "docker"), 0o755);
+process.env.PATH = `${snapshotDocker}${path.delimiter}${process.env.PATH}`;
+// A fake `npm` first on PATH: in a tree without the landed file (the merge's baseline, on the base) it prints `base`, in
+// one with it `merged`; each run is logged. Both outputs exit with `exit`.
 function fakeNpm(name, { base, merged = base, exit = 2 }) {
   const dir = path.join(root, `npm-${name}`);
   write(path.join(dir, "base.out"), base);
   write(path.join(dir, "merged.out"), merged);
   const bin = path.join(dir, "npm");
-  write(bin, `#!/bin/sh\necho "$*" >> "${dir}/calls.log"\nif [ "$(wc -l < "${dir}/calls.log")" -le 1 ]; then cat "${dir}/base.out"; else cat "${dir}/merged.out"; fi\nexit ${exit}\n`);
+  write(bin, `#!/bin/sh\necho "$*" >> "${dir}/calls.log"\nif [ -e "${LANDED}" ]; then cat "${dir}/merged.out"; else cat "${dir}/base.out"; fi\nexit ${exit}\n`);
   fs.chmodSync(bin, 0o755);
   process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
   return { runs: () => (fs.existsSync(path.join(dir, "calls.log")) ? fs.readFileSync(path.join(dir, "calls.log"), "utf8").split("\n").filter(Boolean).length : 0) };
@@ -69,25 +82,23 @@ const okRule = (claim, service = "web") => execRule(claim, { stdout: `${claim}: 
 
 // Preflight with the typecheck probe answering `probe`, then create the build; the container answers nothing until a test
 // sets its rules for the merge.
-async function incidentBuild(name, { probe = { exit: 2, output: RED_TSC }, verification } = {}) {
+async function incidentBuild(name, { probe = { exit: 2, output: RED_TSC }, verification, policy = { preflight_verification: true } } = {}) {
   const repo = makeRepo(root, name, { stateDir });
   const plan = incidentPlan(name, verification);
   const claims = ["AC-1", ...(verification ?? [TYPECHECK, SCRIPT]).map(commandClaim)];
   const build = await createNewRulesBuild(tools, root, {
     repo, plan, runtime: { checks: Object.fromEntries(claims.map((c) => [c, checkFor(c)])) },
-    params: { preflight_verification: true }, probes: { [commandClaim(TYPECHECK)]: probe },
+    params: policy, probes: { [commandClaim(TYPECHECK)]: probe },
   });
   return { repo, build };
 }
-// Wave 1 lands nothing (its one task is resolved on the base): the merge runs the baseline and Verification on the base.
+// Wave 1 lands T-1 (it writes the landed file and the check script): the merge runs the baseline on the base and
+// Verification on the merged head.
 async function assignFirstMerge(build) {
-  await call("resolve_task", { run_id: build.run_id, task_id: "T-1", resolution: "on_base", reason: "existing behavior" });
-  await call("route_wave", { run_id: build.run_id, candidates: [] });
-  const assigned = await call("assign_wave_merge", { run_id: build.run_id });
-  const { spawnSync } = await import("node:child_process");
-  const ran = spawnSync("/bin/sh", ["-c", assigned.command], { encoding: "utf8", timeout: 120000, env: process.env });
-  assert.equal(ran.status, 0, ran.stderr);
-  return assigned;
+  await call("route_wave", { run_id: build.run_id, candidates: [{ task_id: "T-1" }] });
+  const { lane } = await D.iterate(build, "T-1", `mkdir -p src scripts/x && echo 1 > ${LANDED} && printf 'exit 0\\n' > scripts/x/check.sh`);
+  await D.attest(build, lane.lane_id, "T-1");
+  return D.assignMerge(build);
 }
 const receiptOf = (build, claim) => receiptsOf(stateDir, build.run_id).filter((r) => r.claim === claim).sort((a, b) => a.finished_at.localeCompare(b.finished_at)).at(-1);
 const containerChecks = (before, claim) => dock.calls().slice(before).filter((c) => c.sub === "exec" && c.argv.join(" ").includes(claim));
@@ -117,6 +128,11 @@ test("P-2.1 the first wave merge credits the red-on-base typecheck in the contai
   assert.deepEqual(receipt.new_signatures, []);
   assert.equal(receipt.comparator_version, 1);
   assert.equal(receipt.baseline_digest, p12Digest(repo, approvedHash(repo)));
+  const state = read(build.state_file);
+  const merge = state.waves.at(-1).merge;
+  assert.notEqual(merge.head_sha, state.base_sha, "wave 1 landed a commit");
+  assert.equal(git(repo, "cat-file", "-e", `${merge.head_sha}:${LANDED}`), "");
+  assert.deepEqual(receipt.source.heads, { ".": merge.head_sha }, "the receipt is for the merged head");
   dock.setControl({});
 });
 
@@ -177,7 +193,7 @@ test("P-2.5 in a two-repo workspace each repo's red-on-base typecheck has its ow
   fakeNpm("p25", { base: RED_TSC });
   const { ws, repos } = makeWorkspace(root, "p25", ["api", "web"], { stateDir });
   const commands = { api: `[api] ${TYPECHECK}`, web: `[web] ${TYPECHECK}` };
-  const text = `# workspace fixture\n> Status: APPROVED by user on 2026-12-04\n\n## Repos\n\n- \`api\` — the api repo\n- \`web\` — the web repo\n\n## Steps\n\n1. **Keep the readme.** Files: \`README.md\`.\n   Depends on: none\n   Repo: api\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`test -f README.md\` |\n\n## Verification\n\n- ${commands.api.replace(TYPECHECK, `\`${TYPECHECK}\``)}\n- ${commands.web.replace(TYPECHECK, `\`${TYPECHECK}\``)}\n`;
+  const text = `# workspace fixture\n> Status: APPROVED by user on 2026-12-04\n\n## Repos\n\n- \`api\` — the api repo\n- \`web\` — the web repo\n\n## Steps\n\n1. **Land the check script.** Files: \`src/f1.txt\`, \`scripts/x/check.sh\`.\n   Depends on: none\n   Repo: api\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`test -f README.md\` |\n\n## Verification\n\n- ${commands.api.replace(TYPECHECK, `\`${TYPECHECK}\``)}\n- ${commands.web.replace(TYPECHECK, `\`${TYPECHECK}\``)}\n`;
   const plan = path.join(root, "p25.plan.md");
   write(plan, text);
   const parsedClaims = Object.fromEntries(Object.entries(commands).map(([alias]) => [alias, commandClaim(`SR_REPO=${alias} ${TYPECHECK}`)]));
@@ -213,5 +229,26 @@ test("P-2.5 in a two-repo workspace each repo's red-on-base typecheck has its ow
     assert.equal(receipt.reason, "pre-existing failures only");
     assert.equal(receipt.baseline_digest, state.verification_baseline_container.find((r) => r.claim === claim).digest);
   }
+  const merge = read(build.state_file).waves.at(-1).merge;
+  assert.notEqual(merge.heads.api, preflightBase.api, "wave 1 landed a commit in api");
+  assert.equal(merge.heads.web, preflightBase.web, "web landed nothing");
+  for (const claim of Object.values(parsedClaims)) assert.deepEqual(receiptOf(build, claim).source.heads, merge.heads, "the receipt is for the merged heads");
+  dock.setControl({});
+});
+
+test("a bypassed build's red-on-base typecheck is refused at the first merge with no container baseline: preflight was bypassed", async () => {
+  fakeNpm("bypass", { base: RED_TSC });
+  const reason = "the operator ruled the probe out for this fixture";
+  const { build } = await incidentBuild("bypass", { policy: { preflight_verification: false, preflight_bypass_reason: reason } });
+  const claim = commandClaim(TYPECHECK);
+  assert.deepEqual(read(build.state_file).preflight_verification, { policy: "bypassed", reason });
+  assert.equal((read(build.state_file).verification_baseline_container ?? []).length, 0, "a bypassed build has no container baseline");
+  dock.setControl({ exec: [execRule(claim, { status: 2, stdout: RED_TSC }), okRule("AC-1")] });
+  await assignFirstMerge(build);
+  await assert.rejects(call("record_wave_merge", { run_id: build.run_id }), (err) => err.message.includes(claim));
+  const receipt = receiptOf(build, claim);
+  assert.equal(receipt.outcome, "blocked");
+  assert.equal(receipt.reason, "no container baseline: preflight was bypassed");
+  assert.equal(read(build.state_file).waves.at(-1).merge ?? null, null, "no wave merge is recorded");
   dock.setControl({});
 });
