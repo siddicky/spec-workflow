@@ -10,9 +10,10 @@ function visibleText(markdown) {
   const kept = [];
   let fence = null;
   for (const line of withoutComments.split("\n")) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    const content = line.replace(/^(?:\s*>)*\s*(?:(?:[-*+]|\d+[.)])\s+)*/, "");
+    const marker = /^(`{3,}|~{3,})/.exec(content);
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !line.slice(marker[0].length).trim()) fence = null;
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !content.slice(marker[0].length).trim()) fence = null;
       continue;
     }
     if (marker) { fence = marker[1]; continue; }
