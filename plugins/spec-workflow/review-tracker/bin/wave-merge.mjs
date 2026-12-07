@@ -22,12 +22,13 @@
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/merge.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, placeSecretFiles, readJson,
   required, runCheck, runCheckRow, runMain, seconds,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, COMPARATOR_VERSION } from "./check-delta.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
@@ -76,6 +77,10 @@ function readManifest(file) {
 function environmentFor(manifest, cwd, pathEnv, alias = null) {
   const setup = manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
   return environmentReceipt(cwd, pathEnv, setup);
+}
+
+function baselineIntegrity(log) {
+  return { comparator: COMPARATOR_VERSION, digest: crypto.createHash("sha256").update(fs.readFileSync(log)).digest("hex") };
 }
 
 // Back to a clean HEAD: a run killed mid-merge (or a lane that just conflicted) leaves MERGE_HEAD and
@@ -149,7 +154,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log });
-      baseline.push({ ...c, ...checkResult(c, r, { revision: bases, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults });
+      baseline.push({ ...c, ...checkResult(c, r, { revision: bases, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
     }
     for (const r of repos) resetWorktree(r.worktree);
   }
@@ -276,7 +281,7 @@ async function waveMerge(flags, outDir, partial) {
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log });
-      baseline.push({ ...c, ...checkResult(c, r, { revision: base_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults });
+      baseline.push({ ...c, ...checkResult(c, r, { revision: base_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
     }
     resetWorktree(wt);
   }

@@ -34,21 +34,21 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, baselinesDigest } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -1847,6 +1847,22 @@ export function registerImplTools(tools, H) {
     }) };
   };
 
+  // How the container judges a Verification claim: an obligation active at creation by delta against the container
+  // baseline the run copied at creation (only one captured on the claim's own base commit), a deferred one absolutely.
+  // Any other claim is judged as before.
+  const verificationStrategy = (s, claim) => {
+    const obligation = (s.verification_obligations ?? []).find((o) => o.claim === claim);
+    if (!obligation) return {};
+    if (obligation.state !== "active") return { strategy: "absolute" };
+    const base = containerBaseCommit(s, obligation.cmd);
+    const baseline = (s.verification_baseline_container ?? []).find((record) => record?.claim === claim && record.base_commit === base);
+    return { strategy: "baseline-delta", ...(baseline ? { baseline } : {}) };
+  };
+  const containerBaseCommit = (s, cmd) => {
+    const alias = /^SR_REPO=(\S+) /.exec(cmd)?.[1];
+    if (multi(s)) return alias ? repoOf(s, alias)?.base_sha ?? null : null;
+    return s.base_sha ?? null;
+  };
   const autoRuntimeClaims = async (s, target, claims) => {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
@@ -1858,7 +1874,7 @@ export function registerImplTools(tools, H) {
       deployment = await startDeployment(s, target, {});
       const proofBatch = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
@@ -2290,30 +2306,62 @@ export function registerImplTools(tools, H) {
   };
   // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
   // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
-  // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
-  const baselineSigs = (s, b, baseline = s.verification_baseline) => {
+  // to the first wave directory holding baseline-<k>.log, then to the stored signatures. A row that recorded its log's
+  // digest is read only from that log, and only while the log still has that digest: otherwise {refused: "baseline changed"}.
+  const baselineLog = (s, b, baseline) => {
     const k = baseline.checks.indexOf(b);
-    const log = [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
+    return [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
+  };
+  const baselineSigs = (s, b, baseline = s.verification_baseline) => {
+    if (typeof b.digest === "string") {
+      let bytes = null;
+      try { bytes = b.log ? fs.readFileSync(b.log) : null; } catch { bytes = null; }
+      if (!bytes || sha256(bytes) !== b.digest) return { refused: "baseline changed" };
+      return failureSignatures ? failureSignatures(b.log) : b.sigs;
+    }
+    const log = baselineLog(s, b, baseline);
     return log && failureSignatures ? failureSignatures(log) : b.sigs;
+  };
+  const knownSigs = (s, b, baseline) => {
+    const known = baselineSigs(s, b, baseline);
+    return Array.isArray(known) ? known : [];
+  };
+  // The fingerprint a host delta compares (spec D21): a row written with the comparator version compares its toolchain
+  // fingerprint, which leaves tracked dependency files out; an older row compares its full fingerprint.
+  const hostEnvironment = (s, row, b) => (typeof b.comparator === "number" ? envOf(s, row)?.toolchain_fingerprint : envOf(s, row)?.fingerprint) ?? null;
+  const TOOLCHAIN_ENTRIES = new Set(["traversal_complete", ".tool-versions", ".node-version"]);
+  const dependencyChanges = (s, b, c) => {
+    const before = envOf(s, b)?.dependencies ?? {}, after = envOf(s, c)?.dependencies ?? {};
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((f) => !TOOLCHAIN_ENTRIES.has(f) && !f.includes("node_modules/") && before[f] !== after[f]).sort();
   };
   // A failing Verification row judged by signature delta against `baseline` (the stored one, or on the first merge the
   // result's own baseline before it is stored): null when the row cannot be judged that way, else its new failure lines.
+  // A row the shared comparator (judgeDelta) refuses gets no delta credit: every candidate signature counts as new, and
+  // `refused` names why.
   const verificationDelta = (s, baseline, c) => {
     const b = baseline?.checks.find((x) => x.cmd === c.cmd);
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
-    if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+    if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = knownSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+    const versioned = typeof b.comparator === "number" || typeof b.digest === "string";
     // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
-    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
+    if (!versioned && (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint)) return null;
+    if (versioned && (!b.setup_succeeded || b.failure_evidence?.infrastructure_failure || c.failure_evidence?.infrastructure_failure)) return null;
     const known = baselineSigs(s, b, baseline);
-    // The shared delta rule (check-delta's judgeDelta, the one the container check uses). The guards above already
-    // compared environments and completeness, so both sides carry none here. A refusal gives no delta credit: every
-    // candidate signature counts as new, and the row names the refusal.
-    if (judgeDelta) {
-      const judged = judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
-      if (judged.refused) return { new_sigs: c.sigs, baseline_count: known.length, refused: judged.refused };
-      return { new_sigs: judged.new_sigs, baseline_count: known.length };
-    }
-    return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
+    const refuse = (refused, count = 0) => ({ new_sigs: c.sigs, baseline_count: count, refused, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) });
+    if (!Array.isArray(known)) return refuse(known.refused);
+    if (!judgeDelta) return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
+    const candidateList = versioned && c.log && failureSignatureList ? (() => { try { return failureSignatureList(c.log); } catch { return null; } })() : null;
+    const incomplete = (row) => !row.failure_evidence?.complete || envOf(s, row)?.dependencies?.traversal_complete === false;
+    const judged = versioned
+      ? judgeDelta(
+        { sigs: known, truncated: incomplete(b), environment: hostEnvironment(s, b, b), comparator: b.comparator },
+        { exit: c.exit, sigs: c.sigs, capped: candidateList?.capped ?? false, truncated: incomplete(c), recognized: candidateList?.recognized ?? true,
+          infrastructure_failure: false, non_run: null, environment: hostEnvironment(s, c, b), comparator: COMPARATOR_VERSION })
+      // An older row: the guards above already compared environments and completeness, so both sides carry none here.
+      : judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
+    if (judged.refused) return refuse(judged.refused, known.length);
+    return { new_sigs: judged.new_sigs, baseline_count: known.length, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
   // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
@@ -2326,7 +2374,11 @@ export function registerImplTools(tools, H) {
     checks.map((c) => {
       const cmd = Number.isInteger(c.delta_of) ? s.verification?.[c.delta_of]?.cmd : null;
       const b = cmd === c.cmd ? s.verification_baseline?.checks.find((x) => x.cmd === cmd && x.exit !== 0) : null;
-      return withProperty(s, b ? { ...c, baseline_sigs: baselineSigs(s, b), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false, baseline_environment: envOf(s, b)?.fingerprint ?? null } : c);
+      const known = b ? baselineSigs(s, b) : null;
+      if (!Array.isArray(known)) return withProperty(s, c);
+      const toolchain = envOf(s, b)?.toolchain_fingerprint;
+      return withProperty(s, { ...c, baseline_sigs: known, baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false,
+        ...(toolchain ? { baseline_environment: toolchain, baseline_environment_kind: "toolchain" } : { baseline_environment: envOf(s, b)?.fingerprint ?? null }) });
     });
   // The model files a task's worktree starts with: every file listed for the property pins of an AC the task delivers
   // first (its first delivering step, or one handed to it), from the repo the lane works in.
@@ -3041,6 +3093,16 @@ export function registerImplTools(tools, H) {
     return problems;
   }
 
+  // The container baselines the preflight captured, copied into the run at creation: every later container check reads
+  // this copy, never the preflight's file, which a later preflight may overwrite. Each repo's file holds the records of
+  // every repo of the request, so a workspace keeps one record per claim and base commit.
+  const preflightBaselines = (repos) => {
+    const stateDir = stateDirFor(process.env);
+    const records = new Map();
+    for (const repo of Object.values(repos))
+      for (const record of readBaselines(stateDir, repo) ?? []) records.set(`${record.claim}\0${record.base_commit}`, record);
+    return [...records.values()];
+  };
   // what a new build stores about its rules: the stamp, the stated reasons, and each repo's recipe hash; setup commands come from the recipe
   const rulesFields = (cfg, repos) => {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
@@ -3048,6 +3110,7 @@ export function registerImplTools(tools, H) {
       rules: 2,
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
       preflight_verification: cfg.preflightVerification ? { policy: "qualified" } : { policy: "bypassed", reason: cfg.preflightBypassReason },
+      ...(cfg.preflightVerification ? { verification_baseline_container: preflightBaselines(repos) } : {}),
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
   };
@@ -5991,7 +6054,7 @@ export function registerImplTools(tools, H) {
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
         // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
         ...(multi(s) && s.verification_baseline
-          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? baselineSigs(s, b) : { ...withEnv(s, b), sigs: baselineSigs(s, b) }])) }
+          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? knownSigs(s, b) : { ...withEnv(s, b), sigs: knownSigs(s, b) }])) }
           : {}),
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
@@ -6166,7 +6229,7 @@ export function registerImplTools(tools, H) {
             return [];
           }
           if (d) deltas.set(c.cmd, d);
-          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}) } : {}) }];
+          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}), ...(d.dependency_changes ? { dependency_changes: d.dependency_changes } : {}) } : {}) }];
         }),
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
