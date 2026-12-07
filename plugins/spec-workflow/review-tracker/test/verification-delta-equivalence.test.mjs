@@ -109,10 +109,12 @@ async function judgeBoth(c) {
     const recorded = await call("record_wave_merge", { run_id: build.run_id });
     const state = realign.read(build.state_file);
     const mergeRow = state.waves.at(-1).merge.verification[0];
-    const hostPre = recorded.preexisting.some((p) => p.cmd === CMD);
+    const failingRow = recorded.failing.find((f) => f.cmd === CMD) ?? null;
+    const preexistingRow = recorded.preexisting.find((p) => p.cmd === CMD) ?? null;
     const host = {
-      verdict: cand.exit === 0 || hostPre ? "verified" : "not verified",
-      new_sigs: cand.exit === 0 ? [] : hostPre ? [] : (mergeRow.new_sigs ?? null),
+      verdict: recorded.all_checks_passed === true && !failingRow ? "verified" : "not verified",
+      new_sigs: preexistingRow || cand.exit === 0 ? [] : (mergeRow.new_sigs ?? null),
+      recorded, mergeRow, failingRow, preexistingRow,
       text: JSON.stringify({ recorded, mergeRow }),
     };
 
@@ -141,25 +143,57 @@ async function judgeBoth(c) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
+function hostRecord(host, want, candidateExit, verdict) {
+  const { recorded, mergeRow, failingRow, preexistingRow } = host;
+  want(recorded.all_checks_passed === (verdict === "verified"), `recorded all_checks_passed ${recorded.all_checks_passed} for a ${verdict} candidate`);
+  want(mergeRow.exit === candidateExit, `stored row exit ${mergeRow.exit} != ${candidateExit}`);
+  if (verdict === "verified") {
+    want(failingRow === null, `host reported a failing row for a verified candidate: ${JSON.stringify(failingRow)}`);
+    want(mergeRow.delta_refused === undefined, `stored row carries delta_refused ${mergeRow.delta_refused}`);
+    if (candidateExit === 0) {
+      want(preexistingRow === null && mergeRow.preexisting === undefined, "a passing candidate was recorded as pre-existing");
+      want(mergeRow.new_sigs === undefined, `a passing candidate stored new_sigs ${JSON.stringify(mergeRow.new_sigs)}`);
+    } else {
+      want(preexistingRow !== null && mergeRow.preexisting === true, "a candidate with no new failure line was not recorded as pre-existing");
+      want(mergeRow.new_sigs === undefined, `a pre-existing row stored new_sigs ${JSON.stringify(mergeRow.new_sigs)}`);
+    }
+  } else {
+    want(failingRow !== null && failingRow.kind === "verification" && failingRow.exit === candidateExit, `no failing verification row for the not verified candidate: ${JSON.stringify(failingRow)}`);
+    want(preexistingRow === null && mergeRow.preexisting === undefined, "a failing candidate was recorded as pre-existing");
+  }
+}
+
 function holds(c, { host, container }) {
   const problems = [];
   const want = (ok, what) => { if (!ok) problems.push(what); };
   if (c.kind === "equivalence") {
     const expectedNew = c.candidateLog.exit === 0 ? [] : multisetMinus(c.candidateLog.sigs, c.baselineLog.sigs);
     const expectedVerdict = c.candidateLog.exit === 0 || expectedNew.length === 0 ? "verified" : "not verified";
+    hostRecord(host, want, c.candidateLog.exit, expectedVerdict);
+    if (expectedVerdict === "not verified") {
+      want(Array.isArray(host.mergeRow.new_sigs) && sameMultiset(host.mergeRow.new_sigs, expectedNew), `stored new_sigs ${JSON.stringify(host.mergeRow.new_sigs)} != independent ${JSON.stringify(expectedNew)}`);
+      want(host.mergeRow.delta_refused === undefined, `stored row carries delta_refused ${host.mergeRow.delta_refused}`);
+    }
     want(host.verdict === container.verdict, `host ${host.verdict} != container ${container.verdict} (${container.reason})`);
     want(JSON.stringify(host.new_sigs) === JSON.stringify(container.new_sigs), `new_sigs differ: host ${JSON.stringify(host.new_sigs)} container ${JSON.stringify(container.new_sigs)}`);
     want(Array.isArray(container.new_sigs) && sameMultiset(container.new_sigs, expectedNew), `new_sigs ${JSON.stringify(container.new_sigs)} != independent ${JSON.stringify(expectedNew)}`);
     want(container.verdict === expectedVerdict, `verdict ${container.verdict} != independent ${expectedVerdict}`);
   } else if (c.kind === "passing-baseline") {
     const expected = c.candidateLog.exit === 0 ? "verified" : "not verified";
+    want(host.recorded.all_checks_passed === (expected === "verified"), `recorded all_checks_passed ${host.recorded.all_checks_passed} != absolute ${expected}`);
     want(host.verdict === expected, `host ${host.verdict} != absolute ${expected}`);
     want(container.verdict === expected, `container ${container.verdict} != absolute ${expected} (${container.reason})`);
   } else if (c.kind === "silent-clean") {
+    hostRecord(host, want, 0, "verified");
     want(host.verdict === "verified", `host ${host.verdict}`);
     want(container.outcome === "blocked" && container.reason === "expected assertion output absent", `container ${container.outcome}: ${container.reason}`);
   } else if (c.kind === "sentinel") {
-    want(host.text.includes("sentinel"), "host verificationDelta did not report the judgeDelta refusal `sentinel`");
+    want(host.recorded.all_checks_passed === false, `recorded all_checks_passed ${host.recorded.all_checks_passed} after a refused delta`);
+    want(host.verdict === "not verified", `host ${host.verdict} after a refused delta`);
+    want(host.failingRow !== null && host.failingRow.kind === "verification", `no failing verification row after a refused delta: ${JSON.stringify(host.failingRow)}`);
+    want(host.preexistingRow === null && host.mergeRow.preexisting === undefined, "a refused delta was recorded as pre-existing");
+    want(host.mergeRow.delta_refused === "sentinel", `stored delta_refused ${JSON.stringify(host.mergeRow.delta_refused)} != "sentinel"`);
+    want(Array.isArray(host.mergeRow.new_sigs) && host.mergeRow.new_sigs.length > 0, "a refused delta gave the host no credit-free failure lines");
     want(container.outcome === "blocked" && container.reason === "sentinel", `container ${container.outcome}: ${container.reason}`);
   }
   return problems;
