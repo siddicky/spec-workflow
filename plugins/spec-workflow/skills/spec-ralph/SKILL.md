@@ -32,7 +32,7 @@ Require tracker `list_runs.server_version >= 1.29.0` and pass `min_server_versio
 - A `ready` item passed on the base, or is covered by a manual check or an operator reason: nothing to do.
 - A `baseline-captured` item failed on the base with recognized failures, and there is nothing to do: its failures are the baseline and only new ones count, on the host and in the container, at every merge.
 - A `deferred` item waits on the steps in its `waiting_on`, and there is nothing to do: it runs once the named step lands, and from then on it is judged absolutely, at that merge and every later one.
-- A `blocked` item has `ok: false` (a command that cannot run at the base, an execution error, a path no step produces): fix the reason it names before creation.
+- A `blocked` item has `ok: false` (a command that cannot run at the base or fails with no recognized failure, a check that needs git, a command with no container check that no manual procedure or operator reason covers, a path no step produces): fix the reason it names before creation.
 
 **Bypassing verification probing.** The supervisor never proposes a bypass, and never suggests one as a way past a `blocked` item. Only when the operator asks to skip probing, pass `preflight_verification: false` with `preflight_bypass_reason` in both calls; pass `preflight_bypass_reason` only in the operator's words, unchanged, and never on an unattended run (nobody can give them). A bypassed build has no container baselines, so a container check of a command that fails on the base is refused with `no container baseline: preflight was bypassed`, and the report says `Preflight verification: bypassed: <reason>`.
 
