@@ -19,6 +19,11 @@ const FILES = {
   "real.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("real", () => { assert.equal(1, 2); });\n',
   "same.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("same.test.mjs", () => { assert.equal(1, 2); });\n',
   "exitkey.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("exit status", () => { assert.deepEqual({ exitCode: 1 }, { exitCode: 0 }); });\n',
+  "lead.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest(" leading space", () => { assert.equal(1, 2); });\n',
+  "multi.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("first\\nsecond", () => { assert.equal(1, 2); });\n',
+  "multilead.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("  first\\n second\\n✖ failing tests:", () => { assert.equal(1, 2); });\n',
+  "forged.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("forged.test.mjs (1ms)\\n  \'test failed\'\\nmore", () => { assert.equal(1, 2); });\n',
+  "throwstr.test.mjs": 'import test from "node:test";\ntest("throws a string", () => { throw "test failed"; });\n',
   "pass.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\n',
   "empty.test.mjs": "export const nothing = 1;\n",
   "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
@@ -182,4 +187,36 @@ test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from Node's o
     assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, reporter);
   }
   assert.equal(nodeFailedEntries("FAILED (failures=1)\n"), null);
+});
+
+// One rule for every reporter: whether a failure is a real body or a file wrapper never depends on the shape of a title or
+// on text printed after the report. Each case runs under the default reporter, TAP and FORCE_COLOR=1, and every reporter
+// must give the same classification and verdict.
+test("P-2.5 the same fixtures classify identically under the default reporter, TAP and colour", () => {
+  const cleanup = (file) => (flag) => `( node --test ${flag}${file}; r=$?; echo "✖ cleanup incomplete"; exit $r )`;
+  const CASES = [
+    { name: "leading-space title (R-1)", cmdFor: node("lead.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "wrapper output after the report (R-2)", cmdFor: cleanup("exitcode.test.mjs"),
+      expect: { class: "unresolved", reason: "test report does not agree with exit status", executed: 1 }, ok: false },
+    { name: "wrapper output after a parse error", cmdFor: cleanup("bad.test.mjs"),
+      expect: { class: "unresolved", reason: "no executed tests reported", executed: 0 }, ok: false },
+    { name: "wrapper output after a real failure", cmdFor: cleanup("real.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "multiline title (R-3)", cmdFor: node("multi.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "multiline title with leading spaces and a header line", cmdFor: node("multilead.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "title that spells a wrapper's diagnostic", cmdFor: node("forged.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "a body that throws the string 'test failed'", cmdFor: node("throwstr.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "title equal to its file name", cmdFor: node("same.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+  ];
+  for (const { name, cmdFor, expect, ok } of CASES) {
+    const seen = {};
+    for (const reporter of ALL) {
+      const run = capture(cmdFor, reporter);
+      assert.notEqual(run.exit, 0, `${name} ${reporter}\n${run.text}`);
+      seen[reporter] = {
+        classified: classify("validate", run),
+        verified: reproVerdict({ exit: run.exit, timed_out: false }, run.log, dir, run.cmd, []).ok,
+      };
+    }
+    for (const reporter of ALL) assert.deepEqual(seen[reporter], { classified: expect, verified: ok }, `${name} ${reporter}`);
+  }
 });

@@ -695,8 +695,9 @@ const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|
 // Node adds for a test file whose process failed (a parse error, a throw at import, a non-zero process.exitCode): it is no
 // test body. The two are told apart only by Node's own failure metadata, never by a title or a file name:
 //   - TAP: a top-level "not ok" entry whose YAML block has an `exitCode:` key (Node writes it only for a failed file process);
-//   - spec: an entry of the closing "✖ failing tests:" section whose first diagnostic line is exactly 'test failed'
-//     (ERR_TEST_FAILURE as the spec reporter prints it). Nothing before that section, nor its header, is read.
+//   - spec: an entry of the closing "✖ failing tests:" section framed as Node frames a file: located at ":1:1", a one-line
+//     title, then the single diagnostic line 'test failed' (ERR_TEST_FAILURE). Nothing before that section is read, and no
+//     line of a title is matched as text: entries are found by Node's frame, not by what a title says.
 export function nodeFailedEntries(output) {
   const text = String(output ?? "").replace(ANSI, "");
   if (!isNodeReport(text)) return null;
@@ -718,16 +719,32 @@ export function nodeFailedEntries(output) {
     });
     return { wrappers, bodies };
   }
-  let start = -1;
-  lines.forEach((line, i) => { if (/^✖ failing tests:\s*$/.test(line)) start = i; });
-  if (start < 0) return { wrappers, bodies };
-  // an entry is exactly Node's three-part shape: "test at <location>", then "✖ <title> (<n>ms)" (the title as written, so
-  // it may start with a space), then its diagnostic. A "✖" line outside that shape (a wrapper's own message printed after
-  // the report) is no entry.
-  for (let i = start + 2; i < lines.length; i++) {
-    if (!/^test at \S/.test(lines[i - 1]) || !/^✖ .*\([\d.]+m?s\)\s*$/.test(lines[i])) continue;
-    if ((lines[i + 1] ?? "").trim() === "'test failed'") wrappers++; else bodies++;
-  }
+  // The spec reporter's closing summary: a "✖ failing tests:" header right after the run's own "ℹ duration_ms" line and a
+  // blank line. A title is printed verbatim and may span lines that look like anything (a header, a "✖" line, a quoted
+  // diagnostic), so no line is read by its text alone: only that anchored header opens a section (several runs print one
+  // each), and only Node's entry frame opens an entry (a blank line, "test at <location>", then "✖ " and the title's first line).
+  const headers = [];
+  lines.forEach((line, i) => {
+    if (/^✖ failing tests:\s*$/.test(line) && lines[i - 1] === "" && /^ℹ duration_ms [\d.]+\s*$/.test(lines[i - 2] ?? "")) headers.push(i);
+  });
+  headers.forEach((start, h) => {
+    const end = h + 1 < headers.length ? headers[h + 1] : lines.length;
+    const starts = [];
+    for (let i = start + 1; i < end; i++)
+      if (lines[i - 1] === "" && /^test at \S/.test(lines[i]) && (lines[i + 1] ?? "").startsWith("✖ ")) starts.push(i);
+    starts.forEach((first, e) => {
+      const entry = lines.slice(first, e + 1 < starts.length ? starts[e + 1] : end);
+      // A wrapper entry has one fixed frame: Node locates the file itself at ":1:1", the title is the file's path on one line
+      // closed by its duration, and the whole diagnostic is ERR_TEST_FAILURE, one indented "'test failed'" line. Only the
+      // first three lines are read, so text printed after the report never changes the reading. A real test's title can only
+      // forge that frame if the test also sits at line 1, column 1 and its first title line ends like a duration; it then
+      // reads as a wrapper, which fails safe (the run is not credited). A body that throws the very string "test failed"
+      // prints the same diagnostic but sits at its own location, so it reads as a body, as it does under TAP; only at
+      // line 1, column 1 would it read as a wrapper, which again fails safe.
+      const wrapper = /:1:1\s*$/.test(entry[0]) && /^✖ .*\([\d.]+m?s\)\s*$/.test(entry[1]) && entry[2] === "  'test failed'";
+      if (wrapper) wrappers++; else bodies++;
+    });
+  });
   return { wrappers, bodies };
 }
 // Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
