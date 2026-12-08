@@ -5298,10 +5298,13 @@ export function registerImplTools(tools, H) {
   // always; one of a lane assigned in this wave unless the result lists the lane's branch under conflicts or errors (a lane
   // simply missing from merged/already is still required). -> a failing merge check for each required one the result has no
   // row for, and, in a build that runs reproductions in the container, for each that has a row but no merge-phase receipt.
+  const requiredReproRows = (s, wave, r) => {
+    const unlandedBranches = new Set([...(r.conflicts ?? []), ...(r.errors ?? [])].map((x) => x.branch));
+    return (wave.merge_assigned?.repro_rows ?? []).filter((x) => x.carried || !unlandedBranches.has(s.lanes.find((l) => l.id === x.lane)?.branch));
+  };
   const missingReproChecks = (s, wave, r, resultIds) => {
     const assigned = wave.merge_assigned;
-    const unlandedBranches = new Set([...(r.conflicts ?? []), ...(r.errors ?? [])].map((x) => x.branch));
-    const required = (assigned.repro_rows ?? []).filter((x) => x.carried || !unlandedBranches.has(s.lanes.find((l) => l.id === x.lane)?.branch));
+    const required = requiredReproRows(s, wave, r);
     const out = [];
     for (const x of required) {
       const key = `${x.task}/${x.id}`;
@@ -5325,10 +5328,12 @@ export function registerImplTools(tools, H) {
   // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
   // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
   const namedRepros = (row) => row.repros ?? (row.repro ? [{ id: row.repro, lane: row.lane }] : []);
-  const reproMergeResults = (s, wave, rows, proof = null) => {
+  // requiredLanes: lanes whose reproductions the merge must answer for (requiredReproRows); a row of one counts even when the
+  // result leaves out the lane's landing entry, so a present row is judged on its own exit rather than dropped as missing
+  const reproMergeResults = (s, wave, rows, proof = null, requiredLanes = new Set()) => {
     const landed = (laneId) => {
       const l = s.lanes.find((x) => x.id === laneId);
-      return Boolean(l && (l.merged === true || l.status === "superseded"));
+      return requiredLanes.has(laneId) || Boolean(l && (l.merged === true || l.status === "superseded"));
     };
     // a row names its reproductions in `repros` ({id, lane}); a plain reproduction row from an older manifest names one in `repro`
     const named = namedRepros;
@@ -6748,7 +6753,7 @@ export function registerImplTools(tools, H) {
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
-      r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof);
+      r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
       // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
       r.merge_checks.push(...missingReproChecks(s, wave, r, new Set(r.merge_checks.flatMap(namedRepros).map((x) => x.id))));
       const newTasks = [];

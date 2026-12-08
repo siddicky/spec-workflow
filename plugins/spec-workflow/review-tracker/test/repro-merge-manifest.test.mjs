@@ -191,7 +191,10 @@ test("a failing reproduction row of a lane left out of merged does not vanish wi
     result.merged = []; result.already = [];
   });
   assert.equal(rec.all_checks_passed, false);
-  assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
+  // the row is present, so it is judged on its own exit, not reported as missing
+  assert.deepEqual(reproFailures(rec), []);
+  assert.ok(rec.failing.some((f) => f.kind === "merge" && f.cmd === REPRO_CMD && f.exit === 1), JSON.stringify(rec.failing));
+  assert.equal(b.state().tasks[0].repros[0].merge.passed, false);
 });
 
 test("P-5.10 a reproduction that tags a plan merge check is required, and omitting that row fails", async () => {
