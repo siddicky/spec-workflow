@@ -211,7 +211,8 @@ async function runCase(c) {
     if (c.late !== undefined) {
       const cmd = commandOf.producer(c.late);
       const rows = [...(merge.verification ?? []), ...(merge.activated_verification ?? [])].filter((r) => r.cmd === cmd);
-      lateRows.push({ wave: w + 1, rows, preexisting: (merge.preexisting ?? []).some((p) => p.cmd === cmd), failing: merge.all_checks_passed === false && rows.some((r) => r.exit !== 0) });
+      lateRows.push({ wave: w + 1, rows, preexisting: (merge.preexisting ?? []).some((p) => p.cmd === cmd), failing: merge.all_checks_passed === false && rows.some((r) => r.exit !== 0),
+        head: merge.head_sha, evidence: merge.runtime_evidence?.[producerClaims[c.late]] ?? null });
     }
     checkContainer(s, `after wave ${w + 1}`);
     checkHost(s, `after wave ${w + 1}`);
@@ -242,8 +243,27 @@ async function runCase(c) {
     const step = c.producers[c.late].step;
     const landed = c.waves.findIndex((wave) => wave.includes(step)) + 1;
     want(landed > 2, `the late command's producer landed in wave ${landed}, not after wave 2`);
-    for (const { wave, rows, preexisting, failing } of lateRows) {
+    // `staleLate` (a negative control): from the wave after the producer landed, each merge is read as citing the receipt
+    // the producer's own merge recorded, which is bound to an earlier head, so the case must fail
+    if (c.staleLate) {
+      const first = lateRows.find((r) => r.wave === landed)?.evidence ?? null;
+      for (const r of lateRows) if (r.wave > landed) r.evidence = first;
+    }
+    for (const { wave, rows, preexisting, failing, head, evidence } of lateRows) {
       if (wave < landed) { want(rows.length === 0, `wave ${wave}: the late command ran before its producer landed`); continue; }
+      // the merge's own runtime evidence for the claim: a verified absolute receipt bound to this merged head, no baseline.
+      // A merge the late command failed on the host (lateRed) records no runtime evidence; any receipt it does cite is still
+      // absolute, without a baseline, and bound to its head.
+      const receipt = evidence ? receipts.find((r) => r.evidence_id === evidence) : null;
+      if (!c.lateRed || evidence) want(!!receipt, `wave ${wave}: the merge at ${head} recorded no receipt for the late claim ${claim} (runtime_evidence ${evidence})`);
+      if (receipt) {
+        want(receipt.claim === claim, `wave ${wave}: the merge's evidence ${evidence} for ${claim} is a receipt of ${receipt.claim}`);
+        if (!c.lateRed) want(receipt.outcome === "verified", `wave ${wave}: the late claim's receipt ${evidence} has outcome ${receipt.outcome}`);
+        want(receipt.strategy === "absolute", `wave ${wave}: the late claim's receipt ${evidence} has strategy ${receipt.strategy}`);
+        want(!Object.hasOwn(receipt, "baseline_digest"), `wave ${wave}: the late claim's receipt ${evidence} carries baseline_digest ${receipt.baseline_digest}`);
+        const heads = Object.values(receipt.source?.heads ?? {});
+        want(heads.includes(head), `wave ${wave}: the late claim's receipt ${evidence} is bound to ${JSON.stringify(heads)}, not the merged head ${head}`);
+      }
       want(rows.length >= 1, `wave ${wave}: the late command was not run at the merge`);
       for (const row of rows) {
         want(row.strategy === "absolute", `wave ${wave}: the late command's host row has strategy ${row.strategy}`);
@@ -396,6 +416,11 @@ const bodyP22 = () => (p22 ??= (async () => {
   const red = spawnCase(lateCase(true));
   assert.equal(red.status, 0, red.stderr);
   assert.match(red.stdout, /CASE merges=4/);
+  // negative control: every merge after the producer's reads as citing the producer merge's receipt, bound to an earlier
+  // head. Some late receipt still exists and is absolute, but the merged head it should bind to has none, so the case fails.
+  const stale = spawnCase({ ...lateCase(false), staleLate: true });
+  assert.notEqual(stale.status, 0, "a late receipt bound to an earlier head was accepted for a later merge");
+  assert.match(stale.stderr, /wave 4: the late claim's receipt E-[0-9a-f]{32} is bound to \[.*\], not the merged head [0-9a-f]{40}/);
 })());
 
 test("P-2.1 Property: every container and host baseline of a red-on-base command is captured on the run's base and stays byte-identical through generated merge orders; deferred obligations have none", bodyP21);
