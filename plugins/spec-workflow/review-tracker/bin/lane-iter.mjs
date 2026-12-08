@@ -18,10 +18,10 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -333,12 +333,97 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 // `SR_REPO=x ! cmd` and `SR_REPO=x ! (a && b)` (not valid sh: the `!` is read as a program name) keep their meaning.
 const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
+// The machine-readable Node report of a reproduction run. A Node run is classified only from it (classifyRun, reproVerdict),
+// never from its console text. nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended
+// (appended to; the attester's command is never rewritten) so the Node test runner also writes TAP to a private temp file,
+// and collect() returns that file's text (null when it is missing or empty: not a Node run, Node too old, a reporter error)
+// and removes the temp directory.
+//   - The reporter is Node's own TAP reporter over the event stream, with two changes: a test's stdout and stderr are dropped
+//     (a test cannot print an entry into the report), and a file-level entry (the one Node adds for a test file's process:
+//     a parse error, a throw at import, a non-zero process.exitCode, a file that registered no test) is typed 'file'. Under
+//     process isolation Node relays every real test of a file from the file's process, with `entryFile` set; the file-level
+//     entry lacks it. Without process isolation (`--test-isolation=none`) a file cannot be told from a test, so every
+//     top-level entry is typed 'file' and the run is never credited.
+//   - Node pairs each --test-reporter with a --test-reporter-destination, NODE_OPTIONS first. With no reporter in the command,
+//     the default (spec) reporter stays on stdout; with one reporter and no destination in the command, it gets stdout as
+//     Node would have given it. Anything else Node refuses, and the run, with no report, is never credited.
+//   - Only the first runner owns the file: the preload takes NODE_OPTIONS back to what it was inside a test runner and its
+//     test files, so a test that starts another runner does not inherit it, and a reporter that is not first writes nothing
+//     (the file then reads as no report).
+const NODE_REPORTER_SOURCE = (lock) => `import fs from "node:fs";
+import { tap } from "node:test/reporters";
+const args = [...process.execArgv, ...String(process.env.NODE_OPTIONS ?? "").split(/\\s+/)];
+const runner = args.includes("--test");
+const shared = args.some((a, i) => /^--(?:experimental-)?test-isolation=none$/.test(a) || (/^--(?:experimental-)?test-isolation$/.test(a) && args[i + 1] === "none"));
+let owner = false;
+try { fs.closeSync(fs.openSync(${JSON.stringify(lock)}, "wx")); owner = true; } catch {}
+async function* marked(source) {
+  for await (const event of source) {
+    if (event.type === "test:stdout" || event.type === "test:stderr") continue;
+    if ((event.type === "test:pass" || event.type === "test:fail") && runner && event.data?.nesting === 0 && (shared || !event.data.entryFile))
+      yield { ...event, data: { ...event.data, details: { ...event.data.details, type: "file" } } };
+    else yield event;
+  }
+}
+export default async function* (source) {
+  if (!owner) { for await (const _ of source); return; }
+  yield* tap(marked(source));
+}
+`;
+const NODE_PRELOAD_SOURCE = `const restore = process.env.SR_NODE_REPORT_RESTORE;
+if (restore !== undefined && (process.execArgv.includes("--test") || process.env.NODE_TEST_CONTEXT !== undefined)) {
+  if (restore === "") delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = restore.slice(1);
+  delete process.env.SR_NODE_REPORT_RESTORE;
+}
+`;
+// How many --test-reporter and --test-reporter-destination flags the command itself passes.
+function reporterFlags(cmd) {
+  const words = String(cmd ?? "").match(/[^\s"';&|()]+|"[^"]*"|'[^']*'/g) ?? [];
+  let reporters = 0, destinations = 0;
+  for (const raw of words) {
+    const w = raw.replace(/^['"]|['"]$/g, "");
+    if (/^--test-reporter-destination(?:=|$)/.test(w)) destinations++;
+    else if (/^--test-reporter(?:=|$)/.test(w)) reporters++;
+  }
+  return { reporters, destinations };
+}
+export function nodeReportEnv(env, cmd) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
+  const file = path.join(dir, "report.tap");
+  const reporter = path.join(dir, "reporter.mjs");
+  const preload = path.join(dir, "preload.mjs");
+  fs.writeFileSync(reporter, NODE_REPORTER_SOURCE(path.join(dir, "owner")), { mode: 0o600 });
+  fs.writeFileSync(preload, NODE_PRELOAD_SOURCE, { mode: 0o600 });
+  const q = (v) => JSON.stringify(v); // NODE_OPTIONS reads a double-quoted value as one argument
+  const { reporters, destinations } = reporterFlags(cmd);
+  const flags = [`--import ${q(pathToFileURL(preload).href)}`, `--test-reporter=${q(pathToFileURL(reporter).href)}`, `--test-reporter-destination=${q(file)}`];
+  if (reporters === 0 && destinations === 0) flags.push("--test-reporter=spec", "--test-reporter-destination=stdout");
+  else if (reporters === 1 && destinations === 0) flags.push("--test-reporter-destination=stdout");
+  const original = env.NODE_OPTIONS;
+  const out = { ...env, NODE_OPTIONS: [original, ...flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
+  const collect = () => {
+    let text = null;
+    try { text = fs.readFileSync(file, "utf8") || null; } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+    return text;
+  };
+  return { env: out, collect };
+}
+
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false }) {
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
     extraEnv = { ...extraEnv, SR_REPO: repo[1] };
+  }
+  if (nodeReport) {
+    // a reproduction: also ask Node for its machine-readable report, returned as `report` (null when there is none)
+    const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd);
+    try {
+      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
+      return { ...run, report: report.collect() };
+    } catch (e) { report.collect(); throw e; }
   }
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
   // Bash in POSIX mode preserves ordinary sh syntax while retaining the pipeline's failing status.
@@ -740,13 +825,20 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   const nonRun = nonRunReason(text);
   if (nonRun) return { ok: false, reason: `the command ran no test: ${nonRun}` };
   if (infrastructureFailure(text)) return { ok: false, reason: "the command could not run: its output shows an infrastructure failure, not a failing test" };
+  // a Node run is judged from its machine-readable report only (run.report, see nodeReportEnv), never from its console text:
+  // without one nothing is verified, and a report whose only failures are file wrappers (a parse error, a throw at import,
+  // process.exitCode) ran no failing test. A failed test body in the report is the failing test itself, so neither the
+  // console's failure lines nor the named files' presence on disk add anything to it.
+  if (run.report || isNodeRun(cmd, text)) {
+    const nodeFailed = nodeFailedEntries(run.report);
+    if (!nodeFailed) return { ok: false, reason: `the command exited ${run.exit} without a machine-readable Node test report, so a failing test body cannot be confirmed` };
+    if (nodeFailed.bodies === 0) return { ok: false, reason: `the command exited ${run.exit} without a failing test body` };
+    return { ok: true };
+  }
   const missing = missingNamedTests(wt, cmd, testGlobs);
   if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
   const evidence = failureEvidence(log);
   if (!evidence.complete && !evidence.truncated) return { ok: false, reason: `the command exited ${run.exit} without printing any failure, so a failing test cannot be told from a crash` };
-  // a Node report whose only failures are file wrappers (a parse error, a throw at import, process.exitCode) ran no failing test
-  const nodeFailed = nodeFailedEntries(text);
-  if (nodeFailed && nodeFailed.bodies === 0) return { ok: false, reason: `the command exited ${run.exit} without a failing test body` };
   return { ok: true };
 }
 
@@ -789,7 +881,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
       }
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
+      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, nodeReport: true });
       await haltIfStopping();
       const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs);
       if (!verdict.ok) {
@@ -823,7 +915,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     let now;
     if (r.last_run?.passed === true && r.last_run.head_sha === baseSha) now = { state: "passes", note: `it passed at its last run (iteration ${r.last_run.iter ?? "?"}) on this commit` };
     else {
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
+      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, nodeReport: true });
       await haltIfStopping();
       if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) now = { state: "passes", exit: 0 };
       else {

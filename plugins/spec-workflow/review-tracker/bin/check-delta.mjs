@@ -691,66 +691,42 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 // Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
 // summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
-// The failed entries of a Node report, as { wrappers, bodies }, or null when the text is no Node report. A wrapper is the entry
-// Node adds for a test file whose process failed (a parse error, a throw at import, a non-zero process.exitCode): it is no
-// test body. The two are told apart only by Node's own failure metadata, never by what a test's title says:
-//   - TAP: a top-level "not ok" entry whose YAML block has an `exitCode:` key (Node writes it only for a failed file process);
-//   - spec: an entry of the closing "✖ failing tests:" section in the frame Node gives a file (see below).
-// Which reporter wrote the report is read from its own closing summary (the last "# tests N" or "ℹ tests N" line), never from
-// a "TAP version" line a test may print to stdout. The spec section is read for at most as many entries as the summary's own
-// "ℹ fail N" count: anything printed after the report (a wrapper script's cleanup message) is never an entry.
-export function nodeFailedEntries(output) {
-  const text = String(output ?? "").replace(ANSI, "");
-  if (!isNodeReport(text)) return null;
-  const lines = text.split("\n");
-  let wrappers = 0, bodies = 0;
-  const summaries = [...text.matchAll(/^(#|ℹ) tests \d+\s*$/gm)];
-  if (summaries[summaries.length - 1][1] === "#") {
-    lines.forEach((line, i) => {
-      if (!/^not ok \d+ - /.test(line)) return;
-      let wrapper = false;
-      // only a key of the entry's own block (at the indentation of its "---"), never a nested value such as an
-      // assertion's `expected:` object that happens to hold an exitCode
-      const open = (lines[i + 1] ?? "").match(/^(\s+)---\s*$/);
-      if (open) {
-        const pad = open[1];
-        for (let j = i + 2; j < lines.length && lines[j] !== `${pad}...` && /^\s/.test(lines[j]); j++)
-          if (lines[j].startsWith(`${pad}exitCode:`)) { wrapper = true; break; }
-      }
-      if (wrapper) wrappers++; else bodies++;
-    });
-    return { wrappers, bodies };
-  }
-  // The spec reporter's closing summary: "ℹ fail N" ... "ℹ duration_ms", a blank line, then "✖ failing tests:". Node prints
-  // exactly N entries there, each "test at <location>", "✖ <title> (<duration>)", then the diagnostic. A title is printed
-  // verbatim and may span lines that look like anything, so entries are taken in order up to N, each opened by Node's frame.
+// Whether a run is a Node test run: a `node --test` command, or console output that is Node's own report (a wrapper such as
+// `npm test` around `node --test`). Such a run is classified only from the machine-readable report the harness asks Node for
+// (see nodeFailedEntries), never from its console text, which a test's own output can imitate.
+export const isNodeRun = (cmd, text) => isNodeTestRun(String(cmd ?? "")) || isNodeReport(String(text ?? "").replace(ANSI, ""));
+// The entries of the machine-readable Node report (the TAP side file the harness's reporter writes, see lane-iter's
+// nodeReportEnv), as { wrappers, bodies, executed }, or null when the text is no such report (missing, empty, not TAP).
+//   - wrappers: failed file-level entries (a parse error, a throw at import, a non-zero process.exitCode). The harness's
+//     reporter types a file-level entry 'file'; Node's own TAP marks a failed one with an `exitCode:` key in its block.
+//   - bodies: failed real test bodies, at any nesting: failureType 'testCodeFailure', no `exitCode:` key, no SKIP/TODO.
+//   - executed: real test bodies that ran: those failed bodies plus every passing test entry that is no suite, no file
+//     entry and no SKIP/TODO.
+// Every key is read only at the entry's own block indentation, never from a nested value (an assertion's `expected:`). A
+// test's own stdout never reaches the file (the reporter drops it), and the TAP reporter escapes a title, so no line of a
+// title or of a test's output can open an entry. Counter comment lines ("# pass N") are never read.
+export function nodeFailedEntries(report) {
+  const lines = String(report ?? "").split(/\r?\n/);
+  if (!/^TAP version \d+\s*$/.test(lines[0])) return null;
+  let wrappers = 0, bodies = 0, executed = 0;
   lines.forEach((line, i) => {
-    if (!/^✖ failing tests:\s*$/.test(line) || lines[i - 1] !== "" || !/^ℹ duration_ms [\d.]+\s*$/.test(lines[i - 2] ?? "")) return;
-    let failCount = 0;
-    for (let j = i - 3; j >= 0 && /^ℹ /.test(lines[j]); j--) {
-      const m = lines[j].match(/^ℹ fail (\d+)\s*$/);
-      if (m) { failCount = Number(m[1]); break; }
-    }
-    const starts = [];
-    for (let k = i + 1; k < lines.length && starts.length < failCount; k++)
-      if (lines[k - 1] === "" && /^test at \S/.test(lines[k]) && (lines[k + 1] ?? "").startsWith("✖ ")) starts.push(k);
-    // A file wrapper's frame: Node locates the file itself at ":1:1" (a path relative to the working directory), titles the
-    // entry with that same file's path as the command spelled it (relative, or absolute) on one line, closed by its
-    // duration, and the diagnostic is ERR_TEST_FAILURE, one "'test failed'" line. A real test sits where its call is and its
-    // title is the author's text; only a test called at line 1, column 1, titled with the path of its own file and failing
-    // with that very diagnostic matches all of it, and it then reads as a wrapper, which fails safe (the run is not credited).
-    for (const k of starts) {
-      const loc = lines[k].match(/^test at (.+):1:1\s*$/);
-      const title = lines[k + 1].match(/^✖ (.+) \([\d.]+m?s\)\s*$/);
-      const norm = (p) => p.replace(/\\/g, "/").replace(/^(?:\.\.?\/)+/, "");
-      const rel = loc ? norm(loc[1]) : null;
-      const named = title ? norm(title[1]) : null;
-      const sameFile = Boolean(rel && named && (named === rel || (isAbsolutePath(named) && named.endsWith(`/${rel}`))));
-      const wrapper = sameFile && lines[k + 2] === "  'test failed'";
-      if (wrapper) wrappers++; else bodies++;
-    }
+    const m = line.match(/^((?: {4})*)(not ok|ok) \d+ - (.*)$/);
+    if (!m) return;
+    const pad = `${m[1]}  `;
+    const keys = new Map();
+    if (lines[i + 1] === `${pad}---`)
+      for (let j = i + 2; j < lines.length && lines[j] !== `${pad}...`; j++) {
+        const k = lines[j].startsWith(pad) && lines[j].slice(pad.length).match(/^([A-Za-z_]\w*):(?: (.*))?$/);
+        if (k && !keys.has(k[1])) keys.set(k[1], (k[2] ?? "").trim());
+      }
+    const failed = m[2] === "not ok";
+    if (keys.get("type") === "'file'" || keys.has("exitCode")) { if (failed) wrappers++; return; }
+    // a directive follows an unescaped "#": the reporter writes a title's own "#" as "\#"
+    if (keys.get("type") === "'suite'" || / # (?:SKIP|TODO)\b/i.test(m[3].replace(/\\./g, ""))) return;
+    if (!failed) executed++;
+    else if (keys.get("failureType") === "'testCodeFailure'") { executed++; bodies++; }
   });
-  return { wrappers, bodies };
+  return { wrappers, bodies, executed };
 }
 // Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
 // first: an unindented "1..0", then (optionally) the "# Subtest: <file>" line, then the unindented "ok N - <file>" entry.

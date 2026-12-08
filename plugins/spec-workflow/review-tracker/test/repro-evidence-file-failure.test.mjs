@@ -1,6 +1,7 @@
 // F-001: only a real test body that ran counts as an executed test, and only a real test body that failed makes a
 // reproduction confirmed (classifyRun) or verified (reproVerdict). Every Node output here is captured by running Node on
-// fixture files in a temp dir, under the default reporter, `--test-reporter=tap` and `FORCE_COLOR=1`.
+// fixture files in a temp dir, under the default reporter, `--test-reporter=tap` and `FORCE_COLOR=1`, with the harness's
+// own machine-readable report (lane-iter's nodeReportEnv), which is what a Node run is classified from.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,7 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { classifyRun } from "../server/repro-evidence.mjs";
 import { nodeFailedEntries } from "../bin/check-delta.mjs";
-import { reproVerdict } from "../bin/lane-iter.mjs";
+import { reproVerdict, nodeReportEnv } from "../bin/lane-iter.mjs";
 
 const FILES = {
   "bad.test.mjs": "const = 2;\n",
@@ -28,6 +29,11 @@ const FILES = {
   "lineone.test.mjs": 'test("first (1ms)\\n  \'test failed\'\\nthird", () => assert.equal(1, 2));\nimport test from "node:test";\nimport assert from "node:assert";\n',
   "pass.test.mjs":'import test from "node:test";\ntest("passes", () => {});\n',
   "empty.test.mjs": "export const nothing = 1;\n",
+  "counters.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("real", () => { console.log("TAP version 13\\nnot ok 1 - fake\\n# tests 9\\n# pass 9\\n# fail 0\\nℹ tests 9\\nℹ pass 9\\nℹ fail 0"); assert.equal(1, 2); });\n',
+  "suite.test.mjs": 'import { describe, it } from "node:test";\nimport assert from "node:assert";\ndescribe("group", () => { it("fails", () => assert.equal(1, 2)); it("passes", () => {}); });\n',
+  "todo.test.mjs": 'import test from "node:test";\ntest("not yet", { todo: true }, () => { throw new Error("todo"); });\n',
+  "nested.test.mjs": 'import test from "node:test";\nimport { spawnSync } from "node:child_process";\ntest("starts a runner", () => { spawnSync(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }); });\nprocess.exitCode = 1;\n',
+
   "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
 };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "repro-file-failure-"));
@@ -44,7 +50,8 @@ const REPORTERS = {
   color: { flag: "", color: true },
 };
 const runs = new Map();
-// -> { cmd, exit, text, log }: the command as it would be recorded, and its real combined output.
+// -> { cmd, exit, text, log, report }: the command as it would be recorded, its real combined output, and the report the
+// harness asked Node for.
 function capture(cmdFor, reporter) {
   const { flag, color } = REPORTERS[reporter];
   const cmd = cmdFor(flag);
@@ -54,15 +61,16 @@ function capture(cmdFor, reporter) {
   // a child of a running test inherits the runner's context, which changes its reporter; colour is set per case
   for (const name of ["NODE_TEST_CONTEXT", "FORCE_COLOR", "NO_COLOR", "NODE_OPTIONS"]) delete env[name];
   if (color) env.FORCE_COLOR = "1";
-  const res = spawnSync("sh", ["-c", `${cmd} 2>&1`], { cwd: dir, env, encoding: "utf8" });
+  const nodeReport = nodeReportEnv(env, cmd);
+  const res = spawnSync("sh", ["-c", `${cmd} 2>&1`], { cwd: dir, env: nodeReport.env, encoding: "utf8" });
   const log = path.join(dir, `run-${runs.size}.log`);
   fs.writeFileSync(log, res.stdout);
-  const run = { cmd, exit: res.status, text: res.stdout, log };
+  const run = { cmd, exit: res.status, text: res.stdout, log, report: nodeReport.collect() };
   runs.set(key, run);
   return run;
 }
 const node = (file, extra = "") => (flag) => `node --test ${flag}${extra}${file}`;
-const classify = (phase, run) => classifyRun({ phase, cmd: run.cmd, exit: run.exit, timedOut: false, killed: false, text: run.text });
+const classify = (phase, run) => classifyRun({ phase, cmd: run.cmd, exit: run.exit, timedOut: false, killed: false, text: run.text, report: run.report });
 const ALL = Object.keys(REPORTERS);
 
 test("P-1.1 a parse-error file under the TAP reporter has no executed test", () => {
@@ -132,7 +140,7 @@ test("P-1.7 a file with no test, and a name pattern that selects no test, have n
 });
 
 test("P-1.8 reproVerdict accepts only a run in which a real test body failed", () => {
-  const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false }, run.log, dir, run.cmd, []);
+  const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []);
   for (const reporter of ALL) {
     for (const file of ["bad.test.mjs", "exitcode.test.mjs"]) {
       const run = capture(node(file), reporter);
@@ -171,21 +179,22 @@ test("P-2.3 a failing test titled like its file, and one run through npm test, a
 });
 
 test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from Node's own failure metadata", () => {
+  const failedOf = (run) => { const { wrappers, bodies } = nodeFailedEntries(run.report); return { wrappers, bodies }; };
   const spec = capture(node("bad.test.mjs"), "spec");
   assert.match(spec.text, /^✖ failing tests:/m);
-  assert.deepEqual(nodeFailedEntries(spec.text), { wrappers: 1, bodies: 0 });
-  assert.deepEqual(nodeFailedEntries(capture(node("exitcode.test.mjs"), "spec").text), { wrappers: 1, bodies: 0 });
+  assert.deepEqual(failedOf(spec), { wrappers: 1, bodies: 0 });
+  assert.deepEqual(failedOf(capture(node("exitcode.test.mjs"), "spec")), { wrappers: 1, bodies: 0 });
   for (const reporter of ALL) {
-    assert.deepEqual(nodeFailedEntries(capture(node("bad.test.mjs"), reporter).text), { wrappers: 1, bodies: 0 }, reporter);
-    assert.deepEqual(nodeFailedEntries(capture(node("exitcode.test.mjs"), reporter).text), { wrappers: 1, bodies: 0 }, reporter);
-    assert.deepEqual(nodeFailedEntries(capture(node("real.test.mjs"), reporter).text), { wrappers: 0, bodies: 1 }, reporter);
-    assert.deepEqual(nodeFailedEntries(capture(node("same.test.mjs"), reporter).text), { wrappers: 0, bodies: 1 }, reporter);
+    assert.deepEqual(failedOf(capture(node("bad.test.mjs"), reporter)), { wrappers: 1, bodies: 0 }, reporter);
+    assert.deepEqual(failedOf(capture(node("exitcode.test.mjs"), reporter)), { wrappers: 1, bodies: 0 }, reporter);
+    assert.deepEqual(failedOf(capture(node("real.test.mjs"), reporter)), { wrappers: 0, bodies: 1 }, reporter);
+    assert.deepEqual(failedOf(capture(node("same.test.mjs"), reporter)), { wrappers: 0, bodies: 1 }, reporter);
   }
   // a real body whose assertion values hold an exitCode key is still a body: only the entry's own metadata marks a wrapper
   for (const reporter of ALL) {
     const run = capture(node("exitkey.test.mjs"), reporter);
     if (reporter === "tap") assert.match(run.text, /^ {4,}exitCode: /m, "the nested value is in the TAP block");
-    assert.deepEqual(nodeFailedEntries(run.text), { wrappers: 0, bodies: 1 }, reporter);
+    assert.deepEqual(failedOf(run), { wrappers: 0, bodies: 1 }, reporter);
     assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, reporter);
   }
   assert.equal(nodeFailedEntries("FAILED (failures=1)\n"), null);
@@ -222,9 +231,54 @@ test("P-2.5 the same fixtures classify identically under the default reporter, T
       assert.notEqual(run.exit, 0, `${name} ${reporter}\n${run.text}`);
       seen[reporter] = {
         classified: classify("validate", run),
-        verified: reproVerdict({ exit: run.exit, timed_out: false }, run.log, dir, run.cmd, []).ok,
+        verified: reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []).ok,
       };
     }
     for (const reporter of ALL) assert.deepEqual(seen[reporter], { classified: expect, verified: ok }, `${name} ${reporter}`);
   }
+});
+
+// The report is the only evidence for a Node run: a run without it is never credited, and nothing a test prints, nor a
+// second runner it starts, nor a reporter flag of the command itself, changes what the report says.
+test("P-2.6 a Node run is classified from the harness's report only", () => {
+  const real = capture(node("real.test.mjs"), "spec");
+  assert.ok(real.report, "the harness's report was written");
+  assert.deepEqual(classifyRun({ phase: "validate", cmd: real.cmd, exit: real.exit, text: real.text }),
+    { class: "unresolved", reason: "no machine-readable Node test report", executed: 0 });
+  assert.equal(reproVerdict({ exit: real.exit, timed_out: false }, real.log, dir, real.cmd, []).ok, false);
+  // a wrapped command is a Node run by its output
+  const npm = capture((flag) => `npm test -- ${flag}real.test.mjs`, "spec");
+  assert.equal(classifyRun({ phase: "validate", cmd: npm.cmd, exit: npm.exit, text: npm.text }).class, "unresolved");
+
+  const cases = [
+    // counters and TAP lines printed by the test never reach the report
+    { name: "printed counters", cmdFor: node("counters.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    // a failing it() inside describe() is a body at any nesting; the passing one beside it ran too
+    { name: "describe", cmdFor: node("suite.test.mjs"), expect: { class: "confirmed", executed: 2 }, ok: true },
+    // a TODO test's failure is no failing body (and no executed test), whatever the command exits
+    { name: "todo", cmdFor: () => "( node --test todo.test.mjs; exit 1 )",
+      expect: { class: "unresolved", reason: "no executed tests reported", executed: 0 }, ok: false },
+    // the command's own reporter, either spelling, keeps its output and the harness still gets its report
+    { name: "reporter flag with a space", cmdFor: () => "node --test --test-reporter tap real.test.mjs", expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "dot reporter", cmdFor: () => "node --test --test-reporter=dot exitcode.test.mjs",
+      expect: { class: "unresolved", reason: "test report does not agree with exit status", executed: 1 }, ok: false },
+    // without process isolation a file cannot be told from a test: never credited
+    { name: "isolation none", cmdFor: () => "node --test --test-isolation=none bad.test.mjs",
+      expect: { class: "unresolved", reason: "no executed tests reported", executed: 0 }, ok: false },
+  ];
+  for (const { name, cmdFor, expect, ok } of cases) {
+    const run = capture(cmdFor, "spec");
+    assert.notEqual(run.exit, 0, `${name}\n${run.text}`);
+    assert.deepEqual({
+      classified: classify("validate", run),
+      verified: reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []).ok,
+    }, { classified: expect, verified: ok }, `${name}\n${run.text}\n${run.report}`);
+  }
+  // a runner the test starts itself (the outer file run directly, so no runner context strips the options) inherits the
+  // harness's options, but its failing body never becomes the outer run's: the outer run's one test passed
+  const nested = capture(() => "node nested.test.mjs", "spec");
+  assert.equal(nested.exit, 1, nested.text);
+  assert.doesNotMatch(String(nested.report), /not ok/, String(nested.report));
+  assert.equal(classify("validate", nested).class, "unresolved");
+  assert.equal(reproVerdict({ exit: nested.exit, timed_out: false, report: nested.report }, nested.log, dir, nested.cmd, []).ok, false);
 });

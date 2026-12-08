@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries } from "../bin/check-delta.mjs";
+import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
 export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
@@ -8,21 +8,27 @@ export const RECEIPT_REPRO_KEYS = ["task", "id", "oracle_path", "oracle_sha256",
 
 export const evidenceDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export function classifyRun({ phase, cmd, exit, timedOut, killed, text }) {
-  const { executed_count: count, runner_adapter: adapter } = checkResult(
-    { cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text });
-  const nodeCounts = adapter === "node-tap" ? [...text.matchAll(/^(?:#|ℹ) (?:pass|fail) (\d+)\s*$/gm)] : [];
-  const counted = nodeCounts.length ? Math.min(count, nodeCounts.reduce((sum, row) => sum + Number(row[1]), 0)) : count;
-  // A failed file wrapper (a parse error, a throw at import, a non-zero process.exitCode) is no executed test body.
-  const nodeFailed = nodeFailedEntries(text);
-  const executed = nodeFailed && Number.isInteger(counted) ? Math.max(0, counted - nodeFailed.wrappers) : counted;
+// `report` is the machine-readable TAP the harness asked Node for (lane-iter's nodeReportEnv). A Node run is classified from it
+// alone: its console text can be imitated by a test's own output or by a wrapper's, so it never credits a run. A Node run
+// without that report (not asked for, Node too old, the file missing or empty) is unresolved.
+export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report }) {
+  text = String(text ?? "");
+  const node = Boolean(report) || isNodeRun(cmd, text);
+  const entries = node ? nodeFailedEntries(report) : null;
+  let executed, failed;
+  if (node) {
+    executed = entries?.executed ?? 0;
+    failed = (entries?.bodies ?? 0) > 0;
+  } else {
+    executed = checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text }).executed_count;
+    failed = reportedTestFailure(text);
+  }
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
+    : node && !entries ? "no machine-readable Node test report"
     : nonRunReason(text) || (infrastructureFailure(text) || missingModule ? "infrastructure failure" : null) || (!(executed > 0) ? "no executed tests reported" : null);
   if (reason) return { class: "unresolved", reason, executed: executed ?? 0 };
-  // a Node report fails only through a real test body that failed, never through a file wrapper alone
-  const failed = reportedTestFailure(text) && (!nodeFailed || nodeFailed.bodies > 0);
   const validate = phase === "validate";
   if (exit === 0 && !failed) return { class: validate ? "refuted" : "passed", executed };
   if (exit !== 0 && failed) return { class: validate ? "confirmed" : "failed", executed };
