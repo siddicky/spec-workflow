@@ -127,7 +127,10 @@ export function runtimeFor(claims, { manual = [], skip = [] } = {}) {
 // for this call from the services the recipes list, first on the server's PATH only while the preflight runs (the call's
 // `path_env` is the PATH the test had). A request the preflight refuses with build problems is left to the creation call,
 // which refuses it with the same problems; a recipe whose checks fail here is a mistake in the test and is reported.
-export async function passingPreflight(tools, root, call) {
+// The fake docker answers each verification probe (the call's runtime check of a claim) with exit 0 and the check's expected
+// line, unless `probes` gives that claim another answer: {[claim]: {exit, output}} (a red-on-base log, a failing probe).
+// The docker calls the preflight made are on the response as the non-enumerable `dockerCalls`.
+export async function passingPreflight(tools, root, call, { probes = {} } = {}) {
   // a workspace's repos: its immediate children that are git repos, and the paths its marker names (a repo deeper down)
   const named = (ws) => Object.values(read(path.join(ws, ".spec-workspace.json")).repos ?? {}).map((rel) => path.join(ws, rel));
   const repos = call.workspace
@@ -139,7 +142,14 @@ export async function passingPreflight(tools, root, call) {
   const bin = path.join(dir, "docker");
   fs.copyFileSync(FAKE_DOCKER, bin);
   fs.chmodSync(bin, 0o755);
-  write(path.join(dir, "control.json"), { model: { services: Object.keys(services).length ? services : { web: { build: { context: "." } } } } });
+  const exec = Object.entries(call.runtime?.checks ?? {})
+    .map(([claim, def]) => {
+      const answer = probes[claim];
+      const output = answer ? answer.output ?? "" : def.expected ? `${def.expected}\n` : "";
+      return { when: [def.service, ...def.argv].join(" "), stdout: output, status: answer?.exit ?? 0 };
+    })
+    .sort((a, b) => b.when.length - a.when.length);
+  write(path.join(dir, "control.json"), { model: { services: Object.keys(services).length ? services : { web: { build: { context: "." } } } }, exec });
   const saved = process.env.PATH;
   process.env.PATH = `${dir}${path.delimiter}${saved}`;
   try {
@@ -148,6 +158,9 @@ export async function passingPreflight(tools, root, call) {
     if (failed.length) throw new Error(`the helper's preflight did not pass: ${JSON.stringify(failed)}`);
     // the response itself must say ready: a refusal with problems and no environment rows is not a pass either
     if (pre.ready !== true) throw new Error(`the helper's preflight response is not ready: true: ${JSON.stringify(pre)}`);
+    const callsFile = path.join(dir, "calls.jsonl");
+    const dockerCalls = fs.existsSync(callsFile) ? fs.readFileSync(callsFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+    Object.defineProperty(pre, "dockerCalls", { value: dockerCalls, enumerable: false });
     return pre;
   } finally {
     process.env.PATH = saved;
@@ -159,7 +172,7 @@ export async function passingPreflight(tools, root, call) {
 // refusal calls the tool itself. `plan` is the plan file (default: a new three-step plan); `plan_opts` shapes it. Everything
 // the call carries can be overridden through `params` (a key set to undefined is dropped). It runs a passing preflight
 // first (PD-4), so a build is created whichever side of the preflight step the test was written on.
-export async function createNewRulesBuild(tools, root, { name = "build", repo, workspace, plan, plan_opts = {}, runtime, unprovable, params = {} } = {}) {
+export async function createNewRulesBuild(tools, root, { name = "build", repo, workspace, plan, plan_opts = {}, runtime, unprovable, params = {}, probes } = {}) {
   const planFile = plan ?? writePlan(root, name, plan_opts);
   const claims = claimsOf(plan_opts);
   const call = {
@@ -172,7 +185,7 @@ export async function createNewRulesBuild(tools, root, { name = "build", repo, w
     ...params,
   };
   for (const [k, v] of Object.entries(call)) if (v === undefined) delete call[k];
-  const preflight = await passingPreflight(tools, root, call);
+  const preflight = await passingPreflight(tools, root, call, { probes });
   const build = await tools.create_impl_run.run(call);
   // the preflight response the build relied on, visible to a test but not part of the build's own keys
   Object.defineProperty(build, "preflight", { value: preflight, enumerable: false });

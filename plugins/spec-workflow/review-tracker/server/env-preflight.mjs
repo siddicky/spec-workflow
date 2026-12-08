@@ -8,6 +8,7 @@
 //   deployment   one deployment of the approved recipe (a workspace: PD-7's union, started once for the request) on the
 //                base commit; its start, and its stop when that failed
 //   service      each listed service: running and healthy, or not
+//   verification each Verification obligation the caller sends, with its disposition (verificationItem)
 //
 // The operator's checkout is not touched (a worktree is added to its git metadata and removed again). The temporary
 // worktrees are removed and the deployment is stopped on every path. A detail carries an exit code and the path of a log,
@@ -18,7 +19,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
-import { deploymentStore } from "./orbstack.mjs";
+import { deploymentStore, setupProduced } from "./orbstack.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
 const TOOL_TIMEOUT_SEC = 600;
@@ -64,6 +65,46 @@ const outcome = (r, log) => {
   if (r.exit === 0) return { ok: true, detail: "exit 0" };
   return { ok: false, detail: `exit ${r.exit} (log: ${log})` };
 };
+
+const UNHEALTHY_AFTER_UP = /^start and wait for services: service \S+ is not running and healthy \(/;
+const startedItem = (trial, aliases, base) =>
+  item("deployment", "start", true, `started from the ${trial ? "trial" : "approved"} recipe on ${aliases.map((a) => base[a].slice(0, 12)).join(", ")}`);
+
+// One Verification obligation at preflight -> its item {kind: "verification", item, ok, detail, disposition, claim?,
+// waiting_on?, ...probe result}. `ok` is false only for `blocked`. An obligation without a `state` is `active`.
+//   active    with a check definition: probed; ready, baseline-captured or blocked as the probe says. Without one: ready
+//             when a manual procedure or an operator reason covers it (`covered`), else blocked.
+//   deferred  not probed while a named path is missing (`missing_paths`) or it has no definition; else probed for
+//             executability only: an execution-error or not-executed run is blocked, any other run stays deferred.
+//   blocked   its reason, never probed.
+async function verificationItem(obligation, probe) {
+  const { cmd, claim, state = "active", waiting_on = [], reason, definition, covered, missing_paths = [] } = obligation;
+  const row = (ok, detail, disposition, extra = {}) => ({
+    ...item("verification", cmd, ok, detail), ...(claim ? { claim } : {}), disposition,
+    ...(disposition === "deferred" ? { waiting_on } : {}), ...extra,
+  });
+  const waits = `waits on ${waiting_on.join(", ")}`;
+  if (state === "blocked") return row(false, `blocked: ${reason ?? "the obligation cannot run"}`, "blocked");
+  if (state === "deferred" && missing_paths.length) return row(true, `deferred: ${missing_paths.join(", ")} missing at the base; ${waits}`, "deferred");
+  if (state === "deferred" && !definition) return row(true, `deferred: no container check to probe; ${waits}`, "deferred");
+  if (!definition) {
+    if (covered) return row(true, covered === "manual" ? "ready: manual procedure" : "ready: operator reason", "ready");
+    return row(false, "no container check configured for this command", "blocked");
+  }
+  let result;
+  try {
+    result = await probe(definition);
+  } catch (err) {
+    return row(false, err.message, "blocked");
+  }
+  const { ok, detail, disposition: probed, ...measured } = result;
+  const extra = { ...measured, timeout_sec: definition.timeout_sec ?? 120 };
+  const cannotRun = measured.observation_class === "execution-error" || measured.observation_class === "not-executed";
+  const disposition = state === "deferred" ? (cannotRun || measured.git_absent ? "blocked" : "deferred") : probed;
+  if (disposition === "blocked") return row(false, `${detail} (${measured.observation_class})`, "blocked", extra);
+  if (disposition === "deferred") return row(true, `deferred: the command can run at the base (${measured.observation_class}); ${waits}`, "deferred", extra);
+  return row(true, detail, disposition, extra);
+}
 
 // A listed service is ok when a container of it is running and healthy (or has no health check).
 function serviceItem(name, rows, repo) {
@@ -124,7 +165,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         continue;
       }
       const secrets = approved[alias].secret_files ?? [];
-      trees.push({ alias, repo, dir, rel, secrets });
+      const tree = { alias, repo, dir, rel, secrets };
+      trees.push(tree);
 
       // (a) the secret files, from the checkout
       const { missing } = copySecretFiles(repo, dir, secrets);
@@ -133,13 +175,17 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           ? item("secret_file", file, false, "missing in the checkout", label(alias))
           : item("secret_file", file, true, "copied from the checkout", label(alias)));
       }
-      // (b) setup commands, (c) tools; no failure stops the rest
-      for (const cmd of approved[alias].recipe.setup_cmds ?? []) {
+      // (b) setup commands, (c) tools; no failure stops the rest. This worktree is fresh (made above, secret files placed,
+      // nothing else), so setup's run here is a clean run: its output, listed before any tool runs (a tool's cache is not
+      // setup output), is what the deployment's snapshot copies (orbstack.mjs setupProduced, the rule every deployment uses).
+      const setupCmds = approved[alias].recipe.setup_cmds ?? [];
+      for (const cmd of setupCmds) {
         const log = logFile();
         const r = await runLogged("/bin/sh", ["-c", cmd], { cwd: dir, env, log, timeoutSec: SETUP_TIMEOUT_SEC });
         const o = outcome(r, log);
         environment.push(item("setup_cmd", cmd, o.ok, o.detail, label(alias)));
       }
+      try { tree.clean_setup_output = setupCmds.length ? setupProduced(dir, secrets) : []; } catch { tree.clean_setup_output = []; }
       for (const tool of approved[alias].recipe.tools ?? []) {
         const log = logFile();
         const r = await runLogged(tool.argv[0], tool.argv.slice(1), { cwd: dir, env, log, timeoutSec: TOOL_TIMEOUT_SEC });
@@ -152,30 +198,36 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
     if (trees.length === aliases.length) {
       let model;
       let listed;
+      let environmentSha256;
       if (workspace) {
         const merged = mergedCompose(new Map(trees.map((t) => [t.alias, { dir: t.rel, recipe: approved[t.alias].recipe, sha256: approved[t.alias].sha256 }])));
         for (const problem of merged.problems) environment.push(item("deployment", "compose", false, problem));
         model = merged.compose;
+        environmentSha256 = merged.sha256;
         listed = trees.flatMap((t) => approved[t.alias].recipe.services.map((name) => ({ name, alias: t.alias })));
         if (merged.problems.length) model = null;
       } else {
         model = approved[aliases[0]].recipe.compose;
+        environmentSha256 = approved[aliases[0]].sha256;
         listed = approved[aliases[0]].recipe.services.map((name) => ({ name, alias: undefined }));
       }
       if (model) {
         // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
         store = deploymentStore(deploymentStateDir);
-        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
+        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)), clean_setup_output: t.clean_setup_output })) };
         let rows = null;
         try {
-          const started = await store.start(runId, target, { recipe: model });
+          const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));
+          const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256,
+            setup: Object.fromEntries(trees.map((t) => [t.rel, { setup_cmds: approved[t.alias].recipe.setup_cmds ?? [], secret_files: t.secrets }])), path_env: pathEnv } });
           deploymentId = started.deployment_id;
-          environment.push(item("deployment", "start", true, `started from the ${trial ? "trial" : "approved"} recipe on ${aliases.map((a) => base[a].slice(0, 12)).join(", ")}`));
+          environment.push(startedItem(trial, aliases, base));
           rows = (await store.status(runId, deploymentId)).services ?? [];
         } catch (err) {
           // a start that fails has already tried to stop its own deployment (the store does); a failed readiness wait
           // carries each service's own state, so a healthy sibling stays ok
-          environment.push(item("deployment", "start", false, tail(err.message)));
+          const unhealthyAfterUp = Array.isArray(err.services) && UNHEALTHY_AFTER_UP.test(err.message);
+          environment.push(unhealthyAfterUp ? startedItem(trial, aliases, base) : item("deployment", "start", false, tail(err.message)));
           if (Array.isArray(err.services)) rows = err.services;
           if (err.deployment_id) deploymentId = err.deployment_id;
           if (err.cleanup_failed) {
@@ -188,19 +240,13 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         }
         if (deploymentId && rows && !stopFailed) {
           const executed = new Map();
-          for (const { cmd, definition } of verification) {
-            if (!definition) {
-              environment.push(item("verification", cmd, false, "no container check configured for this command"));
-              continue;
-            }
-            const key = JSON.stringify([definition.service, definition.argv, definition.timeout_sec ?? 120]);
-            try {
+          for (const obligation of verification) {
+            const row = await verificationItem(obligation, async (definition) => {
+              const key = JSON.stringify([definition.service, definition.argv, definition.timeout_sec ?? 120]);
               if (!executed.has(key)) executed.set(key, await store.probe(runId, deploymentId, definition, claimCeiling));
-              const { ok, detail, ...result } = executed.get(key);
-              environment.push({ ...item("verification", cmd, ok, detail), ...result, timeout_sec: definition.timeout_sec ?? 120 });
-            } catch (err) {
-              environment.push(item("verification", cmd, false, err.message));
-            }
+              return executed.get(key);
+            });
+            environment.push(row);
           }
         }
       } else {

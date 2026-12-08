@@ -15,6 +15,7 @@
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
 import * as Orb from "./orbstack.mjs";
+import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,21 +34,21 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -173,6 +174,154 @@ const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
 // A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+// The one reader of Markdown list items, used for every list the tracker takes from a plan (Verification bullets, "Files:" and
+// "Builds on:" continuations, labelled step lines, Pins, Stakes, AC lists): a line whose first non-space character is a
+// CommonMark list marker (-, * or +, or an ordered N. or N)) followed by whitespace. listItemText returns the item's text, or
+// null for a line that is not a list item; stripListMarker returns the line without its marker (unchanged when it has none).
+const BULLET_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s+([^\n]*)$/;
+function listItemText(line) {
+  const m = BULLET_RE.exec(String(line ?? ""));
+  return m ? m[1] : null;
+}
+function stripListMarker(line) {
+  return listItemText(line) ?? String(line ?? "");
+}
+// ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
+// One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
+// inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
+// the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
+// html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
+const MD = new MarkdownIt({ html: true });
+const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
+// A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
+// copy markdown-it reads, so token line maps index the same lines the readers get.
+const LONE_CR = "";
+// lines (already split on LINE_END_RE) -> {tokens, visible}: the markdown-it block tokens of the text, and the lines with every
+// hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
+// order are kept, so a line index means the same line in both.
+function markdownOf(lines) {
+  const src = (lines ?? []).map((l) => String(l ?? ""));
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), {});
+  const visible = [...src];
+  // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
+  const find = (str, from, end) => {
+    for (let l = from.l; l < end && l < visible.length; l++) {
+      const i = visible[l].indexOf(str, l === from.l ? from.c : 0);
+      if (i >= 0) return { l, c: i };
+    }
+    return null;
+  };
+  let row = null; // a table cell's inline token has no map of its own: it lies on its row's line
+  for (const t of tokens) {
+    if (t.type === "tr_open") row = t.map;
+    if (HIDDEN_BLOCKS.has(t.type) && t.map) {
+      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) visible[i] = "";
+      continue;
+    }
+    if (t.type !== "inline" || !t.children?.some((c) => c.type === "html_inline")) continue;
+    const [start, end] = t.map ?? row ?? [];
+    if (start === undefined) continue;
+    const before = visible.slice(start, end);
+    // cut each inline HTML token's source text out of the lines it sits on, left to right, one source line per content line
+    // (a container's prefix, list indentation or "> ", is not in the token's text); a code span is stepped over so an
+    // HTML-looking string inside it is never cut
+    let at = { l: start, c: 0 };
+    for (const c of t.children) {
+      if (c.type === "code_inline") {
+        const open = find(c.markup, at, end);
+        if (!open) continue;
+        const close = find(c.markup, { l: open.l, c: open.c + c.markup.length }, end);
+        at = close ? { l: close.l, c: close.c + c.markup.length } : { l: open.l, c: open.c + c.markup.length };
+        continue;
+      }
+      if (c.type !== "html_inline") continue;
+      const frags = c.content.replaceAll(LONE_CR, "\r").split("\n");
+      const first = find(frags[0], at, end);
+      if (!first) continue;
+      if (frags.length === 1) {
+        visible[first.l] = visible[first.l].slice(0, first.c) + visible[first.l].slice(first.c + frags[0].length);
+        at = first;
+        continue;
+      }
+      const lastL = first.l + frags.length - 1;
+      if (lastL >= end) continue;
+      const last = frags[frags.length - 1];
+      const j = visible[lastL].indexOf(last);
+      if (j < 0) continue;
+      visible[first.l] = visible[first.l].slice(0, first.c);
+      for (let l = first.l + 1; l < lastL; l++) visible[l] = "";
+      const prefix = visible[lastL].match(/^[\s>]*/)[0];
+      visible[lastL] = prefix + visible[lastL].slice(j + last.length);
+      at = { l: lastL, c: prefix.length };
+    }
+    // a line the cut left blank (it held only HTML) is empty, as a hidden block's line is
+    for (let l = start; l < end; l++) if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
+  }
+  return { tokens, visible };
+}
+// The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
+// not split into sections (the spec's AC texts).
+export function visibleLines(lines) {
+  return markdownOf(lines).visible;
+}
+// A list item as the Verification and Repos readers take it: the text of the item's own first paragraph (never a nested
+// item's) and the contents of its code spans, both from markdown-it's inline tokens. Inline HTML is dropped, a line break is
+// a space, a code span is written back with its own backtick run so `[alias]` tags, "after step N" and the manual marker
+// read as written.
+// `after`: the step numbers an "after step N[, step M]" right after one of its code spans names (read from the text tokens that
+// follow that span), null when it has none.
+function itemOf(inline) {
+  let text = "";
+  const spans = [];
+  const suffixes = []; // the prose after each code span, up to the next one
+  for (const c of inline.children ?? []) {
+    if (c.type === "code_inline") {
+      spans.push(c.content.replaceAll(LONE_CR, "\r"));
+      suffixes.push("");
+      const pad = /^[` ]|[` ]$/.test(c.content) && /[^ ]/.test(c.content) ? " " : "";
+      text += c.markup + pad + c.content + pad + c.markup;
+      continue;
+    }
+    let piece = "";
+    if (c.type === "softbreak" || c.type === "hardbreak") piece = " ";
+    else if (c.type === "text") piece = c.content;
+    else if (c.type !== "html_inline" && /^[*_~]+$/.test(c.markup ?? "")) piece = c.markup; // emphasis markers stay as written
+    text += piece;
+    if (suffixes.length) suffixes[suffixes.length - 1] += piece;
+  }
+  let after = null;
+  for (const rest of suffixes) {
+    const m = AFTER_STEPS_RE.exec(rest);
+    if (m) { after = parseStepRefs(m[1].replace(/steps?/gi, " ")); break; }
+  }
+  return { text: text.replaceAll(LONE_CR, "\r").trim(), spans: spans.map((sp) => sp.trim()).filter(Boolean), after };
+}
+const AFTER_STEPS_RE = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i;
+// Plan syntax is not Markdown: a leading `[alias]` repo tag or `[manual:<id>]` marker is read from the item's own source
+// lines, never from markdown-it's inline rendering, which turns `[api]` into a link (and drops its brackets) when the
+// document also has an `[api]: ...` reference definition (review R-7). `source` is the item's first paragraph as written
+// (hidden regions already cut, see markdownOf): the list marker and any "> " container prefix removed, lines joined by a space.
+function itemSource(inline, visible) {
+  const [start, end] = inline.map ?? [];
+  if (start === undefined || !visible) return null;
+  return visible.slice(start, end)
+    .map((l, k) => (k === 0 ? l.replace(/^[\s>]*(?:[-+*]|\d{1,9}[.)])(?=\s|$)/, "") : l).replace(/^[\s>]*/, "").trim())
+    .filter(Boolean).join(" ").replaceAll(LONE_CR, "\r").trim();
+}
+// Every list item (bullet or ordered, nested too) among tokens[from, to), in document order. `visible`: the lines the
+// tokens were parsed from, hidden regions cut (markdownOf), for each item's `source`.
+function listItems(tokens, from = 0, to = tokens.length, visible = null) {
+  const out = [];
+  for (let i = from; i < to; i++) {
+    if (tokens[i].type !== "list_item_open") continue;
+    if (tokens[i + 1]?.type === "paragraph_open" && tokens[i + 2]?.type === "inline") {
+      const item = itemOf(tokens[i + 2]);
+      out.push({ ...item, source: itemSource(tokens[i + 2], visible) ?? item.text });
+    }
+  }
+  return out;
+}
+const itemsOf = (lines) => { const md = markdownOf(lines ?? []); return listItems(md.tokens, 0, md.tokens.length, md.visible); };
 const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
@@ -181,13 +330,12 @@ const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
 // a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
 // Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
 const LINE_END_RE = /\r?\n/;
-const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
   let inBuilds = false;
   for (const line of String(text ?? "").split(LINE_END_RE)) {
     if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
-    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+    else if (!(inBuilds && spansOnly(line))) {
       inBuilds = false;
       kept.push(line);
     }
@@ -196,8 +344,9 @@ function withoutBuildsOn(text) {
 }
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
-    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+  for (const { text: span } of codeSpans(withoutBuildsOn(text))) {
+    if (!span || /\s/.test(span)) continue;
+    const p = span.replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
   }
@@ -235,16 +384,21 @@ const tail = (text, lines = 60, chars = 4000) => {
 
 // ---------- plan parsing (pure) ----------
 
+// The plan's "## " sections: {name (lower case): its visible lines}. A section starts at a top-level ATX h2 heading token and runs
+// to the next one; a heading inside a hidden region or a list is no heading, and a setext underline does not start a section.
+// Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
+  const lines = String(text ?? "").split(LINE_END_RE);
+  const { tokens, visible } = markdownOf(lines);
+  const heads = [];
+  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
-  let cur = null;
-  for (const line of String(text ?? "").split(LINE_END_RE)) {
-    const m = line.match(/^##\s+([^\n]+?)\s*$/);
-    if (m) {
-      cur = m[1].toLowerCase();
-      out[cur] = [];
-    } else if (cur) out[cur].push(line);
-  }
+  heads.forEach((i, k) => {
+    const next = heads[k + 1];
+    const sec = visible.slice(tokens[i].map[1], next === undefined ? lines.length : tokens[next].map[0]);
+    Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
+    out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
+  });
   return out;
 }
 
@@ -332,15 +486,15 @@ const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
-const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
 // whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
 // Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
 // repo-relative path is reported by buildsOnFindings, never skipped.
 function buildsPaths(text) {
   const out = [];
-  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
-    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
+  for (const { text: span } of codeSpans(text)) {
+    const p = span.replace(/^ +| +$/g, "").replace(/^\.\//, "");
     if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -392,7 +546,7 @@ function stepMeta(body) {
       else if (!cited.length && bv) buildsUnparsed.push(bv);
       continue;
     }
-    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+    if (inBuilds && spansOnly(line)) {
       lines.push(line);
       const cited = buildsPaths(line);
       buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
@@ -426,7 +580,7 @@ function stepMeta(body) {
       if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+    if (inFiles && spansOnly(line)) {
       lines.push(line);
       filesLines.push(line);
     } else inFiles = false;
@@ -488,7 +642,7 @@ function parseAcTable(lines) {
   return rows;
 }
 
-const spansOf = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+// spansOf(cell): the Markdown code spans of a line (CommonMark), defined with codeSpans below (Verification obligations)
 
 function programOf(span) {
   for (const tok of span.replace(/^!\s*/, "").split(/\s+/)) {
@@ -528,7 +682,8 @@ const isTrivial = (span) => TRIVIAL_PROGRAMS.has(path.basename(programOf(span) ?
 function pickCheck(cell, pathEnv, repo, commandCache, bound = null) {
   // a program that is a bound property file resolves: the harness places it before the check runs and compares its digest
   const isBound = (sp) => Boolean(bound?.has(String(programOf(sp) ?? "").replace(/^\.\//, "")));
-  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && (isBound(sp) || resolves(sp, pathEnv, repo, commandCache)));
+  // cell: a table cell's text, or the code spans markdown-it read from a list item
+  const resolving = (Array.isArray(cell) ? cell : spansOf(cell)).filter((sp) => !isTrivial(sp) && (isBound(sp) || resolves(sp, pathEnv, repo, commandCache)));
   return { check: resolving[0] ?? null, alsoResolving: resolving.slice(1) };
 }
 
@@ -592,20 +747,6 @@ export function reportLeavesLog(span) {
   return null;
 }
 
-function parseBullets(lines) {
-  const out = [];
-  let cur = null;
-  for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
-    if (m) {
-      cur = m[1];
-      out.push(cur);
-    } else if (cur !== null && line.trim() && /^\s+/.test(line)) out[out.length - 1] += " " + line.trim();
-    else cur = null;
-  }
-  return out;
-}
-
 // ---------- pins (the behaviours the plan says a test must pin; the wave gate checks them) ----------
 // "## Pins" lists, per AC, the observable behaviours a test must pin, one per bullet, with ids P-<ac number>.<n>:
 //   - P-3.1 dead-letters a row after exactly 10 failed publishes
@@ -625,7 +766,7 @@ function parsePins(lines) {
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
+    const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -656,7 +797,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
+    const nm = stripListMarker(line).match(/^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
@@ -667,7 +808,7 @@ function parsePins(lines) {
       else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
       continue;
     }
-    if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
+    if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
   return { pins, noTest, warnings, marked };
@@ -680,7 +821,7 @@ const PLAIN_REL = (p) => Boolean(p) && !p.startsWith("/") && !p.includes("\0") &
 export function parsePropertyFiles(lines) {
   const byPin = new Map();
   const problems = [];
-  for (const b of parseBullets(lines ?? [])) {
+  for (const { text: b } of lines?.items ?? itemsOf(lines)) {
     const m = b.match(/^[*_`\s]*(P-\d+\.\d+)[*_`]*\s+`([^`]+)`\s+(?:sha256:([0-9a-fA-F]{64})|(unbound))\s*$/i);
     if (!m) {
       problems.push(`"## Property files": "${b.slice(0, 100)}" is not \`P-<ac>.<n> \`path\` sha256:<64 hex>\` or \`... unbound\``);
@@ -751,7 +892,7 @@ export function planRepos(text) {
   if (!lines) return null;
   const aliases = [];
   const problems = [];
-  for (const b of parseBullets(lines)) {
+  for (const { text: b } of lines.items ?? itemsOf(lines)) {
     const a = b.replace(/\*/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
     if (!ALIAS_RE.test(a)) problems.push(`"## Repos": "${b.slice(0, 60)}" does not start with a repo alias (letters, digits, . _ -)`);
     else if (aliases.includes(a)) problems.push(`"## Repos": ${a} is listed twice`);
@@ -1085,27 +1226,30 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   });
   const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, ...a.check }));
   const verification = [];
-  const skippedVerification = [];
+  const verificationObligations = [];
   const manualVerification = [];
-  for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
-    if (b.startsWith("[manual:")) {
-      const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(b);
+  for (const { text: b, source, spans, after } of sectionByPrefix(secs, (k) => k.startsWith("verification"))?.items ?? []) {
+    // the [manual:<id>] marker and the [alias] tag are plan syntax, read from the item as written (itemSource)
+    if (source.startsWith("[manual:")) {
+      const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(source);
       if (!marker) problems.push(`invalid manual Verification bullet: ${b}`);
       else if (manualVerification.includes(marker[1])) problems.push(`duplicate manual Verification claim: ${marker[1]}`);
       else manualVerification.push(marker[1]);
       continue;
     }
-    const home = homeOf("Verification", b, []);
-    if (!usable(home)) continue;
-    const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
-    if (c) verification.push({ cmd: withRepo(aliases && home, c) });
-    else skippedVerification.push(b.slice(0, 140));
+    const home = homeOf("Verification", source, []);
+    if (!usable(home) || !spans.length) continue; // a prose-only bullet is not an obligation
+    const { check: c } = pickCheck(spans, pathEnv, pathOf(home), commandCache);
+    const o = verificationObligation({ bullet: b, spans, after, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
+    // every active obligation is runnable: whether its program runs is the approved environment's call, never the parser's
+    // (P-17.2, review F-016); a deferred one joins when its producer lands, a blocked one never does
+    verificationObligations.push(o); if (o.state === "active") verification.push({ cmd: o.cmd });
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -1413,7 +1557,7 @@ export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
 // The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
 export function stakesLines(planText) {
   const sec = sections(planText).stakes ?? [];
-  return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
+  return sec.map((l) => stripListMarker(l).trim()).filter((l) => l && !/^#/.test(l));
 }
 
 // The plan's Stakes lines as they stand now (D4): read from the plan file when its bytes are still the ones the run was
@@ -1583,8 +1727,8 @@ export function specAcTexts(planPath, planText) {
       continue;
     }
     const out = {};
-    for (const line of text.split("\n")) {
-      const m = line.match(/^\s*(?:[-*]|\d+\.)?\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
+    for (const line of visibleLines(text.split("\n"))) {
+      const m = stripListMarker(line).match(/^\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
       if (m) out[m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1")] ??= m[2].trim().slice(0, 600);
     }
     if (Object.keys(out).length) return out;
@@ -1883,6 +2027,24 @@ export function registerImplTools(tools, H) {
     }) };
   };
 
+  // How the container judges a Verification claim: an obligation active at creation by delta against the container
+  // baseline the run copied at creation (only one captured on the claim's own base commit), a deferred one absolutely.
+  // A bypassed build captured no baseline, so a recognized failure of an active obligation is refused as unbaselined.
+  // Any other claim is judged as before.
+  const verificationStrategy = (s, claim) => {
+    const obligation = (s.verification_obligations ?? []).find((o) => o.claim === claim);
+    if (!obligation) return {};
+    if (obligation.state !== "active") return { strategy: "absolute" };
+    const base = containerBaseCommit(s, obligation.cmd);
+    const baseline = (s.verification_baseline_container ?? []).find((record) => record?.claim === claim && record.base_commit === base);
+    if (baseline) return { strategy: "baseline-delta", baseline };
+    return { strategy: "baseline-delta", ...(s.preflight_verification?.policy === "bypassed" ? { preflight_bypassed: true } : {}) };
+  };
+  const containerBaseCommit = (s, cmd) => {
+    const alias = /^SR_REPO=(\S+) /.exec(cmd)?.[1];
+    if (multi(s)) return alias ? repoOf(s, alias)?.base_sha ?? null : null;
+    return s.base_sha ?? null;
+  };
   const autoRuntimeClaims = async (s, target, claims) => {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
@@ -1894,11 +2056,51 @@ export function registerImplTools(tools, H) {
       deployment = await startDeployment(s, target, {});
       const proofBatch = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
   };
+
+  // Each Verification obligation's disposition, derived from the stored obligations, task landed-ness, the current wave's
+  // merge and the receipts on the current integration revision; never stored, so a reload or a repeated call gives the
+  // same answer (D14, D15). blocked: no producer, or a named path still missing after its producer landed. deferred: a
+  // task it waits on has not landed. waived: an operator reason, and its host row exited 0 (a pre-existing failure is no pass here). verified: its host row passed
+  // (pre-existing failures only counts) and a verified receipt exists for this revision. pending: anything else.
+  // -> the obligations with disposition, and reason / evidence_id where they apply
+  function verificationDispositions(s) {
+    const obligations = s.verification_obligations ?? [];
+    if (!obligations.length) return [];
+    const merge = curWave(s)?.merge;
+    let receipts;
+    const receiptSet = () => (receipts ??= (() => {
+      try { return runtimeReceiptSet(s, implRuntimeTarget(s), obligations.map((o) => o.claim)); }
+      catch (err) { return { error: err.message }; }
+    })());
+    return obligations.map((o) => {
+      const at = (disposition, extra = {}) => ({ ...o, disposition, ...extra });
+      if (o.state === "blocked") return at("blocked", { reason: o.reason ?? "blocked at creation" });
+      if (o.state === "deferred") {
+        const open = o.waiting_on.filter((id) => !taskLanded(s, id));
+        if (open.length) return at("deferred", { reason: `waiting on ${open.join(", ")}` });
+      }
+      const row = !merge ? null : o.state === "active"
+        ? (merge.verification ?? []).find((c) => c.cmd === o.cmd)
+        : (merge.activated_verification ?? []).find((c) => c.claim === o.claim);
+      if (!row) return at("pending", { reason: merge ? "not run by the latest merge" : "no merge recorded in the current wave" });
+      if (row.blocked) return at("blocked", { reason: row.blocked });
+      if (!row.preexisting && !checkOk(row)) return at("pending", { reason: `the host check failed (exit ${row.exit})` });
+      if (Object.hasOwn(s.proof_reasons ?? {}, o.claim)) {
+        if (!checkOk(row)) return at("pending", { reason: `a waiver covers only the container proof; the host check failed (exit ${row.exit})` });
+        return at("waived", { reason: s.proof_reasons[o.claim] });
+      }
+      if (!s.runtime) return at("verified");
+      const set = receiptSet();
+      const receipt = set.latest?.get(o.claim);
+      if (set.error || receipt?.outcome !== "verified") return at("pending", { reason: set.error ?? "no verified receipt on the current integration revision" });
+      return at("verified", { evidence_id: receipt.evidence_id });
+    });
+  }
 
   // The one path that starts a deployment, for `start_deployment` and the build's own automatic checks: it looks up the
   // approved recipe of the run's repo (a workspace: PD-7's union) and starts from it and from nothing else. A new-rules
@@ -1909,9 +2111,9 @@ export function registerImplTools(tools, H) {
     const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
       (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
     // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
-    const legacy = () => {
+    const legacy = (changed_files) => {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
-      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, changed_files });
     };
     // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
     const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
@@ -1924,9 +2126,22 @@ export function registerImplTools(tools, H) {
       const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
       decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
     } catch (err) { throw new ToolError(err.message); }
-    if (decision.source === "discover") return legacy();
+    const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
+    if (decision.source === "discover") return legacy(changed_files);
     const environment = decision.environment;
-    return H.runtimeStore.start(s.run_id, target, { approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256 } });
+    return H.runtimeStore.start(s.run_id, target, { changed_files, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, path_env: owner.path_env ?? s.path_env } });
+  };
+  // Each repo's paths changed from the build's base to the target's head, by the repo's alias in the target.
+  const deploymentChangedFiles = async (s, target) => {
+    const { changedPathList } = await import("../bin/lane-iter.mjs");
+    const byAlias = {};
+    for (const r of target.repos) {
+      const base = multi(s) ? s.repos?.[r.alias]?.base_sha : s.base_sha;
+      if (!base) continue;
+      try { byAlias[r.alias] = changedPathList(r.dir, base, r.head ?? "HEAD"); }
+      catch (err) { throw new ToolError(`the changed-file list of ${r.alias} could not be read: ${err.message}`); }
+    }
+    return byAlias;
   };
 
   const abs = (p, what) => {
@@ -2298,6 +2513,15 @@ export function registerImplTools(tools, H) {
       return "(log unavailable)";
     }
   };
+  // The tail of a check's log as a task may quote it: the whole log redacted with the run's secret set first, so a value
+  // split across the tail's cut is still masked.
+  const redactedLogTail = (file, secretModel) => {
+    try {
+      return tail(Orb.redact(fs.readFileSync(file, "utf8"), secretModel));
+    } catch {
+      return "(log unavailable)";
+    }
+  };
   // Environment receipts (check-delta's environmentReceipt, about 2.3 KB) are identical across most rows of a merge
   // and of its retries, and a run keeps one row per check per merge. The tracker stores each receipt once:
   // s.environments = {<sha256-16 of the canonical receipt>: receipt}, and a stored check row carries environment_ref
@@ -2326,29 +2550,96 @@ export function registerImplTools(tools, H) {
   };
   // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
   // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
-  // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
-  const baselineSigs = (s, b, baseline = s.verification_baseline) => {
+  // to the first wave directory holding baseline-<k>.log, then to the stored signatures. A row that recorded its log's
+  // digest is read only from that log, and only while the log still has that digest: otherwise {refused: "baseline changed"}.
+  const baselineLog = (s, b, baseline) => {
     const k = baseline.checks.indexOf(b);
-    const log = [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
-    return log && failureSignatures ? failureSignatures(log) : b.sigs;
+    return [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
+  };
+  // -> {file} (the log to read, or null when none is kept) | {refused: "baseline changed"}
+  const baselineSource = (s, b, baseline = s.verification_baseline) => {
+    if (typeof b.digest !== "string") return { file: baselineLog(s, b, baseline) ?? null };
+    let bytes = null;
+    try { bytes = b.log ? fs.readFileSync(b.log) : null; } catch { bytes = null; }
+    return !bytes || sha256(bytes) !== b.digest ? { refused: "baseline changed" } : { file: b.log };
+  };
+  const baselineSigs = (s, b, baseline = s.verification_baseline) => {
+    const source = baselineSource(s, b, baseline);
+    if (source.refused) return source;
+    return source.file && failureSignatures ? failureSignatures(source.file) : b.sigs;
+  };
+  const knownSigs = (s, b, baseline) => {
+    const known = baselineSigs(s, b, baseline);
+    return Array.isArray(known) ? known : [];
+  };
+  // The fingerprint a host delta compares (spec D21): a row written with the comparator version compares its toolchain
+  // fingerprint, which leaves tracked dependency files out; an older row compares its full fingerprint.
+  const hostEnvironment = (s, row, b) => (typeof b.comparator === "number" ? envOf(s, row)?.toolchain_fingerprint : envOf(s, row)?.fingerprint) ?? null;
+  const TOOLCHAIN_ENTRIES = new Set(["traversal_complete", ".tool-versions", ".node-version"]);
+  const dependencyChanges = (s, b, c) => {
+    if (Array.isArray(c.dependency_changes)) return c.dependency_changes;
+    const before = envOf(s, b)?.dependencies ?? {}, after = envOf(s, c)?.dependencies ?? {};
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter((f) => !TOOLCHAIN_ENTRIES.has(f) && !f.includes("node_modules/") && before[f] !== after[f]).sort();
   };
   // A failing Verification row judged by signature delta against `baseline` (the stored one, or on the first merge the
   // result's own baseline before it is stored): null when the row cannot be judged that way, else its new failure lines.
+  // A row the shared comparator (judgeDelta) refuses gets no delta credit and, like the container's refused receipt, no
+  // new failure lines: `refused` names why, and the row is judged as an ordinary failing check.
   const verificationDelta = (s, baseline, c) => {
+    if (c.strategy === "absolute") return null;
     const b = baseline?.checks.find((x) => x.cmd === c.cmd);
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
-    if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+    if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = knownSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+    const versioned = typeof b.comparator === "number" || typeof b.digest === "string";
     // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
-    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure) return null;
+    if (!versioned && (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure)) return null;
+    if (versioned && (!b.setup_succeeded || b.failure_evidence?.infrastructure_failure || c.failure_evidence?.infrastructure_failure)) return null;
     const known = baselineSigs(s, b, baseline);
-    if (envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) {
-      // The environment changed (a plan that adds a dependency changes it on every later merge). A partial delta is
-      // not trusted then, but a failure whose signature set equals the baseline's exactly is the baseline failure:
-      // judged pre-existing. Any added or missing signature keeps the row an ordinary failure, as before.
-      const same = c.sigs.length === known.length && c.sigs.every((x) => known.includes(x)) && known.every((x) => c.sigs.includes(x));
-      return same ? { new_sigs: [], baseline_count: known.length, environment_changed: true } : null;
+    const refuse = (refused, count = 0) => ({ new_sigs: [], baseline_count: count, refused, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) });
+    if (!Array.isArray(known)) return refuse(known.refused);
+    // An older row whose full fingerprint moved is outside delta, as it was. A dependency change on a newer row is
+    // judged below by its toolchain fingerprint alone (hostEnvironment), so the baseline failure stays pre-existing.
+    if (!versioned && envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
+    if (!judgeDelta) return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
+    if (!versioned) {
+      // An older row: the guards above already compared environments and completeness, so both sides carry none here.
+      const judged = judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
+      return judged.refused ? refuse(judged.refused, known.length) : { new_sigs: judged.new_sigs, baseline_count: known.length };
     }
-    return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
+    const { record, candidate } = hostObservations(s, b, c, baseline, known);
+    const count = record.sigs.length;
+    if (classifyObservation(candidate) !== "recognized-failure") return refuse(gateVerdict("baseline-delta", record, candidate).reason, count);
+    const judged = judgeDelta(record, candidate);
+    if (judged.refused) return refuse(judged.refused, count);
+    return { new_sigs: judged.new_sigs, baseline_count: count, dependency_changes: dependencyChanges(s, b, c) };
+  };
+  // A host row's new failure signatures as they are stored: the shared mapping (Orb.signatureDisplay) over the row's own
+  // log, with the run's secret set, exactly as a container receipt stores them.
+  const hostDisplayNew = (c, newSigs, secretModel) => {
+    if (!newSigs?.length) return newSigs;
+    let text = "";
+    try { text = fs.readFileSync(c.log, "utf8"); } catch {}
+    const shown = Orb.signatureDisplay({ observationOf }, { exit: c.exit, killed: !!c.timed_out, text }, secretModel);
+    return shown.displayNew(observationOf({ exit: c.exit, timed_out: !!c.timed_out, output: text }), newSigs);
+  };
+  // Both sides of a versioned host delta, read from their logs by the comparator's logObservation (the observationOf
+  // the container's observation uses), so the same output gives the same signatures and verdict on host and container.
+  // A side whose log cannot be read keeps its recorded signatures and completeness.
+  const hostObservations = (s, b, c, baseline, known) => {
+    const traversalCut = (row) => envOf(s, row)?.dependencies?.traversal_complete === false;
+    const incomplete = (row) => !row.failure_evidence?.complete || traversalCut(row);
+    const observe = (row, file, environment) =>
+      file ? logObservation(file, { exit: row.exit, timed_out: !!row.timed_out, environment, traversalCut: traversalCut(row) }) : null;
+    const source = baselineSource(s, b, baseline);
+    const bObs = observe(b, source.file, hostEnvironment(s, b, b));
+    const record = bObs && bObs.recognized
+      ? { sigs: bObs.sigs, capped: bObs.capped, truncated: bObs.truncated, environment: bObs.environment, comparator: b.comparator }
+      : { sigs: known, truncated: !bObs ? incomplete(b) : true, environment: hostEnvironment(s, b, b), comparator: b.comparator };
+    const candidateList = c.log && failureSignatureList ? (() => { try { return failureSignatureList(c.log); } catch { return null; } })() : null;
+    const candidate = observe(c, c.log, hostEnvironment(s, c, b)) ?? { exit: c.exit, sigs: c.sigs, capped: candidateList?.capped ?? false, truncated: incomplete(c),
+      recognized: candidateList?.recognized ?? true, infrastructure_failure: false, non_run: null, environment: hostEnvironment(s, c, b), comparator: COMPARATOR_VERSION };
+    return { record, candidate };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
   // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
@@ -2361,7 +2652,11 @@ export function registerImplTools(tools, H) {
     checks.map((c) => {
       const cmd = Number.isInteger(c.delta_of) ? s.verification?.[c.delta_of]?.cmd : null;
       const b = cmd === c.cmd ? s.verification_baseline?.checks.find((x) => x.cmd === cmd && x.exit !== 0) : null;
-      return withProperty(s, b ? { ...c, baseline_sigs: baselineSigs(s, b), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false, baseline_environment: envOf(s, b)?.fingerprint ?? null } : c);
+      const known = b ? baselineSigs(s, b) : null;
+      if (!Array.isArray(known)) return withProperty(s, c);
+      const toolchain = envOf(s, b)?.toolchain_fingerprint;
+      return withProperty(s, { ...c, baseline_sigs: known, ...(b.comparator !== undefined ? { baseline_comparator: b.comparator } : {}), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false,
+        ...(toolchain ? { baseline_environment: toolchain, baseline_environment_kind: "toolchain" } : { baseline_environment: envOf(s, b)?.fingerprint ?? null }) });
     });
   // The model files a task's worktree starts with: every file listed for the property pins of an AC the task delivers
   // first (its first delivering step, or one handed to it), from the repo the lane works in.
@@ -2787,6 +3082,7 @@ export function registerImplTools(tools, H) {
     ...(s.rules ? { rules: s.rules } : {}),
     ...(s.rules_note ? { rules_note: s.rules_note } : {}),
     ...(s.proof_reasons && Object.keys(s.proof_reasons).length ? { proof_reasons: s.proof_reasons } : {}),
+    ...(s.preflight_verification ? { preflight_verification: s.preflight_verification } : {}),
   });
 
   const summary = (s, extra) => ({
@@ -2805,7 +3101,7 @@ export function registerImplTools(tools, H) {
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
-    skipped_verification: s.skipped_verification,
+    ...(s.skipped_verification ? { skipped_verification: s.skipped_verification } : {}), verification_obligations: verificationDispositions(s), // an old run's skipped bullets; a new run's obligations
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
@@ -2945,13 +3241,31 @@ export function registerImplTools(tools, H) {
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
       // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
       const current = currentPassGeneration(stateDir, repo);
-      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed))))
+      const recorded = pass?.verification_policy ?? (pass?.verification_digest ? "probe" : "bypass");
+      if (pass && current && pass.generation === current && recorded !== passPolicy(cfg)) {
+        problems.push(`${label}: verification policy differs from the preflight pass (preflight: ${recorded}, create: ${passPolicy(cfg)}); run preflight_impl_run with the same preflight_verification first`);
+        continue;
+      }
+      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed, baselinesDigest(stateDir, repo)))))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
     return problems;
   }
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+  // Preflight policy: a new-rules build probes its Verification commands unless the operator states why not; an
+  // older-rules run probes only when asked. -> {preflightVerification, preflightBypassReason}
+  function preflightPolicy(params) {
+    const reason = params.preflight_bypass_reason;
+    if (reason !== undefined && (typeof reason !== "string" || !reason.trim())) throw new ToolError("preflight_bypass_reason must be a non-empty string");
+    if (params.preflight_verification !== undefined && typeof params.preflight_verification !== "boolean") throw new ToolError("preflight_verification must be a boolean");
+    if (reason !== undefined && params.preflight_verification !== false) throw new ToolError("preflight_bypass_reason applies only when preflight_verification is false");
+    if (H.legacyRules?.()) return { preflightVerification: params.preflight_verification === true, preflightBypassReason: null };
+    if (params.preflight_verification === false && reason === undefined) throw new ToolError("preflight_bypass_reason is required to bypass verification probing");
+    return { preflightVerification: params.preflight_verification !== false, preflightBypassReason: reason?.trim() ?? null };
+  }
+  const passPolicy = (cfg) => (cfg.preflightVerification ? "probe" : "bypass");
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
   const importCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "import-environment.mjs"))} ${H.shq(repo)}`;
   // the refusal for a repo with no recipe file: the import (which lists candidates) or a new recipe, never the approval command
@@ -3057,13 +3371,27 @@ export function registerImplTools(tools, H) {
     return problems;
   }
 
+  // The container baselines the preflight captured, copied into the run at creation: every later container check reads
+  // this copy, never the preflight's file, which a later preflight may overwrite. Each repo's file holds the records of
+  // every repo of the request, so a workspace keeps one record per claim and base commit.
+  const preflightBaselines = (repos) => {
+    const stateDir = stateDirFor(process.env);
+    const records = new Map();
+    for (const repo of Object.values(repos))
+      for (const record of readBaselines(stateDir, repo) ?? []) records.set(`${record.claim}\0${record.base_commit}`, record);
+    return [...records.values()];
+  };
   // what a new build stores about its rules: the stamp, the stated reasons, and each repo's recipe hash; setup commands come from the recipe
-  const rulesFields = (cfg, repos) => {
+  const rulesFields = (cfg, repos, runId) => {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
+    const containerBaselines = cfg.preflightVerification ? preflightBaselines(repos) : null;
+    if (containerBaselines) H.runtimeStore.adoptPreflightCaptures(runId, containerBaselines);
     return {
       rules: 2,
       task_claims: 1, // see requiredClaims: a run created before the stamp resumes under the rule it was created with
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
+      preflight_verification: cfg.preflightVerification ? { policy: "qualified" } : { policy: "bypassed", reason: cfg.preflightBypassReason },
+      ...(containerBaselines ? { verification_baseline_container: containerBaselines } : {}),
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
   };
@@ -3115,18 +3443,55 @@ export function registerImplTools(tools, H) {
 
   // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
   // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
-  const verificationDigest = (cfg, parsed) => sha256(JSON.stringify({
-    plan: cfg.planSha, commands: parsed.verification, checks: cfg.runtime?.checks,
-    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling,
+  // The digest a pass record and a creation compare: the plan, its Verification obligations and what covers each one, and
+  // the baselines file that preflight wrote (its sha256, null when there is none).
+  const verificationDigest = (cfg, parsed, baselines) => sha256(JSON.stringify({
+    plan: cfg.planSha, commands: parsed.verification, obligations: parsed.verificationObligations ?? [], checks: cfg.runtime?.checks,
+    manual: cfg.runtime?.manual_checks ?? null, reasons: isObject(cfg.unprovable) ? cfg.unprovable : null,
+    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling, baselines: baselines ?? null,
   }));
+
+  // The repo alias a Verification command runs in: the `[alias]` of a workspace bullet, else the run's single repo.
+  const commandAlias = (cmd, repos) => /^SR_REPO=(\S+) /.exec(cmd)?.[1] ?? Object.keys(repos)[0];
+
+  // What preflight is sent for each Verification obligation (Preflight policy): its state, waiting_on and reason, the
+  // runtime check that probes it, what else covers it, and the named paths missing at the base.
+  function preflightObligations(cfg, repos, parsed) {
+    const definitions = cfg.runtime?.checks ?? {};
+    const manual = cfg.runtime?.manual_checks ?? {};
+    const reasons = isObject(cfg.unprovable) ? cfg.unprovable : {};
+    const obligations = parsed.verificationObligations ?? parsed.verification.map(({ cmd }) => ({ cmd, claim: Orb.commandClaim(cmd), state: "active", waiting_on: [], named_paths: [] }));
+    return obligations.map((o) => {
+      const dir = repos[commandAlias(o.cmd, repos)];
+      const head = dir ? git(dir, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) : null;
+      const covered = Object.hasOwn(manual, o.claim) ? "manual" : Object.hasOwn(reasons, o.claim) ? "reason" : null;
+      return {
+        cmd: o.cmd, claim: o.claim, state: o.state, waiting_on: o.waiting_on ?? [], ...(o.reason ? { reason: o.reason } : {}),
+        definition: definitions[o.claim], covered,
+        missing_paths: o.state === "deferred" ? (o.named_paths ?? []).filter((p) => pathMissing(dir, head, p)) : [],
+      };
+    });
+  }
+
+  // One baseline record per active claim the preflight probe captured red on the base (Context, Baselines).
+  function baselineRecords(environment, obligations, repos, base) {
+    const active = new Set(obligations.filter((o) => o.state === "active").map((o) => o.claim));
+    const records = [];
+    for (const row of environment) {
+      if (row.kind !== "verification" || row.disposition !== "baseline-captured" || !active.has(row.claim)) continue;
+      const fields = {
+        claim: row.claim, base_commit: base[commandAlias(row.item, repos)] ?? null, sigs: row.sigs ?? [], capped: !!row.capped,
+        truncated: !!row.truncated, environment: row.environment ?? null, comparator: row.comparator ?? COMPARATOR_VERSION,
+      };
+      records.push({ ...fields, digest: Orb.baselineDigest(fields) });
+    }
+    return records;
+  }
 
   async function environmentChecks(cfg, repos, workspaceRoot, parsed) {
     const stateDir = stateDirFor(process.env);
     // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
-    const definitions = cfg.runtime?.checks ?? {};
-    const verification = cfg.preflightVerification ? parsed.verification.map(({ cmd }) => ({
-      cmd, definition: definitions[Orb.commandClaim(cmd)],
-    })) : [];
+    const verification = cfg.preflightVerification ? preflightObligations(cfg, repos, parsed) : [];
     const result = await runEnvironmentPreflight({
       repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot, verification,
       claimCeiling: cfg.claimCheckCeiling,
@@ -3145,7 +3510,8 @@ export function registerImplTools(tools, H) {
           const generation = cfg.generations?.[recipeRoot(repo)];
           let record = null;
           try {
-            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed) } : {}) }, generation);
+            const baselines = cfg.preflightVerification ? writeBaselines(stateDir, repo, baselineRecords(result.environment, verification, repos, result.base)) : null;
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), verification_policy: passPolicy(cfg), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed, baselines), baselines_digest: baselines } : {}) }, generation);
           } catch { /* a record that cannot be written is no pass */ }
           if (record) written.push({ repo, generation });
           else replaced.push(alias);
@@ -3173,12 +3539,12 @@ export function registerImplTools(tools, H) {
   // own, whether or not a criterion names its step, so each open plan task with no local check is a claim. Before the rule only
   // a step no criterion names was one; a step covered by a multi-step criterion could pass creation and never be recorded.
   // The merge and `complete` keep asking for the receipts of unchecked steps (uncheckedPlanSteps): the claim is the lane's.
-  const requiredClaims = (parsed, taskClaims = false) => [
-    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
+  const requiredClaims = (parsed, taskClaims = false) => [...new Set([
+    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]), ...(parsed.verificationObligations ?? []).map((o) => o.claim), // whatever its state
     ...parsed.tasks.filter((t) => t.source === "plan" && (taskClaims
       ? OPEN_TASK.has(t.status ?? "pending") && !(t.local_checks ?? []).length
       : !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step))))).map((t) => t.id),
-  ];
+  ])];
 
   function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling, taskClaims = false) {
     const problems = [];
@@ -3212,10 +3578,10 @@ export function registerImplTools(tools, H) {
     if (requireCoverage && (runtime || strict)) {
       const checks = runtime?.checks ?? {};
       const manual = runtime?.manual_checks ?? {};
-      for (const bullet of parsed.skippedVerification) {
-        if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
-      }
-      const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+      for (const bullet of parsed.skippedVerification ?? []) if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`); // an old run's
+      const runnable = new Set(parsed.verification.map(({ cmd }) => cmd)); // parsePlan lists every active obligation (P-17.2): this refuses only a stored list that lost one; a deferred or blocked one waits
+      for (const o of parsed.verificationObligations ?? []) if (o.state === "active" && !runnable.has(o.cmd)) problems.push(`Verification command is not runnable on path_env: ${o.bullet}`);
+      const commands = new Map([...(parsed.verificationObligations ?? []), ...parsed.verification].map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
       const taskIds = new Set(parsed.tasks.map((t) => t.id));
       for (const claim of requiredClaims(parsed, taskClaims)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
@@ -3344,7 +3710,7 @@ export function registerImplTools(tools, H) {
     for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
-      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
+      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [], verificationObligations: s.verification_obligations ?? [],
     }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec, s.task_claims === 1);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
@@ -3469,7 +3835,7 @@ export function registerImplTools(tools, H) {
         workspace_id: WS.readMarker(root).id,
         state_root: stateRoot,
         repos: repoState,
-        ...rulesFields(cfg, repos),
+        ...rulesFields(cfg, repos, runId),
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
@@ -3479,7 +3845,7 @@ export function registerImplTools(tools, H) {
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
         verification: parsed.verification,
-        skipped_verification: parsed.skippedVerification,
+        verification_obligations: parsed.verificationObligations,
         manual_verification: parsed.manualVerification,
         warnings,
         tasks: parsed.tasks,
@@ -3558,7 +3924,8 @@ export function registerImplTools(tools, H) {
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
         discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50, description: "must be zero for new runs" },
-        preflight_verification: { type: "boolean" },
+        preflight_verification: { type: "boolean", description: "probe each Verification command on the base at preflight. Default: true on a new-rules build (false needs preflight_bypass_reason), false otherwise" },
+        preflight_bypass_reason: { type: "string", description: "the operator's reason for preflight_verification: false on a new-rules build; refused with any other value of preflight_verification" },
         check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
         claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
@@ -3672,7 +4039,7 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.preflight = preflight;
-      cfg.preflightVerification = params.preflight_verification === true;
+      Object.assign(cfg, preflightPolicy(params));
       cfg.generations = generations ?? {};
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
@@ -3820,9 +4187,9 @@ export function registerImplTools(tools, H) {
           acs: parsed.acs,
           merge_checks: parsed.mergeChecks,
           verification: parsed.verification,
-          skipped_verification: parsed.skippedVerification,
+          verification_obligations: parsed.verificationObligations,
           manual_verification: parsed.manualVerification,
-          ...rulesFields(cfg, repos),
+          ...rulesFields(cfg, repos, runId),
           ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
           setup_cmds: setupCmds,
           ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
@@ -3991,19 +4358,36 @@ export function registerImplTools(tools, H) {
     });
   }
 
+  // One line per Verification obligation that is neither verified nor waived, naming its claim and disposition. A pending
+  // one that lacks only its receipt carries the receipt refusal itself, so it says what to run.
+  const obligationBlockers = (s) => verificationDispositions(s).filter((o) => o.disposition !== "verified" && o.disposition !== "waived").map((o) => {
+    let reason = o.reason;
+    if (o.disposition === "pending" && /no verified receipt/.test(reason ?? "")) {
+      try { requireRuntimeClaims(s, implRuntimeTarget(s), [o.claim]); } catch (err) { reason = err.message; }
+    }
+    return `Verification obligation ${o.claim} (\`${o.cmd}\`) is ${o.disposition}${reason ? `: ${reason}` : ""}`;
+  });
   const completeBlockers = (s) => {
+    const early = earlyCompleteBlocker(s);
+    if (early) return [early, ...obligationBlockers(s)];
+    return mainCompleteBlockers(s);
+  };
+  const earlyCompleteBlocker = (s) => {
     const w = curWave(s);
-    if (openRemoteHolds(s).length) return ["publication evidence held — resolve_remote_hold"];
-    if (w && (!w.merge || !w.gate)) return ["the latest wave has no recorded merge and gate"];
+    if (openRemoteHolds(s).length) return "publication evidence held — resolve_remote_hold";
+    if (w && (!w.merge || !w.gate)) return "the latest wave has no recorded merge and gate";
     const open = openTasks(s);
     const why = unverifiedWhy(s);
     if (why)
-      return [
-        `${why}, so the run has not been verified in its current state — ${
-          open.length ? `route the open tasks (${routeCall(s) ?? "impl_status next[] names the call"}): their wave's merge runs the checks` : `${mergeOnlyCall(s)} opens a verification wave (its merge runs the checks; then its gate)`
-        }`,
-      ];
-    if (!w) return ["the latest wave has no recorded merge and gate"];
+      return `${why}, so the run has not been verified in its current state — ${
+        open.length ? `route the open tasks (${routeCall(s) ?? "impl_status next[] names the call"}): their wave's merge runs the checks` : `${mergeOnlyCall(s)} opens a verification wave (its merge runs the checks; then its gate)`
+      }`;
+    if (!w) return "the latest wave has no recorded merge and gate";
+    return null;
+  };
+  const mainCompleteBlockers = (s) => {
+    const w = curWave(s);
+    const open = openTasks(s);
     const out = [];
     const currentHeads = Object.fromEntries(repoIds(s).map((id) => [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
     const currentRevision = multi(s) ? headsSnapshot(currentHeads) : Object.values(currentHeads)[0];
@@ -4012,9 +4396,12 @@ export function registerImplTools(tools, H) {
       const env = envOf(s, c);
       if (env && environmentReceipt && env.fingerprint !== environmentReceipt(c.cwd, s.path_env, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
+    out.push(...obligationBlockers(s));
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const obligationClaims = new Set((s.verification_obligations ?? []).map((o) => o.claim));
+        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])]
+          .filter((claim) => !obligationClaims.has(claim));
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
@@ -5271,6 +5658,7 @@ export function registerImplTools(tools, H) {
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
+        "--changed-from", repoOf(s, lr).base_sha,
         // the lane's cumulative change is judged against the wave base, as the attester sees it
         "--diff-base", laneBase,
         ...(laneTestPaths(s, lane).length ? ["--test-paths", JSON.stringify(laneTestPaths(s, lane))] : []),
@@ -5429,7 +5817,7 @@ export function registerImplTools(tools, H) {
         s.plan_defects ??= [];
         const seen = (kind, c) => s.plan_defects.some((d) => (d.kind ?? "passed_on_base") === kind && (c.ac ? d.ac === c.ac : d.cmd === c.cmd));
         if (lane.start_from === runBase) {
-          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.ran_no_test && !x.vacuous && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.git_absent && !x.ran_no_test && !x.vacuous && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
             if (seen("passed_on_base", c)) continue;
             s.plan_defects.push({ ac: c.ac, cmd: c.cmd, kind: "passed_on_base", lane: lane.id, task_id: lane.task_id, base_sha: runBase, ...where, found_at: H.nowIso() });
             H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
@@ -5558,7 +5946,7 @@ export function registerImplTools(tools, H) {
     if (!lane.base_checks) return {};
     const vacuous = lane.base_checks.filter((c) => c.vacuous);
     return {
-      passed_on_base: lane.base_checks.filter((c) => c.exit === 0 && !c.vacuous).map((c) => c.ac ?? c.cmd),
+      passed_on_base: lane.base_checks.filter((c) => c.exit === 0 && !c.git_absent && !c.vacuous).map((c) => c.ac ?? c.cmd),
       ...(vacuous.length ? { vacuous_on_base: vacuous.map((c) => ({ ac: c.ac ?? c.cmd, missing_tests: c.missing_tests ?? [] })) } : {}),
     };
   };
@@ -5579,7 +5967,7 @@ export function registerImplTools(tools, H) {
     else
       for (const c of base) {
         if (c.vacuous) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` exited 0 before the change only because the test file(s) it names did not exist yet (${(c.missing_tests ?? []).join(", ") || "none listed"}): the runner skipped them, so it is not a pass. The harness fails the check until every named file exists`);
-        else if (c.exit === 0) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
+        else if (c.exit === 0 && !c.git_absent) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
         else out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` failed before the change (exit ${c.exit}); this does not show that a test fails without the behaviour (the check may only have had nothing to run yet)`);
       }
     const f = lane.facts ?? {};
@@ -5756,7 +6144,7 @@ export function registerImplTools(tools, H) {
         if (ROUTER.TIERS.includes(decision?.ran?.tier)) attestTier = decision.ran.tier;
       }
       const rexPrefix = REX.laneMetaPrefix({
-        outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
+        outputFile: outFile, tabsRoot: od(s, "rex"), tab: `attest ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
       });
       const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${model ? ` --model ${H.shq(model)}` : ""}${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
@@ -6011,6 +6399,7 @@ export function registerImplTools(tools, H) {
       // expected to fail, and a failing merge check becomes a "Fix failing check" task an executor
       // could satisfy out of order, the cheapest way. Regression checks from gate findings always run.
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
+      const obligations = splitVerificationObligations(s, lanes);
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
@@ -6018,15 +6407,17 @@ export function registerImplTools(tools, H) {
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
         // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
         ...(multi(s) && s.verification_baseline
-          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? baselineSigs(s, b) : { ...withEnv(s, b), sigs: baselineSigs(s, b) }])) }
+          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? knownSigs(s, b) : { ...withEnv(s, b), sigs: knownSigs(s, b) }])) }
           : {}),
         lanes,
+        ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
-          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
-          : secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}),
+          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, changed_from: repoOf(s, id).base_sha, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
+          : { changed_from: s.base_sha, ...(secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}) }),
         checks: {
           verification: s.verification,
+          ...(obligations.activated.length ? { activated_verification: obligations.activated } : {}),
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
           merge: (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })(),
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
@@ -6050,7 +6441,7 @@ export function registerImplTools(tools, H) {
       const launch_spec = { bin: "wave-merge.mjs", args, out: path.join(dir, "wave-merge.out"), err: path.join(dir, "wave-merge.err") };
       const command = launchCommand(s, launch_spec);
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -6059,7 +6450,7 @@ export function registerImplTools(tools, H) {
       const merging = new Set(lanes.map((l) => l.id));
       const accepted = s.lanes.filter((l) => l.accepted && merging.has(l.id));
       const landing = accepted.length ? `; it lands ${laneList(accepted)}, ${acceptedLanding(accepted)}` : "";
-      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, command, note: `launch as a background Bash task; on completion call record_wave_merge${landing}` };
+      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, deferred_verification: obligations.deferred, activated_verification: obligations.activated.map((o) => o.claim), command, note: `launch as a background Bash task; on completion call record_wave_merge${landing}` };
     },
   };
 
@@ -6098,6 +6489,16 @@ export function registerImplTools(tools, H) {
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
+      const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
+      const anyFailing = hostRows.some((c) => c.exit !== 0) || [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].some((c) => !checkOk(c));
+      const hostSecrets = anyFailing ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
+      const secretModel = observationOf && hostRows.some((c) => c.exit !== 0) ? hostSecrets : null;
+      const shownDelta = (c, d) => d && secretModel ? { ...d, new_sigs: hostDisplayNew(c, d.new_sigs, secretModel) } : d;
+      const shownRow = (c) => !secretModel || c.exit === 0 ? c : {
+        ...c,
+        ...(Array.isArray(c.sigs) && c.sigs.length ? { sigs: hostDisplayNew(c, c.sigs, secretModel) } : {}),
+        ...(Array.isArray(c.failure_evidence?.sigs) && c.failure_evidence.sigs.length ? { failure_evidence: { ...c.failure_evidence, sigs: hostDisplayNew(c, c.failure_evidence.sigs, secretModel) } } : {}),
+      };
       if (multi(pre)) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
@@ -6117,8 +6518,8 @@ export function registerImplTools(tools, H) {
         // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
-        const preexisting = (c) => c.exit !== 0 && verificationDelta(pre, baseline, c)?.new_sigs.length === 0;
-        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
+        const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
+        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? []), ...(r.activated_verification ?? [])].every(checkOk))
           await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
       }
       const s = loadImpl(params.run_id);
@@ -6172,7 +6573,10 @@ export function registerImplTools(tools, H) {
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
         // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
-        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => internEnv(s, { ...b, sigs: b.sigs ?? [] })) };
+        // bound to the revision the baseline ran on (the run's base), which a retried first merge reports apart from
+        // its integration head; a result from before baseline_sha existed ran it on base_sha
+        const baselineBases = multi(s) ? Object.fromEntries(Object.entries(bases).map(([id, sha]) => [id, r.repos[id].baseline_sha ?? sha])) : null;
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(baselineBases) : (r.baseline_sha ?? r.base_sha), ...(multi(s) ? { repos: baselineBases } : {}), checks: r.baseline.map((b) => { const row = typeof b.digest === "string" ? shownRow(b) : b; return internEnv(s, { ...row, sigs: row.sigs ?? [] }); }) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;
@@ -6186,20 +6590,21 @@ export function registerImplTools(tools, H) {
       // signature lines in one run) no longer spawns an unfixable "make the whole suite pass" task. AC merge checks
       // and local checks never use the baseline (an AC is expected to fail before its step lands).
       const preexisting = [];
-      const delta = (c) => verificationDelta(s, s.verification_baseline, c);
+      const delta = (c) => shownDelta(c, verificationDelta(s, s.verification_baseline, c));
       const deltas = new Map();
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {
           const d = c.exit !== 0 ? delta(c) : null;
-          if (d && !d.new_sigs.length) {
+          if (d && !d.refused && !d.new_sigs.length) {
             preexisting.push({ cmd: c.cmd, exit: c.exit, baseline_count: d.baseline_count });
             return [];
           }
           if (d) deltas.set(c.cmd, d);
-          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count } : {}) }];
+          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}), ...(d.dependency_changes ? { dependency_changes: d.dependency_changes } : {}) } : {}) }];
         }),
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
+        ...(r.activated_verification ?? []).map((c) => ({ ...c, ac: null, kind: "verification" })),
       ];
       // An AC check that failed because a done task delivering it did not land in this merge (its branch conflicted,
       // failed to merge, or is held back) is deferred like one split off at assign time, not turned into a "Fix
@@ -6247,10 +6652,12 @@ export function registerImplTools(tools, H) {
         if (wave.verification_retry) continue;
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
-        const d = deltas.get(cmd);
+        const judged = deltas.get(cmd);
+        const d = judged?.refused ? null : judged;
+        const refusedDelta = judged?.refused;
         const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
-          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""}${refusedDelta ? ` It also failed on the run's base, but its failures cannot be compared with the base's (${refusedDelta}).` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${redactedLogTail(rows[0].log, hostSecrets)}`;
         const attr = rows.find((x) => x.attribution)?.attribution ?? null;
         const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
@@ -6260,7 +6667,7 @@ export function registerImplTools(tools, H) {
           ac_refs: acs,
           // marked, not inferred from the command text: this check follows the delta semantics of its text (the
           // lane's own run and every later merge pass it when no failure line beyond the baseline's remains)
-          local_checks: [{ ac: acs[0] ?? null, cmd, ...(d && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
+          local_checks: [{ ac: acs[0] ?? null, cmd, ...(judged && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
           source: "verification",
           // the fix belongs to the repo the failing command runs in, whichever repo's change brought the failure
           // (attribution, recorded beside it): a break between two repos can be mended on either side
@@ -6285,11 +6692,11 @@ export function registerImplTools(tools, H) {
         conflicts,
         errors: r.errors ?? [],
         verification: (r.verification ?? []).map((c) => internEnv(s, {
-          ...c,
+          ...shownRow(c),
           cmd: c.cmd,
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
-          ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count } : {}),
+          ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count, ...(deltas.get(c.cmd).refused ? { delta_refused: deltas.get(c.cmd).refused } : {}) } : {}),
           // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
           ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
           ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
@@ -6297,6 +6704,8 @@ export function registerImplTools(tools, H) {
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
+        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute" })),
+        deferred_verification: wave.merge_assigned.deferred_verification ?? [],
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
           const checks = [];
@@ -7234,18 +7643,14 @@ export function registerImplTools(tools, H) {
   // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
   // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
   const stakesSection = (text) => {
-    const lines = String(text).split(/\r?\n/);
-    const at = lines.findIndex((l) => l === "## Stakes");
-    if (at < 0) return null;
-    const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
-    return lines.slice(at + 1, end < 0 ? undefined : end);
+    return sections(text).stakes ?? null;
   };
   const neverAcceptable = (section) => {
-    const head = section.findIndex((l) => /^\s*[-*]\s+Never acceptable\s*:/i.test(l));
+    const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
     if (head < 0) return [];
     const indent = section[head].match(/^\s*/)[0].length;
     const out = [];
-    const inline = section[head].replace(/^\s*[-*]\s+Never acceptable\s*:/i, "").trim();
+    const inline = listItemText(section[head]).replace(/^Never acceptable\s*:/i, "").trim();
     if (inline) out.push(inline);
     for (const l of section.slice(head + 1)) {
       if (!l.trim()) continue;
@@ -7320,7 +7725,7 @@ export function registerImplTools(tools, H) {
 
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
+      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), completion_blockers (every reason close_impl_run outcome=complete would refuse now, in order: its refusal names the first; [] once the run is closed), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -7358,11 +7763,15 @@ export function registerImplTools(tools, H) {
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
+        // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
+        verification_obligations: verificationDispositions(s),
+        ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
         ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it
         unverified: unverified(s).map((c) => c.what),
+        completion_blockers: open ? completeBlockers(s) : [],
         run_checks: (s.run_checks ?? []).map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, from: c.from ?? null })),
         waived_checks: (s.waived_checks ?? []).map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, from: c.from ?? null, by: c.by ?? null })),
         tasks: s.tasks.map((t) => ({
@@ -7926,13 +8335,22 @@ export function registerImplTools(tools, H) {
       if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
       return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
     });
+    const dispositions = verificationDispositions(s);
+    const verified = dispositions.some((o) => o.disposition === "waived")
+      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${cell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
+      : [];
+    if (verified.length === 3) verified.push("none");
     return [
       "## Proof", "",
       "Not shown locally:", "",
       ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      ...verified,
       "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
     ];
   }
+
+  const preflightPolicyLine = (policy) =>
+    `Preflight verification: ${policy.policy === "bypassed" ? `bypassed: ${String(policy.reason).replace(/\s*\n\s*/g, " ")}` : "qualified"}`;
 
   function writeReport(s) {
     const md = [];
@@ -7941,6 +8359,7 @@ export function registerImplTools(tools, H) {
     if (s.rules_note) md.push(s.rules_note, "");
     if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
+    if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");
       for (const id of repoIds(s)) {
@@ -8001,7 +8420,7 @@ export function registerImplTools(tools, H) {
       md.push("", "## Waived acceptance checks (dropped with a waived task; they no longer run)", "", ...s.waived_checks.map((c) => `- ${c.ac ?? "check"} \`${c.cmd}\` of ${c.from}${c.by && c.by !== c.from ? `, waived with ${c.by}` : ""}`));
     if ((s.run_checks ?? []).length)
       md.push("", "## Acceptance checks held by the run (their task was resolved on_base; every merge runs them)", "", ...s.run_checks.map((c) => `- ${c.ac ?? "check"} \`${c.cmd}\` of ${c.from}`));
-    const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0 && !c.vacuous).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
+    const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0 && !c.git_absent && !c.vacuous).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
     if (passedOnBase.length) md.push("", "## Checks that passed before the change (they prove nothing by themselves)", "", ...passedOnBase);
     // kind passed_on_base (also an entry from before kinds existed) or vacuous_on_base
     const defectsOf = (kind) => (s.plan_defects ?? []).filter((d) => (d.kind ?? "passed_on_base") === kind);
@@ -8151,4 +8570,166 @@ export function registerImplTools(tools, H) {
     },
   };
   return { implRuntimeTarget, startDeployment };
+}
+
+// ---------- Verification obligations (preflight-lifecycle step 2) ----------
+// ---------- Markdown, as CommonMark reads it (one reader for every plan line the harness takes commands or paths from) ----------
+// Verification and Repos list items are read from markdown-it tokens (listItems); the other line readers use listItemText.
+// The code spans of a line: a run of n backticks opens a span only the next run of exactly n backticks closes (backslashes
+// inside a span are literal text), so ``MODE=`pwd` ./x.sh`` is one span. Outside a span a backslash escapes the next ASCII
+// punctuation character, so an escaped backtick is literal text and only the rest of its run can open a span. A run with no
+// closer is text. One leading and one trailing space are stripped when both are present and the content is not all spaces.
+// Returns [{text, start, end}] with end the index just past the closing run.
+export function codeSpans(line) {
+  const s = String(line ?? "");
+  const out = [];
+  const runAt = (k) => { let e = k; while (s[e] === "`") e++; return e - k; };
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && /[!-\/:-@[-`{-~]/.test(s[i + 1])) { i += 2; continue; }
+    if (ch !== "`") { i++; continue; }
+    const n = runAt(i);
+    let j = i + n, close = -1;
+    while (j < s.length) {
+      if (s[j] !== "`") { j++; continue; }
+      const m = runAt(j);
+      if (m === n) { close = j; break; }
+      j += m;
+    }
+    if (close < 0) { i += n; continue; }
+    let text = s.slice(i + n, close);
+    if (text.length >= 2 && text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text)) text = text.slice(1, -1);
+    out.push({ text, start: i, end: close + n });
+    i = close + n;
+  }
+  return out;
+}
+// The commands or paths a line holds: its code spans, surrounding whitespace removed, blank ones dropped.
+function spansOf(cell) {
+  return codeSpans(cell).map((c) => c.text.trim()).filter(Boolean);
+}
+// A line that holds nothing but non-empty code spans (optionally as a list item), separated by spaces, commas or semicolons.
+function spansOnly(line) {
+  const s = stripListMarker(line);
+  const spans = codeSpans(s);
+  if (!spans.length || spans.some((c) => !c.text.length)) return false;
+  let rest = "", at = 0;
+  for (const c of spans) { rest += s.slice(at, c.start); at = c.end; }
+  return /^[\s,;]*$/.test(rest + s.slice(at));
+}
+// parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
+// {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
+// chose, else the first span, repo-qualified as `verification` stores it; `claim = commandClaim(cmd)` in every state, so
+// activation never changes it (D14). The producer of a missing named path comes from the steps' `Files:` lines (D8): one
+// step defers on it, several are a plan problem, none blocks. An `after step N[, step M]` suffix adds prerequisites (D9).
+function verificationObligation({ bullet, spans, after, check, home, where, commit, steps, stepNums, problems }) {
+  const span = check ?? spans[0];
+  const cmd = withRepo(home, span);
+  // a multi-repo plan resolves named paths in the bullet's own repo: only that repo's steps produce them
+  const ownSteps = steps.filter((st) => !home || st.repo === home);
+  const namedPaths = namedPathsOf(span, new Set(ownSteps.flatMap((st) => st.files_line ?? [])));
+  const waiting = new Set();
+  let reason = null;
+  for (const p of namedPaths) {
+    if (!pathMissing(where, commit, p)) continue;
+    const producers = ownSteps.filter((st) => (st.files_line ?? []).some((f) => path.posix.normalize(f) === p));
+    if (producers.length > 1) problems.push(`Verification \`${span}\`: ${p} is missing and declared by several steps (${producers.map((st) => `T-${st.n}`).join(", ")}); one step must produce it`);
+    else if (producers.length === 1) waiting.add(producers[0].n);
+    else reason ??= `no declared producer for ${p}`;
+  }
+  if (after) {
+    const unknown = after.filter((n) => !stepNums.has(n));
+    if (unknown.length) problems.push(`Verification bullet names unknown step ${unknown.join(", ")}: \`${span}\` ("after step ${unknown.join(", ")}" is not in Steps)`);
+    for (const n of after) if (stepNums.has(n)) waiting.add(n);
+  }
+  const state = reason ? "blocked" : waiting.size ? "deferred" : "active";
+  return {
+    claim: Orb.commandClaim(cmd), cmd, bullet: bullet.slice(0, 140), state,
+    waiting_on: [...waiting].sort((x, y) => x - y).map((n) => `T-${n}`),
+    named_paths: namedPaths,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+// The paths a Verification command names, read only by the shell parser (check-delta's firstSimpleCommand, the vendored
+// mvdan/sh): its first simple command's args, so assignments, redirections, `!`, comments, here-documents and the content of
+// substitutions are never words. A command that starts with `cd`, or a line the parser cannot read, names nothing. Only a
+// literal word names a path (no quoted or escaped part, no expansion, no glob character). The program word names a path when
+// it also contains "/" and is not absolute or ~-prefixed; an operand does when it exactly equals a path some step's `Files:`
+// declares (an undeclared operand may be an output). Every candidate and every `Files:` entry is compared after
+// path.posix.normalize, so `././scripts/x/check.sh` names scripts/x/check.sh.
+export function namedPathsOf(span, declared) {
+  const first = firstSimpleCommand?.(String(span ?? ""));
+  if (!first) return [];
+  const [prog, ...operands] = first.words;
+  if (!prog || prog.value === "cd") return []; // value is after quote removal: `"cd" dir` is cd too
+  declared = new Set([...declared].map((d) => path.posix.normalize(d)));
+  const bare = (t) => path.posix.normalize(t);
+  const out = [];
+  if (prog.literal && prog.value.includes("/") && !prog.value.startsWith("/") && !prog.value.startsWith("~")) out.push(bare(prog.value));
+  for (const op of operands) {
+    if (op.literal && declared.has(bare(op.value)) && !out.includes(bare(op.value))) out.push(bare(op.value));
+  }
+  return out;
+}
+
+// A path the environment provides rather than a step: one git ignores, or one under a package manager's install directory
+// (a node_modules/ segment, vendor/bin/), which the recipe's setup installs even in a repo that does not ignore it.
+function environmentProvided(dir, p) {
+  const rel = path.posix.normalize(String(p ?? ""));
+  if (rel.split("/").includes("node_modules") || rel.startsWith("vendor/bin/")) return true;
+  return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
+}
+
+// A named path is missing when it is absent from the base commit's tree and the environment does not provide it: an
+// ignored path, or one under node_modules/ or vendor/bin/ such as node_modules/.bin/eslint, is installed by setup, never
+// missing (review F-045, F-016). A copy only in the checkout's working tree is not at the base, so it counts as missing;
+// the working tree decides only when the base commit cannot be read.
+function pathMissing(dir, commit, p) {
+  if (!dir) return false;
+  if (environmentProvided(null, p)) return false;
+  const r = commit
+    ? spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } })
+    : null;
+  if (r?.status === 0) {
+    if (r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
+  } else if (fs.existsSync(path.join(dir, p))) return false;
+  return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
+}
+
+// The task that carries a producer's work now: a task closed in favour of another hands it to that one; one resolved
+// on_base or waived produces nothing, so an obligation waiting on it is never activated by it (null).
+function producerOf(s, id, seen = new Set()) {
+  const t = s.tasks.find((x) => x.id === id);
+  if (!t || seen.has(id)) return null;
+  if (t.status !== "skipped") return t;
+  seen.add(id);
+  return t.resolution?.by_task ? producerOf(s, t.resolution.by_task, seen) : null;
+}
+// The lanes of this merge that land a producer's work: its own lane, or the repair lane of its conflicted branch.
+function landingLanes(s, id, lanes) {
+  const t = producerOf(s, id);
+  if (!t) return [];
+  const branch = lastDoneLane(s, t)?.branch;
+  return lanes.filter((l) => l.task_id === t.id || (branch && s.tasks.some((x) => x.id === l.task_id && x.source === "merge-conflict" && x.conflict_branch === branch))).map((l) => l.id);
+}
+export const taskLanded = (s, id) => {
+  const t = producerOf(s, id);
+  return Boolean(t) && !OPEN_TASK.has(t.status) && !unlanded(s, t);
+};
+// Activation (D15): a deferred Verification obligation joins a merge once every task it waits on has landed or lands in
+// this merge (`lanes`, the manifest's), the rule splitMergeChecks applies to an AC's merge check. An activated one names
+// the lanes it needs to land here; the others wait, naming the tasks that have not landed.
+export function splitVerificationObligations(s, lanes = []) {
+  const activated = [];
+  const deferred = [];
+  for (const o of s.verification_obligations ?? []) {
+    if (o.state !== "deferred") continue;
+    const open = o.waiting_on.filter((id) => !taskLanded(s, id));
+    const landing = open.map((id) => landingLanes(s, id, lanes));
+    if (landing.every((ids) => ids.length)) activated.push({ claim: o.claim, cmd: o.cmd, strategy: "absolute", named_paths: o.named_paths ?? [], waiting_on: o.waiting_on, lanes: uniqArr(landing.flat()) });
+    else deferred.push({ claim: o.claim, cmd: o.cmd, waiting_on: o.waiting_on });
+  }
+  return { activated, deferred };
 }

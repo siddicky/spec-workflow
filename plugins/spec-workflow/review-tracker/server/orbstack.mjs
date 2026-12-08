@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
+import os from "node:os";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { approvedRecipe, mergedCompose } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
+import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -20,14 +22,24 @@ export function gitRepo(dir) {
   return git(dir, ["rev-parse", "--show-toplevel"]).toString().trim();
 }
 
-// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed.
-export function snapshot(repos, destination) {
+// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed. With `setupOutput` (a
+// deployment of an approved recipe), the destination also gets the output of the recipe's `setup_cmds` (e.g.
+// `node_modules/.bin/eslint`), so a check runs against what preflight probed. That output is derived from one clean run of
+// setup at snapshot time (copySetupOutput), never from the worktree's ignored files, so it does not depend on the worktree's
+// history (a retried, interrupted or no-op setup, a cache written between attempts). `setupOutput` is either true (each
+// repo's recipe is read from its `dir`) or {rel: {setup_cmds, secret_files}}, the approved recipe of each repo by its
+// directory in the snapshot. `pathEnv`, when given, is the PATH that clean setup run uses (the build's path_env, as in
+// preflight); without it the run uses the tracker's own PATH. The setup output is copied, never hashed: it is the
+// recipe's product, and a cache written into it must not change the fingerprint receipts are matched by. A recipe with no `setup_cmds` adds nothing, and no path the
+// recipe lists in `secret_files` ever enters the snapshot (secrets reach a service only as Compose secrets).
+export function snapshot(repos, destination, { setupOutput = false, pathEnv } = {}) {
   const heads = {}, contents = {};
-  for (const { dir, rel = ".", exclude = [] } of repos) {
+  for (const { dir, rel = ".", exclude = [], clean_setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
     const realDir = fs.realpathSync(dir);
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
     const hash = crypto.createHash("sha256");
+    const written = [];
     for (const name of files) {
       if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
       const from = path.resolve(dir, name);
@@ -53,11 +65,196 @@ export function snapshot(repos, destination) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
         if (mode === "link") fs.symlinkSync(bytes.toString(), to);
         else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
+        written.push(name);
+      }
+    }
+    if (destination && setupOutput) {
+      // `clean_setup_output`: what setupProduced listed in `dir` itself right after setup, when `dir` is a tree the caller
+      // made fresh for this deployment (preflight's temporary worktree: secrets placed, then setup, nothing else), so it is
+      // the clean run already; every other deployment runs setup in a scratch tree here
+      if (Array.isArray(clean_setup_output)) copyProduced(dir, path.resolve(destination, rel), clean_setup_output);
+      else {
+        const given = typeof setupOutput === "object" ? setupOutput[rel] : undefined;
+        copySetupOutput(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir), pathEnv);
       }
     }
     contents[rel] = hash.digest("hex");
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
+}
+
+const SETUP_TIMEOUT_SEC = 900;
+const SKIPPED_PARTS = [".git", ".spec-ralph", "review-run"];
+
+// The setup commands and secret files of the valid recipe in `dir`, or null when it has none or an invalid one.
+function recipeSetup(dir) {
+  let loaded;
+  try { loaded = loadRecipe(dir); } catch { return null; }
+  if (!loaded.exists || loaded.problems.length) return null;
+  return { setup_cmds: loaded.recipe?.setup_cmds ?? [], secret_files: loaded.secret_files ?? [] };
+}
+
+// Every file and symlink under `root` (repo-relative, "/"-separated); links are listed, never followed.
+function listTree(root) {
+  const out = new Map();
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(abs, entry.name), name);
+      else if (entry.isSymbolicLink() || entry.isFile()) out.set(name, entry.isSymbolicLink() ? "link" : "file");
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+const secretPath = (secretFiles, name) => (secretFiles ?? []).map((s) => String(s).replace(/\/+$/, "")).some((s) => name === s || name.startsWith(s + "/"));
+
+// The setup output of a clean run: the ignored files Git lists in `tree` (a Git worktree made fresh for the run, holding
+// only the snapshot's files and the secret files before setup ran), less every path under a `secret_files` entry, `.git`,
+// `.spec-ralph` or `review-run`. Sorted repo-relative paths. The one rule every deployment's setup output follows.
+export function setupProduced(tree, secretFiles = []) {
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
+  return execFileSync("git", ["-C", tree, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], { env, maxBuffer: 1024 * 1024 * 1024 })
+    .toString().split("\0").filter(Boolean)
+    .filter((name) => !secretPath(secretFiles, name) && !name.split("/").some((part) => SKIPPED_PARTS.includes(part))).sort();
+}
+
+// Copy the setup output `names` from the clean-run tree `from` into the snapshot `to`. Left out: a path in a nested repo, a
+// path the snapshot already holds (its bytes are the hashed bytes), one that is no longer a file or symlink, and a symlink
+// whose target, absolute or relative, leaves `from`; a kept link is written relative, so it resolves wherever the tree is
+// mounted. A failure to copy one entry is skipped.
+function copyProduced(from, to, names) {
+  const root = fs.realpathSync(from);
+  const realTo = fs.realpathSync(to);
+  const nested = new Map();
+  const inNestedRepo = (name) => {
+    const parts = name.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const sub = parts.slice(0, i).join("/");
+      if (!nested.has(sub)) nested.set(sub, fs.existsSync(path.join(root, sub, ".git")));
+      if (nested.get(sub)) return true;
+    }
+    return false;
+  };
+  for (const name of [...new Set(names)].sort()) {
+    if (name.split("/").some((part) => SKIPPED_PARTS.includes(part)) || inNestedRepo(name)) continue;
+    const src = path.join(root, name), dest = path.join(to, name);
+    if (!inside(root, src) || !inside(to, dest) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+    try {
+      if (!inside(root, fs.realpathSync(path.dirname(src)))) continue;
+      const st = fs.lstatSync(src);
+      let link = null;
+      if (st.isSymbolicLink()) {
+        const raw = fs.readlinkSync(src);
+        // an absolute target may name the tree by either spelling of its path
+        const target = path.isAbsolute(raw) && inside(from, path.resolve(raw)) ? path.join(root, path.relative(from, path.resolve(raw))) : path.resolve(path.dirname(src), raw);
+        if (!inside(root, target)) continue;
+        link = path.relative(path.dirname(src), target) || ".";
+      } else if (!st.isFile()) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!inside(realTo, fs.realpathSync(path.dirname(dest)))) continue;
+      if (link !== null) fs.symlinkSync(link, dest);
+      else {
+        fs.copyFileSync(src, dest);
+        fs.chmodSync(dest, st.mode & 0o777);
+      }
+    } catch { /* left out */ }
+  }
+}
+
+// Add to `to` the setup output of one clean run of `setup.setup_cmds` (the only source of a deployment's setup output; the
+// worktree `dir` is never searched for it, since what its ignored files hold depends on its history). The clean run: the
+// snapshot's files (`written`, already in `to`) are laid out in a scratch tree, a temporary detached worktree of `dir`'s
+// repo at HEAD with its index read from HEAD, so a setup command that reads Git metadata (the revision, `git diff`, a
+// `prepare` hook) sees what it sees in `dir`; the recipe's `secret_files` are copied in from `dir` (a setup command may read
+// one, as it may in preflight); the setup commands run there; and the setup output is exactly the ignored paths the scratch
+// tree then holds (Git's own listing; without Git, a plain directory, the paths that appeared). Never copied: a path the
+// recipe lists in `secret_files` (or one under it) even if setup wrote it, a path under `.git`, `.spec-ralph` or
+// `review-run` or in a nested repo, a path the snapshot already holds (its bytes are the hashed bytes), and a symlink whose
+// target, absolute or relative, leaves the scratch tree; a kept link is written relative, so it resolves wherever the tree
+// is mounted. A recipe with no `setup_cmds` copies nothing and runs nothing. A failing setup command stops the rest and is
+// not thrown (the deployment's checks then report what is missing); its output is discarded, since it may print a secret.
+function copySetupOutput(dir, to, written, setup, pathEnv) {
+  const cmds = (setup?.setup_cmds ?? []).filter((cmd) => typeof cmd === "string");
+  if (!cmds.length) return;
+  const secrets = setup.secret_files ?? [];
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
+  const scratch = path.join(parent, `tree-${crypto.randomUUID()}`);
+  // Without Git (or if adding the worktree fails) setup runs in a plain directory.
+  let worktree = false;
+  try {
+    git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", scratch, "HEAD"]);
+    worktree = true;
+    git(scratch, ["read-tree", "HEAD"]);
+  } catch { fs.mkdirSync(scratch, { recursive: true }); }
+  // the build's configured path_env, as preflight runs setup with it (env-preflight); without one, the tracker's own PATH
+  const env = { ...process.env, ...(typeof pathEnv === "string" && pathEnv ? { PATH: pathEnv } : {}), PWD: scratch };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
+  try {
+    for (const name of written) {
+      const from = path.join(to, name), into = path.join(scratch, name);
+      fs.mkdirSync(path.dirname(into), { recursive: true });
+      fs.cpSync(from, into, { verbatimSymlinks: true });
+    }
+    const realDir = fs.realpathSync(dir);
+    for (const name of secrets.map((s) => String(s).replace(/\/+$/, ""))) {
+      try {
+        const real = fs.realpathSync(path.join(dir, name));
+        if (!inside(realDir, real) || !fs.statSync(real).isFile()) continue;
+        const into = path.join(scratch, name);
+        if (!inside(scratch, into)) continue;
+        fs.mkdirSync(path.dirname(into), { recursive: true });
+        if (!inside(scratch, fs.realpathSync(path.dirname(into)))) continue;
+        fs.rmSync(into, { force: true });
+        fs.copyFileSync(real, into);
+        fs.chmodSync(into, fs.statSync(real).mode & 0o777);
+      } catch { /* absent: setup runs without it, as in preflight */ }
+    }
+    const before = worktree ? null : listTree(scratch);
+    for (const cmd of cmds) {
+      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
+      if (r.error || r.status !== 0) break;
+    }
+    if (worktree) copyProduced(scratch, to, setupProduced(scratch, secrets));
+    else {
+      const kinds = listTree(scratch);
+      copyProduced(scratch, to, [...kinds.keys()].filter((name) => !before.has(name) && !secretPath(secrets, name) && !SKIPPED_PARTS.some((part) => name.split("/").includes(part))));
+    }
+  } finally {
+    let removed = !worktree;
+    if (worktree) try { git(dir, ["worktree", "remove", "--force", "--force", scratch]); removed = true; } catch { /* pruned below */ }
+    fs.rmSync(parent, { recursive: true, force: true });
+    if (!removed) try { git(dir, ["worktree", "prune"]); } catch { /* left for git's own prune */ }
+  }
+}
+
+// Where a container reads the changed-file list of its revision pair; every exec names it in SPEC_RALPH_CHANGED_FILES.
+export const CHANGED_FILES_TARGET = "/spec-ralph/changed-files.txt";
+export { gitAbsent, GIT_ABSENT_REASON };
+
+// The tracker's own bind mount of each service's changed-file list (never part of the recipe, so the approved hash and
+// recipe_digest are unchanged). lists: {alias: [path]}; owners: {service: alias}. A service no alias owns gets the
+// only alias's list, or an empty one. -> {files: {service: host file}, model}
+function mountChangedFiles(model, dir, lists, owners) {
+  const folder = path.join(dir, "changed-files");
+  fs.mkdirSync(folder, { recursive: true, mode: 0o755 });
+  fs.chmodSync(folder, 0o755);
+  const aliases = Object.keys(lists);
+  const files = {};
+  const withMounts = structuredClone(model);
+  for (const [name, service] of Object.entries(withMounts.services ?? {})) {
+    const alias = owners?.[name] ?? (aliases.length === 1 ? aliases[0] : null);
+    const paths = [...new Set(lists[alias] ?? [])].sort();
+    const file = path.join(folder, `${digest(name).slice(0, 16)}.txt`);
+    fs.writeFileSync(file, paths.map((p) => `${p}\n`).join(""), { mode: 0o644 });
+    fs.chmodSync(file, 0o644);
+    files[name] = { file, paths };
+    service.volumes = [...(service.volumes ?? []).filter((v) => v?.target !== CHANGED_FILES_TARGET),
+      { type: "bind", source: file, target: CHANGED_FILES_TARGET, read_only: true }];
+  }
+  return { files, model: withMounts };
 }
 
 export const ONLY_SOURCE = "an inline recipe and a compose_file are not accepted here: the approved environment recipe is the only source of the deployment";
@@ -81,11 +278,15 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   const found = results.map(({ entry, a }) => ({ ...entry, ...a }));
   if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo", anyApproved: false };
   const hashes = Object.fromEntries(found.map((e) => [e.alias, e.sha256]));
-  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes };
+  const service_repos = Object.fromEntries(found.flatMap((e) => Object.keys(e.recipe.compose?.services ?? {}).map((name) => [name, e.alias])));
+  // each repo's approved setup commands and secret files, by its directory in the snapshot: what a deployment's snapshot runs
+  // once in a clean tree to give it the recipe's setup output (copySetupOutput)
+  const setup = Object.fromEntries(found.map((e) => [e.rel ?? ".", { setup_cmds: e.recipe.setup_cmds ?? [], secret_files: e.secret_files ?? [] }]));
+  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos, setup };
   const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
   // the same problems preflight reports; at least one repo is approved, so this is a refusal, never a fallback
   if (merged.problems.length) return { approved: false, reason: "union", detail: `the approved recipes of the workspace repos do not merge: ${merged.problems.join("; ")}`, anyApproved: true };
-  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
+  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos, setup };
 }
 
 // The answer for a target where some repo's recipe is not approved. anyApproved says whether any repo of the target has an
@@ -200,14 +401,118 @@ export function runtimeClaims(acs, rows) {
   return [...claims];
 }
 
+// The container check of a red-on-base Verification command in a build whose preflight was bypassed: no baseline exists
+// to judge its failures against, so it is never credited.
+export const NO_BYPASSED_BASELINE = "no container baseline: preflight was bypassed";
+
 // Docker and service output can carry secrets: drop the recipe's secret-looking environment values, then any line
 // that names a credential. Without a Compose model (config failed before one existed) only the line rule applies.
 export function redact(text, model) {
-  const values = Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
-    .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4);
-  let out = String(text ?? "");
-  for (const [, value] of values) out = out.replaceAll(value.replaceAll("$$", "$"), "[redacted]");
-  return out.split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
+  return redactValues(text, model).split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
+}
+
+// The value pass of `redact` alone: every configured value is masked in full wherever it occurs, in any encoding.
+function redactValues(text, model) {
+  return maskValues(text, secretValues(model), () => "[redacted]");
+}
+// One pattern per value that matches it however each character was printed, in any mixture: the character itself, its
+// JSON short escape (and that escape escaped again, for JSON inside JSON), "\uXXXX" in either hex case (a surrogate pair
+// above the BMP), its UTF-8 bytes as "%XX" in either hex case, and "+" for a space (form encoding).
+const reEscape = (text) => text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+const anyCase = (hex) => [...hex].map((c) => /[a-f]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c).join("");
+function valuePattern(value) {
+  const parts = [...value].map((ch) => {
+    const forms = new Set([reEscape(ch)]);
+    const json = JSON.stringify(ch).slice(1, -1);
+    if (json !== ch) forms.add(reEscape(json)).add(reEscape(JSON.stringify(json).slice(1, -1)));
+    if (ch === "/") forms.add(reEscape("\\/"));
+    forms.add([...Array(ch.length).keys()].map((i) => "\\\\u" + anyCase(ch.charCodeAt(i).toString(16).padStart(4, "0"))).join(""));
+    forms.add([...Buffer.from(ch, "utf8")].map((byte) => "%" + anyCase(byte.toString(16).padStart(2, "0"))).join(""));
+    if (ch === " ") forms.add("\\+");
+    return `(?:${[...forms].join("|")})`;
+  });
+  return new RegExp(parts.join(""), "g");
+}
+// Replace every occurrence of every value in `text`, in any encoding (`valuePattern`): all match spans are found on the
+// original text and overlapping or touching spans are merged first, so a value that contains, overlaps or abuts another
+// never leaves a fragment behind. replace(spanText) -> the replacement of one merged span.
+function maskValues(text, values, replace) {
+  const source = String(text ?? "");
+  const spans = [];
+  for (const value of new Set(values)) {
+    if (typeof value !== "string" || !value) continue;
+    const pattern = valuePattern(value);
+    for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
+      spans.push([match.index, match.index + match[0].length]);
+      pattern.lastIndex = match.index + 1;
+    }
+  }
+  if (!spans.length) return source;
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged = [];
+  for (const [from, to] of spans) {
+    const last = merged.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else merged.push([from, to]);
+  }
+  let out = "", cursor = 0;
+  for (const [from, to] of merged) {
+    out += source.slice(cursor, from) + replace(source.slice(from, to));
+    cursor = to;
+  }
+  return out + source.slice(cursor);
+}
+// The secret-looking environment values of a Compose model, as they appear at runtime, and the contents of its secret
+// files when the model was read with `withSecretFiles`.
+function secretValues(model) {
+  return [...Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
+    .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4)
+    .map(([, value]) => value.replaceAll("$$", "$")), ...(model?.[SECRET_FILE_VALUES] ?? [])];
+}
+const SECRET_FILE_VALUES = Symbol("secret file values");
+const SECRET_FILE_LIMIT = 64 * 1024;
+// The model with the contents of every top-level Compose secret declared by `file` (resolved against the project
+// directory), each as written and with its trailing line break removed, since a service reads the value either way.
+function withSecretFiles(model, projectDir) {
+  if (!model) return model;
+  const values = [];
+  for (const secret of Object.values(model.secrets ?? {})) {
+    if (typeof secret?.file !== "string") continue;
+    try {
+      const file = path.resolve(projectDir, secret.file);
+      if (fs.statSync(file).size > SECRET_FILE_LIMIT) continue;
+      const text = fs.readFileSync(file, "utf8");
+      for (const value of new Set([text, text.replace(/\r?\n$/, ""), text.trim()])) if (value) values.push(value);
+    } catch {}
+  }
+  return { ...model, [SECRET_FILE_VALUES]: values };
+}
+
+// The secret set of host runs in `repos` (directories), as one model for `signatureDisplay`: each repo's recipe Compose
+// model as `compose config` resolves it (the model a deployment of that recipe starts from; the recipe's own model when
+// Docker cannot resolve it), with the contents of its Compose secret files and of the recipe's `secret_files`.
+export async function hostSecretModel(repos) {
+  const services = {};
+  const values = [];
+  for (const [i, dir] of repos.entries()) {
+    let recipe = null;
+    try { recipe = loadRecipe(dir).recipe; } catch {}
+    let model = recipe?.compose && typeof recipe.compose === "object" ? recipe.compose : null;
+    if (model) {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-host-compose-"));
+      try {
+        const file = path.join(temp, "compose.json");
+        fs.writeFileSync(file, JSON.stringify(model), { mode: 0o600 });
+        model = (await resolveComposeModel({ root: dir, file, projectDir: dir, project: "specwf-host-" + crypto.randomBytes(6).toString("hex") })).model;
+      } catch {} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    }
+    const resolved = withSecretFiles(model ?? {}, dir);
+    for (const [name, service] of Object.entries(resolved.services ?? {})) services[`${i}:${name}`] = service;
+    values.push(...resolved[SECRET_FILE_VALUES]);
+    const listed = withSecretFiles({ secrets: Object.fromEntries((Array.isArray(recipe?.secret_files) ? recipe.secret_files : []).map((file, k) => [k, { file }])) }, dir);
+    values.push(...listed[SECRET_FILE_VALUES]);
+  }
+  return { services, [SECRET_FILE_VALUES]: values };
 }
 
 // Redact the whole stderr before cutting it, so a secret is never split past the redaction.
@@ -310,6 +615,100 @@ export function proofBatchKey(info, images, { service, argv, timeout_sec, level 
     service, argv, timeout_sec, level]);
 }
 
+// A token is word characters only (no digit, no hex letter, no vowel), so normalization rules such as "<dur>" and
+// "<hex>" never consume it, and it spells no failure or credential word.
+const TOKEN = /_QZ[GHJKLMNPQRSTVWXYZ]*_?/g;
+const tokenFor = (value) => "_QZ" + [...digest(value).slice(0, 16)].map((c) => "GHJKLMNPQRSTVWXY"[Number.parseInt(c, 16)]).join("") + "_";
+const failureSigs = (obs) => (obs && obs.exit !== 0 && obs.recognized ? obs.sigs : []);
+// The one mapping from a run's raw output to the signatures that are stored or shown, used by the container's `execute`
+// and by the host's record_wave_merge alike, with the same secret set (`secretValues` of the model): judging stays on
+// the raw observation, and every stored signature, reason or detail goes through the result.
+//   -> {redactForStorage, displayOf(rawSigs), displayFailures(rawObservation)}
+export function signatureDisplay(delta, { exit, killed = false, text, stderr = "", environment = null }, model) {
+  // display only: the masked observation spells signatures and decides nothing
+  const tokens = new Map();
+  const tokenize = (value) => maskValues(value, secretValues(model), (span) => {
+    const token = tokenFor(span);
+    tokens.set(token, span);
+    return token;
+  });
+  const masked = delta.observationOf({ exit, killed, output: tokenize(text), stderr: exit === 0 ? tokenize(stderr) : null, environment });
+  const detokenize = (value) => value.replace(TOKEN, (token) => tokens.get(token) ?? token);
+  const redactForStorage = (value) => redact(String(value ?? "").replace(TOKEN, "[redacted]"), model);
+  // raw signature -> the masked signature of the single source line that yields exactly it, or null. Built once, on
+  // the lines that hold a configured value; each line is observed alone, raw and masked.
+  let perLine = null;
+  const lineDisplay = (sig) => {
+    if (!perLine) {
+      perLine = new Map();
+      for (const line of text.split("\n")) {
+        const hidden = tokenize(line);
+        if (hidden === line) continue;
+        const raw = delta.observationOf({ exit: 1, output: line }).sigs;
+        const shown = delta.observationOf({ exit: 1, output: hidden }).sigs;
+        if (raw.length === 1 && shown.length === 1 && !perLine.has(raw[0])) perLine.set(raw[0], shown[0]);
+      }
+    }
+    return perLine.get(sig) ?? null;
+  };
+  // raw signatures -> their display forms, index-aligned and one for one, multiplicity kept. Each raw signature is
+  // paired with the masked signature that detokenizes to exactly it; with `fallback` (the masked observation found the
+  // same failures) a raw signature that normalization made inexact is paired with the remaining masked signature that
+  // shares the most text with it, never by list position, since masking can change the sorted order (R-16).
+  const align = (sigs, fallback) => {
+    const list = sigs ?? [];
+    const used = new Set();
+    const pick = list.map((sig) => {
+      const i = masked.sigs.findIndex((m, j) => !used.has(j) && detokenize(m) === sig);
+      if (i !== -1) used.add(i);
+      return i;
+    });
+    // R-20: a raw signature the whole-text masked observation does not spell (masking changed which lines are
+    // failures, or normalization changed the value's text) is spelled from its own source line alone: that line is
+    // masked and normalized by itself, so masking one line never changes how another signature is shown.
+    const own = list.map((sig, k) => pick[k] === -1 ? lineDisplay(sig) : null);
+    const shared = (a, b) => {
+      let head = 0, tail = 0;
+      while (head < a.length && head < b.length && a[head] === b[head]) head++;
+      while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+      return head + tail;
+    };
+    if (fallback) list.forEach((sig, k) => {
+      if (pick[k] !== -1 || own[k] !== null) return;
+      let best = -1, score = -1, tied = false;
+      masked.sigs.forEach((m, j) => {
+        if (used.has(j)) return;
+        const s = shared(detokenize(m), sig);
+        if (s > score) { best = j; score = s; tied = false; }
+        else if (s === score && m !== masked.sigs[best]) tied = true;
+      });
+      // a tie between different texts would be broken by position: show the signature as unknown instead
+      if (best !== -1 && !tied) { used.add(best); pick[k] = best; }
+    });
+    return pick.map((i, k) => own[k] !== null ? redactForStorage(own[k]) : i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
+  };
+  const displayOf = (sigs) => align(sigs, false);
+  // A failure list is shown index-aligned with the raw failure signatures; the inexact fallback applies only when the
+  // masked observation found the same failures (same count, same recognition).
+  const displayFailures = (obs) => {
+    const raw = failureSigs(obs);
+    const alike = masked.recognized === obs.recognized && masked.sigs.length === obs.sigs.length && masked.capped === obs.capped;
+    return align(raw, alike && raw.length > 0);
+  };
+  const displayNew = (obs, newSigs) => {
+    const raw = failureSigs(obs);
+    const shown = displayFailures(obs);
+    const used = new Set();
+    return (newSigs ?? []).map((sig) => {
+      const i = raw.findIndex((r, j) => !used.has(j) && r === sig);
+      if (i === -1 || shown.length !== raw.length) return displayOf([sig])[0];
+      used.add(i);
+      return shown[i];
+    });
+  };
+  return { redactForStorage, displayOf, displayFailures, displayNew };
+}
+
 export function deploymentStore(stateDir) {
   const runDir = (run) => {
     if (!runtimeRunId.test(run ?? "")) throw new Error("invalid run id");
@@ -320,13 +719,15 @@ export function deploymentStore(stateDir) {
     return path.join(runDir(run), id);
   };
   const metadata = (dir) => json(path.join(dir, "deployment.json"));
-  const composeModel = (dir) => { try { return json(path.join(dir, "compose.json")); } catch { return null; } };
+  const composeModel = (dir) => { try { return withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
   const docker = (args, cwd, seconds) => exec("docker", ["--context", "orbstack", ...args], {
     cwd, env: env(), timeout: seconds * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
   });
+  const changedFilesEnv = `--env=SPEC_RALPH_CHANGED_FILES=${CHANGED_FILES_TARGET}`;
+  const containerExec = (dir, info, service, argv, seconds) => compose(dir, info, ["exec", "-T", changedFilesEnv, service, ...argv], seconds);
   const compose = (dir, info, args, seconds) => docker([
     "compose", "--project-directory", path.join(dir, "source"), "--env-file", "/dev/null",
     "-p", info.project, "-f", path.join(dir, "compose.json"), ...args,
@@ -368,7 +769,8 @@ export function deploymentStore(stateDir) {
   };
   // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
   // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
-  const start = async (run, target, { compose_file, recipe, approved } = {}) => {
+  // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
+  const start = async (run, target, { compose_file, recipe, approved, changed_files = {} } = {}) => {
     if (approved) {
       if (compose_file !== undefined || recipe !== undefined) throw new Error(ONLY_SOURCE);
       const model = approved.compose;
@@ -386,7 +788,8 @@ export function deploymentStore(stateDir) {
     save(dir, info);
     let phase = "snapshot";
     try {
-      info.source = snapshot(target.repos, root);
+      // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
+      info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false, pathEnv: approved?.path_env });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
       phase = "resolve Compose recipe";
       const input = path.join(dir, "recipe.json");
@@ -402,13 +805,16 @@ export function deploymentStore(stateDir) {
       }
       const projectDir = recipe !== undefined ? root : path.dirname(file);
       const { model, normalized } = await resolveComposeModel({ root, file, projectDir, project: info.project, listed: approved?.services ?? [] });
-      fs.writeFileSync(path.join(dir, "compose.json"), normalized + "\n", { mode: 0o600 });
+      const mounted = mountChangedFiles(model, dir, changed_files, approved?.service_repos);
+      fs.writeFileSync(path.join(dir, "compose.json"), JSON.stringify(mounted.model) + "\n", { mode: 0o600 });
       info.recipe_digest = digest(normalized);
+      const { dependencyChangesOf } = await import("../bin/lane-iter.mjs");
+      info.dependency_changes = Object.fromEntries(Object.entries(mounted.files).map(([name, { paths }]) => [name, dependencyChangesOf(paths)]));
       info.status = "starting";
       save(dir, info);
       phase = "start and wait for services";
       await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
-        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, model); });
+        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir)); });
       if (approved) {
         // every listed service must be running and healthy now, not only at the moment `up` returned
         const rows = await services(dir, info);
@@ -440,9 +846,154 @@ export function deploymentStore(stateDir) {
     if (logService === undefined) return { ...info, ...(rows ? { services: rows } : {}) };
     if (!rows?.some((row) => row.service === logService)) throw new Error("logs require a service in this deployment");
     const { stdout, stderr } = await compose(dir, info, ["logs", "--no-color", "--tail", "25", logService], 15);
-    const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
+    const logs = redact(stdout + stderr, composeModel(dir));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
+  // Every command run (probe and check alike) goes through `execute`, which keeps three boundaries apart:
+  //   1. `observeRaw`: the raw output (written to a private temp log that is removed at once, or a retained exit-0
+  //      output, in which case no command ran: `ran: false`) is the only input to check-delta's observationOf. Every
+  //      classification (infrastructure error, execution error, non-run), every signature and every delta comparison is
+  //      made on that raw observation; masked text never decides a verdict or a probe disposition (R-10).
+  //   2. display: the same text with every configured value (in every encoding) replaced by an opaque token is observed
+  //      a second time, only to spell signatures for people. A raw signature is shown as the masked signature that
+  //      detokenizes to it; one without such a counterpart is shown as "[redacted line]". Display text is never compared.
+  //   3. `redactForStorage`: the last step on every string that is stored or returned (signatures, reasons, details).
+  // Only a non-zero exit with recognized failure lines has failure signatures (`failureSigs`); the output of a passing
+  // run, and the last-lines fallback of an unrecognized one, are never stored as failures.
+  const observeRaw = (delta, { exit, killed, text, stderr, environment }) =>
+    delta.observationOf({ exit, killed, output: text, stderr: exit === 0 ? stderr : null, environment });
+  // The state directory's comparison key: one random HMAC key for every run, created by the probe that records a
+  // baseline, so a capture is comparable across runs and repeated preflights. A check never creates it; without it no
+  // baseline is known, and the check digests with a throwaway key.
+  const keyFile = () => path.join(stateDir, "orbstack", "baseline-key");
+  const baselineFile = (run) => path.join(runDir(run), "baselines.json");
+  const readText = (file) => { try { return String(fs.readFileSync(file, "utf8")); } catch { return null; } };
+  const storeKey = (create) => {
+    const stored = readText(keyFile())?.trim();
+    if (stored && /^[0-9a-f]{64}$/.test(stored)) return stored;
+    if (!create) return null;
+    const key = crypto.randomBytes(32).toString("hex");
+    try { fs.writeFileSync(keyFile(), key, { mode: 0o600, flag: "wx" }); }
+    catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const winner = readText(keyFile())?.trim();
+      if (!winner || !/^[0-9a-f]{64}$/.test(winner)) throw err;
+      return winner;
+    }
+    return key;
+  };
+  const digests = (key, sigs) => (sigs ?? []).map((sig) => crypto.createHmac("sha256", key).update(sig).digest("hex"));
+  // Baselines are kept per claim as keyed digests of the raw signatures (R-11). The probe does not know which claims
+  // will use its command (preflight probes each command once, and a record holds no command), so it files each capture,
+  // never merged with another, under the facts a baseline record repeats (`captureKey`), with a digest of its service and
+  // argv. The first check of a claim against a given record binds that record to one capture: the latest capture of the
+  // same command, else the only capture filed under the record's facts; with several and none of its command, the
+  // baseline is unknown and gets no credit. Every later check of that claim and record uses exactly that binding.
+  // Display text only finds the captures a record could have come from; it never merges two of them and is never compared.
+  const captureKey = (service, { sigs, capped, truncated, environment }) =>
+    digest(JSON.stringify([service, sigs ?? [], !!capped, !!truncated, environment ?? null]));
+  const readBaselines = (run) => {
+    try {
+      const value = JSON.parse(readText(baselineFile(run)) ?? "{}") ?? {};
+      return { seq: Number.isInteger(value.seq) ? value.seq : 0, captures: value.captures ?? {}, claims: value.claims ?? {}, preflight: value.preflight ?? null };
+    } catch { return { seq: 0, captures: {}, claims: {}, preflight: {} }; }
+  };
+  const saveBaselines = (run, state) => fs.writeFileSync(baselineFile(run), JSON.stringify(state), { mode: 0o600 });
+  const commandOf = (service, argv, timeout_sec) => digest(JSON.stringify([service, argv ?? [], timeout_sec ?? null]));
+  // A capture is filed with the base revision(s) its deployment was snapshotted from: a record names its base_commit,
+  // and a capture from another base revision is never used for its delta credit (R-19).
+  const basesOf = (info) => Object.values(info.source?.heads ?? {}).filter((sha) => typeof sha === "string").sort();
+  const rememberCapture = (run, key, command, list, bases, comparator) => {
+    const state = readBaselines(run);
+    const same = JSON.stringify([command, list, bases, comparator]);
+    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? [], c.comparator ?? null]) !== same),
+      { command, digests: list, bases, comparator, seq: ++state.seq }];
+    saveBaselines(run, state);
+  };
+  // A capture is valid for a record by what it was captured against, never by the run that made it: the record's
+  // environment (part of `captureKey`), its comparator and its base_commit.
+  const capturedAgainst = (c, record) => c.comparator === (record.comparator ?? null) && (!c.bases?.length || c.bases.includes(record.base_commit));
+  // -> [{command, digests, bases, comparator}]: the captures other runs of this state directory (a preflight, or a
+  // repeated preflight) filed under `key` with a recorded base, and captured against one of `records`.
+  const otherCaptures = (run, key, records) => {
+    let runs = [];
+    try { runs = fs.readdirSync(path.join(stateDir, "orbstack")).filter((r) => r !== run && runtimeRunId.test(r)); } catch {}
+    return runs.flatMap((other) => Object.entries(readBaselines(other).captures)
+      .filter(([k]) => key === undefined || k === key)
+      .flatMap(([k, list]) => list.filter((c) => c.bases?.length && records.some((record) => capturedAgainst(c, record)))
+        .map((c) => ({ key: k, command: c.command, digests: c.digests, bases: c.bases, comparator: c.comparator ?? null }))));
+  };
+  // A build copies, at creation, the other runs' captures against its baseline records. From then on a check without
+  // captures of its own reads only that copy, never another run's file: of the same command, captured against the
+  // record, every copy agreeing on its digests. This is how a build finds the raw signatures behind a baseline its
+  // preflight captured. A run that holds no such copy (one not made by build creation) looks at the other runs directly.
+  const adoptPreflightCaptures = (run, records) => {
+    const preflight = {};
+    for (const { key, ...c } of otherCaptures(run, undefined, records ?? [])) (preflight[key] ??= []).push(c);
+    fs.mkdirSync(runDir(run), { recursive: true, mode: 0o700 });
+    saveBaselines(run, { ...readBaselines(run), preflight });
+  };
+  const preflightCaptures = (run, state, key, command, record) => (state.preflight ? state.preflight[key] ?? [] : otherCaptures(run, key, [record]))
+    .filter((c) => c.command === command && capturedAgainst(c, record)).map((c) => c.digests);
+  const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
+    const state = readBaselines(run);
+    const command = commandOf(service, argv, timeout_sec);
+    const binding = `${record.digest}:${command}`;
+    const bound = state.claims[claim]?.[binding];
+    if (Array.isArray(bound)) return bound;
+    const key = captureKey(service, record);
+    const captures = [...(state.captures[key] ?? [])].filter((c) => capturedAgainst(c, record)).sort((a, b) => b.seq - a.seq);
+    const own = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
+    let chosen = own ? own.digests : null;
+    if (!chosen && !captures.length) {
+      const found = preflightCaptures(run, state, key, command, record);
+      if (found.length && found.every((f) => JSON.stringify(f) === JSON.stringify(found[0]))) chosen = found[0];
+    }
+    if (!chosen || !storeKey(false)) return null;
+    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen };
+    saveBaselines(run, state);
+    return chosen;
+  };
+  const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
+    const delta = await import("../bin/check-delta.mjs");
+    const ran = !retained?.output;
+    let output, exit, killed = false, error = null;
+    try {
+      output = ran ? await containerExec(dir, info, service, argv, timeout_sec) : retained.output;
+      exit = 0;
+    } catch (err) {
+      error = err;
+      output = { stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+      exit = Number.isInteger(err.code) ? err.code : null;
+      killed = !!err.killed || exit === null;
+    }
+    const model = composeModel(dir);
+    // Every step of the private observation log (allocate, protect, write, read back) is one unit: a legacy check never
+    // needed the observation, so any failure of it keeps the run's own exit and verdict (R-15, R-17).
+    let text;
+    try {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-observation-"));
+      try {
+        fs.chmodSync(temp, 0o700);
+        const log = path.join(temp, "output.log");
+        fs.writeFileSync(log, `${output.stdout ?? ""}\n${output.stderr ?? ""}`, { mode: 0o600 });
+        text = String(fs.readFileSync(log, "utf8"));
+      } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    } catch (err) {
+      if (lifecycle) throw err;
+      const redactForStorage = (value) => redact(String(value ?? ""), model);
+      return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
+    }
+    const stderr = String(output.stderr ?? "");
+    const environment = info.environment_sha256 ?? null;
+    const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
+    const { redactForStorage, displayOf, displayFailures, displayNew } = signatureDisplay(delta, { exit, killed, text, stderr, environment }, model);
+    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
+  };
+  // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
+  // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
+  // display form of the failure signatures; a captured baseline's digests of its raw signatures, keyed with the state
+  // directory's key, are kept in the run directory.
   const probe = async (run, id, definition, ceiling) => {
     const { service, argv, timeout_sec = 120 } = definition;
     const dir = location(run, id);
@@ -451,21 +1002,47 @@ export function deploymentStore(stateDir) {
     if (claimCheckProblem({ ...definition, claim: "AC-1" }, ceiling)) throw new Error("invalid preflight check definition");
     const rows = await services(dir, info);
     if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
-    const { nonRunReason, infrastructureFailure, reportedTestFailure } = await import("../bin/check-delta.mjs");
+    const { classifyObservation, preflightDisposition } = await import("../bin/check-delta.mjs");
     const start = performance.now();
-    try {
-      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
-      const ok = !nonRunReason(stdout + "\n" + stderr) && !infrastructureFailure(stderr);
-      return { ok, exit: 0, duration_ms: Math.round(performance.now() - start), detail: ok ? "command ran" : "no test ran or infrastructure failed" };
-    } catch (err) {
-      const output = `${err.stdout ?? ""}\n${err.stderr ?? ""}`;
-      const ok = !err.killed && err.code === 1 && !nonRunReason(output) && !infrastructureFailure(output) && reportedTestFailure(output);
-      const detail = ok ? "assertion failed on the base" : err.killed ? "check timed out or exceeded its output limit" :
-        err.code === 126 || err.code === 127 ? "tool or script cannot run" : "command failed without a recognized baseline assertion";
-      return { ok, exit: Number.isInteger(err.code) ? err.code : null, duration_ms: Math.round(performance.now() - start), detail };
-    }
+    const { observation: obs, output, redactForStorage, displayFailures } = await execute(dir, info, service, argv, timeout_sec);
+    const duration_ms = Math.round(performance.now() - start);
+    const observation_class = classifyObservation(obs);
+    const noGit = gitAbsent({ exit: obs.exit, text: `${output.stdout ?? ""}\n${output.stderr ?? ""}`, argv });
+    const disposition = noGit ? "blocked" : preflightDisposition(obs);
+    const failures = failureSigs(obs);
+    const sigs = displayFailures(obs);
+    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(storeKey(true), failures), basesOf(info), obs.comparator ?? null);
+    const detail = noGit ? `blocked: ${GIT_ABSENT_REASON}` : disposition === "ready" ? "ready: command ran" :
+      disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
+      obs.killed ? "blocked: check timed out or exceeded its output limit" :
+      obs.exit === 126 || obs.exit === 127 ? "blocked: tool or script cannot run" :
+      obs.infrastructure_failure ? "blocked: infrastructure failed" :
+      obs.non_run ? `blocked: no test ran: ${obs.non_run}` : "blocked: command failed without a recognized failure";
+    return { ok: disposition !== "blocked", disposition, observation_class, sigs, capped: obs.capped, truncated: obs.truncated,
+      environment: obs.environment, comparator: obs.comparator, exit: obs.exit, duration_ms, detail: redactForStorage(detail),
+      ...(noGit ? { git_absent: true } : {}) };
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path }, ceiling, batch) => {
+  // The comparator's facts on a lifecycle receipt: display forms of the failure signatures, never raw output.
+  const lifecycleFields = async (obs, seen, judged, strategy, baseline, dependencyChanges) => {
+    const { classifyObservation, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs");
+    // One display list, index-aligned with the raw failure signatures; each new signature is shown as the entry of the
+    // raw failure it is, so both lists carry the same redactForStorage output (R-14).
+    const shown = obs && seen ? seen.displayFailures(obs) : [];
+    const newShown = seen?.displayNew && obs ? seen.displayNew(obs, judged?.new_sigs) : (judged?.new_sigs ?? []).map(() => "[redacted line]");
+    return {
+      strategy: strategy ?? null, observation_class: obs ? classifyObservation(obs) : null,
+      failure_signatures: shown, new_signatures: newShown,
+      signatures_capped: obs?.capped ?? false,
+      comparator_version: COMPARATOR_VERSION, dependency_changes: dependencyChanges ?? [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
+    };
+  };
+  // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) adds the comparator's observation
+  // to the receipt; `strategy: "baseline-delta"` with a `baseline` record then judges the run with the shared comparator:
+  // a non-zero exit by gateVerdict (a recognized failure through judgeDelta), and an exit-zero run that does not
+  // classify as passed (an execution or infrastructure error) is blocked with gateVerdict's reason. Both judge the
+  // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
+  // check runs and records exactly as it always has.
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false }, ceiling, batch) => {
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
@@ -481,19 +1058,69 @@ export function deploymentStore(stateDir) {
     })));
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
-    const retained = key ? batch.get(key) : null;
+    const retained = key ? batch.get(key) ?? null : null;
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
     async function hashArtifact() {
-      const { stdout } = await compose(dir, info, ["exec", "-T", service, "sha256sum", "--", artifact_path], timeout_sec);
+      const { stdout } = await containerExec(dir, info, service, ["sha256sum", "--", artifact_path], timeout_sec);
       const match = stdout.match(/^([a-f0-9]{64}) [ *][^\r\n]+\r?\n?$/);
       if (!match) throw new Error("artifact hash was not reported");
       return match[1];
     }
-    let outcome = "blocked", reason, exitCode = null, output, artifactDigest;
+    const delta = await import("../bin/check-delta.mjs");
+    const judging = lifecycle && strategy === "baseline-delta" && baseline && typeof baseline === "object";
+    // The comparator judges in digest space: `changed` is decided on the record exactly as given (a digest that no
+    // longer matches its content, or another claim's baseline); its displayed signatures are then replaced by the keyed
+    // digests of the raw signatures this claim's baseline was captured with (`claimBaseline`), and the candidate's raw
+    // signatures by their digests under the same state-directory key. A record the run holds no capture for is judged signature by
+    // signature (`givenInDigests`). The receipt
+    // names the given record's digest; `fromDigests` turns the comparator's new signatures back into the candidate's
+    // own, consuming each pair once so multiplicity is kept.
+    // A record the run holds no capture for (a preflight run's, a hand-written one): a signature without a marker is its
+    // own comparison form (display only ever adds markers); one whose configured values were masked ("[redacted]") matches
+    // a candidate failure whose own redacted display is that text and that held a configured value, each candidate
+    // failure used once; one with a line marker ("[redacted line]") stands for unknown text and matches nothing.
+    const givenInDigests = (given, candidate, pairs, candidateKey) => {
+      const raw = candidate.sigs ?? [];
+      const shown = seen ? seen.displayFailures(candidate) : [];
+      const display = shown.length === raw.length ? shown : raw.map(() => null);
+      const used = new Set();
+      return given.map((sig) => {
+        if (typeof sig !== "string" || /\[redacted line\]/.test(sig)) return "unmatched:" + crypto.randomUUID();
+        if (!sig.includes("[redacted]")) return digests(candidateKey, [sig])[0];
+        const i = raw.findIndex((r, j) => !used.has(j) && display[j] === sig && r !== sig);
+        if (i === -1) return "unmatched:" + crypto.randomUUID();
+        used.add(i);
+        return pairs[i][0];
+      });
+    };
+    const inDigests = (candidate) => {
+      const changed = baseline.digest !== baselineDigest(baseline) || baseline.claim !== claim;
+      const given = Array.isArray(baseline.sigs) ? baseline.sigs : [];
+      const bound = changed ? null : claimBaseline(run, service, argv, timeout_sec, claim, baseline);
+      const known = bound && bound.length === given.length ? bound : null;
+      const candidateKey = storeKey(false) ?? crypto.randomBytes(32).toString("hex");
+      const pairs = (candidate.sigs ?? []).map((sig, i) => [digests(candidateKey, [sig])[0], sig, i]);
+      const sigs = known ?? givenInDigests(given, candidate, pairs, candidateKey);
+      const fromDigests = (list) => {
+        const used = new Set();
+        return (list ?? []).map((d) => {
+          const pair = pairs.find(([value, , i]) => value === d && !used.has(i));
+          used.add(pair[2]);
+          return pair[1];
+        });
+      };
+      return { record: { ...baseline, sigs, changed }, observation: { ...candidate, sigs: pairs.map(([value]) => value) }, fromDigests };
+    };
+    let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null, ran = false;
+    let seen = null, recheckFailed = false, digestBefore = null;
     try {
-      const { checkResult, nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
-      const digestBefore = artifact_path ? await hashArtifact() : null;
-      output = retained?.output ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const { checkResult, nonRunReason, reportedTestFailure } = delta;
+      digestBefore = artifact_path ? await hashArtifact() : null;
+      seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle });
+      ({ ran } = seen);
+      if (lifecycle) obs = seen.observation;
+      if (seen.error) throw seen.error;
+      output = seen.output;
       const { stdout, stderr } = output;
       const text = stdout + "\n" + stderr;
       exitCode = 0;
@@ -502,30 +1129,86 @@ export function deploymentStore(stateDir) {
       else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
         reason = "deterministic unit proof has no valid executed-test evidence";
       else if (stdout.split(/\r?\n/).includes(expected)) {
-        if (digestBefore && digestBefore !== await hashArtifact()) reason = "artifact changed during the verification check";
+        let digestAfter = digestBefore;
+        if (digestBefore) {
+          try { digestAfter = await hashArtifact(); }
+          catch (err) {
+            // A lifecycle check is verified only if every step after the command succeeds; a failed final hash
+            // recheck blocks it and is named, never judged as the command's exit (R-18).
+            if (!lifecycle) throw err;
+            recheckFailed = true;
+          }
+        }
+        if (recheckFailed) reason = "artifact hash recheck failed";
+        else if (digestBefore && digestBefore !== digestAfter) reason = "artifact changed during the verification check";
         else {
           outcome = verdict;
           artifactDigest = digestBefore;
         }
       }
       else reason = "expected assertion output absent";
+      // An exit-zero delta run the comparator does not classify as passed proves nothing (R-6).
+      if (judging && !recheckFailed && delta.classifyObservation(obs) !== "passed") {
+        const space = inDigests(obs);
+        const gate = delta.gateVerdict("baseline-delta", space.record, space.observation);
+        outcome = "blocked";
+        artifactDigest = undefined;
+        reason = gate.reason;
+      }
     } catch (err) {
       exitCode = typeof err.code === "number" ? err.code : null;
       reason = err.killed ? "check exceeded its time or output limit" : `check failed (exit ${typeof err.code === "number" ? err.code : "unknown"})`;
+      // The integration gate's baseline-delta rule: every non-zero exit of a delta check (a recognized failure, an
+      // execution error, a timeout, a non-run) is judged by the shared comparator on the raw observation (`observeRaw`) in
+      // digest space (`inDigests`), and its
+      // verdict and reason are stored as gateVerdict defines them; the container builds no reason of its own.
+      // A recognized failure is judged by the module's exported judgeDelta (gateVerdict's G3-G5 rows, called through the
+      // export so a test double of the comparator reaches the container too) and named exactly as gateVerdict names it.
+      if (lifecycle && strategy === "baseline-delta" && !judging && preflight_bypassed && obs && delta.classifyObservation(obs) === "recognized-failure")
+        reason = NO_BYPASSED_BASELINE;
+      if (judging && obs) {
+        const { record, observation: candidate, fromDigests } = inDigests(obs);
+        if (delta.classifyObservation(obs) === "recognized-failure") {
+          const d = delta.judgeDelta(record, candidate);
+          const named = d.refused ?? (d.ok ? "pre-existing failures only" : `new failures: ${d.new_sigs.length}`);
+          judged = { ...d, verdict: d.ok ? "verified" : "failed",
+            reason: d.incomplete && !named.includes(d.incomplete) ? `${named} (${d.incomplete})` : named };
+        } else judged = delta.gateVerdict("baseline-delta", record, candidate);
+        if (judged.new_sigs) judged = { ...judged, new_sigs: fromDigests(judged.new_sigs) };
+        outcome = judged.verdict === "verified" ? verdict : "blocked";
+        reason = judged.reason;
+        // R-18 on this path too: a delta verdict stands only if the final artifact hash recheck also succeeds.
+        if (judged.verdict === "verified" && digestBefore) {
+          let digestAfter = null;
+          try { digestAfter = await hashArtifact(); } catch { recheckFailed = true; }
+          if (recheckFailed || digestAfter !== digestBefore) {
+            outcome = "blocked";
+            reason = recheckFailed ? "artifact hash recheck failed" : "artifact changed during the verification check";
+          } else artifactDigest = digestBefore;
+        }
+      }
+    }
+    if (lifecycle && seen?.output && gitAbsent({ exit: seen.exit, text: `${seen.output.stdout ?? ""}\n${seen.output.stderr ?? ""}`, argv })) {
+      outcome = "blocked";
+      reason = GIT_ABSENT_REASON;
+      artifactDigest = undefined;
     }
     // 1.23.0: a check that prints its expected line only behind `cond && echo <line>` says nothing once the condition
     // stops holding, so a later FIXED attestation can never replay it to show the fixed state. Warn at the time it is
     // recorded, while the command can still be rewritten to print the observed state in both outcomes.
     // Only a finding claim (F-NNN) can become an adoption receipt; acceptance and pin checks are pass-only by design.
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
-    // Raw program output can contain secrets. Persist only the selected assertion and outcome.
+    // Raw program output can contain secrets. Persist only the selected assertion, the outcome and scrubbed facts.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
-      ...(retained ? { reused_from: retained.evidenceId } : {}),
+      ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
-      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
+      ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
+      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
+      ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    if (key && outcome === "verified" && !retained) batch.set(key, { output, evidenceId });
+    // Only an executed exit-zero run that verified may stand in for a later identical check.
+    if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
     return receipt;
   };
   const evidence = (run, id) => {
@@ -547,7 +1230,14 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, probe, list, evidence, receipts, cleanup };
+  return { start, status, stop, check, probe, list, evidence, receipts, cleanup, adoptPreflightCaptures };
+}
+
+// A container baseline record is {claim, base_commit, sigs, capped, truncated, environment, comparator, digest}; its digest
+// is the sha256 of the canonical JSON (sorted keys) of the other seven fields. Writers and the delta check share this.
+const BASELINE_FIELDS = ["base_commit", "capped", "claim", "comparator", "environment", "sigs", "truncated"];
+export function baselineDigest(record) {
+  return digest(JSON.stringify(Object.fromEntries(BASELINE_FIELDS.map((key) => [key, record?.[key] ?? null]))));
 }
 
 export function manualReceiptMatches(procedure, receipt) {
