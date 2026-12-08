@@ -183,7 +183,7 @@ test("P-8.6 classify returns the Context table's value for one synthetic record 
     ["control launch fails", record({ drive: driveFails("action") }), controlOf({ launch: phase(false) }), "environment_blocked"],
     ["control has no recipe hash", record({ drive: driveFails("action") }), controlOf({}, { environment_sha256: null }), "environment_blocked"],
     ["control doctor ownership", record({ drive: driveFails("action") }), controlOf({ doctor: check("ownership") }), "environment_blocked"],
-    ["control doctor helpers", record({ drive: driveFails("action") }), controlOf({ doctor: check("helpers") }), "environment_blocked"],
+    ["control doctor helpers", record({ drive: driveFails("action") }), controlOf({ doctor: check("helpers") }), "unclassified"],
     ["control doctor readiness", record({ drive: driveFails("action") }), controlOf({ doctor: phase(false, [{ name: "h", outcome: "blocked" }]) }), "environment_blocked"],
     ["control fails elsewhere (drive)", record({ drive: driveFails("action") }), controlOf({ drive: driveFails("action") }), "procedure_drift"],
     ["control fails elsewhere (evidence)", record({ drive: driveFails("action") }), controlOf({ evidence: phase(false) }), "procedure_drift"],
@@ -221,15 +221,15 @@ test("P-8.7 a failing setup command is environment_blocked with that command as 
   assert.equal(upProjects(since).length, 0, "no deployment was started");
 });
 
-test("P-8.8 a helper changed and committed with a product break makes the control fail Doctor's helper check, so the candidate is environment_blocked (known issue KI-1)", async () => {
+test("P-8.8 a helper changed and committed with a product break makes the control fail Doctor's helper check, so the candidate stays unclassified", async () => {
   dock.setControl({});
   const h = fresh();
   await credit(h);
   commitBroken(h.repo, "helper-product");
   const result = await run(h);
-  assert.equal(result.classification, "environment_blocked");
+  assert.equal(result.classification, "unclassified");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
-  assert.equal(record.classification, "environment_blocked");
+  assert.equal(record.classification, "unclassified");
   assert.equal(failedStep(record, "drive"), "create-item", "the candidate passed Doctor and failed the action step");
   const control = readExecution(h.stateDir, h.repo, record.control_execution_id);
   assert.equal(control.phases.doctor.ok, false);

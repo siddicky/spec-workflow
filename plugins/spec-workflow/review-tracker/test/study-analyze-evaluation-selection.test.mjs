@@ -6,7 +6,7 @@ import { analyzeStudyV2 } from "../bin/study-analyze.mjs";
 
 test("keeps the last valid evaluation after a newer observation fails validation", (t) => {
   const archive = "/fixture";
-  const root = "/fixture/pilot/episode";
+  const root = "/fixture/.episodes-v2/episode";
   const study = {
     assigned_at: "2026-01-02T00:00:00Z",
     roster_sha256: "roster",

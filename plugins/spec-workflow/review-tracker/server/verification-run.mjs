@@ -48,8 +48,9 @@ function doctorFailure(doctorPhase) {
 // What a failed action or evidence step means, from the control: the current procedure at the credited revision.
 function fromControl(control) {
   if (!control) return "unclassified";
-  // the control's Launch or any Doctor check failed (spec D10), helper digests included
-  if (control.environment_sha256 === null || !phaseOk(control.phases?.launch) || !phaseOk(control.phases?.doctor)) return "environment_blocked";
+  if (control.environment_sha256 === null || !phaseOk(control.phases?.launch)) return "environment_blocked";
+  if (!phaseOk(control.phases?.doctor))
+    return doctorFailure(control.phases?.doctor) === "helpers" ? "unclassified" : "environment_blocked";
   return PHASE_NAMES.every((name) => phaseOk(control.phases?.[name])) ? "product_defect" : "procedure_drift";
 }
 

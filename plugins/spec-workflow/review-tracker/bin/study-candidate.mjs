@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { experimentArchive } from "../server/experiment.mjs";
 import { sha256 } from "./study-canonical.mjs";
 
 const BATCH = 256; // blobs read per `git cat-file --batch` call, so memory stays bounded on large trees
@@ -57,20 +58,13 @@ function* readBlobs(repo, shas) {
 
 // 1-based line numbers (of the first occurrence, per string) of every study metadata string in bytes.
 function metadataLines(bytes, needles) {
-  const lines = new Set();
-  for (const needle of needles) {
-    const at = bytes.indexOf(needle);
-    if (at === -1) continue;
-    // Every occurrence is a leak, so every line holding one is reported.
-    let from = at;
-    while (from !== -1) {
-      let line = 1;
-      for (let i = bytes.indexOf(10); i !== -1 && i < from; i = bytes.indexOf(10, i + 1)) line++;
-      lines.add(line);
-      from = bytes.indexOf(needle, from + 1);
-    }
+  if (!needles.length) return [];
+  const hits = [];
+  for (const [index, line] of bytes.toString("utf8").split("\n").entries()) {
+    const lower = line.toLowerCase();
+    if (needles.some((needle) => lower.includes(needle))) hits.push(index + 1);
   }
-  return [...lines].sort((a, b) => a - b);
+  return hits;
 }
 
 function metadataStrings(study) {
@@ -79,7 +73,7 @@ function metadataStrings(study) {
   add(study.protocol?.study_id);
   for (const arm of study.arms ?? study.protocol?.arms ?? []) { add(arm.arm_id); add(arm.description); }
   for (const episode of study.episodes ?? []) add(episode.evaluator_id);
-  return [...strings].map((s) => Buffer.from(s, "utf8"));
+  return [...strings].map((s) => s.toLowerCase());
 }
 
 function declaredHeldOut(study) {
@@ -113,7 +107,7 @@ function resolveReal(p) {
 const isInside = (child, root) => child === root || child.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
 // checkCandidate(study, studyDir, episodeId, repo, archiveRoot) -> {ok, problems: [{kind, id?, path, line?, source}]}
-// archiveRoot is the directory that holds <study_id>/<episode_id> archives (default: the tracker state directory's experiments).
+// archiveRoot holds experiment archives (default: the tracker state directory's experiments).
 export function checkCandidate(study, studyDir, episodeId, repo, archiveRoot = path.join(stateDir(), "experiments")) {
   const episode = (study?.episodes ?? []).find((e) => e.episode_id === episodeId);
   if (!episode) throw new Error(`episode ${episodeId} is not in this study`);
@@ -174,7 +168,7 @@ export function checkCandidate(study, studyDir, episodeId, repo, archiveRoot = p
 
   // study_files_in_candidate: files a lane could read must not sit inside the candidate repo.
   const manifestFile = path.resolve(studyDir, `${episode.episode_id}.experiment.json`);
-  const archive = path.join(path.resolve(archiveRoot), study.protocol?.study_id ?? "", episode.episode_id);
+  const archive = experimentArchive(path.resolve(archiveRoot), study.protocol?.study_id ?? "", episode.episode_id, { version2: true });
   for (const where of [path.resolve(studyDir), manifestFile, archive]) {
     if (isInside(resolveReal(where), root)) report({ kind: "study_files_in_candidate", path: where, source: "manifest" });
   }

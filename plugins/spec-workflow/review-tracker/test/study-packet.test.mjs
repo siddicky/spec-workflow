@@ -38,7 +38,7 @@ function makeStudy(studyId = "pilot-study-1", taskPrefix = "t", describe) {
   const protocol = { study_id: studyId, hypothesis: "arms differ", primary_metric: "verified delivery", evaluation_protocol: "eval-v1", evaluation_protocol_file: protocolDoc,
     evaluation_window_days: 14, missing_measurement_policy: "count as failure", harness_version: "h-1", arms: ARMS.map((a) => makeArm(a, describe?.(a))), seed: "00".repeat(32) };
   const study = assignStudyV2(protocol, tasks, dir, { stateDir });
-  const roots = study.episodes.map((e) => path.join(stateDir, "experiments", studyId, e.episode_id));
+  const roots = study.episodes.map((e) => path.join(stateDir, "experiments", ".episodes-v2", e.episode_id));
   return { study, roots, episode: study.episodes[0], root: roots[0] };
 }
 
@@ -198,6 +198,16 @@ test("P-4.7 a study record that does not belong to the archive is refused", () =
   assert.throws(() => blindEpisodeV2(root, without), message);
   assert.throws(() => blindEpisodeV2(root, { ...study, protocol: { ...study.protocol, study_id: "pilot-study-2" } }), message);
   assert.throws(() => blindEpisodeV2(root, { ...study, roster_sha256: "0".repeat(64) }), message);
+  const missingDigest = { ...study, episodes: study.episodes.map(({ manifest_sha256, ...e }) => e) };
+  assert.throws(() => blindEpisodeV2(root, missingDigest), message);
+  const editedRoster = { ...study, episodes: study.episodes.map((e) => ({ ...e, arm_id: "edited" })) };
+  assert.throws(() => blindEpisodeV2(root, editedRoster), message);
+  const manifestFile = path.join(root, "manifest.json");
+  const bytes = fs.readFileSync(manifestFile, "utf8");
+  fs.writeFileSync(manifestFile, bytes + " ");
+  assert.throws(() => blindEpisodeV2(root, study), message);
+  fs.writeFileSync(manifestFile, bytes);
+  assert.equal(blindEpisodeV2(root, study).evaluator_id, episode.evaluator_id);
 });
 
 test("P-5.1 an evaluation bound to another packet, patch list or revision is refused and a matching one is returned", () => {

@@ -279,7 +279,8 @@ Every step runs through the deployment store's `store.check`, the same call `run
 | Doctor helper-digest check failed, or a `precondition` Drive step failed | `procedure_drift` |
 | An `action` or evidence step failed, and `credit.json` has no entry for this feature id | `unclassified` |
 | Same failure, the feature id has a credit entry: the control run (the **current** procedure at the credited revision) passes | `product_defect` |
-| Same, control's Launch or any Doctor check fails (ownership, revision, environment, helpers or readiness; spec D10) | `environment_blocked` |
+| Same, control's Launch or Doctor ownership, revision, environment or readiness check fails (spec D10) | `environment_blocked` |
+| Same, control's Doctor helper-digest check fails | `unclassified` |
 | Same, control fails elsewhere | `procedure_drift` |
 | Every phase ok | `pass` |
 

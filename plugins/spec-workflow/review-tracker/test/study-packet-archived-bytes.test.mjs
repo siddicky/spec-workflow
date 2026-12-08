@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { rosterDigest } from "../bin/study-canonical.mjs";
 import { blindEpisodeV2 } from "../bin/study-packet.mjs";
 
 test("a patch that is not valid UTF-8 is left out and listed as unavailable", (t) => {
@@ -19,14 +20,14 @@ test("a patch that is not valid UTF-8 is left out and listed as unavailable", (t
   const manifest = {
     ...episode,
     study_id: "sample-study",
-    roster_sha256: "1".repeat(64),
+    roster_sha256: rosterDigest([episode]),
     task_id: "task",
     evaluation_protocol: "eval",
   };
   const study = {
     protocol: { study_id: manifest.study_id, arms: [] },
     roster_sha256: manifest.roster_sha256,
-    episodes: [episode],
+    episodes: [{ ...episode, manifest_sha256: sha256(JSON.stringify(manifest)) }],
   };
   const snapshot = {
     artifacts: [],

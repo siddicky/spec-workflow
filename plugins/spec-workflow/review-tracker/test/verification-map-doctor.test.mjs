@@ -189,3 +189,15 @@ test("P-3.8 same source.heads['.'] but a tracked file changed in the worktree af
   assert.deepEqual(result.steps, []);
   assertNoDrive(l, since);
 });
+
+test("Doctor refuses a deployment reached through another execution's symlink", async () => {
+  const l = await launched();
+  const other = uuid();
+  const root = path.join(l.stateDir, "orbstack");
+  fs.symlinkSync(path.join(root, l.executionId), path.join(root, other));
+  const since = dock.calls().length;
+  const result = await l.run({ executionId: other });
+  assert.equal(result.failed, "ownership");
+  assert.deepEqual(result.steps, []);
+  assert.equal(dock.calls().length, since, "ownership was decided before any Docker call");
+});

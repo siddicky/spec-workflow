@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { analyzeStudyV2 } from "../bin/study-analyze.mjs";
 
-const root = "/fixture/pilot/e";
+const root = "/fixture/.episodes-v2/e";
 const study = {
   assigned_at: "2026-01-02T00:00:00Z",
   protocol: { study_id: "pilot", evaluation_window_days: 1, arms: [{ arm_id: "arm-a" }] },

@@ -61,11 +61,13 @@ Each lane gets its own port block for dev servers (`$SPEC_RALPH_PORT`), reserved
 
 Two mechanisms act on a PARTIAL or NOT-FIXED verdict. Both are on by default and have a run setting that turns them off.
 
-**Reproduction handoff (`repro_handoff`).** The attester is read-only, so it cannot write a test into the worktree. Its prompt asks it to put one failing test in its output for each defect it can demonstrate: a `REPRO R-n:` line, a `FILE:` (a new test file), a `CMD:` (a command that runs only that file) and the whole file in a fenced block. The tracker stores them on the task, not the lane, so they outlive a lane that is returned. At the start of the task's next iteration, before the executor runs, the lane runner writes each file into the lane's worktree and runs its command. A reproduction is kept only if the command fails because a test failed; a pass, a timeout, a command that could not start, a runner that ran no test, a command that names a test file that does not exist, or a silent exit rejects it. A kept reproduction is then:
+**Reproduction handoff (`repro_handoff`).** The attester is read-only, so it cannot write a test into the worktree. Its prompt asks it to put one failing test in its output for each defect it can demonstrate: a `REPRO R-n:` line, a `FILE:` (a new test file), a `CMD:` (a command that runs only that file) and the whole file in a fenced block. The tracker stores them on the task, not the lane, so they outlive a lane that is returned. For existing, legacy-rules, and workspace runs, at the start of the task's next iteration, before the executor runs, the lane runner writes each file into the lane's worktree and runs its command. A reproduction is kept only if the command fails because a test failed; a pass, a timeout, a command that could not start, a runner that ran no test, a command that names a test file that does not exist, or a silent exit rejects it. A kept reproduction is then:
 
 - listed in the executor's prompt as a check it must make pass, and put back into a fresh lane that lacks the file;
 - a check of every iteration, so the iteration fails while it does not pass;
 - a merge check for its wave and every later wave, once it has passed on a lane that merges.
+
+In new rules-2 single-repo builds, the tracker runs the stored test in the approved environment on the reviewed head before handoff. It reruns those bytes at the lane head and again at the merged head. A tracked receipt binds each run to its oracle, environment, revision, and attempt. Validation can confirm, refute, or remain unresolved. Unresolved items and blocks filed as notes appear in open risks. Select an approved `repro_service` at creation if the runtime checks and recipe leave the service ambiguous.
 
 The executor may fix a defect in the test itself (a wrong import or path), but an edit or a deletion is recorded and the next attester must answer it as a `FLAG J-n`, like a test-edit flag. Deleting the file fails the iteration. A reproduction that was not kept reaches the executor as prose.
 
@@ -120,5 +122,5 @@ The tracker only hands out the command lines; Claude Code launches them as backg
 
 - Executors cannot push: a `pre-push` hook that always fails is injected into their git config, and Claude executors are also denied push and PR commands. A change to remote refs creates an attributable, recoverable publication hold; missing verification is also held. Resolve it with evidence and continue the same build.
 - Executors otherwise have a full shell. "Stay inside the worktree" is an instruction, not an enforced boundary.
-- A reproduction's `CMD` is written by an attester model and run in the lane's worktree without an approval step. `repro_handoff: false` removes the feature.
+- An attester writes each reproduction command. In new rules-2 single-repo builds it must confirm in the approved environment before it reaches the lane worktree. Existing, legacy-rules, and workspace runs use the host validation path. `repro_handoff: false` removes the feature.
 - Review, attest and gate lanes run read-only: codex with its own sandbox, Claude in plan mode with edit tools disabled, and grok and muse under an OS sandbox on macOS. On other platforms, grok and muse rely on their CLI's own switches, which were measured letting shell writes through.

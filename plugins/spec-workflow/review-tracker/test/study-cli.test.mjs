@@ -111,7 +111,7 @@ function assignV2(sb, name, { studyId, base, taskTexts = ["task one text\n", "ta
   const studyDir = path.join(sb.root, `study-${name}`);
   const study = ok(cli(sb, "study.mjs", ["assign", path.join(inputs, "protocol.json"), path.join(inputs, "tasks.json"), studyDir])).json();
   return { study, studyDir, studyFile: path.join(studyDir, "study.json"), studyId, inputs,
-    archive: (i) => path.join(sb.state, "experiments", studyId, study.episodes[i].episode_id),
+    archive: (i) => path.join(sb.state, "experiments", ".episodes-v2", study.episodes[i].episode_id),
     manifestFile: (i) => path.join(studyDir, `${study.episodes[i].episode_id}.experiment.json`) };
 }
 
@@ -159,7 +159,7 @@ test("P-3.4 a fresh check-candidate process reports the study id in the task tex
 
   for (const e of s.study.episodes) {
     assert.ok(!fs.readFileSync(path.join(s.studyDir, `${e.episode_id}.experiment.json`), "utf8").includes("task_file"));
-    assert.ok(!fs.readFileSync(path.join(sb.state, "experiments", studyId, e.episode_id, "manifest.json"), "utf8").includes("task_file"));
+    assert.ok(!fs.readFileSync(path.join(sb.state, "experiments", ".episodes-v2", e.episode_id, "manifest.json"), "utf8").includes("task_file"));
   }
 
   const clean = check("t2");
@@ -349,20 +349,20 @@ function runLifecycle(sb, repo) {
   const assignB = run("study.mjs", ["assign", inputsB.protocol, inputsB.tasks, dirB]);
   ok(assignA); ok(assignB);
   const studyA = assignA.json(), studyB = assignB.json();
-  const archive = (study, studyId, i) => path.join(sb.state, "experiments", studyId, study.episodes[i].episode_id);
+  const archive = (study, i) => path.join(sb.state, "experiments", ".episodes-v2", study.episodes[i].episode_id);
   const fileA = path.join(dirA, "study.json"), fileB = path.join(dirB, "study.json");
 
   const checkClean = run("study.mjs", ["check-candidate", fileA, studyA.episodes[0].episode_id, repo.repo]);
   const checkLeak = run("study.mjs", ["check-candidate", fileB, studyB.episodes[0].episode_id, repo.repo]);
 
-  step(() => captureBuild(repo, archive(studyA, "cli-life-alpha", 0)));
+  step(() => captureBuild(repo, archive(studyA, 0)));
   const observe = run("experiment.mjs", ["observe", path.join(dirA, `${studyA.episodes[0].episode_id}.experiment.json`), decision]);
-  const blindRun = run("study.mjs", ["blind", archive(studyA, "cli-life-alpha", 0), fileA]);
+  const blindRun = run("study.mjs", ["blind", archive(studyA, 0), fileA]);
   const packet = JSON.parse(blindRun.stdout);
   const packetFile = path.join(dirA, "packet.json"), evaluationFile = path.join(dirA, "evaluation.json");
   const evaluation = evaluationFor(packet);
   step(() => { fs.writeFileSync(packetFile, JSON.stringify(packet, null, 2) + "\n"); fs.writeFileSync(evaluationFile, JSON.stringify(evaluation, null, 2) + "\n"); });
-  const evaluate = run("study.mjs", ["evaluate", packetFile, evaluationFile, archive(studyA, "cli-life-alpha", 0), fileA]);
+  const evaluate = run("study.mjs", ["evaluate", packetFile, evaluationFile, archive(studyA, 0), fileA]);
   const analyze = run("study.mjs", ["analyze", fileA]);
 
   return { setup, final: current, studyA, studyB, dirA, dirB, checkClean, checkLeak, observe, blindRun, evaluate, analyze, evaluation, packet, repo, repoFiles, repoStatus, sourceStatus,
@@ -398,15 +398,15 @@ test("P-13.1 one lifecycle runs end to end and writes only inside the study dire
 
   // Every new file is one of the permitted records; the sandbox holds nothing else new.
   const sb = { root: path.dirname(r.dirA) };
-  const archiveDirs = (study, studyId) => study.episodes.map((e) => path.join("state", "experiments", studyId, e.episode_id));
+  const archiveDirs = (study) => study.episodes.map((e) => path.join("state", "experiments", ".episodes-v2", e.episode_id));
   const permitted = [];
   const exact = (rel) => permitted.push((p) => p === rel);
-  for (const [dir, study, studyId, own] of [[r.dirA, r.studyA, "cli-life-alpha", ["packet.json", "evaluation.json"]], [r.dirB, r.studyB, "cli-life-beta", []]]) {
+  for (const [dir, study, own] of [[r.dirA, r.studyA, ["packet.json", "evaluation.json"]], [r.dirB, r.studyB, []]]) {
     const rel = path.relative(sb.root, dir);
     exact(path.join(rel, "study.json"));
     for (const e of study.episodes) exact(path.join(rel, `${e.episode_id}.experiment.json`));
     for (const name of own) exact(path.join(rel, name));
-    for (const a of archiveDirs(study, studyId)) {
+    for (const a of archiveDirs(study)) {
       exact(path.join(a, "manifest.json"));
       permitted.push((p) => p.startsWith(a + path.sep) && /^runs\/[^/]+\/\d+-[^/]+\.json$/.test(p.slice(a.length + 1)));
       permitted.push((p) => p.startsWith(a + path.sep) && /^blobs\/[0-9a-f]{64}$/.test(p.slice(a.length + 1)));

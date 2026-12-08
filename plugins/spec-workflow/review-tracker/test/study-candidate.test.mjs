@@ -165,7 +165,7 @@ test("candidate check: archive root inside the repo, also through a symlink, is 
   const direct = check(C0, { archiveRoot: inRepo });
   assert.deepEqual(direct.problems.map((p) => [p.kind, p.source]), [["study_files_in_candidate", "manifest"]]);
   const { id } = episodeAt(C0);
-  assert.equal(direct.problems[0].path, path.join(inRepo, STUDY_ID, id));
+  assert.equal(direct.problems[0].path, path.join(inRepo, ".episodes-v2", id));
   const link = path.join(tmpRoot, "link-to-repo");
   fs.symlinkSync(repo, link);
   const viaLink = check(C0, { archiveRoot: path.join(link, "archives") });
@@ -208,7 +208,7 @@ test("candidate check: task text metadata is reported as task_text, an edited or
 });
 
 test("candidate check: metadata on several lines is reported per line; held-out id is kept per entry", () => {
-  const c = commit(C0, { "multi.txt": `${STUDY_ID} and ${ARMS[1]}\nnothing\n${ARMS[2]}\n` });
+  const c = commit(C0, { "multi.txt": `${STUDY_ID.toUpperCase()} and ${ARMS[1]}\nnothing\n${ARMS[2].toUpperCase()}\n` });
   const r = check(c);
   assert.deepEqual(r.problems, [
     { kind: "study_metadata", path: "multi.txt", line: 1, source: "tree" },
