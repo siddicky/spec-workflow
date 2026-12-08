@@ -15,7 +15,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { tmpRoot, write, makeRepo, writePlan, claimsOf, runtimeFor } from "./helpers/realign.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { loadRecipe } from "../server/environment.mjs";
 import { deploymentStore, fingerprint, commandClaim } from "../server/orbstack.mjs";
 
@@ -198,3 +198,34 @@ test("the deployment's source is the target's fingerprint, which setup output do
   write(path.join(tree, "src", "b.js"), "export const b = 2;\n");
   assert.notEqual(fingerprint(target).digest, before.digest, "a source change still changes the digest");
 });
+
+// F-007: the clean setup run at snapshot time runs on the build's configured path_env, as preflight's setup does
+// (env-preflight runs setup with PATH set to path_env). An installer found only on path_env, not on the tracker's own PATH,
+// still produces its output in the deployed tree.
+test("a deployment's snapshot setup runs on the approved recipe's path_env: an installer only on path_env puts its executable in the deployed tree, and it runs there", async () => {
+  const installer = `rt-path-env-install-${crypto.randomBytes(6).toString("hex")}`;
+  const onlyBin = path.join(root, "path-env-only-bin");
+  write(path.join(onlyBin, installer), "#!/bin/sh\nmkdir -p node_modules/.bin && printf '#!/bin/sh\\necho \"pathtool ok\"\\n' > node_modules/.bin/pathtool && chmod +x node_modules/.bin/pathtool\n");
+  fs.chmodSync(path.join(onlyBin, installer), 0o755);
+  // the installer is not on the test process's PATH (the tracker's own PATH), only on the path_env given
+  const pathEnv = `${onlyBin}${path.delimiter}${process.env.PATH}`;
+  assert.notEqual(spawnSyncSh(`command -v ${installer}`, process.env.PATH).status, 0, "the installer is not on the tracker's PATH");
+  assert.equal(spawnSyncSh(`command -v ${installer}`, pathEnv).status, 0, "the installer is on path_env");
+  const repo = makeRepo(root, "path-env", { stateDir, files: { ".gitignore": "/node_modules/\n", "src/a.js": "export const a = 1;\n" } });
+  const own = loadRecipe(repo);
+  const store = deploymentStore(stateDir);
+  const info = await store.start(runId, { key: "path-env", repos: [{ dir: repo, rel: "." }] }, {
+    approved: { compose: own.recipe.compose, services: own.recipe.services, environment_sha256: own.sha256, setup: { ".": { setup_cmds: [installer], secret_files: [] } }, path_env: pathEnv },
+  });
+  assert.equal(info.status, "ready", JSON.stringify(info));
+  const up = calls().filter((c) => c.sub === "up").at(-1);
+  assert.ok(up.files.includes("node_modules/.bin/pathtool"), `the installed executable is in the deployed tree: ${up.files}`);
+  const ran = await store.check(runId, { deployment_id: info.deployment_id, claim: "AC-1", service: "web", argv: ["./node_modules/.bin/pathtool"], expected: "pathtool ok", observation: "the path_env-installed program runs" });
+  assert.equal(ran.outcome, "verified", JSON.stringify(ran));
+  assert.equal(fs.existsSync(path.join(repo, "node_modules")), false, "setup ran in a scratch tree, not in the checkout");
+  await store.stop(runId, info.deployment_id);
+});
+
+function spawnSyncSh(command, PATH) {
+  return spawnSync("/bin/sh", ["-c", command], { env: { ...process.env, PATH }, stdio: "ignore" });
+}
