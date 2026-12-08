@@ -59,6 +59,15 @@ try {
     assert.deepEqual(missingNamedTests(mono, "cd apps/web && npm test -- src/sib.test.ts"), ["src/sib.test.ts"]);
     assert.deepEqual(missingNamedTests(mono, "cd apps/web && npx vitest run tests/checkout.test.ts"), ["tests/checkout.test.ts"]);
   });
+  // a wrapper script that runs the runner from a subdirectory of its own names files relative to that directory
+  const wrap = path.join(root, "wrap");
+  put(wrap, "scripts/console-strict.sh", "#!/bin/sh\n");
+  put(wrap, "console/app/src/lanes/osa.test.tsx");
+  execFileSync("git", ["init", "-q", wrap]);
+  check("wrapper script: a file found once under a subdirectory is present", () => assert.deepEqual(missingNamedTests(wrap, "bash scripts/console-strict.sh src/lanes/osa.test.tsx"), []));
+  check("wrapper script: an absent file is still missing", () => assert.deepEqual(missingNamedTests(wrap, "bash scripts/console-strict.sh src/lanes/absent.test.tsx"), ["src/lanes/absent.test.tsx"]));
+  put(wrap, "other/app/src/lanes/osa.test.tsx");
+  check("wrapper script: a file found under two subdirectories is not taken as present", () => assert.deepEqual(missingNamedTests(wrap, "bash scripts/console-strict.sh src/lanes/osa.test.tsx"), ["src/lanes/osa.test.tsx"]));
   put(mono, "apps/web/package.json", '{"name":"@acme/frontend"}');
   put(mono, "apps/frontend/tests/checkout.test.ts");
   put(mono, "tests/checkout.test.ts");

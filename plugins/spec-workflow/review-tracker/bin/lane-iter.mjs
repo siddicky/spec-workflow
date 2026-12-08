@@ -560,10 +560,19 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
     ? roots.some((root) => exists(path.join(root, rel)))
     // Unresolved selectors may refer to a project outside the known package layout.
     : listedFiles.some((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
+  // A wrapper script may run the runner from a subdirectory of its own (`scripts/run.sh src/a.test.ts` that cds into
+  // app/): when the command names no directory, a token that is absent at the root but is the tail of exactly one
+  // file in the repo counts as present. A command that names its directory (`cd app && ...`) is judged there only.
+  const uniqueTail = (rel) => {
+    if (dirs.length) return false;
+    if (selectedDirs === null) resolveSelected();
+    const hits = listedFiles.filter((file) => file.endsWith(`/${rel}`) && exists(file));
+    return hits.length === 1;
+  };
   const missing = [];
   for (const rel of named) {
     if (missing.includes(rel) || !isTest(rel)) continue;
-    if (selectors.length ? inSelected(rel) : exists(rel) || dirs.some((d) => exists(`${d}/${rel}`))) continue;
+    if (selectors.length ? inSelected(rel) : exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || uniqueTail(rel)) continue;
     missing.push(rel);
   }
   return missing;
