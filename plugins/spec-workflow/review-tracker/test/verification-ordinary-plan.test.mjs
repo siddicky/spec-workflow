@@ -252,11 +252,12 @@ const FORMS_OUTPUTS = ["build/generated", "build/gen.json", "build/out/a.json"];
 const LINT = "#!/bin/sh\ntest -d \"$1\"\n";
 const LINT_PATH = "/opt/tools/bin/lint";
 // The fixture's own `curl`, first on the base proof's PATH (the approved image has no curl): a real HTTP GET of its one URL
-// argument that prints the body and, like curl without -f, exits 0 on any HTTP response and 7 when it cannot connect.
-const CURL = (node) => `#!${node}
+// argument that prints the body and, like curl without -f, exits 0 on any HTTP response and 7 when it cannot connect. It sends
+// the test's own token so the test's server counts only this fixture's requests (another lane's curl may reach it too).
+const CURL = (node, token) => `#!${node}
 const http = require("node:http");
 const url = process.argv.slice(2).find((a) => !a.startsWith("-"));
-http.get(url, (res) => { res.pipe(process.stdout); res.on("end", () => process.exit(0)); }).on("error", (e) => { process.stderr.write(\`curl: (7) \${e.message}\\n\`); process.exit(7); });
+http.get(url, { headers: { "x-fixture-curl": ${JSON.stringify(token)} } }, (res) => { res.pipe(process.stdout); res.on("end", () => process.exit(0)); }).on("error", (e) => { process.stderr.write(\`curl: (7) \${e.message}\\n\`); process.exit(7); });
 `;
 // Install the lint program at LINT_PATH when /opt/tools is absent and writable. -> a function removing it, or null.
 function installLint() {
@@ -307,7 +308,7 @@ async function runOnBase(repo, { home, toolsDir, fixtureBin, health }) {
   } finally {
     if (removeLint) removeLint();
   }
-  if (health.ours) assert.equal(health.hits() - hitsBefore, 1, "curl reached the server on localhost:3000 from the base proof");
+  assert.equal(health.hits() - hitsBefore, 1, "curl reached the server on localhost:3000 from the base proof");
   // the output bullets did their work with the base's own tools (the setup-installed tsc, not a registry download)
   for (const p of FORMS_OUTPUTS) assert.ok(fs.existsSync(path.join(base, p)), `${p} was written on the base`);
   assert.equal(fs.readFileSync(path.join(base, "build/out/a.json"), "utf8"), "{}\n");
@@ -316,18 +317,54 @@ async function runOnBase(repo, { home, toolsDir, fixtureBin, health }) {
 }
 const execFileGit = (args) => spawnSync("git", args, { encoding: "utf8" });
 
-// A server answering on localhost:3000 for the curl bullet, counting its /health hits. Something else already listening on
-// 3000 answers instead (ours: false); curl still has to exit 0 against it. -> {ours, hits(), close()}
-async function healthServer() {
+// A server this test owns on localhost:3000 for the curl bullet, counting the /health hits that carry `token` (the fixture curl's). Another process (another lane
+// running this same test) may hold 3000: binding is retried until the port is free, for at most HEALTH_PORT_WAIT_MS, and it
+// never answers through someone else's server. Ownership is checked on both 127.0.0.1 and ::1 (curl may resolve localhost to
+// either) with a token only this server knows. The caller holds it until its preflight and build finish. -> {hits(), close()}
+const HEALTH_PORT_WAIT_MS = 120000;
+async function healthServer(token) {
   let hits = 0;
   const server = http.createServer((req, res) => {
-    if (req.url === "/health") hits++;
+    if (req.url === "/health" && req.headers["x-fixture-curl"] === token) hits++;
+    if (req.url === `/${token}`) { res.writeHead(200); res.end(token); return; }
     res.writeHead(req.url === "/health" ? 200 : 404);
     res.end("ok\n");
   });
-  await new Promise((resolve) => { server.once("error", resolve); server.listen(3000, resolve); });
-  const ours = server.listening;
-  return { ours, hits: () => hits, close: () => new Promise((resolve) => (ours ? server.close(resolve) : resolve())) };
+  const deadline = Date.now() + HEALTH_PORT_WAIT_MS;
+  let lastError;
+  for (;;) {
+    lastError = await new Promise((resolve) => {
+      const onError = (err) => { server.off("listening", onListening); resolve(err); };
+      const onListening = () => { server.off("error", onError); resolve(null); };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(3000);
+    });
+    if (!lastError) {
+      const answers = await Promise.all(["127.0.0.1", "::1"].map((host) => ownerAnswer(host, token)));
+      if (answers.every((a) => a === token)) break;
+      await new Promise((resolve) => server.close(resolve));
+      lastError = new Error(`localhost:3000 is shared with another server (127.0.0.1 -> ${answers[0]}, ::1 -> ${answers[1]})`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`port 3000 stayed taken for ${HEALTH_PORT_WAIT_MS / 1000}s; the curl bullet needs this test's own server there: ${lastError.message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return { hits: () => hits, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+// What host:3000 answers for /<token>, or a description of the failure.
+function ownerAnswer(host, token) {
+  return new Promise((resolve) => {
+    const req = http.get({ host, port: 3000, path: `/${token}`, timeout: 2000 }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (d) => { body += d; });
+      res.on("end", () => resolve(body));
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (err) => resolve(`error ${err.code ?? err.message}`));
+  });
 }
 
 // The `docker` P-3.2's preflight runs under, first on PATH ahead of the helper's fake: every call is handed on unchanged to
@@ -424,9 +461,10 @@ async function ordinaryFormsActive(label) {
   }
 
   const fixtureBin = path.join(dir, "fixture-bin");
-  write(path.join(fixtureBin, "curl"), CURL(process.execPath));
+  const curlToken = `fixture-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  write(path.join(fixtureBin, "curl"), CURL(process.execPath, curlToken));
   fs.chmodSync(path.join(fixtureBin, "curl"), 0o755);
-  const health = await healthServer();
+  const health = await healthServer(curlToken);
   let run;
   let realRuns;
   try {
@@ -474,7 +512,7 @@ async function createFormsBuild(dir, repo, { home, toolsDir, fixtureBin, health 
   } finally {
     if (removeLint) removeLint();
   }
-  if (health.ours) assert.equal(health.hits() - hitsBefore, 1, "the preflight's curl reached the server on localhost:3000");
+  assert.equal(health.hits() - hitsBefore, 1, "the preflight's curl reached the server on localhost:3000");
   return { run, realRuns: executing.runs() };
 }
 
