@@ -28,10 +28,11 @@ export function gitRepo(dir) {
 // setup at snapshot time (copySetupOutput), never from the worktree's ignored files, so it does not depend on the worktree's
 // history (a retried, interrupted or no-op setup, a cache written between attempts). `setupOutput` is either true (each
 // repo's recipe is read from its `dir`) or {rel: {setup_cmds, secret_files}}, the approved recipe of each repo by its
-// directory in the snapshot. The setup output is copied, never hashed: it is the recipe's product, and a cache written into
-// it must not change the fingerprint receipts are matched by. A recipe with no `setup_cmds` adds nothing, and no path the
+// directory in the snapshot. `pathEnv`, when given, is the PATH that clean setup run uses (the build's path_env, as in
+// preflight); without it the run uses the tracker's own PATH. The setup output is copied, never hashed: it is the
+// recipe's product, and a cache written into it must not change the fingerprint receipts are matched by. A recipe with no `setup_cmds` adds nothing, and no path the
 // recipe lists in `secret_files` ever enters the snapshot (secrets reach a service only as Compose secrets).
-export function snapshot(repos, destination, { setupOutput = false } = {}) {
+export function snapshot(repos, destination, { setupOutput = false, pathEnv } = {}) {
   const heads = {}, contents = {};
   for (const { dir, rel = ".", exclude = [], clean_setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
@@ -74,7 +75,7 @@ export function snapshot(repos, destination, { setupOutput = false } = {}) {
       if (Array.isArray(clean_setup_output)) copyProduced(dir, path.resolve(destination, rel), clean_setup_output);
       else {
         const given = typeof setupOutput === "object" ? setupOutput[rel] : undefined;
-        copySetupOutput(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir));
+        copySetupOutput(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir), pathEnv);
       }
     }
     contents[rel] = hash.digest("hex");
@@ -175,7 +176,7 @@ function copyProduced(from, to, names) {
 // target, absolute or relative, leaves the scratch tree; a kept link is written relative, so it resolves wherever the tree
 // is mounted. A recipe with no `setup_cmds` copies nothing and runs nothing. A failing setup command stops the rest and is
 // not thrown (the deployment's checks then report what is missing); its output is discarded, since it may print a secret.
-function copySetupOutput(dir, to, written, setup) {
+function copySetupOutput(dir, to, written, setup, pathEnv) {
   const cmds = (setup?.setup_cmds ?? []).filter((cmd) => typeof cmd === "string");
   if (!cmds.length) return;
   const secrets = setup.secret_files ?? [];
@@ -188,7 +189,8 @@ function copySetupOutput(dir, to, written, setup) {
     worktree = true;
     git(scratch, ["read-tree", "HEAD"]);
   } catch { fs.mkdirSync(scratch, { recursive: true }); }
-  const env = { ...process.env, PWD: scratch };
+  // the build's configured path_env, as preflight runs setup with it (env-preflight); without one, the tracker's own PATH
+  const env = { ...process.env, ...(typeof pathEnv === "string" && pathEnv ? { PATH: pathEnv } : {}), PWD: scratch };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
   try {
     for (const name of written) {
@@ -787,7 +789,7 @@ export function deploymentStore(stateDir) {
     let phase = "snapshot";
     try {
       // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
-      info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false });
+      info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false, pathEnv: approved?.path_env });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
       phase = "resolve Compose recipe";
       const input = path.join(dir, "recipe.json");

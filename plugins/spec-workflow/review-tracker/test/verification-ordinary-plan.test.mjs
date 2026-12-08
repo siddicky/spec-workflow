@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   tmpRoot, write, read, git, makeRepo, writePlan, claimsOf, runtimeFor, execRules, installFakeDocker, createNewRulesBuild, drivers, refused,
 } from "./helpers/realign.mjs";
-import { commandClaim } from "../server/orbstack.mjs";
+import { commandClaim, snapshot } from "../server/orbstack.mjs";
 import { loadRecipe } from "../server/environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -478,6 +478,20 @@ async function ordinaryFormsActive(label) {
     await health.close();
   }
   checkFormsBuild(repo, run, realRuns);
+  // the ESLint bullet also runs from the deployment snapshot of the base commit, with the approved recipe's setup output in
+  // it (the tree a deployment's container is built from), not only in preflight's own worktree
+  const base = git(repo, "rev-parse", "HEAD");
+  const snapshotDir = path.join(dir, "deployment-snapshot");
+  fs.mkdirSync(snapshotDir);
+  const fixturePath = `${fixtureBin}${path.delimiter}${HOST_PATH}`;
+  const taken = snapshot([{ dir: repo, rel: "." }], snapshotDir, { setupOutput: { ".": { setup_cmds: SETUP_CMDS, secret_files: SECRET_FILES } }, pathEnv: fixturePath });
+  assert.equal(taken.heads["."], base, "the snapshot is of the base commit");
+  assert.ok(fs.existsSync(path.join(snapshotDir, "node_modules", ".bin", "eslint")), "the setup-installed eslint is in the deployment snapshot");
+  for (const file of SECRET_FILES) assert.ok(!fs.existsSync(path.join(snapshotDir, file)), `${file} is not in the deployment snapshot`);
+  const eslintCmd = "./node_modules/.bin/eslint src";
+  const fromSnapshot = spawnSync("/bin/sh", ["-c", eslintCmd], { cwd: snapshotDir, env: { ...process.env, PATH: fixturePath }, encoding: "utf8", timeout: 60000 });
+  assert.equal(fromSnapshot.status, 0, `${eslintCmd} exits 0 in the deployment snapshot\n${fromSnapshot.stdout}\n${fromSnapshot.stderr}`);
+  assert.ok(!fs.existsSync(path.join(repo, "node_modules")), "the snapshot's setup left the checkout clean");
   const obligations = (await call("impl_status", { run_id: run.run_id })).verification_obligations;
   assert.deepEqual(obligations.map((o) => o.cmd).sort(), [...ORDINARY_FORMS].sort());
   for (const o of obligations) {
@@ -550,11 +564,11 @@ function checkFormsBuild(repo, run, realRuns) {
 // A one-step build whose one Verification command is covered by a manual procedure ("manual"), an operator reason
 // ("reason") or nothing ("none", the control: its command keeps its runtime check). Probing is left at its default.
 // `execs` is every exec the build's preflight and creation made: the preflight's own fake docker and the one on PATH.
-async function coveredBuild(dir, name, cover, verification) {
+async function coveredBuild(dir, name, cover, verification, files = {}) {
   const claim = commandClaim(verification[0]);
   const plan_opts = { steps: 1, verification };
   const claims = claimsOf(plan_opts);
-  const repo = makeRepo(dir, name, { stateDir });
+  const repo = makeRepo(dir, name, { stateDir, files });
   const runtime = runtimeFor(claims, cover === "manual" ? { manual: [claim] } : cover === "reason" ? { skip: [claim] } : {});
   const unprovable = cover === "reason" ? { [claim]: "the operator checks this by hand on a phone" } : undefined;
   dock.setControl({ exec: execRules(cover === "none" ? claims : claims.filter((c) => c !== claim)) });
@@ -629,6 +643,34 @@ async function coveredItemsReady(label) {
   assert.equal(reasonObligation.disposition, "pending", JSON.stringify(reasonObligation));
   assert.match(reasonObligation.reason, /host check failed/);
   await refused(call("close_impl_run", { run_id: reason.run.run_id, outcome: "complete", reason: "fixture" }));
+
+  // an operator reason covers a command that passes on the base: ready, no probe, created, and completion still waits for
+  // the host pass, which the operator reason does not replace
+  const PASSING = "test -f docs/plan-format.md";
+  const passing = await coveredBuild(dir, "reason-pass", "reason", [PASSING], { "docs/plan-format.md": "# plan format\n" });
+  const passingOnBase = spawnSync("/bin/sh", ["-c", PASSING], { cwd: passing.repo, encoding: "utf8" });
+  assert.equal(passingOnBase.status, 0, `${PASSING} exits 0 on the base\n${passingOnBase.stderr}`);
+  assert.ok(!Object.hasOwn(passing.created[0], "preflight_verification"), JSON.stringify(passing.created[0]));
+  assertProbingNewRules(passing.run);
+  const passingRow = verificationRows(passing.run.preflight).find((r) => r.item === PASSING);
+  assert.equal(passingRow.disposition, "ready", JSON.stringify(passingRow));
+  assert.equal(passingRow.detail, "ready: operator reason");
+  assert.equal(passing.run.preflight.ready, true);
+  assert.deepEqual(passing.execs, [], "nothing is probed: the plan's one command is covered");
+  assert.ok(passing.run.run_id, "creation succeeds");
+  const d3 = await landWave(passing.run, { recordMerge: false });
+  await d3.assignMerge(passing.run);
+  // before the host pass is recorded, the obligation is pending and the run cannot close complete
+  const beforeHost = (await call("impl_status", { run_id: passing.run.run_id })).verification_obligations.find((o) => o.claim === passing.claim);
+  assert.equal(beforeHost.disposition, "pending", JSON.stringify(beforeHost));
+  await refused(call("close_impl_run", { run_id: passing.run.run_id, outcome: "complete", reason: "fixture" }));
+  const passed = await call("record_wave_merge", { run_id: passing.run.run_id });
+  assert.equal(passed.all_checks_passed, true, JSON.stringify(passed));
+  const passHost = read(passing.run.state_file).waves.at(-1).merge.verification.find((c) => c.cmd === PASSING);
+  assert.equal(passHost?.exit, 0, JSON.stringify(passHost));
+  // the host pass is what settles it: the operator reason waives only the container proof
+  const afterHost = (await call("impl_status", { run_id: passing.run.run_id })).verification_obligations.find((o) => o.claim === passing.claim);
+  assert.equal(afterHost.disposition, "waived", JSON.stringify(afterHost));
 
   // a manually covered bullet whose program is missing and that no step produces stays blocked
   const missing = "./tools/missing.sh";
