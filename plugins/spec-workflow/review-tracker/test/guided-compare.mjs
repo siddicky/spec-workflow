@@ -155,6 +155,24 @@ function copyTracker(dir) {
   return path.join(dir, "server");
 }
 
+// Scores one row from the driver's own evidence. A kill needs exit 1 with a recorded detection; a survivor needs exit 0,
+// no detection, and the whole budget spent. Anything else (a timeout, a zero-call run, a detection-less exit 1) is infra.
+export function rowOutcome({ timedOut, code, data, budget }) {
+  if (timedOut || !data || typeof data !== "object") return "infra_error";
+  const detection = data.detection ?? null;
+  if (code === 1 && detection !== null) return "killed";
+  if (code === 0 && detection === null && Number.isSafeInteger(data.spent_calls) && data.spent_calls >= budget) return "survived";
+  return "infra_error";
+}
+
+function infraReason(code, data, budget) {
+  if (!data || typeof data !== "object") return `driver exit ${code} without result`;
+  if (code === 1) return "driver exit 1 without a recorded detection";
+  if (code === 0 && (data.detection ?? null) !== null) return "driver exit 0 with a recorded detection";
+  if (code === 0) return `driver exit 0 after ${data.spent_calls} of ${budget} budgeted calls`;
+  return `driver exit ${code}`;
+}
+
 async function execute(out, opts) {
   const roster = read(path.join(out, "roster.json"));
   studyAndManifest(out);
@@ -207,9 +225,9 @@ async function execute(out, opts) {
         let data;
         try { data = read(resultFile); } catch {}
         const validResult = Boolean(data && Number.isSafeInteger(data.spent_calls) && data.spent_calls >= 0);
-        const outcome = !timedOut && validResult && end.code === 1 ? "killed" : !timedOut && validResult && end.code === 0 ? "survived" : "infra_error";
+        const outcome = rowOutcome({ timedOut, code: end.code, data, budget: roster.budget });
         append(out, { type: "end", row_id: row.row_id, outcome, driver_result: validResult ? resultFile : null,
-          reason: timedOut ? "row timed out" : end.error ?? (outcome === "infra_error" ? `driver exit ${end.code}${validResult ? "" : " without result"}` : null) });
+          reason: timedOut ? "row timed out" : end.error ?? (outcome === "infra_error" ? infraReason(end.code, data, roster.budget) : null) });
       } finally { fs.rmSync(copy, { recursive: true, force: true }); }
     }
     report(out);
@@ -237,18 +255,23 @@ function exportStudy(out) {
   if (mismatches.length) throw new Error(`expected one observation for: ${mismatches.map((row) => row.row_id).join(", ")}`);
 }
 
-try {
-  const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver"];
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) });
-  const [command, directory] = positionals;
-  if (!values.out && !directory) throw new Error("give --out <comparison directory>");
-  const out = path.resolve(values.out ?? directory);
-  if (command === "assign" || command === "run") assign(out, values);
-  if (command === "execute" || command === "run") process.exitCode = await execute(out, values);
-  else if (command === "report") report(out);
-  else if (command === "export") exportStudy(out);
-  else if (command !== "assign") throw new Error("expected assign, execute, run, report or export");
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+async function main() {
+  try {
+    const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver"];
+    const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) });
+    const [command, directory] = positionals;
+    if (!values.out && !directory) throw new Error("give --out <comparison directory>");
+    const out = path.resolve(values.out ?? directory);
+    if (command === "assign" || command === "run") assign(out, values);
+    if (command === "execute" || command === "run") process.exitCode = await execute(out, values);
+    else if (command === "report") report(out);
+    else if (command === "export") exportStudy(out);
+    else if (command !== "assign") throw new Error("expected assign, execute, run, report or export");
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
+
+const invoked = process.argv[1] ? (() => { try { return fs.realpathSync(process.argv[1]); } catch { return path.resolve(process.argv[1]); } })() : null;
+if (invoked && invoked === fs.realpathSync(fileURLToPath(import.meta.url))) await main();
