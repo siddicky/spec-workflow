@@ -11,6 +11,12 @@ import { spawnSync } from "node:child_process";
 import { classifyRun } from "../server/repro-evidence.mjs";
 import { nodeFailedEntries } from "../bin/check-delta.mjs";
 import { reproVerdict, nodeReportEnv } from "../bin/lane-iter.mjs";
+import { randomUUID } from "node:crypto";
+import { tmpRoot, makeRepo, git } from "./helpers/realign.mjs";
+import { installVmapDocker } from "./helpers/verification-map-fixture.mjs";
+import { deploymentStore } from "../server/orbstack.mjs";
+import { approvedRecipe } from "../server/environment.mjs";
+import { evidenceDigest } from "../server/repro-evidence.mjs";
 
 const FILES = {
   "bad.test.mjs": "const = 2;\n",
@@ -180,12 +186,16 @@ test("P-2.3 a failing test titled like its file, and one run through npm test, a
   }
 });
 
-test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from Node's own failure metadata", () => {
+test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from the harness-requested TAP report, never console text", () => {
   const failedOf = (run) => { const { wrappers, bodies } = nodeFailedEntries(run.report); return { wrappers, bodies }; };
-  const spec = capture(node("bad.test.mjs"), "spec");
-  assert.match(spec.text, /^✖ failing tests:/m);
-  assert.deepEqual(failedOf(spec), { wrappers: 1, bodies: 0 });
-  assert.deepEqual(failedOf(capture(node("exitcode.test.mjs"), "spec")), { wrappers: 1, bodies: 0 });
+  // the parse-error file and the passing-test-with-process.exitCode = 1 file: one failed wrapper, no failed body, read from
+  // the report; the console (default-reporter) text of the same run, plain or in colour, is no report at all
+  for (const file of ["bad.test.mjs", "exitcode.test.mjs"]) for (const reporter of ["spec", "color"]) {
+    const run = capture(node(file), reporter);
+    assert.match(run.text.replace(/\x1b\[[0-9;]*m/g, ""), /^✖ failing tests:/m, `${file} ${reporter}`);
+    assert.deepEqual(failedOf(run), { wrappers: 1, bodies: 0 }, `${file} ${reporter}`);
+    assert.equal(nodeFailedEntries(run.text), null, `${file} ${reporter}`);
+  }
   for (const reporter of ALL) {
     assert.deepEqual(failedOf(capture(node("bad.test.mjs"), reporter)), { wrappers: 1, bodies: 0 }, reporter);
     assert.deepEqual(failedOf(capture(node("exitcode.test.mjs"), reporter)), { wrappers: 1, bodies: 0 }, reporter);
@@ -289,4 +299,42 @@ test("P-2.6 a Node run is classified from the harness's report only", () => {
   assert.doesNotMatch(String(nested.report), /not ok/, String(nested.report));
   assert.equal(classify("validate", nested).class, "unresolved");
   assert.equal(reproVerdict({ exit: nested.exit, timed_out: false, report: nested.report }, nested.log, dir, nested.cmd, []).ok, false);
+});
+
+// The container path (the deployment store's runRepro, behind a fake docker that really runs the command) asks Node for the
+// same report: a real failing assertion is confirmed there, and a parse error or a passing test with process.exitCode = 1
+// is not, whichever reporter the command uses.
+test("P-2.7 a reproduction run in the container is classified from the report Node writes there", async (t) => {
+  const oraclePath = "tests/repro.test.mjs";
+  const root = tmpRoot("f001-container-");
+  const stateDir = path.join(root, "state");
+  const dock = installVmapDocker(root, {});
+  const repo = makeRepo(root, "repo", { stateDir, files: { [oraclePath]: FILES["pass.test.mjs"] } });
+  const head = git(repo, "rev-parse", "HEAD");
+  const target = { key: "lane:fixture", repos: [{ alias: "repo", dir: repo, rel: ".", head }], heads: { ".": head } };
+  const approved = approvedRecipe(stateDir, repo);
+  const store = deploymentStore(stateDir);
+  const run = `i-${randomUUID()}`;
+  t.after(async () => { await store.cleanup(run); dock.restore(); fs.rmSync(root, { recursive: true, force: true }); });
+  const classOf = async (source, reporterFlag) => {
+    const overlay = [{ path: oraclePath, bytes: Buffer.from(source) }];
+    const started = await store.start(run, target, { approved: { ...approved.recipe, environment_sha256: approved.sha256 }, overlay });
+    try {
+      const { receipt } = await store.runRepro(run, { deployment_id: started.deployment_id, requested_heads: target.heads,
+        environment_sha256: approved.sha256, cmd: ["env -u NODE_TEST_CONTEXT node --test", reporterFlag, oraclePath].filter(Boolean).join(" "),
+        service: "web", task: "T-1", id: "R-1", phase: "validate", attempt: { lane: "L-1", iter: 1, attempt_id: randomUUID() },
+        oracle: { path: oraclePath, sha256: evidenceDigest(overlay[0].bytes) } });
+      return { class: receipt.repro.class, executed: receipt.repro.executed, ...(receipt.reason ? { reason: receipt.reason } : {}) };
+    } finally { await store.stop(run, started.deployment_id); }
+  };
+  for (const reporterFlag of ["", "--test-reporter=tap"]) {
+    assert.deepEqual(await classOf(FILES["real.test.mjs"], reporterFlag), { class: "confirmed", executed: 1 }, reporterFlag);
+    assert.deepEqual(await classOf(FILES["bad.test.mjs"], reporterFlag), { class: "unresolved", reason: "no executed tests reported", executed: 0 }, reporterFlag);
+    assert.deepEqual(await classOf(FILES["exitcode.test.mjs"], reporterFlag),
+      { class: "unresolved", reason: "test report does not agree with exit status", executed: 1 }, reporterFlag);
+  }
+  // the report is read and its directory removed by the store's own execs, never from the command's output
+  const execs = dock.calls().filter((call) => call.argv?.[0] === "cat" || call.argv?.[0] === "rm");
+  assert.ok(execs.some((call) => call.argv[0] === "cat" && /^\/tmp\/sr-node-report-[0-9a-f-]+\/report\.tap$/.test(call.argv[2])));
+  assert.ok(execs.some((call) => call.argv[0] === "rm" && /^\/tmp\/sr-node-report-[0-9a-f-]+$/.test(call.argv[3])));
 });

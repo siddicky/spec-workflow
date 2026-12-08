@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
@@ -333,77 +334,19 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 // `SR_REPO=x ! cmd` and `SR_REPO=x ! (a && b)` (not valid sh: the `!` is read as a program name) keep their meaning.
 const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
-// The machine-readable Node report of a reproduction run. A Node run is classified only from it (classifyRun, reproVerdict),
-// never from its console text. nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended
-// (appended to; the attester's command is never rewritten) so the Node test runner also writes TAP to a private temp file,
-// and collect() returns that file's text (null when it is missing or empty: not a Node run, Node too old, a reporter error)
-// and removes the temp directory.
-//   - The reporter is Node's own TAP reporter over the event stream, with two changes: a test's stdout and stderr are dropped
-//     (a test cannot print an entry into the report), and a file-level entry (the one Node adds for a test file's process:
-//     a parse error, a throw at import, a non-zero process.exitCode, a file that registered no test) is typed 'file'. Under
-//     process isolation Node relays every real test of a file from the file's process, with `entryFile` set; the file-level
-//     entry lacks it. Without process isolation (`--test-isolation=none`) a file cannot be told from a test, so every
-//     top-level entry is typed 'file' and the run is never credited.
-//   - Node pairs each --test-reporter with a --test-reporter-destination, NODE_OPTIONS first. With no reporter in the command,
-//     the default (spec) reporter stays on stdout; with one reporter and no destination in the command, it gets stdout as
-//     Node would have given it. Anything else Node refuses, and the run, with no report, is never credited.
-//   - Only the first runner owns the file: the preload takes NODE_OPTIONS back to what it was inside a test runner and its
-//     test files, so a test that starts another runner does not inherit it, and a reporter that is not first writes nothing
-//     (the file then reads as no report).
-const NODE_REPORTER_SOURCE = (lock) => `import fs from "node:fs";
-import { tap } from "node:test/reporters";
-const args = [...process.execArgv, ...String(process.env.NODE_OPTIONS ?? "").split(/\\s+/)];
-const runner = args.includes("--test");
-const shared = args.some((a, i) => /^--(?:experimental-)?test-isolation=none$/.test(a) || (/^--(?:experimental-)?test-isolation$/.test(a) && args[i + 1] === "none"));
-let owner = false;
-try { fs.closeSync(fs.openSync(${JSON.stringify(lock)}, "wx")); owner = true; } catch {}
-async function* marked(source) {
-  for await (const event of source) {
-    if (event.type === "test:stdout" || event.type === "test:stderr") continue;
-    if ((event.type === "test:pass" || event.type === "test:fail") && runner && event.data?.nesting === 0 && (shared || !event.data.entryFile))
-      yield { ...event, data: { ...event.data, details: { ...event.data.details, type: "file" } } };
-    else yield event;
-  }
-}
-export default async function* (source) {
-  if (!owner) { for await (const _ of source); return; }
-  yield* tap(marked(source));
-}
-`;
-const NODE_PRELOAD_SOURCE = `const restore = process.env.SR_NODE_REPORT_RESTORE;
-if (restore !== undefined && (process.execArgv.includes("--test") || process.env.NODE_TEST_CONTEXT !== undefined)) {
-  if (restore === "") delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = restore.slice(1);
-  delete process.env.SR_NODE_REPORT_RESTORE;
-}
-`;
-// How many --test-reporter and --test-reporter-destination flags the command itself passes.
-function reporterFlags(cmd) {
-  const words = String(cmd ?? "").match(/[^\s"';&|()]+|"[^"]*"|'[^']*'/g) ?? [];
-  let reporters = 0, destinations = 0;
-  for (const raw of words) {
-    const w = raw.replace(/^['"]|['"]$/g, "");
-    if (/^--test-reporter-destination(?:=|$)/.test(w)) destinations++;
-    else if (/^--test-reporter(?:=|$)/.test(w)) reporters++;
-  }
-  return { reporters, destinations };
-}
+// The machine-readable Node report of a host reproduction run (see nodeReportFlags in server/repro-evidence.mjs).
+// nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
+// is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
+// (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 export function nodeReportEnv(env, cmd) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
-  const file = path.join(dir, "report.tap");
-  const reporter = path.join(dir, "reporter.mjs");
-  const preload = path.join(dir, "preload.mjs");
-  fs.writeFileSync(reporter, NODE_REPORTER_SOURCE(path.join(dir, "owner")), { mode: 0o600 });
-  fs.writeFileSync(preload, NODE_PRELOAD_SOURCE, { mode: 0o600 });
-  const q = (v) => JSON.stringify(v); // NODE_OPTIONS reads a double-quoted value as one argument
-  const { reporters, destinations } = reporterFlags(cmd);
-  const flags = [`--import ${q(pathToFileURL(preload).href)}`, `--test-reporter=${q(pathToFileURL(reporter).href)}`, `--test-reporter-destination=${q(file)}`];
-  if (reporters === 0 && destinations === 0) flags.push("--test-reporter=spec", "--test-reporter-destination=stdout");
-  else if (reporters === 1 && destinations === 0) flags.push("--test-reporter-destination=stdout");
+  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join);
+  for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const original = env.NODE_OPTIONS;
-  const out = { ...env, NODE_OPTIONS: [original, ...flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
+  const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
   const collect = () => {
     let text = null;
-    try { text = fs.readFileSync(file, "utf8") || null; } catch {}
+    try { text = fs.readFileSync(plan.report, "utf8") || null; } catch {}
     fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
