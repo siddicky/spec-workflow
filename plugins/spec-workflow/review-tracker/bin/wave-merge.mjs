@@ -144,6 +144,17 @@ function mergeLane(wt, wave, lane, outcome, alias = null) {
   else outcome.errors.push({ ...entry, error: (r.err || r.out).slice(-2000) || `git merge exited ${r.status}` });
 }
 
+// The revision a verification baseline is measured on: the run's base when the manifest names one (it must be
+// an ancestor of the integration head), else the integration head itself.
+function baselineRevision(wt, changedFrom, head) {
+  if (!changedFrom) return head;
+  const rev = git(wt, ["rev-parse", "--verify", `${changedFrom}^{commit}`], null);
+  if (rev.status !== 0) throw new InfraError(`the run base ${changedFrom} is not a commit in ${wt}`);
+  const sha = rev.out.trim();
+  if (git(wt, ["merge-base", "--is-ancestor", sha, head], null).status !== 0) throw new InfraError(`the run base ${sha} is not an ancestor of the integration head ${head}`);
+  return sha;
+}
+
 // One worktree on the integration branch, clean: made if missing (its parent directories too), checked, reset.
 function prepare(repo, wt, branch) {
   git(repo, ["worktree", "prune"]);
@@ -195,17 +206,27 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     }
     return results;
   };
+  // Measured on each repo's run base (changed_from), not its integration head (see waveMerge).
   let baseline = null;
+  let baseRevs = null;
   if (manifest.baseline) {
-    const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
-    baseline = [];
-    const evidence = evidenceAt(bases, "base");
-    for (const [k, c] of manifest.verification.entries()) {
-      const log = path.join(outDir, `baseline-${k + 1}.log`);
-      const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log });
-      baseline.push({ ...c, ...checkResult(c, r, { revision: bases, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
+    baseRevs = Object.fromEntries(repos.map((r) => [r.alias, baselineRevision(r.worktree, r.changed_from, bases[r.alias])]));
+    const moved = repos.filter((r) => baseRevs[r.alias] !== bases[r.alias]);
+    try {
+      for (const r of moved) git(r.worktree, ["checkout", "-f", "--detach", baseRevs[r.alias]]);
+      const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
+      baseline = [];
+      const evidence = evidenceAt(baseRevs, "base");
+      for (const [k, c] of manifest.verification.entries()) {
+        const log = path.join(outDir, `baseline-${k + 1}.log`);
+        const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log });
+        baseline.push({ ...c, ...checkResult(c, r, { revision: baseRevs, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
+      }
+    } finally {
+      for (const r of repos) resetWorktree(r.worktree);
+      for (const r of moved) git(r.worktree, ["checkout", "-f", r.branch]);
     }
-    for (const r of repos) resetWorktree(r.worktree);
+    for (const r of repos) if (headSha(r.worktree) !== bases[r.alias]) throw new InfraError(`the baseline left ${r.worktree} off its integration head ${bases[r.alias]}`);
   }
   const outcome = { merged: [], already: [], conflicts: [], errors: [] };
   for (const r of repos) for (const lane of r.lanes) mergeLane(r.worktree, manifest.wave, lane, outcome, r.alias);
@@ -284,7 +305,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     wave: manifest.wave,
     base_sha: null,
     head_sha: null,
-    repos: Object.fromEntries(repos.map((r) => [r.alias, { base_sha: bases[r.alias], head_sha: heads[r.alias] }])),
+    repos: Object.fromEntries(repos.map((r) => [r.alias, { base_sha: bases[r.alias], head_sha: heads[r.alias], ...(baseline && { baseline_sha: baseRevs[r.alias] }) }])),
     check_contract_version: 1,
     setup: partial.setup,
     ...(partial.baseline_setup && { baseline_setup: partial.baseline_setup }),
@@ -334,17 +355,27 @@ async function waveMerge(flags, outDir, partial) {
     return results;
   };
   // Verification baseline (first wave only): the repo-wide checks on the code before any lane lands.
+  // It is measured on the run's base revision (changed_from), never on the integration head: a retried first wave
+  // whose earlier attempt merged lanes but was never recorded finds the branch already past the base.
   let baseline = null;
+  let baselineSha = null;
   if (manifest.baseline) {
-    const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
-    baseline = [];
-    const { env: baseEnv } = changedEvidence(path.join(outDir, "changed-files", "base.txt"), wt, manifest.changedFrom || base_sha, base_sha);
-    for (const [k, c] of manifest.verification.entries()) {
-      const log = path.join(outDir, `baseline-${k + 1}.log`);
-      const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log });
-      baseline.push({ ...c, ...checkResult(c, r, { revision: base_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
+    const baselineRev = (baselineSha = baselineRevision(wt, manifest.changedFrom, base_sha));
+    if (baselineRev !== base_sha) git(wt, ["checkout", "-f", "--detach", baselineRev]);
+    try {
+      const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
+      baseline = [];
+      const { env: baseEnv } = changedEvidence(path.join(outDir, "changed-files", "base.txt"), wt, manifest.changedFrom || baselineRev, baselineRev);
+      for (const [k, c] of manifest.verification.entries()) {
+        const log = path.join(outDir, `baseline-${k + 1}.log`);
+        const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log });
+        baseline.push({ ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
+      }
+    } finally {
+      resetWorktree(wt);
+      if (baselineRev !== base_sha) git(wt, ["checkout", "-f", branch]);
     }
-    resetWorktree(wt);
+    if (headSha(wt) !== base_sha) throw new InfraError(`the baseline left ${wt} off its integration head ${base_sha}`);
   }
   const outcome = { merged: [], already: [], conflicts: [], errors: [] };
   for (const lane of manifest.lanes) mergeLane(wt, manifest.wave, lane, outcome);
@@ -382,6 +413,7 @@ async function waveMerge(flags, outDir, partial) {
     wave: manifest.wave,
     base_sha,
     head_sha,
+    ...(baseline && { baseline_sha: baselineSha }),
     check_contract_version: 1,
     setup: partial.setup,
     ...(partial.baseline_setup && { baseline_setup: partial.baseline_setup }),
