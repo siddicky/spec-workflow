@@ -22,23 +22,13 @@ export function gitRepo(dir) {
   return git(dir, ["rev-parse", "--show-toplevel"]).toString().trim();
 }
 
-// The recipe's `secret_files` of a repo (canonical repo-relative paths), read from the recipe the checkout's main worktree
-// holds (a lane or merge worktree reads the build's recipe, never its own copy). A missing or invalid recipe names none.
-export function recipeSecretFiles(dir) {
-  const loaded = loadRecipe(dir);
-  return loaded.exists && !loaded.problems.length ? loaded.secret_files : [];
-}
-
-// Capture Git's tracked and non-ignored working files and the recipe's secret files. For those, the exact bytes copied are
-// the bytes hashed. With `setupOutput` (a deployment of an approved recipe), the destination also gets the gitignored files of each repo that
-// is a linked worktree the tracker made (a preflight, lane, merge or verification tree, where the recipe's `setup_cmds`
-// already ran and which holds no ignored file but those and the secret files), so a check runs against what preflight
-// probed, e.g. `node_modules/.bin/eslint`. That output is copied, never hashed: it is the recipe's product, and a cache
-// written into it must not change the fingerprint receipts are matched by. A main checkout's ignored files are never copied.
-// The recipe's `secret_files` are gitignored, so Git never lists them; each is added by name (its bytes copied into the
-// destination at its repo-relative path), and its digest, never its bytes, is part of the hash, so a deployment and its
-// fingerprint cover a secret file's content without recording it. A secret file absent from the checkout is hashed as
-// absent and not copied (preflight reports it missing).
+// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed. With `setupOutput` (a
+// deployment of an approved recipe), the destination also gets the output of the recipe's `setup_cmds` (e.g.
+// `node_modules/.bin/eslint`): the gitignored files of each repo that is a linked worktree the tracker made (a preflight,
+// lane, merge or verification tree, where setup already ran), so a check runs against what preflight probed. That output is
+// copied, never hashed: it is the recipe's product, and a cache written into it must not change the fingerprint receipts are
+// matched by. A main checkout's ignored files are never copied, and no path the recipe lists in `secret_files` ever enters
+// the snapshot (secrets reach a service only as Compose secrets).
 export function snapshot(repos, destination, { setupOutput = false } = {}) {
   const heads = {}, contents = {};
   for (const { dir, rel = ".", exclude = [] } of repos) {
@@ -46,7 +36,6 @@ export function snapshot(repos, destination, { setupOutput = false } = {}) {
     const realDir = fs.realpathSync(dir);
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
     const hash = crypto.createHash("sha256");
-    const listed = new Set();
     for (const name of files) {
       if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
       const from = path.resolve(dir, name);
@@ -67,7 +56,6 @@ export function snapshot(repos, destination, { setupOutput = false } = {}) {
         mode = st.mode & 0o111 ? "755" : "644";
       } else throw new Error(`unsupported snapshot file: ${name}`);
       hash.update(JSON.stringify([name, mode, digest(bytes)]));
-      listed.add(name);
       if (destination) {
         const to = path.resolve(destination, rel, name);
         fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -75,48 +63,30 @@ export function snapshot(repos, destination, { setupOutput = false } = {}) {
         else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
       }
     }
-    for (const name of [...new Set(recipeSecretFiles(dir))].sort()) {
-      if (listed.has(name)) continue;
-      const from = path.resolve(dir, name);
-      if (!inside(dir, from) || name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) throw new Error(`secret file ${name} leaves its repo`);
-      let real = null;
-      try {
-        real = fs.realpathSync(from);
-        if (!inside(realDir, real) || !fs.statSync(real).isFile()) real = null;
-      } catch { real = null; }
-      if (!real) {
-        hash.update(JSON.stringify(["secret", name, "absent"]));
-        continue;
-      }
-      const bytes = fs.readFileSync(real);
-      const mode = fs.statSync(real).mode & 0o111 ? "755" : "644";
-      hash.update(JSON.stringify(["secret", name, mode, digest(bytes)]));
-      if (destination) {
-        const to = path.resolve(destination, rel, name);
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        if (!inside(fs.realpathSync(path.resolve(destination, rel)), fs.realpathSync(path.dirname(to)))) throw new Error(`secret file ${name} leaves the snapshot`);
-        fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
-      }
-    }
-    if (destination && setupOutput) copySetupOutput(dir, path.resolve(destination, rel), { exclude, skip: new Set([...listed, ...recipeSecretFiles(dir)]) });
+    if (destination && setupOutput) copySetupOutput(dir, path.resolve(destination, rel), { exclude });
     contents[rel] = hash.digest("hex");
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
 }
 
 // Copy the gitignored files of `dir` into `to` when `dir` is a linked worktree (see snapshot). Entries under `.git`,
-// `.spec-ralph` or `review-run`, `exclude`d paths, the names in `skip`, nested repos and symlinks that leave the repo are left
-// out; a failure to copy one entry is skipped, never thrown (the deployment's checks then report what is missing).
-function copySetupOutput(dir, to, { exclude = [], skip = new Set() }) {
-  let info;
-  try { info = recipeRootInfo(dir); } catch { return; }
+// `.spec-ralph` or `review-run`, `exclude`d paths, every path the recipe lists in `secret_files` (and anything under one),
+// nested repos and symlinks that leave the repo are left out. Without a valid recipe nothing is copied, since its secret
+// files are then unknown. A failure to copy one entry is skipped, never thrown (the deployment's checks then report what is
+// missing).
+function copySetupOutput(dir, to, { exclude = [] }) {
+  let info, loaded;
+  try { info = recipeRootInfo(dir); loaded = loadRecipe(dir); } catch { return; }
   if (!info.gitDir || !info.common || fs.realpathSync(info.gitDir) === fs.realpathSync(info.common)) return;
+  if (!loaded.exists || loaded.problems.length || !Array.isArray(loaded.secret_files)) return;
+  const secrets = loaded.secret_files.map((name) => String(name).replace(/\/+$/, ""));
+  const secret = (name) => secrets.some((s) => name === s || name.startsWith(s + "/"));
   const realDir = fs.realpathSync(dir);
   const entries = git(dir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]).toString().split("\0").filter(Boolean);
   const keep = (from) => {
     const name = path.relative(dir, from).split(path.sep).join("/");
     if (!name || name.startsWith("../") || name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) return false;
-    if (skip.has(name) || exclude.includes(from)) return false;
+    if (secret(name) || exclude.includes(from)) return false;
     const st = fs.lstatSync(from, { throwIfNoEntry: false });
     if (!st) return false;
     if (st.isDirectory()) return !fs.existsSync(path.join(from, ".git"));
@@ -418,16 +388,6 @@ export async function hostSecretModel(repos) {
   return { services, [SECRET_FILE_VALUES]: values };
 }
 
-// `model` with the contents of the recipe's secret files a snapshot holds (`listed`: {rel: [repo-relative path]}) added to
-// its secret values, each as withSecretFiles reads a Compose secret file.
-function withRecipeSecretValues(model, root, listed) {
-  if (!model) return model;
-  const files = Object.entries(listed ?? {}).flatMap(([rel, names]) => (Array.isArray(names) ? names : []).map((name) => path.join(rel, name)));
-  if (!files.length) return model;
-  const extra = withSecretFiles({ secrets: Object.fromEntries(files.map((file, k) => [k, { file }])) }, root)[SECRET_FILE_VALUES];
-  return { ...model, [SECRET_FILE_VALUES]: [...(model[SECRET_FILE_VALUES] ?? []), ...extra] };
-}
-
 // Redact the whole stderr before cutting it, so a secret is never split past the redaction.
 function dockerError(prefix, err, model) {
   const tail = redact(String(err?.stderr ?? "").trim(), model).slice(-2000).trim();
@@ -632,16 +592,7 @@ export function deploymentStore(stateDir) {
     return path.join(runDir(run), id);
   };
   const metadata = (dir) => json(path.join(dir, "deployment.json"));
-  // The deployment's Compose model with the contents of its Compose secret files and of the recipe's `secret_files` copied
-  // into its snapshot (deployment.json names those by path only), so output that prints one is redacted.
-  const composeModel = (dir) => {
-    try {
-      const model = withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source"));
-      let listed = {};
-      try { listed = metadata(dir).secret_files ?? {}; } catch {}
-      return withRecipeSecretValues(model, path.join(dir, "source"), listed);
-    } catch { return null; }
-  };
+  const composeModel = (dir) => { try { return withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
@@ -713,12 +664,6 @@ export function deploymentStore(stateDir) {
       // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
       info.source = snapshot(target.repos, root, { setupOutput: !!approved });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
-      // the secret files the snapshot holds, by path only (the bytes stay in the snapshot, which stop removes)
-      const secretFiles = Object.fromEntries(target.repos.map(({ dir: repoDir, rel = "." }) => [rel, recipeSecretFiles(repoDir).filter((name) => fs.existsSync(path.resolve(root, rel, name)))]).filter(([, list]) => list.length));
-      if (Object.keys(secretFiles).length) {
-        info.secret_files = secretFiles;
-        save(dir, info);
-      }
       phase = "resolve Compose recipe";
       const input = path.join(dir, "recipe.json");
       const found = compose_file ?? recipeNames.find((name) => fs.existsSync(path.join(root, name)));
@@ -742,7 +687,7 @@ export function deploymentStore(stateDir) {
       save(dir, info);
       phase = "start and wait for services";
       await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
-        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, withRecipeSecretValues(withSecretFiles(model, projectDir), root, info.secret_files ?? {})); });
+        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir)); });
       if (approved) {
         // every listed service must be running and healthy now, not only at the moment `up` returned
         const rows = await services(dir, info);
