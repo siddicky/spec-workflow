@@ -29,6 +29,7 @@ import {
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { observingSetup } from "../server/setup-output.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
@@ -199,11 +200,14 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
     for (const r of repos) clearIgnored(r.worktree);
     for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []);
-    for (const entry of manifest.setup) {
-      const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-      results.push({ ...entry, ...r });
-      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-    }
+    // what setup produced is recorded in each worktree's Git directory: a deployment of the merge gets exactly that
+    await observingSetup(manifest.setup.length ? repos.map((r) => ({ dir: r.worktree, secretFiles: r.secret_files ?? [] })) : [], async () => {
+      for (const entry of manifest.setup) {
+        const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+        results.push({ ...entry, ...r });
+        if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+      }
+    });
     return results;
   };
   // Measured on each repo's run base (changed_from), not its integration head (see waveMerge).
@@ -347,11 +351,14 @@ async function waveMerge(flags, outDir, partial) {
     const results = [];
     clearIgnored(wt);
     placeSecretFiles(repo, wt, manifest.secretFiles);
-    for (const entry of manifest.setup) {
-      const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-      results.push({ ...entry, ...r });
-      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-    }
+    // what setup produced is recorded in the worktree's Git directory: a deployment of the merge gets exactly that
+    await observingSetup(manifest.setup.length ? [{ dir: wt, secretFiles: manifest.secretFiles ?? [] }] : [], async () => {
+      for (const entry of manifest.setup) {
+        const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+        results.push({ ...entry, ...r });
+        if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+      }
+    });
     return results;
   };
   // Verification baseline (first wave only): the repo-wide checks on the code before any lane lands.

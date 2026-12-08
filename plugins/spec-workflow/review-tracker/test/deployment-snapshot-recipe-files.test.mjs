@@ -1,8 +1,8 @@
 // A deployment of an approved recipe sees the output of the recipe's `setup_cmds` that preflight sees (KI-5, setup half).
 // That output (e.g. `node_modules/.bin/eslint`) is gitignored, so `git ls-files --exclude-standard` never lists it; a
 // deployment snapshot left it out, so a Verification bullet such as `./node_modules/.bin/eslint src` was ready on the
-// preflight worktree but exited 127 in the container. Now the setup output of the tracker's worktree is copied into the
-// deployed tree. Rule PD-10 holds: no path the recipe lists in `secret_files` ever enters a deployment snapshot (secrets
+// preflight worktree but exited 127 in the container. Now the files the recipe's setup produces, and no other ignored file of
+// the worktree, are in the deployed tree. Rule PD-10 holds: no path the recipe lists in `secret_files` ever enters a deployment snapshot (secrets
 // reach a service only as Compose secrets), so a bullet that runs a gitignored secret file (`./vendor/bin/pest`) stays KI-5,
 // and no receipt, record, log or state file holds a secret's bytes.
 //
@@ -149,14 +149,16 @@ for (const cmd of recipe.recipe.setup_cmds) execFileSync("sh", ["-c", cmd], { cw
 write(path.join(tree, "cache.log"), "setup log\n");
 const runId = `i-${crypto.randomUUID()}`;
 
-test("a deployment of a linked worktree runs its setup output and never holds a secret_files path; no receipt, log or state file keeps a secret", async () => {
+test("a deployment of a linked worktree runs its setup output, holds no other ignored file and never holds a secret_files path; no receipt, log or state file keeps a secret", async () => {
   assert.deepEqual(recipe.problems, []);
   const store = deploymentStore(stateDir);
   const target = { key: "tree", repos: [{ dir: tree, rel: "." }] };
   const info = await store.start(runId, target, { approved });
   assert.equal(info.status, "ready", JSON.stringify(info));
   const up = calls().filter((c) => c.sub === "up").at(-1);
-  for (const file of ["node_modules/.bin/eslint", "cache.log", "src/a.js"]) assert.ok(up.files.includes(file), `${file} in the deployed tree: ${up.files}`);
+  for (const file of ["node_modules/.bin/eslint", "src/a.js"]) assert.ok(up.files.includes(file), `${file} in the deployed tree: ${up.files}`);
+  // an ignored file of the worktree that setup did not produce stays out
+  assert.equal(up.files.includes("cache.log"), false, `cache.log in the deployed tree: ${up.files}`);
   noSecretPath(up.files, "the deployed tree");
   const eslint = await store.check(runId, { deployment_id: info.deployment_id, claim: "AC-1", service: "web", argv: ["./node_modules/.bin/eslint", "src"], expected: "eslint ok src", observation: "the setup-installed program runs" });
   assert.equal(eslint.outcome, "verified", JSON.stringify(eslint));

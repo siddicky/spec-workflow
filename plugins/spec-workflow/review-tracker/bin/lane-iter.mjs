@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { observingSetup } from "../server/setup-output.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
@@ -1108,10 +1109,13 @@ async function laneIter(flags, outDir, partial) {
   const setupResults = (partial.setup = []);
   if (fresh || iter === 1) {
     placeSecretFiles(repo, wt, secretFiles);
-    for (const [k, cmd] of setup.entries()) {
-      const log = path.join(outDir, `setup-${k + 1}.log`);
-      setupResults.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
-    }
+    // what setup produced is recorded in the worktree's Git directory: a deployment of the lane gets exactly that
+    await observingSetup(setup.length ? [{ dir: wt, secretFiles }] : [], async () => {
+      for (const [k, cmd] of setup.entries()) {
+        const log = path.join(outDir, `setup-${k + 1}.log`);
+        setupResults.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      }
+    });
   }
 
   if (setupResults.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; baseline and executor were not run");

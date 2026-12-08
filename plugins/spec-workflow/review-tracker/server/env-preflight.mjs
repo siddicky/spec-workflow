@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
 import { deploymentStore } from "./orbstack.mjs";
+import { ignoredFiles, setupOutputOf } from "./setup-output.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
 const TOOL_TIMEOUT_SEC = 600;
@@ -165,7 +166,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         continue;
       }
       const secrets = approved[alias].secret_files ?? [];
-      trees.push({ alias, repo, dir, rel, secrets });
+      const tree = { alias, repo, dir, rel, secrets };
+      trees.push(tree);
 
       // (a) the secret files, from the checkout
       const { missing } = copySecretFiles(repo, dir, secrets);
@@ -174,13 +176,17 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           ? item("secret_file", file, false, "missing in the checkout", label(alias))
           : item("secret_file", file, true, "copied from the checkout", label(alias)));
       }
-      // (b) setup commands, (c) tools; no failure stops the rest
-      for (const cmd of approved[alias].recipe.setup_cmds ?? []) {
+      // (b) setup commands, (c) tools; no failure stops the rest. What setup adds to the worktree's ignored files (taken
+      // before any tool runs, so a tool's cache is not part of it) is the setup output the deployment gets.
+      const setupCmds = approved[alias].recipe.setup_cmds ?? [];
+      const ignoredBefore = setupCmds.length ? ignoredFiles(dir) : null;
+      for (const cmd of setupCmds) {
         const log = logFile();
         const r = await runLogged("/bin/sh", ["-c", cmd], { cwd: dir, env, log, timeoutSec: SETUP_TIMEOUT_SEC });
         const o = outcome(r, log);
         environment.push(item("setup_cmd", cmd, o.ok, o.detail, label(alias)));
       }
+      tree.setup_output = ignoredBefore ? setupOutputOf(ignoredBefore, ignoredFiles(dir), secrets) : [];
       for (const tool of approved[alias].recipe.tools ?? []) {
         const log = logFile();
         const r = await runLogged(tool.argv[0], tool.argv.slice(1), { cwd: dir, env, log, timeoutSec: TOOL_TIMEOUT_SEC });
@@ -209,7 +215,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
       if (model) {
         // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
         store = deploymentStore(deploymentStateDir);
-        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
+        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)), setup_output: t.setup_output })) };
         let rows = null;
         try {
           const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));

@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { approvedRecipe, loadRecipe, mergedCompose, recipeRootInfo } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
 import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
+import { recordedSetupOutput } from "./setup-output.mjs";
+export { ignoredFiles, setupOutputOf } from "./setup-output.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -24,18 +26,20 @@ export function gitRepo(dir) {
 
 // Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed. With `setupOutput` (a
 // deployment of an approved recipe), the destination also gets the output of the recipe's `setup_cmds` (e.g.
-// `node_modules/.bin/eslint`): the gitignored files of each repo that is a linked worktree the tracker made (a preflight,
-// lane, merge or verification tree, where setup already ran), so a check runs against what preflight probed. That output is
-// copied, never hashed: it is the recipe's product, and a cache written into it must not change the fingerprint receipts are
-// matched by. A main checkout's ignored files are never copied, and no path the recipe lists in `secret_files` ever enters
-// the snapshot (secrets reach a service only as Compose secrets).
+// `node_modules/.bin/eslint`), so a check runs against what preflight probed. That output is what setup was seen to produce
+// in `dir` (setup-output.mjs): the repo entry's `setup_output` (paths), else the list recorded where the tracker ran setup,
+// else what running setup again in a scratch tree produces (copySetupOutput). It is copied, never hashed: it is the recipe's
+// product, and a cache written into it must not change the fingerprint receipts are matched by. A recipe with no
+// `setup_cmds` adds nothing, no other ignored file is copied, and no path the recipe lists in `secret_files` ever enters the
+// snapshot (secrets reach a service only as Compose secrets).
 export function snapshot(repos, destination, { setupOutput = false } = {}) {
   const heads = {}, contents = {};
-  for (const { dir, rel = ".", exclude = [] } of repos) {
+  for (const { dir, rel = ".", exclude = [], setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
     const realDir = fs.realpathSync(dir);
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
     const hash = crypto.createHash("sha256");
+    const written = [];
     for (const name of files) {
       if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
       const from = path.resolve(dir, name);
@@ -61,48 +65,158 @@ export function snapshot(repos, destination, { setupOutput = false } = {}) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
         if (mode === "link") fs.symlinkSync(bytes.toString(), to);
         else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
+        written.push(name);
       }
     }
-    if (destination && setupOutput) copySetupOutput(dir, path.resolve(destination, rel), { exclude });
+    if (destination && setupOutput) {
+      if (Array.isArray(setup_output)) copyListedSetupOutput(dir, path.resolve(destination, rel), setup_output);
+      else copySetupOutput(dir, path.resolve(destination, rel), written);
+    }
     contents[rel] = hash.digest("hex");
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
 }
 
-// Copy the gitignored files of `dir` into `to` when `dir` is a linked worktree (see snapshot). Entries under `.git`,
-// `.spec-ralph` or `review-run`, `exclude`d paths, every path the recipe lists in `secret_files` (and anything under one),
-// nested repos and symlinks that leave the repo are left out. Without a valid recipe nothing is copied, since its secret
-// files are then unknown. A failure to copy one entry is skipped, never thrown (the deployment's checks then report what is
-// missing).
-function copySetupOutput(dir, to, { exclude = [] }) {
-  let info, loaded;
-  try { info = recipeRootInfo(dir); loaded = loadRecipe(dir); } catch { return; }
-  if (!info.gitDir || !info.common || fs.realpathSync(info.gitDir) === fs.realpathSync(info.common)) return;
-  if (!loaded.exists || loaded.problems.length || !Array.isArray(loaded.secret_files)) return;
-  const secrets = loaded.secret_files.map((name) => String(name).replace(/\/+$/, ""));
-  const secret = (name) => secrets.some((s) => name === s || name.startsWith(s + "/"));
-  const realDir = fs.realpathSync(dir);
-  const entries = git(dir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]).toString().split("\0").filter(Boolean);
-  const keep = (from) => {
-    const name = path.relative(dir, from).split(path.sep).join("/");
-    if (!name || name.startsWith("../") || name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) return false;
-    if (secret(name) || exclude.includes(from)) return false;
-    const st = fs.lstatSync(from, { throwIfNoEntry: false });
-    if (!st) return false;
-    if (st.isDirectory()) return !fs.existsSync(path.join(from, ".git"));
-    if (st.isSymbolicLink()) {
-      const link = fs.readlinkSync(from);
-      return !path.isAbsolute(link) && inside(realDir, path.resolve(fs.realpathSync(path.dirname(from)), link));
+const SETUP_TIMEOUT_SEC = 900;
+const SKIPPED_PARTS = [".git", ".spec-ralph", "review-run"];
+
+// Every file and symlink under `root` (repo-relative, "/"-separated); links are listed, never followed.
+function listTree(root) {
+  const out = new Map();
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(abs, entry.name), name);
+      else if (entry.isSymbolicLink() || entry.isFile()) out.set(name, entry.isSymbolicLink() ? "link" : "file");
     }
-    return st.isFile();
   };
-  for (const entry of entries) {
-    const from = path.resolve(dir, entry.replace(/\/$/, ""));
-    if (!inside(dir, from) || !keep(from)) continue;
+  walk(root, "");
+  return out;
+}
+
+// Copy into `to` the setup output `names` of the worktree `dir` (see setup-output.mjs). A path the snapshot already holds, one
+// that leaves `dir`, one in a nested repo or one gone since is left out; a symlink is kept, written relative, when its target
+// (absolute or relative) resolves inside `dir` and dropped when it leaves it. A failure to copy one entry is skipped.
+function copyListedSetupOutput(dir, to, names) {
+  const realDir = fs.realpathSync(dir);
+  const realTo = fs.realpathSync(to);
+  const nested = new Map();
+  const inNestedRepo = (name) => {
+    const parts = name.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const sub = parts.slice(0, i).join("/");
+      if (!nested.has(sub)) nested.set(sub, fs.existsSync(path.join(dir, sub, ".git")));
+      if (nested.get(sub)) return true;
+    }
+    return false;
+  };
+  for (const name of [...new Set(names)].sort()) {
+    if (name.split("/").some((part) => SKIPPED_PARTS.includes(part)) || inNestedRepo(name)) continue;
+    const from = path.resolve(dir, name), dest = path.resolve(to, name);
+    if (!inside(dir, from) || !inside(to, dest) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
     try {
-      fs.mkdirSync(path.dirname(path.resolve(to, path.relative(dir, from))), { recursive: true });
-      fs.cpSync(from, path.resolve(to, path.relative(dir, from)), { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: false, filter: (src) => keep(src) });
+      if (!inside(realDir, fs.realpathSync(path.dirname(from)))) continue;
+      const realFrom = path.join(fs.realpathSync(path.dirname(from)), path.basename(from));
+      const st = fs.lstatSync(from);
+      let link = null;
+      if (st.isSymbolicLink()) {
+        const raw = fs.readlinkSync(from);
+        // a relative target resolves from the link's directory; an absolute one may name the worktree by either spelling
+        const target = path.isAbsolute(raw) && inside(dir, path.resolve(raw)) ? path.join(realDir, path.relative(dir, path.resolve(raw))) : path.resolve(path.dirname(realFrom), raw);
+        if (!inside(realDir, target)) continue;
+        link = path.relative(path.dirname(realFrom), target) || ".";
+      } else if (!st.isFile()) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!inside(realTo, fs.realpathSync(path.dirname(dest)))) continue;
+      if (link !== null) fs.symlinkSync(link, dest);
+      else {
+        fs.copyFileSync(from, dest);
+        fs.chmodSync(dest, st.mode & 0o777);
+      }
     } catch { /* left out */ }
+  }
+}
+
+// Add to `to` exactly the files the recipe's `setup_cmds` produce: the list recorded in `dir`'s Git directory where the
+// tracker ran setup (setup-output.mjs), or, when none was, what is seen by observing them: the snapshot's files
+// (`written`, already in `to`) are laid out in a scratch tree with the recipe's `secret_files` copied in from `dir` (a setup
+// command may read one, as it may in preflight), the tree is listed, the setup commands run there, and only the paths that
+// appeared are copied. A recipe with no `setup_cmds` (or none that is valid) copies nothing. Never copied: a path the recipe
+// lists in `secret_files` (or one under it) even if setup wrote it, a path under `.git`, `.spec-ralph` or `review-run` or in
+// a nested repo, a path the snapshot already holds (its bytes are the hashed bytes), and a symlink whose target, absolute or
+// relative, leaves the tree; a kept link is written relative, so it resolves wherever the tree is mounted. The source
+// worktree is not used to observe setup: its output from an earlier run would already be there. A failing setup command
+// stops the rest and is not thrown (the deployment's checks then report what is missing); its output is discarded, since it
+// may print a secret.
+function copySetupOutput(dir, to, written) {
+  let loaded;
+  try { loaded = loadRecipe(dir); } catch { return; }
+  if (!loaded.exists || loaded.problems.length) return;
+  const cmds = loaded.recipe?.setup_cmds ?? [];
+  if (!cmds.length) return;
+  const recorded = recordedSetupOutput(dir);
+  if (recorded) return copyListedSetupOutput(dir, to, recorded);
+  const secrets = (loaded.secret_files ?? []).map((name) => String(name).replace(/\/+$/, ""));
+  const secret = (name) => secrets.some((s) => name === s || name.startsWith(s + "/"));
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
+  try {
+    for (const name of written) {
+      const from = path.join(to, name), into = path.join(scratch, name);
+      fs.mkdirSync(path.dirname(into), { recursive: true });
+      fs.cpSync(from, into, { verbatimSymlinks: true });
+    }
+    const realDir = fs.realpathSync(dir);
+    for (const name of secrets) {
+      try {
+        const real = fs.realpathSync(path.join(dir, name));
+        if (!inside(realDir, real) || !fs.statSync(real).isFile()) continue;
+        const into = path.join(scratch, name);
+        if (!inside(scratch, into)) continue;
+        fs.mkdirSync(path.dirname(into), { recursive: true });
+        if (!inside(scratch, fs.realpathSync(path.dirname(into)))) continue;
+        fs.rmSync(into, { force: true });
+        fs.copyFileSync(real, into);
+        fs.chmodSync(into, fs.statSync(real).mode & 0o777);
+      } catch { /* absent: setup runs without it, as in preflight */ }
+    }
+    const before = listTree(scratch);
+    for (const cmd of cmds) {
+      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env: { ...process.env, PWD: scratch }, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
+      if (r.error || r.status !== 0) break;
+    }
+    const nested = new Map();
+    const inNestedRepo = (name) => {
+      const parts = name.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const sub = parts.slice(0, i).join("/");
+        if (!nested.has(sub)) nested.set(sub, fs.existsSync(path.join(scratch, sub, ".git")));
+        if (nested.get(sub)) return true;
+      }
+      return false;
+    };
+    const realTo = fs.realpathSync(to);
+    for (const [name, kind] of [...listTree(scratch)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      if (before.has(name) || secret(name) || name.split("/").some((part) => SKIPPED_PARTS.includes(part)) || inNestedRepo(name)) continue;
+      const from = path.join(scratch, name), dest = path.join(to, name);
+      if (!inside(to, dest) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+      try {
+        let link = null;
+        if (kind === "link") {
+          const target = path.resolve(path.dirname(from), fs.readlinkSync(from));
+          if (!inside(scratch, target)) continue;
+          link = path.relative(path.dirname(from), target) || ".";
+        }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        if (!inside(realTo, fs.realpathSync(path.dirname(dest)))) continue;
+        if (link !== null) fs.symlinkSync(link, dest);
+        else {
+          fs.copyFileSync(from, dest);
+          fs.chmodSync(dest, fs.statSync(from).mode & 0o777);
+        }
+      } catch { /* left out */ }
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
