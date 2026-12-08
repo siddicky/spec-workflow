@@ -34,6 +34,8 @@ const MENTION_WORDS = JSON.parse(/const MENTION_WORDS = (\[[^\]]*\]);/.exec(gold
 const WORD = new RegExp(`\\b(?:${MENTION_WORDS.join("|")})\\b`, "i");
 const FORBIDDEN_PACKAGE_WORDS = [...MENTION_WORDS, "rust", "napi", "neon"];
 const BASE_LISTING = fs.readFileSync(path.join(HERE, "fixtures", "rust-mentions-base.txt"), "utf8").split("\n").filter(Boolean);
+// The integrated preflight base adds this exact lockfile matcher. It does not run a tool.
+const PREFLIGHT_LOCKFILE_MENTION = fs.readFileSync(path.join(HERE, "fixtures", "preflight-lockfile-mention.txt"), "utf8").trimEnd();
 
 // ---- what is scanned
 const SCANNED_EXTENSIONS = [".sh", ".zsh", ".mjs", ".js"];
@@ -218,7 +220,7 @@ function absentListProblems(f) {
 // the problems of a file set against the base listing
 export function mentionProblems(files, baseListing = BASE_LISTING) {
   const problems = [];
-  const base = new Set(baseListing);
+  const base = new Set([...baseListing, PREFLIGHT_LOCKFILE_MENTION]);
   for (const f of files) {
     if (isSpecial(f.path)) problems.push(...absentListProblems(f));
     else if (isTestFile(f.path)) problems.push(...spawnedToolProblems(f));
@@ -240,6 +242,7 @@ const FROZEN_SITES = [
   { file: `${RT}/server/review-tracker.mjs`, expression: 'process.env.CODEX_BIN || "codex"', sites: 1, note: "lists the companion CLI's MCP servers (`mcp list --json`) for lane configuration; the binary is overridable by CODEX_BIN" },
   { file: `${RT}/server/rex.mjs`, expression: 'process.env.REX_BIN || "rex"', sites: 1, note: "the Rex terminal CLI (REX_BIN overrides it); with REVIEW_TRACKER_REX=0 it is never reached" },
   { file: `${RT}/test/creation-gate.test.mjs`, expression: "command", sites: 1, note: "starts the tracker server under test (the node binary with the server path) and talks MCP to it over standard input" },
+  { file: `${RT}/test/deployment-snapshot-no-setup.test.mjs`, expression: "argv[0]", sites: 1, note: "the saved deployment fixture invokes its rendered command through the explicit /bin/sh path" },
   { file: `${RT}/test/dispatch.mjs`, expression: "REAL_CLAUDE", sites: 1, note: "only when an installed companion CLI is named by the test's own environment: runs its --help to check the dispatch flags against it" },
   { file: `${RT}/test/fixtures/rex/fake-cli.mjs`, expression: "notify[0]", sites: 1, note: "the fake companion CLI calls the notify hook program that the code under test configured, with a fixed payload" },
   { file: `${RT}/test/mutants-run.mjs`, expression: "cmd", sites: 1, note: "run(): the mutant runner's own child (node with a suite or the impl-seq driver, or git) in a private copy of the tracker" },
