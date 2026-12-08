@@ -691,6 +691,42 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 // Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
 // summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
+// The failed entries of a Node report, as { wrappers, bodies }, or null when the text is no Node report. A wrapper is the entry
+// Node adds for a test file whose process failed (a parse error, a throw at import, a non-zero process.exitCode): it is no
+// test body. The two are told apart only by Node's own failure metadata, never by a title or a file name:
+//   - TAP: a top-level "not ok" entry whose YAML block has an `exitCode:` key (Node writes it only for a failed file process);
+//   - spec: an entry of the closing "✖ failing tests:" section whose first diagnostic line is exactly 'test failed'
+//     (ERR_TEST_FAILURE as the spec reporter prints it). Nothing before that section, nor its header, is read.
+export function nodeFailedEntries(output) {
+  const text = String(output ?? "").replace(ANSI, "");
+  if (!isNodeReport(text)) return null;
+  const lines = text.split("\n");
+  let wrappers = 0, bodies = 0;
+  if (/^TAP version \d+/m.test(text)) {
+    lines.forEach((line, i) => {
+      if (!/^not ok \d+ - /.test(line)) return;
+      let wrapper = false;
+      // only a key of the entry's own block (at the indentation of its "---"), never a nested value such as an
+      // assertion's `expected:` object that happens to hold an exitCode
+      const open = (lines[i + 1] ?? "").match(/^(\s+)---\s*$/);
+      if (open) {
+        const pad = open[1];
+        for (let j = i + 2; j < lines.length && lines[j] !== `${pad}...` && /^\s/.test(lines[j]); j++)
+          if (lines[j].startsWith(`${pad}exitCode:`)) { wrapper = true; break; }
+      }
+      if (wrapper) wrappers++; else bodies++;
+    });
+    return { wrappers, bodies };
+  }
+  let start = -1;
+  lines.forEach((line, i) => { if (/^✖ failing tests:\s*$/.test(line)) start = i; });
+  if (start < 0) return { wrappers, bodies };
+  for (let i = start + 1; i < lines.length; i++) {
+    if (!/^✖ \S/.test(lines[i])) continue;
+    if ((lines[i + 1] ?? "").trim() === "'test failed'") wrappers++; else bodies++;
+  }
+  return { wrappers, bodies };
+}
 // Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
 // first: an unindented "1..0", then (optionally) the "# Subtest: <file>" line, then the unindented "ok N - <file>" entry.
 // That structure, not the entry's name or the command that ran it, marks a file entry. A file that registers no test at all

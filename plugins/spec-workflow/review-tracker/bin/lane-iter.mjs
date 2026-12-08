@@ -21,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -744,6 +744,9 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
   const evidence = failureEvidence(log);
   if (!evidence.complete && !evidence.truncated) return { ok: false, reason: `the command exited ${run.exit} without printing any failure, so a failing test cannot be told from a crash` };
+  // a Node report whose only failures are file wrappers (a parse error, a throw at import, process.exitCode) ran no failing test
+  const nodeFailed = nodeFailedEntries(text);
+  if (nodeFailed && nodeFailed.bodies === 0) return { ok: false, reason: `the command exited ${run.exit} without a failing test body` };
   return { ok: true };
 }
 

@@ -1,0 +1,185 @@
+// F-001: only a real test body that ran counts as an executed test, and only a real test body that failed makes a
+// reproduction confirmed (classifyRun) or verified (reproVerdict). Every Node output here is captured by running Node on
+// fixture files in a temp dir, under the default reporter, `--test-reporter=tap` and `FORCE_COLOR=1`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { classifyRun } from "../server/repro-evidence.mjs";
+import { nodeFailedEntries } from "../bin/check-delta.mjs";
+import { reproVerdict } from "../bin/lane-iter.mjs";
+
+const FILES = {
+  "bad.test.mjs": "const = 2;\n",
+  "sub/bad.test.mjs": "const = 2;\n",
+  "throws.test.mjs": 'import test from "node:test";\ntest("ok", () => {});\nthrow new Error("boom");\n',
+  "exitcode.test.mjs": 'import test from "node:test";\ntest("ok", () => {});\nprocess.exitCode = 1;\n',
+  "real.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("real", () => { assert.equal(1, 2); });\n',
+  "same.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("same.test.mjs", () => { assert.equal(1, 2); });\n',
+  "exitkey.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("exit status", () => { assert.deepEqual({ exitCode: 1 }, { exitCode: 0 }); });\n',
+  "pass.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\n',
+  "empty.test.mjs": "export const nothing = 1;\n",
+  "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
+};
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "repro-file-failure-"));
+for (const [name, body] of Object.entries(FILES)) {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+  fs.writeFileSync(path.join(dir, name), body);
+}
+process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+
+// The three ways a command reports: the default (spec) reporter, TAP, and the default reporter in colour.
+const REPORTERS = {
+  spec: { flag: "", color: false },
+  tap: { flag: "--test-reporter=tap ", color: false },
+  color: { flag: "", color: true },
+};
+const runs = new Map();
+// -> { cmd, exit, text, log }: the command as it would be recorded, and its real combined output.
+function capture(cmdFor, reporter) {
+  const { flag, color } = REPORTERS[reporter];
+  const cmd = cmdFor(flag);
+  const key = `${reporter}\0${cmd}`;
+  if (runs.has(key)) return runs.get(key);
+  const env = { ...process.env };
+  // a child of a running test inherits the runner's context, which changes its reporter; colour is set per case
+  for (const name of ["NODE_TEST_CONTEXT", "FORCE_COLOR", "NO_COLOR", "NODE_OPTIONS"]) delete env[name];
+  if (color) env.FORCE_COLOR = "1";
+  const res = spawnSync("sh", ["-c", `${cmd} 2>&1`], { cwd: dir, env, encoding: "utf8" });
+  const log = path.join(dir, `run-${runs.size}.log`);
+  fs.writeFileSync(log, res.stdout);
+  const run = { cmd, exit: res.status, text: res.stdout, log };
+  runs.set(key, run);
+  return run;
+}
+const node = (file, extra = "") => (flag) => `node --test ${flag}${extra}${file}`;
+const classify = (phase, run) => classifyRun({ phase, cmd: run.cmd, exit: run.exit, timedOut: false, killed: false, text: run.text });
+const ALL = Object.keys(REPORTERS);
+
+test("P-1.1 a parse-error file under the TAP reporter has no executed test", () => {
+  const run = capture(node("bad.test.mjs"), "tap");
+  assert.notEqual(run.exit, 0, run.text);
+  assert.deepEqual(classify("validate", run), { class: "unresolved", reason: "no executed tests reported", executed: 0 });
+});
+
+test("P-1.2 a parse-error file under the default reporter, plain and with FORCE_COLOR=1, has no executed test", () => {
+  for (const reporter of ["spec", "color"]) {
+    const run = capture(node("bad.test.mjs"), reporter);
+    assert.notEqual(run.exit, 0, run.text);
+    if (reporter === "color") assert.match(run.text, /\x1b\[/, "FORCE_COLOR output carries colour codes");
+    assert.deepEqual(classify("validate", run), { class: "unresolved", reason: "no executed tests reported", executed: 0 }, reporter);
+  }
+});
+
+test("P-1.3 the parse-error output is unresolved with no executed test in fix and merge too", () => {
+  for (const reporter of ALL) for (const phase of ["fix", "merge"]) {
+    const result = classify(phase, capture(node("bad.test.mjs"), reporter));
+    assert.equal(result.class, "unresolved", `${reporter} ${phase}`);
+    assert.equal(result.executed, 0, `${reporter} ${phase}`);
+  }
+});
+
+test("P-1.4 a file that registers a test and then throws at module level has no executed test", () => {
+  for (const reporter of ALL) {
+    const run = capture(node("throws.test.mjs"), reporter);
+    assert.notEqual(run.exit, 0, run.text);
+    const result = classify("validate", run);
+    assert.equal(result.class, "unresolved", reporter);
+    assert.equal(result.executed, 0, reporter);
+  }
+});
+
+test("P-1.5 a passing test in a file that sets process.exitCode = 1 is never confirmed", () => {
+  for (const reporter of ALL) {
+    const run = capture(node("exitcode.test.mjs"), reporter);
+    assert.equal(run.exit, 1, run.text);
+    const result = classify("validate", run);
+    assert.equal(result.class, "unresolved", reporter);
+    assert.equal(result.reason, "test report does not agree with exit status", reporter);
+  }
+});
+
+test("P-1.6 a parse-error file in a subdirectory has no executed test, however the path is spelled", () => {
+  for (const file of ["./sub/bad.test.mjs", "sub/bad.test.mjs"]) for (const reporter of ALL) {
+    const run = capture(node(file), reporter);
+    assert.notEqual(run.exit, 0, run.text);
+    const result = classify("validate", run);
+    assert.equal(result.class, "unresolved", `${reporter} ${file}`);
+    assert.equal(result.executed, 0, `${reporter} ${file}`);
+  }
+});
+
+test("P-1.7 a file with no test, and a name pattern that selects no test, have no executed test", () => {
+  const commands = [node("empty.test.mjs"), node("pass.test.mjs", "--test-name-pattern=selects-nothing ")];
+  for (const cmdFor of commands) for (const reporter of ALL) {
+    const run = capture(cmdFor, reporter);
+    assert.equal(run.exit, 0, run.text);
+    for (const phase of ["validate", "fix", "merge"]) {
+      const result = classify(phase, run);
+      assert.equal(result.class, "unresolved", `${reporter} ${phase} ${run.cmd}`);
+      assert.equal(result.executed, 0, `${reporter} ${phase} ${run.cmd}`);
+    }
+  }
+});
+
+test("P-1.8 reproVerdict accepts only a run in which a real test body failed", () => {
+  const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false }, run.log, dir, run.cmd, []);
+  for (const reporter of ALL) {
+    for (const file of ["bad.test.mjs", "exitcode.test.mjs"]) {
+      const run = capture(node(file), reporter);
+      const result = verdict(run);
+      assert.equal(result.ok, false, `${reporter} ${file}`);
+      assert.equal(result.reason, `the command exited ${run.exit} without a failing test body`, `${reporter} ${file}`);
+    }
+    assert.deepEqual(verdict(capture(node("real.test.mjs"), reporter)), { ok: true }, reporter);
+  }
+});
+
+test("P-2.1 a real failing assertion is confirmed with one executed test", () => {
+  for (const reporter of ALL) {
+    const run = capture(node("real.test.mjs"), reporter);
+    assert.equal(run.exit, 1, run.text);
+    assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, reporter);
+  }
+});
+
+test("P-2.2 a passing test is refuted in validate and passed in fix", () => {
+  for (const reporter of ALL) {
+    const run = capture(node("pass.test.mjs"), reporter);
+    assert.equal(run.exit, 0, run.text);
+    assert.equal(classify("validate", run).class, "refuted", reporter);
+    assert.equal(classify("fix", run).class, "passed", reporter);
+  }
+});
+
+test("P-2.3 a failing test titled like its file, and one run through npm test, are confirmed", () => {
+  const commands = [node("same.test.mjs"), (flag) => `npm test -- ${flag}real.test.mjs`];
+  for (const cmdFor of commands) for (const reporter of ALL) {
+    const run = capture(cmdFor, reporter);
+    assert.notEqual(run.exit, 0, run.text);
+    assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, `${reporter} ${run.cmd}\n${run.text}`);
+  }
+});
+
+test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from Node's own failure metadata", () => {
+  const spec = capture(node("bad.test.mjs"), "spec");
+  assert.match(spec.text, /^✖ failing tests:/m);
+  assert.deepEqual(nodeFailedEntries(spec.text), { wrappers: 1, bodies: 0 });
+  assert.deepEqual(nodeFailedEntries(capture(node("exitcode.test.mjs"), "spec").text), { wrappers: 1, bodies: 0 });
+  for (const reporter of ALL) {
+    assert.deepEqual(nodeFailedEntries(capture(node("bad.test.mjs"), reporter).text), { wrappers: 1, bodies: 0 }, reporter);
+    assert.deepEqual(nodeFailedEntries(capture(node("exitcode.test.mjs"), reporter).text), { wrappers: 1, bodies: 0 }, reporter);
+    assert.deepEqual(nodeFailedEntries(capture(node("real.test.mjs"), reporter).text), { wrappers: 0, bodies: 1 }, reporter);
+    assert.deepEqual(nodeFailedEntries(capture(node("same.test.mjs"), reporter).text), { wrappers: 0, bodies: 1 }, reporter);
+  }
+  // a real body whose assertion values hold an exitCode key is still a body: only the entry's own metadata marks a wrapper
+  for (const reporter of ALL) {
+    const run = capture(node("exitkey.test.mjs"), reporter);
+    if (reporter === "tap") assert.match(run.text, /^ {4,}exitCode: /m, "the nested value is in the TAP block");
+    assert.deepEqual(nodeFailedEntries(run.text), { wrappers: 0, bodies: 1 }, reporter);
+    assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, reporter);
+  }
+  assert.equal(nodeFailedEntries("FAILED (failures=1)\n"), null);
+});
