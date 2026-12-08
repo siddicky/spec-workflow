@@ -151,7 +151,8 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
     if (launchOk) {
       try {
         deployment = await store.start(executionId, { key: "verification-map", repos: [launchRepo] },
-          { approved: { compose: approved.recipe.compose, services: approved.recipe.services, environment_sha256: approved.sha256 } });
+          { approved: { compose: approved.recipe.compose, services: approved.recipe.services, environment_sha256: approved.sha256,
+            setup: { ".": { setup_cmds: approved.recipe.setup_cmds ?? [], secret_files: approved.secret_files ?? [] } } } });
         launch.push({ name: "deployment", outcome: "verified" });
       } catch (err) {
         launchOk = false;

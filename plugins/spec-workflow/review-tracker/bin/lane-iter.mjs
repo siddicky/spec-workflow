@@ -21,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -53,6 +53,8 @@ const FLAGS = [
   "secret-files-file",
   // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
   "workspace-root",
+  // the run's base commit: every check sees the paths changed from it to the revision it runs on ($SPEC_RALPH_CHANGED_FILES)
+  "changed-from",
 ];
 
 export class InfraError extends Error {}
@@ -584,6 +586,18 @@ export function changedFiles(wt, fromSha, toSha) {
   return out;
 }
 
+// The dependency files the changed-file evidence names (the same names environmentReceipt fingerprints).
+const DEPENDENCY_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|requirements\.txt)$/;
+export const dependencyChangesOf = (paths) => [...new Set(paths.filter((p) => DEPENDENCY_FILE.test(p)))].sort();
+// The changed-file evidence of a revision pair: each changed path once, sorted, one per line.
+export const changedPathList = (wt, fromSha, toSha) => [...new Set(changedFiles(wt, fromSha, toSha).map((f) => f.path))].sort();
+export const changedFilesText = (paths) => paths.map((p) => `${p}\n`).join("");
+export function writeChangedFiles(file, paths) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, changedFilesText(paths));
+  return file;
+}
+
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const changed = changedFiles(wt, diffBase, headSha);
   const inputs = checkInputs(wt, diffBase, checks);
@@ -608,7 +622,7 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
 }
 
 function baselineSection(baseChecks) {
-  const passing = baseChecks.filter((c) => c.exit === 0);
+  const passing = baseChecks.filter((c) => c.exit === 0 && !c.git_absent);
   const vacuous = passing.filter((c) => c.vacuous);
   const real = passing.filter((c) => !c.vacuous);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
@@ -718,6 +732,7 @@ const readContent = (r) => {
 // at all (a silent exit 1 cannot be told from a crash).
 export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (run.timed_out) return { ok: false, reason: "the command timed out, so it demonstrates nothing" };
+  if (gitAbsent({ exit: run.exit, text: logText(log), argv: [String(cmd ?? "")] })) return { ok: false, reason: `the command could not run: ${GIT_ABSENT_REASON}` };
   if (run.exit === 0) return { ok: false, reason: "it passes on this commit, so it does not demonstrate the defect" };
   if (run.exit === 126 || run.exit === 127) return { ok: false, reason: `the command could not run (exit ${run.exit})` };
   if (run.exit > 128) return { ok: false, reason: `the command was killed by a signal (exit ${run.exit})` };
@@ -807,7 +822,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     else {
       const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
       await haltIfStopping();
-      if (run.exit === 0 && !run.timed_out) now = { state: "passes", exit: 0 };
+      if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) now = { state: "passes", exit: 0 };
       else {
         const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs);
         now = verdict.ok ? { state: "fails", exit: run.exit, tail: outputTail(log) } : { state: "could not run", exit: run.exit, reason: verdict.reason };
@@ -1207,6 +1222,8 @@ async function laneIter(flags, outDir, partial) {
 
   const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
   const base_sha = (partial.base_sha = headSha(wt));
+  const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
+  const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
   const setupResults = (partial.setup = []);
   if (fresh || iter === 1) {
@@ -1219,12 +1236,13 @@ async function laneIter(flags, outDir, partial) {
 
   if (setupResults.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; baseline and executor were not run");
   const environment = environmentReceipt(wt, pathEnv, setup);
+  const baseCheckEnv = changedEnv(base_sha, "changed-files-base.txt");
   const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
   if (reviewRule) {
     const check = checks.find((entry) => entry.cmd === reviewRule.command);
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
     const log = path.join(outDir, "agreed-baseline.log");
-    const row = checkResult(check, await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }),
+    const row = checkResult(check, await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log }),
       { revision: headSha(wt), cwd: wt, environment });
     partial.review_baseline = row;
     if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
@@ -1238,7 +1256,7 @@ async function laneIter(flags, outDir, partial) {
     base_checks = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
-      const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
+      const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true };
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
       const missing = newCheckMissingTests(wt, c, row, testGlobs);
@@ -1261,7 +1279,7 @@ async function laneIter(flags, outDir, partial) {
   }
   const reproList = readRepros(abs("repros-file"));
   const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, testGlobs })
+    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs })
     : null;
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
@@ -1314,10 +1332,11 @@ async function laneIter(flags, outDir, partial) {
   const head_sha = headSha(wt);
   const diffBase = flags["diff-base"] || base_sha;
   const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
+  const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
     const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
@@ -1333,7 +1352,7 @@ async function laneIter(flags, outDir, partial) {
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
-  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, outDir, setup }));
+  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup }));
   return {
     iter,
     executor_started_at: executorStartedAt,
