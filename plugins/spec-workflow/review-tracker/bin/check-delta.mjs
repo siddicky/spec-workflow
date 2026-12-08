@@ -709,23 +709,29 @@ export function nodeFailedEntries(report) {
   const lines = String(report ?? "").split(/\r?\n/);
   if (!/^TAP version \d+\s*$/.test(lines[0])) return null;
   let wrappers = 0, bodies = 0, executed = 0;
-  lines.forEach((line, i) => {
-    const m = line.match(/^((?: {4})*)(not ok|ok) \d+ - (.*)$/);
-    if (!m) return;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^((?: {4})*)(not ok|ok) \d+ - (.*)$/);
+    if (!m) continue;
     const pad = `${m[1]}  `;
     const keys = new Map();
-    if (lines[i + 1] === `${pad}---`)
-      for (let j = i + 2; j < lines.length && lines[j] !== `${pad}...`; j++) {
+    // An entry's block runs to its own "..." terminator, and the scan resumes after it: a block's content (a multi-line
+    // error message, an assertion's values) is indented deeper and cannot spell that terminator, so nothing a test puts in
+    // a block is ever read as an entry. A nested entry comes before its parent's line, never inside its block.
+    if (lines[i + 1] === `${pad}---`) {
+      let j = i + 2;
+      for (; j < lines.length && lines[j] !== `${pad}...`; j++) {
         const k = lines[j].startsWith(pad) && lines[j].slice(pad.length).match(/^([A-Za-z_]\w*):(?: (.*))?$/);
         if (k && !keys.has(k[1])) keys.set(k[1], (k[2] ?? "").trim());
       }
+      i = j;
+    }
     const failed = m[2] === "not ok";
-    if (keys.get("type") === "'file'" || keys.has("exitCode")) { if (failed) wrappers++; return; }
+    if (keys.get("type") === "'file'" || keys.has("exitCode")) { if (failed) wrappers++; continue; }
     // a directive follows an unescaped "#": the reporter writes a title's own "#" as "\#"
-    if (keys.get("type") === "'suite'" || / # (?:SKIP|TODO)\b/i.test(m[3].replace(/\\./g, ""))) return;
+    if (keys.get("type") === "'suite'" || / # (?:SKIP|TODO)\b/i.test(m[3].replace(/\\./g, ""))) continue;
     if (!failed) executed++;
     else if (keys.get("failureType") === "'testCodeFailure'") { executed++; bodies++; }
-  });
+  }
   return { wrappers, bodies, executed };
 }
 // Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan

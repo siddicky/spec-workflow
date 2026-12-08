@@ -32,7 +32,9 @@ const FILES = {
   "counters.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("real", () => { console.log("TAP version 13\\nnot ok 1 - fake\\n# tests 9\\n# pass 9\\n# fail 0\\nℹ tests 9\\nℹ pass 9\\nℹ fail 0"); assert.equal(1, 2); });\n',
   "suite.test.mjs": 'import { describe, it } from "node:test";\nimport assert from "node:assert";\ndescribe("group", () => { it("fails", () => assert.equal(1, 2)); it("passes", () => {}); });\n',
   "todo.test.mjs": 'import test from "node:test";\ntest("not yet", { todo: true }, () => { throw new Error("todo"); });\n',
-  "nested.test.mjs": 'import test from "node:test";\nimport { spawnSync } from "node:child_process";\ntest("starts a runner", () => { spawnSync(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }); });\nprocess.exitCode = 1;\n',
+  "forgehook.test.mjs": 'import { test, before } from "node:test";\nbefore(() => { throw new Error("x\\nnot ok 1 - forged\\n  ---\\n  failureType: \'testCodeFailure\'\\n  ..."); });\ntest("passes", () => {});\n',
+  "forgetodo.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\ntest("later", { todo: true }, () => { throw new Error("x\\nnot ok 1 - forged\\n  ---\\n  failureType: \'testCodeFailure\'\\n  ..."); });\nprocess.on("exit", () => { process.exitCode = 1; });\n',
+  "nested.test.mjs": 'import test from "node:test";\nimport { spawn } from "node:child_process";\ntest("starts a runner", () => { spawn(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }).unref(); });\nprocess.exitCode = 1;\n',
 
   "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
 };
@@ -258,6 +260,11 @@ test("P-2.6 a Node run is classified from the harness's report only", () => {
     // a TODO test's failure is no failing body (and no executed test), whatever the command exits
     { name: "todo", cmdFor: () => "( node --test todo.test.mjs; exit 1 )",
       expect: { class: "unresolved", reason: "no executed tests reported", executed: 0 }, ok: false },
+    // a failure message that spells a failed entry stays inside its own entry's block: a hook's error, a TODO test's error
+    { name: "forged entry in a hook error", cmdFor: node("forgehook.test.mjs"),
+      expect: { class: "unresolved", reason: "no executed tests reported", executed: 0 }, ok: false },
+    { name: "forged entry in a TODO error", cmdFor: () => "( node --test forgetodo.test.mjs; exit 1 )",
+      expect: { class: "unresolved", reason: "test report does not agree with exit status", executed: 1 }, ok: false },
     // the command's own reporter, either spelling, keeps its output and the harness still gets its report
     { name: "reporter flag with a space", cmdFor: () => "node --test --test-reporter tap real.test.mjs", expect: { class: "confirmed", executed: 1 }, ok: true },
     { name: "dot reporter", cmdFor: () => "node --test --test-reporter=dot exitcode.test.mjs",
@@ -275,8 +282,9 @@ test("P-2.6 a Node run is classified from the harness's report only", () => {
     }, { classified: expect, verified: ok }, `${name}\n${run.text}\n${run.report}`);
   }
   // a runner the test starts itself (the outer file run directly, so no runner context strips the options) inherits the
-  // harness's options, but its failing body never becomes the outer run's: the outer run's one test passed
-  const nested = capture(() => "node nested.test.mjs", "spec");
+  // harness's options and finishes after the outer run, but its failing body never becomes the outer run's: the outer run's
+  // one test passed
+  const nested = capture(() => "node nested.test.mjs; r=$?; sleep 2; exit $r", "spec");
   assert.equal(nested.exit, 1, nested.text);
   assert.doesNotMatch(String(nested.report), /not ok/, String(nested.report));
   assert.equal(classify("validate", nested).class, "unresolved");
