@@ -734,8 +734,10 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 
 // A runner can report a failure even when a shell wrapper exits zero.
 export function reportedTestFailure(output) {
-  const text = String(output ?? "").replace(ANSI, "");
-  const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|\b(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
+  // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
+  // "✔ P-4.3 failed startup ..." does not report 3 failures. A count must not continue a version-like token either.
+  const text = String(output ?? "").replace(ANSI, "").split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
+  const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
   if (failedSummary.test(text)) return true;
   for (const line of [text, ...text.split("\n")]) {
     try {
