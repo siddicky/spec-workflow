@@ -7,6 +7,7 @@ import { execSync, spawnSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
 import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { engineeringProfiles } from "../../../review-tracker/server/verification-tier.mjs";
 import { planningProfile } from "../../../review-tracker/server/planning-profile.mjs";
 import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 
@@ -15,7 +16,7 @@ import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 const args = process.argv.slice(2);
 const contested = args.includes("--contested");
 const [plan, rootArg] = args.filter((arg) => arg !== "--contested");
-if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace]"); process.exit(2); }
+if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace] [--contested]"); process.exit(2); }
 const text = fs.readFileSync(plan, "utf8");
 const multi = planRepos(text) !== null;
 let repo = null;
@@ -40,9 +41,12 @@ const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
   const base = ws ? Object.fromEntries(Object.entries(checked).map(([a, b]) => [a, b.commit])) : checked.repo.commit;
   const r = parsePlan(text, pathEnv, repo, ws, base);
   for (const [a, b] of Object.entries(checked)) if (!b.commit) r.problems.push(`${ws ? `repo ${a}` : "the repo"}: no base commit to check "Builds on:" paths in (${b.source})`);
+  const engineering = engineeringProfiles(text, r.acs, r.tasks);
   console.log(JSON.stringify({
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
     planning_profile: planningProfile(r, { contested }),
+    ...(engineering.profile ? { engineering_profile: engineering.profile } : {}),
+    ...(Object.keys(engineering.tasksById).length ? { engineering_task_profiles: engineering.tasksById } : {}),
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
     verification_bullets_skipped: r.skippedVerification,
     tasks: r.tasks.map((t) => ({ id: t.id, title: t.title, ...(t.acceptance ? { acceptance: t.acceptance } : {}), ...(t.repo !== undefined ? { repo: t.repo } : {}), depends_on: t.depends_on, checks: t.local_checks.map((c) => `${c.ac}: ${c.cmd}`), attest_only: t.attest_only, ...(t.step_text.length >= STEP_CLIP ? { clipped: `step text cut at ${STEP_CLIP} chars; lanes and attesters see only that` } : {}) })),
@@ -59,6 +63,6 @@ const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
     warnings: r.warnings,
     // how a build would review test edits from this shell (create_impl_run reports the server's own view): TypeSafe, or only the heuristic
     test_edit_review: { typesafe: jevAvailability(), fallback: "heuristic" },
-    problems: r.problems,
+    problems: [...r.problems, ...engineering.problems],
   }, null, 1));
 }

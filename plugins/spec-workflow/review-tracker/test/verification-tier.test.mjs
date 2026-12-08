@@ -82,3 +82,17 @@ test("shared model defaults validate provider overrides and can be frozen on a r
   assert.throws(() => resolveModelConfig("plan", "other"), /unknown provider/);
   assert.throws(() => resolveModelConfig("plan", "codex", { effort: "unlimited" }), /effort/);
 });
+
+test("mixed plans can give each step its own profile and cannot claim a sibling step's AC", async () => {
+  const { engineeringProfiles } = await import("../server/verification-tier.mjs");
+  const acs = [{ ac: "AC-1", steps: [1] }, { ac: "AC-2", steps: [2] }];
+  const tasks = [
+    { id: "T-1", plan_step: "1", ac_refs: ["AC-1"], step_text: "Verification profile: bug-fix\n- failing-before: AC-1\n- passing-after: AC-1" },
+    { id: "T-2", plan_step: "2", ac_refs: ["AC-2"], step_text: "Verification profile: visual-parity\n- frozen-reference: AC-2\n- independent-comparison: AC-2" },
+  ];
+  const good = engineeringProfiles("", acs, tasks);
+  assert.deepEqual(good.problems, []);
+  assert.equal(good.tasksById["T-2"].name, "visual-parity");
+  const bad = engineeringProfiles("", acs, [{ ...tasks[0], step_text: tasks[0].step_text.replace("passing-after: AC-1", "passing-after: AC-2") }]);
+  assert.match(bad.problems[0], /T-1.*passing-after/);
+});

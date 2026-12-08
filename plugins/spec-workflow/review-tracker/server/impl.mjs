@@ -20,7 +20,7 @@ import fs from "node:fs";
 import * as RE from "./repro-container.mjs";
 import { modelDefaults } from "./model-config.mjs";
 import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
-import { adaptiveReviewReason, engineeringProfile, verificationTier } from "./verification-tier.mjs";
+import { adaptiveReviewReason, engineeringProfiles, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -3175,7 +3175,7 @@ export function registerImplTools(tools, H) {
   };
 
   function buildProblems(cfg, parsed, repos) {
-    cfg.engineeringProfile = engineeringProfile(cfg.planText, parsed.acs);
+    cfg.engineeringProfile = engineeringProfiles(cfg.planText, parsed.acs, parsed.tasks);
     const problems = [...cfg.engineeringProfile.problems, ...parsed.problems];
     if (cfg.proposalGate && cfg.discretionaryBudget > 0)
       problems.push("discretionary_wave_budget must be zero for new runs; authorize individual issues instead");
@@ -3638,6 +3638,7 @@ export function registerImplTools(tools, H) {
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
+    ...(Object.keys(cfg.engineeringProfile?.tasksById ?? {}).length ? { engineering_task_profiles: cfg.engineeringProfile.tasksById } : {}),
     review_policy: cfg.reviewPolicy,
     review_boundary_interval: cfg.reviewBoundary,
     review_contract_version: cfg.reviewContract,
@@ -4203,6 +4204,7 @@ export function registerImplTools(tools, H) {
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
+          ...(Object.keys(cfg.engineeringProfile?.tasksById ?? {}).length ? { engineering_task_profiles: cfg.engineeringProfile.tasksById } : {}),
           review_policy: params.review_policy ?? "standard",
           review_boundary_interval: params.review_boundary_interval ?? 2,
           review_contract_version: params.review_contract_version ?? 1,
@@ -5629,11 +5631,12 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
+      const engineering = s.engineering_task_profiles?.[task.id] ?? s.engineering_profile;
       const verification = { ...verificationTier({
         checks, approvedRuntime: Boolean(s.runtime),
         runtimeClaims: s.runtime ? withoutFinalManual(s, laneRuntimeClaims(s, task, checks)) : [],
         reproductions: [...(reproPlan?.to_verify ?? []), ...(reproPlan?.carried ?? [])],
-      }), ...(s.engineering_profile ? { engineering_profile: s.engineering_profile } : {}) };
+      }), ...(engineering ? { engineering_profile: engineering } : {}) };
       // property pins: the first iteration of a lane of the task that delivers a property AC starts with the approved
       // model files (lane-iter --place-file); a later iteration keeps what the lane has, so a deleted bound file stays
       // missing and the binding check names it

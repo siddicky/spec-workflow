@@ -189,3 +189,20 @@ node plugins/spec-workflow/review-tracker/bin/study.mjs analyze ./pilot/study.js
 
 The reproduction handoff (`repro_handoff`, on by default) has been exercised through a real Docker build using fixture executors and hand-written attester output. The replan signal (`replan_after`) has contract-test coverage. Neither has been measured in a controlled replay, so no result supports keeping or changing either default. One way to compare: replay a task from the commit at which a reviewer first returned PARTIAL, give both arms only what was known at that point, and use the same models, budget and starting revision. The control arm runs with `repro_handoff: false` (`--repro-handoff off` through the skills); the other arm runs the default. Record the setting in the protocol's `workflow` object, since that object is free-form, and keep later event-order cases with the blinded evaluator. Measure time to a patch that passes held-out behaviors, unresolved defects at the budget cap and model cost, then repeat on unrelated tasks before changing a default. `ready_time` in `impl_status` and the report measures scheduling delay separately, so faster dispatch and better repairs each get credit for the outcome they improve. The same design works for the replan signal with `--replan-after 0` as the control.
 
+## S08 held-out mutation comparison
+
+The December 8, 2026 comparison ran from the frozen checkout `05783e2547fdea30700e31e7b57af742ea31c742`. Each arm ran six held-out mutants and one clean control across seeds 1, 2 and 3. Each row had a 2,000 search-call budget and a 60-second sequence timeout. The comparison ran against separate tracker copies outside the workflow under test. The guided generator started each row with an empty pool.
+
+| Arm | Mutant rows detected | Distinct mutants detected | Clean false positives | Search calls | Shrink calls | Sum of row wall times |
+|---|---:|---:|---:|---:|---:|---:|
+| Seeded | 3 / 18 | 1 / 6 | 0 / 3 | 37,200 | 8,242 | 436.93 s |
+| Guided | 3 / 18 | 1 / 6 | 0 / 3 | 37,045 | 8,242 | 1,000.68 s |
+
+Both arms detected `h03.json` at every seed. All 42 rows completed and all six episode exports were generated. Seeded observed 83 transitions and guided observed 75, five of which appeared only in guided. The equal detection and longer guided runtime provide no evidence to switch the default. This comparison measures detection on the frozen synthetic defects.
+
+The held-out set digest was `197a22a1a06487c7230cb900fd0d5943a9afb8db24a13a1ae60eac8de28a18d1`. The tuning set digest was `92386cc380d0fd885e2c90ac3b7162fc9699b177572e17cdcbfeda55b29801b2`. Reproduce the comparison from the frozen checkout with the commands below, from the review-tracker directory.
+
+```sh
+node test/guided-compare.mjs run --out /path/to/new-evidence --seeds 1,2,3 --budget-calls 2000
+node test/guided-compare.mjs export --out /path/to/new-evidence
+```
