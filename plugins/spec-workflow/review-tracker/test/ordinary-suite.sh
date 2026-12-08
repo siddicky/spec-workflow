@@ -49,7 +49,7 @@ temp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 2
 WORK=$(mktemp -d "$temp_root/rt-ordinary.XXXXXX") || exit 2
 [[ -n $WORK && -d $WORK ]] || exit 2
 trap 'rm -rf -- "$WORK"' EXIT
-mkdir -p $WORK/home $WORK/bin $WORK/tmp $WORK/srv $OUT/logs || exit 2
+mkdir -p $WORK/home $WORK/bin $WORK/tmp $WORK/tracker/srv $WORK/tracker/bin $OUT/logs || exit 2
 for tool in node git zsh jq perl npm; do
   src=$(command -v -- $tool) || { print -u2 "ordinary-suite: $tool is not on the PATH of the driver"; exit 2 }
   ln -s -- $src $WORK/bin/$tool
@@ -86,7 +86,9 @@ JS
 print -r -- ${observe_js//@PBT@/$TD/helpers/pbt.mjs} > $OUT/pbt-observe.mjs
 
 # the server copy the in-process impl-seq runs drive (as test-impl-seq.sh does)
-cp $R/server/*.mjs $R/server/routing-menu.json $WORK/srv/ && ln -s $R/server/node_modules $WORK/srv/node_modules || exit 2
+cp $R/server/*.mjs $R/server/routing-menu.json $WORK/tracker/srv/ && ln -s $R/server/node_modules $WORK/tracker/srv/node_modules || exit 2
+
+cp $R/bin/check-delta.mjs $WORK/tracker/bin/ || exit 2
 
 # ---- the runs
 INV=$OUT/inventory.ndjson
@@ -97,19 +99,25 @@ LENV=()   # extra environment of the next run, not part of its displayed command
 # whole capacity still starts, alone. This keeps the timing-sensitive node:test runs from being starved by the other shards.
 CPUS=$(sysctl -n hw.ncpu 2> /dev/null || getconf _NPROCESSORS_ONLN 2> /dev/null || print 4)
 (( CPUS >= 1 )) || CPUS=4
-mkdir -p $WORK/gate/running
+mkdir -p $WORK/gate/weights $WORK/gate/done
 typeset -i NEXT=0
 # wait_for_room <sequence number> <weight>: returns once every earlier run has started and the runs in flight leave room for this one
 wait_for_room() {
   local n=$1 w=$2 f cur
+  local -i running_weight
   while (( n > 0 )) && [[ ! -e $WORK/gate/started.$((n - 1)) ]]; do sleep 0.2; done
   while true; do
     cur=0
-    for f in $WORK/gate/running/*(N); do cur=$(( cur + $(< $f) )); done
+    # Weights are immutable after the corresponding started marker is published.
+    for f in $WORK/gate/weights/*(N); do
+      [[ -e $WORK/gate/done/${f:t} ]] && continue
+      running_weight=$(< $f)
+      (( cur += running_weight ))
+    done
     (( cur == 0 || cur + w <= CPUS )) && break
     sleep 0.5
   done
-  print -r -- $w > $WORK/gate/running/$n
+  print -r -- $w > $WORK/gate/weights/$n
   : > $WORK/gate/started.$n
 }
 # launch <id> <kind> <cwd, relative to the repository root> <displayed command> <extra json> <weight> -- <argv...>
@@ -123,13 +131,13 @@ launch() {
     local t0=$EPOCHREALTIME
     cd -- $REPO/$cwd && renv RT_LOGS=$OUT/logs/$id ${LENV[@]} "$@" > $OUT/$id.log 2>&1; print -r -- $? > $OUT/$id.rc
     printf '{"start":%.1f,"seconds":%.1f}\n' $((t0 - DRIVER_T0)) $((EPOCHREALTIME - t0)) > $OUT/$id.sec
-    rm -f $WORK/gate/running/$n ) &
+    : > $WORK/gate/done/$n ) &
   LENV=()
 }
-# the node:test runs are the heaviest and the most sensitive to a starved machine: they start first
-launch node-tests-root node-tests . "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh" '{"shard":"node-tests"}' 7 -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh
-launch node-tests-testdir node-tests $RT/test "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh" '{"shard":"node-tests"}' 7 -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh
-launch node-test-glob-root node . "node --test --test-reporter=tap $RT/test/*.test.mjs" '{}' 7 -- zsh -c "node --test --test-reporter=tap $RT/test/*.test.mjs"
+# the node:test runs are the heaviest and most timing-sensitive: serialize their runs before starting the other shards
+launch node-tests-root node-tests . "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh" '{"shard":"node-tests"}' $CPUS -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh
+launch node-tests-testdir node-tests $RT/test "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh" '{"shard":"node-tests"}' $CPUS -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh
+launch node-test-glob-root node . "node --test --test-reporter=tap $RT/test/*.test.mjs" '{}' $CPUS -- zsh -c "node --test --test-reporter=tap $RT/test/*.test.mjs"
 for shard in mutants impl-seq reliability orchestration state-dir experiment; do
   launch shard-$shard shard . "RT_ONLY=$shard zsh $RT/test/run-all.sh" "{\"shard\":\"$shard\"}" 3 -- RT_ONLY=$shard zsh $RT/test/run-all.sh
 done
@@ -141,7 +149,7 @@ done
 for gen in 1 2; do
   mkdir -p $WORK/work-gen$gen $WORK/state-gen$gen
   LENV=(REVIEW_TRACKER_STATE_DIR=$WORK/state-gen$gen REVIEW_TRACKER_COMPANION_ROOT=$R/companions SPEC_RALPH_SERVER_ROOT=$R)
-  launch impl-seq-gen$gen impl-seq . "node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen" "{\"gen\":$gen,\"from\":5001,\"count\":40}" 1 -- node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen
+  launch impl-seq-gen$gen impl-seq . "node $RT/test/impl-seq.mjs --server $WORK/tracker/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen" "{\"gen\":$gen,\"from\":5001,\"count\":40}" 1 -- node $RT/test/impl-seq.mjs --server $WORK/tracker/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen
 done
 wait
 # the inventory lists the runs in the order the plan states them, not in the order they were started

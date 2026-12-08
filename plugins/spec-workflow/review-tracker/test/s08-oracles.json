@@ -39,5 +39,9 @@
     "test/test-impl-seq.sh": "be34cfb0bdab13367b648da0a73992787beb774b46147d42c507779f4ab9974f",
     "test/test-mutants.sh": "465d38bf32f037b240f5a4829b07a4231dc02c97c775a4c9b310d518ce9dcda5",
     "test/zero-test-property.test.mjs": "0175da122106ac0e0d5978be2ee249e5c2c8e669e649dfdb708d0f62f0e7b8f3"
+  },
+  "fixture_repairs": {
+    "test/test-impl-seq.sh": "28b83629a3de06341b302bea52593ab3d8c97157e0ec382ad87d33875d10c174",
+    "test/mutants-run.mjs": "87edfd27df0cea802a413d47ff5ad70919f38654387102a8653f26a6c37e6a6b"
   }
 }

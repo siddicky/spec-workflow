@@ -50,7 +50,7 @@ if (!HEAVY) {
     }))),
     ...[1, 2].map((gen) => ({
       id: `impl-seq-gen${gen}`, cwd: ".",
-      command: `node ${TESTDIR}/impl-seq.mjs --server <work>/srv --work <work>/work-gen${gen} --mode inproc --from 5001 --count 40 --gen ${gen}`,
+      command: `node ${TESTDIR}/impl-seq.mjs --server <work>/tracker/srv --work <work>/work-gen${gen} --mode inproc --from 5001 --count 40 --gen ${gen}`,
     })),
   ];
   const NODE_TESTS = ["node-tests-root", "node-tests-testdir"];

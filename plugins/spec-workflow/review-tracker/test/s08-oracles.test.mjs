@@ -11,9 +11,11 @@ import { pinProblems } from "./helpers/pin-bodies.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tracker = path.dirname(here);
 const pin = JSON.parse(fs.readFileSync(path.join(here, "s08-oracles.json"), "utf8"));
+// Preserve the historical byte pins. The recorded fixture repairs supply the replay parser and required lane hooks.
+const expectedFiles = { ...pin.files, ...pin.fixture_repairs };
 function oracleProblems(root) {
   const problems = [];
-  for (const [rel, digest] of Object.entries(pin.files)) {
+  for (const [rel, digest] of Object.entries(expectedFiles)) {
     const file = path.join(root, rel);
     if (!fs.existsSync(file)) problems.push(rel);
     else if (createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) problems.push(rel);

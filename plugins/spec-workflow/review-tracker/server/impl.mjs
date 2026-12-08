@@ -5851,9 +5851,9 @@ export function registerImplTools(tools, H) {
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
-      const claims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
+      const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
         ? laneRuntimeClaims(pre, taskOf(pre, preLane.task_id), r.checks) : [];
-      if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), claims);
+      if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
       // concurrent record of another lane is not overwritten.
       const preTask = taskOf(pre, preLane.task_id);
@@ -5865,10 +5865,10 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      // The task may have retired a reproduction while deployment or review was in flight.
+      const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
-      // the claims are read again from the reloaded run: a reproduction retired while the deployment ran or Jev judged is not one
-      const claimsNow = s.runtime && claims.length ? laneRuntimeClaims(s, task, r.checks) : [];
-      const runtimeVerdict = claimsNow.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claimsNow) : null;
+      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
       const runtimeEvidence = runtimeVerdict?.evidence ?? null;
       const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
       const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));

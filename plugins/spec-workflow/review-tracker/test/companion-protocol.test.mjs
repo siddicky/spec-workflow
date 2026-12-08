@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import fc from "fast-check";
+import { fc, runProperty, UNSELECTED } from "./helpers/pbt.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const answer = "review body\nVERDICT: SHIP";
@@ -45,12 +45,13 @@ function telemetry(result) {
 }
 
 test("P-9.1 Codex reconstructs the answer and usage across arbitrary transport chunks", () => {
-  fc.assert(fc.property(fc.uniqueArray(fc.integer({ min: 1, max: codex.length - 1 }), { minLength: 1, maxLength: 6 }), (points) => {
+  const chunks = fc.uniqueArray(fc.integer({ min: 1, max: codex.length - 1 }), { minLength: 1, maxLength: 6 });
+  runProperty("codex-transport-chunks", chunks, (points) => {
     const result = run("codex", codex, { chunks: [...points].sort((a, b) => a - b) });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), answer);
     assert.deepEqual(telemetry(result).usage, [{ input_tokens: 2, output_tokens: 3 }]);
-  }), { seed: 2908, numRuns: 25 });
+  }, { context: UNSELECTED, seed: 2908, numRuns: 25 });
 });
 
 test("P-9.2 Codex preserves failure exit and rejects a truncated answer", () => {

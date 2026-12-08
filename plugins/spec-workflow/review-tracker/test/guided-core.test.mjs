@@ -1,17 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fc from "fast-check";
+import { fc, runProperty, UNSELECTED } from "./helpers/pbt.mjs";
 import { classOf, makeRand, MUTATION_OPS, mutateTape, parseRunOutput, Pool, shrinkTape, supportsTape } from "./guided-core.mjs";
 
 test("P-4.1 every operator preserves the uint32 tape domain and its input", () => {
-  fc.assert(fc.property(fc.array(fc.integer({ min: 0, max: 0xffffffff }), { minLength: 1, maxLength: 100 }), fc.integer(), (tape, seed) => {
+  const cases = fc.tuple(fc.array(fc.integer({ min: 0, max: 0xffffffff }), { minLength: 1, maxLength: 100 }), fc.integer());
+  runProperty("guided-tape-domain", cases, ([tape, seed]) => {
     const frozen = Object.freeze(tape);
     for (const op of Object.keys(MUTATION_OPS)) {
       const result = mutateTape(op, frozen, makeRand(seed), [[0, 0xffffffff]]);
       assert.equal(supportsTape(result), true);
       assert.deepEqual(result, mutateTape(op, frozen, makeRand(seed), [[0, 0xffffffff]]));
     }
-  }), { seed: 2108, numRuns: 100 });
+  }, { context: UNSELECTED, seed: 2108, numRuns: 100 });
   for (const tape of [[], [-1], [0x100000000], [NaN], Array(1)]) assert.equal(supportsTape(tape), false);
 });
 
