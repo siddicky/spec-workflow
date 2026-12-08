@@ -3,10 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { assignStudyV2 } from "../bin/study-roster.mjs";
-import { enrollExperiment, exportExperiment, recordObservation } from "../server/experiment.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tracker = path.resolve(here, "..");
@@ -51,13 +49,22 @@ function sourceDirty(root) {
   return status.status === 0 ? status.stdout.length > 0 : null;
 }
 
+// The archive modules, loaded from the given tracker root only when needed: execute loads them from its verified private
+// copy, so nothing from the live tree runs once the source has been checked.
+async function trackerModules(root) {
+  const load = (rel) => import(pathToFileURL(path.join(root, ...rel.split("/"))).href);
+  const [roster, experiment] = await Promise.all([load("bin/study-roster.mjs"), load("server/experiment.mjs")]);
+  return { assignStudyV2: roster.assignStudyV2, enrollExperiment: experiment.enrollExperiment,
+    exportExperiment: experiment.exportExperiment, recordObservation: experiment.recordObservation };
+}
+
 function positive(value, name, fallback) {
   const n = Number(value ?? fallback);
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`invalid ${name}`);
   return n;
 }
 
-function assign(out, opts) {
+async function assign(out, opts) {
   const dir = path.resolve(opts["heldout-dir"] ?? path.join(here, "mutants-heldout"));
   const seeds = String(opts.seeds ?? "").split(",").map((s) => positive(s, "seed"));
   if (new Set(seeds).size !== seeds.length || seeds.some((seed) => seed > Math.floor(Number.MAX_SAFE_INTEGER / 100000)))
@@ -101,11 +108,11 @@ function assign(out, opts) {
       const child = spawnSync(process.execPath, [opts["study-cli"], "assign", protocolFile, tasksFile, studyDir],
         { env: { ...process.env, REVIEW_TRACKER_STATE_DIR: frozen.stateDir }, encoding: "utf8" });
       if (child.status !== 0) throw new Error(child.stderr?.trim() || child.error?.message || "study assignment failed");
-    } else assignStudyV2(protocol, tasks, studyDir, { stateDir: frozen.stateDir });
+    } else (await trackerModules(tracker)).assignStudyV2(protocol, tasks, studyDir, { stateDir: frozen.stateDir });
     read(path.join(studyDir, "study.json"));
   } catch (error) {
     write(path.join(out, "assignment-error.json"), { reason: error.message });
-    report(out);
+    await report(out, await trackerModules(tracker).catch(() => null));
     throw error;
   }
 }
@@ -130,12 +137,13 @@ function studyAndManifest(out) {
   return { study, file: (id) => path.join(studyDir, `${id}.experiment.json`) };
 }
 
-function report(out) {
+async function report(out, modules) {
   const roster = read(path.join(out, "roster.json"));
   const history = events(out);
   const failure = path.join(out, "assignment-error.json");
   const assigned = !fs.existsSync(failure) && fs.existsSync(path.join(out, "study", "study.json"));
   const archive = assigned ? studyAndManifest(out) : null;
+  const { enrollExperiment, exportExperiment, recordObservation } = archive ? modules ?? await trackerModules(tracker) : {};
   const summary = Object.fromEntries(arms.map((arm) => [arm, { heldout_killed: 0, heldout_survived: 0, clean_false_positives: 0,
     outcomes: Object.create(null), transitions: [], classes: { cover: {}, calls: {} }, spent_calls: 0, shrink_calls: 0, wall_sec: 0 }]));
   const rows = roster.rows.map((row) => {
@@ -173,15 +181,10 @@ function report(out) {
   console.log(`guided-only transitions: ${summary.guided.only_in.length}`);
 }
 
-// A row's server/ and bin/, copied from the private tracker copy execute verified (never from the live tree).
+// A row's server/ and bin/: a complete copy of the private tracker copy execute verified, node_modules at every depth
+// included as real files, so a row reads only verified bytes and nothing it writes reaches another row.
 function copyTracker(root, dir) {
-  for (const name of ["server", "bin"]) {
-    const source = path.join(root, name);
-    const target = path.join(dir, name);
-    fs.cpSync(source, target, { recursive: true, dereference: true, filter: (file) => path.basename(file) !== "node_modules" });
-    const modules = path.join(source, "node_modules");
-    if (fs.existsSync(modules)) fs.symlinkSync(fs.realpathSync(modules), path.join(target, "node_modules"));
-  }
+  for (const name of ["server", "bin"]) fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true, dereference: true });
   return path.join(dir, "server");
 }
 
@@ -233,6 +236,7 @@ async function execute(out, opts) {
       fs.cpSync(from, path.join(source, ...entry.split("/")), { recursive: true, dereference: true });
     }
     if (sourceDigest(source) !== roster.source_digest) throw new Error("tracker source changed since assignment");
+    const modules = await trackerModules(source);
     const driver = opts.driver ? path.resolve(opts.driver) : path.join(source, "test", "guided-seq.mjs");
     for (const row of roster.rows) {
       if (interrupt) break;
@@ -274,7 +278,7 @@ async function execute(out, opts) {
           reason: timedOut ? "row timed out" : end.error ?? (outcome === "infra_error" ? infraReason(end.code, data, roster.budget) : null) });
       } finally { fs.rmSync(copy, { recursive: true, force: true }); }
     }
-    report(out);
+    await report(out, modules);
     return interrupt === "SIGINT" ? 130 : interrupt === "SIGTERM" ? 143 : 0;
   } finally {
     if (source) {
@@ -286,11 +290,12 @@ async function execute(out, opts) {
   }
 }
 
-function exportStudy(out) {
+async function exportStudy(out) {
   const roster = read(path.join(out, "roster.json"));
   const archive = studyAndManifest(out);
   const target = path.join(out, "exports");
   fs.mkdirSync(target, { recursive: true });
+  const { enrollExperiment, exportExperiment } = await trackerModules(tracker);
   const counts = new Map();
   for (const episode of archive.study.episodes) {
     const enrollment = enrollExperiment(archive.file(episode.episode_id), roster.stateDir, { existingOnly: true });
@@ -310,10 +315,10 @@ async function main() {
     const [command, directory] = positionals;
     if (!values.out && !directory) throw new Error("give --out <comparison directory>");
     const out = path.resolve(values.out ?? directory);
-    if (command === "assign" || command === "run") assign(out, values);
+    if (command === "assign" || command === "run") await assign(out, values);
     if (command === "execute" || command === "run") process.exitCode = await execute(out, values);
-    else if (command === "report") report(out);
-    else if (command === "export") exportStudy(out);
+    else if (command === "report") await report(out);
+    else if (command === "export") await exportStudy(out);
     else if (command !== "assign") throw new Error("expected assign, execute, run, report or export");
   } catch (error) {
     console.error(error.message);

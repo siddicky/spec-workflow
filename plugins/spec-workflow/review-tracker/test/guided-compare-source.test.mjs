@@ -282,3 +282,14 @@ test("study-roster rejects malformed source fields and archives tasks without th
   const withNull = assignStudyV2(protocol, tasks({ source_digest: "a".repeat(64), source_dirty: null }), path.join(root, "s4"), opts);
   assert.deepEqual(withNull.episodes[0].task_revision, { base_sha: "abc", task_sha256: null, source_digest: "a".repeat(64), source_dirty: null });
 });
+
+test("execute runs no live tracker module: a changed live experiment.mjs is refused without ever being loaded", (t) => {
+  const h = freshTracker(t);
+  const assigned = h.assign();
+  assert.equal(assigned.status, 0, assigned.stderr);
+  const marker = path.join(h.root, "live-module-loaded");
+  fs.appendFileSync(path.join(h.tracker, "server", "experiment.mjs"),
+    `\nimport { writeFileSync as __s08Mark } from "node:fs";\n__s08Mark(${JSON.stringify(marker)}, "loaded");\n`);
+  assertRefused(h, h.execute(h.out, "--driver", h.driver));
+  assert.equal(fs.existsSync(marker), false, "the live server/experiment.mjs ran before the source check");
+});
