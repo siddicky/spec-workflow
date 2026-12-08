@@ -721,8 +721,11 @@ export function nodeFailedEntries(output) {
   let start = -1;
   lines.forEach((line, i) => { if (/^✖ failing tests:\s*$/.test(line)) start = i; });
   if (start < 0) return { wrappers, bodies };
-  for (let i = start + 1; i < lines.length; i++) {
-    if (!/^✖ \S/.test(lines[i])) continue;
+  // an entry is exactly Node's three-part shape: "test at <location>", then "✖ <title> (<n>ms)" (the title as written, so
+  // it may start with a space), then its diagnostic. A "✖" line outside that shape (a wrapper's own message printed after
+  // the report) is no entry.
+  for (let i = start + 2; i < lines.length; i++) {
+    if (!/^test at \S/.test(lines[i - 1]) || !/^✖ .*\([\d.]+m?s\)\s*$/.test(lines[i])) continue;
     if ((lines[i + 1] ?? "").trim() === "'test failed'") wrappers++; else bodies++;
   }
   return { wrappers, bodies };
