@@ -19,7 +19,6 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { approvedRecipe } from "./environment.mjs";
 import { deploymentStore } from "./orbstack.mjs";
-import { ignoredFiles, setupOutputOf } from "./setup-output.mjs";
 import {
   loadMap, readCredit, readCleanup, writeExecution, recordCredit, evidenceDir, executionPath, PHASE_NAMES,
 } from "./verification-map.mjs";
@@ -138,8 +137,6 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
       // setup commands: stdout and stderr are discarded, only the exit code and the timeout are kept
       if (launchOk) {
         // a step is named by its 1-based position, never by the command text, which may carry an inline value
-        // what setup adds to the worktree's ignored files is the setup output the deployment gets
-        const ignoredBefore = (approved.recipe.setup_cmds ?? []).length ? ignoredFiles(worktree) : null;
         for (const [index, cmd] of (approved.recipe.setup_cmds ?? []).entries()) {
           const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: worktree, env: process.env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
           const timedOut = r.error?.code === "ETIMEDOUT";
@@ -147,7 +144,6 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
           launch.push({ name: `setup:${index + 1}`, outcome: ok ? "verified" : "failed", exit_code: Number.isInteger(r.status) ? r.status : null, timed_out: timedOut });
           if (!ok) { launchOk = false; break; }
         }
-        launchRepo.setup_output = ignoredBefore ? setupOutputOf(ignoredBefore, ignoredFiles(worktree), secrets) : [];
       }
     }
     let deployment = null;
@@ -155,7 +151,8 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
     if (launchOk) {
       try {
         deployment = await store.start(executionId, { key: "verification-map", repos: [launchRepo] },
-          { approved: { compose: approved.recipe.compose, services: approved.recipe.services, environment_sha256: approved.sha256 } });
+          { approved: { compose: approved.recipe.compose, services: approved.recipe.services, environment_sha256: approved.sha256,
+            setup: { ".": { setup_cmds: approved.recipe.setup_cmds ?? [], secret_files: approved.secret_files ?? [] } } } });
         launch.push({ name: "deployment", outcome: "verified" });
       } catch (err) {
         launchOk = false;

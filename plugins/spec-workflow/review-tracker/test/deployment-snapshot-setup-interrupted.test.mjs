@@ -1,7 +1,6 @@
-// A lane's first iteration killed while setup runs leaves setup's output in the worktree with no finished record. The retried
-// setup finds those files already present; the deployment snapshot must still hold them (the record describes the setup
-// output the worktree holds, not the difference made by the last run), and must not hold an ignored file that was there
-// before setup first ran.
+// A lane's first iteration killed while setup runs leaves setup's output in the worktree. Whatever the worktree's history
+// (an interrupted, retried or no-op run, output removed since), the deployment snapshot holds what one clean run of the
+// recipe's setup produces, and no ignored file that was in the worktree for another reason.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -56,7 +55,7 @@ test("setup output of an interrupted run is in the snapshot after setup is retri
   assert.equal(fs.existsSync(path.join(deployed, "stray.log")), false);
 });
 
-test("a rerun of setup that changes nothing keeps the recorded output, and a removed output file leaves it", async (t) => {
+test("a snapshot holds the same setup output whether the worktree's setup was rerun or its output removed", async (t) => {
   const root = tmpRoot("rt-snapshot-setup-rerun-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -71,18 +70,19 @@ test("a rerun of setup that changes nothing keeps the recorded output, and a rem
   const install = () => observingSetup([{ dir: tree, secretFiles: [] }], () => {
     execFileSync("/bin/sh", ["-c", setup], { cwd: tree });
   });
+  const runsTool = (name) => {
+    const dest = path.join(root, name);
+    snapshot([{ dir: tree }], dest, { setupOutput: true });
+    assert.equal(spawnSync("/bin/sh", ["-c", "./node_modules/.bin/tool"], { cwd: dest, encoding: "utf8" }).stdout, "tool ok\n", name);
+  };
 
   await install();
   await install(); // the file is already there: this run adds nothing
-  const kept = path.join(root, "kept");
-  snapshot([{ dir: tree }], kept, { setupOutput: true });
-  assert.equal(spawnSync("/bin/sh", ["-c", "./node_modules/.bin/tool"], { cwd: kept, encoding: "utf8" }).stdout, "tool ok\n");
+  runsTool("rerun");
 
   fs.rmSync(path.join(tree, "node_modules"), { recursive: true });
-  await observingSetup([{ dir: tree, secretFiles: [] }], () => {}); // setup no longer produces it
-  const gone = path.join(root, "gone");
-  snapshot([{ dir: tree }], gone, { setupOutput: true });
-  assert.equal(fs.existsSync(path.join(gone, "node_modules/.bin/tool")), false);
+  runsTool("removed");
+  assert.equal(fs.existsSync(path.join(tree, "node_modules")), false, "the snapshot did not run setup in the worktree");
 });
 
 test("setup output reinstalled over an unrecorded earlier install is in the snapshot", async (t) => {

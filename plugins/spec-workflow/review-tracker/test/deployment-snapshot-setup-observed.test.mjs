@@ -1,7 +1,7 @@
-// A deployment snapshot gains exactly the files the recipe's setup_cmds produced where the tracker ran them (KI-5), and no
-// other ignored file of that worktree: not a tool's cache, not a file written after setup, not a secret file. The setup
-// output is observed where setup ran (preflight, a lane, a merge), so the snapshot neither guesses from paths nor runs setup
-// a second time. An entry point npm-style linked by absolute path inside the worktree runs from the snapshot.
+// A deployment snapshot gains exactly the files the recipe's setup_cmds produce in one clean run at snapshot time (KI-5),
+// and no other ignored file of the worktree: not a tool's cache, not a file written after setup, not a secret file. The
+// setup output is never read from the worktree where the tracker ran setup, so it does not depend on that worktree's
+// history. An entry point npm-style linked by absolute path inside the tree runs from the snapshot.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -69,11 +69,12 @@ if (args.includes("config")) {
   assert.deepEqual([row?.disposition, row?.exit], ["ready", 0], JSON.stringify(row));
 });
 
-test("a worktree's recorded setup output is what its snapshot gains; setup is not run again and a later ignored file stays out", async (t) => {
+test("a worktree's snapshot gains the clean run's setup output; no stray, later or secret ignored file enters", async (t) => {
   const root = tmpRoot("rt-snapshot-setup-recorded-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const runs = path.join(root, "setup-runs");
-  const setup = `${SETUP} && echo ran >> '${runs}'`;
+  // each run of setup notes where it ran and whether it could read the secret file
+  const setup = `${SETUP} && { pwd -P; cat .env; } >> '${runs}'`;
   const repo = makeRepo(root, "repo", {
     stateDir: path.join(root, "state"),
     files: { ".gitignore": "/node_modules/\n*.log\n.env\n", "src/index.js": "" },
@@ -90,7 +91,11 @@ test("a worktree's recorded setup output is what its snapshot gains; setup is no
 
   const deployed = path.join(root, "source");
   snapshot([{ dir: tree }], deployed, { setupOutput: true });
-  assert.equal(fs.readFileSync(runs, "utf8"), "ran\n", "setup ran once, where the tracker ran it");
+  const lines = fs.readFileSync(runs, "utf8").trim().split("\n");
+  assert.equal(lines.length, 4, "setup ran where the tracker ran it and once more for the snapshot");
+  assert.deepEqual([lines[0], lines[1], lines[3]], [fs.realpathSync(tree), "token=fixture", "token=fixture"], "both runs read the secret file");
+  assert.notEqual(lines[2], fs.realpathSync(tree), "the snapshot's run is not in the worktree");
+  assert.equal(fs.existsSync(lines[2]), false, "the clean tree is removed");
   for (const name of ["before.log", "after.log", ".env", "node_modules/.cache/x"]) assert.equal(fs.existsSync(path.join(deployed, name)), false, `${name} is not in the snapshot`);
   assert.ok(!path.isAbsolute(fs.readlinkSync(path.join(deployed, "node_modules/.bin/eslint"))), "the link is written relative");
   const ran = spawnSync("/bin/sh", ["-c", "./node_modules/.bin/eslint src"], { cwd: deployed, encoding: "utf8" });
