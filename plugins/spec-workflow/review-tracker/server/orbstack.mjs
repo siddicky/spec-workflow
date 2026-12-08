@@ -139,7 +139,7 @@ function copyListedSetupOutput(dir, to, names) {
 
 // Add to `to` exactly the files the recipe's `setup_cmds` produce: the list recorded in `dir`'s Git directory where the
 // tracker ran setup (setup-output.mjs), or, when none was, what is seen by observing them: the snapshot's files
-// (`written`, already in `to`) are laid out in a scratch tree with the recipe's `secret_files` copied in from `dir` (a setup
+// (`written`, already in `to`) are laid out in a scratch tree (a temporary detached worktree of `dir`'s repo, so setup has its Git metadata) with the recipe's `secret_files` copied in from `dir` (a setup
 // command may read one, as it may in preflight), the tree is listed, the setup commands run there, and only the paths that
 // appeared are copied. A recipe with no `setup_cmds` (or none that is valid) copies nothing. Never copied: a path the recipe
 // lists in `secret_files` (or one under it) even if setup wrote it, a path under `.git`, `.spec-ralph` or `review-run` or in
@@ -158,7 +158,19 @@ function copySetupOutput(dir, to, written) {
   if (recorded) return copyListedSetupOutput(dir, to, recorded);
   const secrets = (loaded.secret_files ?? []).map((name) => String(name).replace(/\/+$/, ""));
   const secret = (name) => secrets.some((s) => name === s || name.startsWith(s + "/"));
-  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
+  const scratch = path.join(parent, `tree-${crypto.randomUUID()}`);
+  // A detached worktree of the same repo at HEAD with its index read from HEAD and no checkout, so a setup command that
+  // reads Git metadata (the revision, `git diff`, a `prepare` hook) sees what it sees in `dir`; its files are then laid out
+  // from the snapshot below. Without Git (or if adding the worktree fails) setup runs in a plain directory.
+  let worktree = false;
+  try {
+    git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", scratch, "HEAD"]);
+    worktree = true;
+    git(scratch, ["read-tree", "HEAD"]);
+  } catch { fs.mkdirSync(scratch, { recursive: true }); }
+  const env = { ...process.env, PWD: scratch };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
   try {
     for (const name of written) {
       const from = path.join(to, name), into = path.join(scratch, name);
@@ -181,7 +193,7 @@ function copySetupOutput(dir, to, written) {
     }
     const before = listTree(scratch);
     for (const cmd of cmds) {
-      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env: { ...process.env, PWD: scratch }, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
+      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
       if (r.error || r.status !== 0) break;
     }
     const nested = new Map();
@@ -216,7 +228,10 @@ function copySetupOutput(dir, to, written) {
       } catch { /* left out */ }
     }
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    let removed = !worktree;
+    if (worktree) try { git(dir, ["worktree", "remove", "--force", "--force", scratch]); removed = true; } catch { /* pruned below */ }
+    fs.rmSync(parent, { recursive: true, force: true });
+    if (!removed) try { git(dir, ["worktree", "prune"]); } catch { /* left for git's own prune */ }
   }
 }
 
