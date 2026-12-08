@@ -46,6 +46,8 @@ Launch the three lanes together as `Agent` calls (`subagent_type: "Explore"`, re
 - the one **critical unknown** that keeps the lane open, and the cheapest **probe** that would settle it (a command, a query, a log to pull, a question only the operator can answer);
 - a verdict: Supported, Refuted or Open.
 
+Use the Explore agent's own model when the Agent tool runs a lane. Record the provider and model when the tool reports them. For an explicit external companion lane, resolve model and effort with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/model-config.mjs deep-dive <provider>`, preserve the operator's overrides, and record the selected configuration in the trace.
+
 Lanes only read. A probe that would change something, cost money or touch production is named, not run.
 
 When they return:
