@@ -6144,7 +6144,7 @@ export function registerImplTools(tools, H) {
         if (ROUTER.TIERS.includes(decision?.ran?.tier)) attestTier = decision.ran.tier;
       }
       const rexPrefix = REX.laneMetaPrefix({
-        outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
+        outputFile: outFile, tabsRoot: od(s, "rex"), tab: `attest ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
       });
       const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${model ? ` --model ${H.shq(model)}` : ""}${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
