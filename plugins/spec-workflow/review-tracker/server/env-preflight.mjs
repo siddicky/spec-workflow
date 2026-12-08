@@ -19,7 +19,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
-import { deploymentStore } from "./orbstack.mjs";
+import { deploymentStore, setupProduced } from "./orbstack.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
 const TOOL_TIMEOUT_SEC = 600;
@@ -165,7 +165,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         continue;
       }
       const secrets = approved[alias].secret_files ?? [];
-      trees.push({ alias, repo, dir, rel, secrets });
+      const tree = { alias, repo, dir, rel, secrets };
+      trees.push(tree);
 
       // (a) the secret files, from the checkout
       const { missing } = copySecretFiles(repo, dir, secrets);
@@ -174,13 +175,17 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           ? item("secret_file", file, false, "missing in the checkout", label(alias))
           : item("secret_file", file, true, "copied from the checkout", label(alias)));
       }
-      // (b) setup commands, (c) tools; no failure stops the rest
-      for (const cmd of approved[alias].recipe.setup_cmds ?? []) {
+      // (b) setup commands, (c) tools; no failure stops the rest. This worktree is fresh (made above, secret files placed,
+      // nothing else), so setup's run here is a clean run: its output, listed before any tool runs (a tool's cache is not
+      // setup output), is what the deployment's snapshot copies (orbstack.mjs setupProduced, the rule every deployment uses).
+      const setupCmds = approved[alias].recipe.setup_cmds ?? [];
+      for (const cmd of setupCmds) {
         const log = logFile();
         const r = await runLogged("/bin/sh", ["-c", cmd], { cwd: dir, env, log, timeoutSec: SETUP_TIMEOUT_SEC });
         const o = outcome(r, log);
         environment.push(item("setup_cmd", cmd, o.ok, o.detail, label(alias)));
       }
+      try { tree.clean_setup_output = setupCmds.length ? setupProduced(dir, secrets) : []; } catch { tree.clean_setup_output = []; }
       for (const tool of approved[alias].recipe.tools ?? []) {
         const log = logFile();
         const r = await runLogged(tool.argv[0], tool.argv.slice(1), { cwd: dir, env, log, timeoutSec: TOOL_TIMEOUT_SEC });
@@ -209,11 +214,12 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
       if (model) {
         // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
         store = deploymentStore(deploymentStateDir);
-        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
+        const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)), clean_setup_output: t.clean_setup_output })) };
         let rows = null;
         try {
           const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));
-          const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256 } });
+          const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256,
+            setup: Object.fromEntries(trees.map((t) => [t.rel, { setup_cmds: approved[t.alias].recipe.setup_cmds ?? [], secret_files: t.secrets }])) } });
           deploymentId = started.deployment_id;
           environment.push(startedItem(trial, aliases, base));
           rows = (await store.status(runId, deploymentId)).services ?? [];

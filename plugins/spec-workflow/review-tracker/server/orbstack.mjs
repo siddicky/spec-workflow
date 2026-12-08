@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
@@ -22,14 +22,23 @@ export function gitRepo(dir) {
   return git(dir, ["rev-parse", "--show-toplevel"]).toString().trim();
 }
 
-// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed.
-export function snapshot(repos, destination) {
+// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed. With `setupOutput` (a
+// deployment of an approved recipe), the destination also gets the output of the recipe's `setup_cmds` (e.g.
+// `node_modules/.bin/eslint`), so a check runs against what preflight probed. That output is derived from one clean run of
+// setup at snapshot time (copySetupOutput), never from the worktree's ignored files, so it does not depend on the worktree's
+// history (a retried, interrupted or no-op setup, a cache written between attempts). `setupOutput` is either true (each
+// repo's recipe is read from its `dir`) or {rel: {setup_cmds, secret_files}}, the approved recipe of each repo by its
+// directory in the snapshot. The setup output is copied, never hashed: it is the recipe's product, and a cache written into
+// it must not change the fingerprint receipts are matched by. A recipe with no `setup_cmds` adds nothing, and no path the
+// recipe lists in `secret_files` ever enters the snapshot (secrets reach a service only as Compose secrets).
+export function snapshot(repos, destination, { setupOutput = false } = {}) {
   const heads = {}, contents = {};
-  for (const { dir, rel = ".", exclude = [] } of repos) {
+  for (const { dir, rel = ".", exclude = [], clean_setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
     const realDir = fs.realpathSync(dir);
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
     const hash = crypto.createHash("sha256");
+    const written = [];
     for (const name of files) {
       if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
       const from = path.resolve(dir, name);
@@ -55,11 +64,168 @@ export function snapshot(repos, destination) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
         if (mode === "link") fs.symlinkSync(bytes.toString(), to);
         else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
+        written.push(name);
+      }
+    }
+    if (destination && setupOutput) {
+      // `clean_setup_output`: what setupProduced listed in `dir` itself right after setup, when `dir` is a tree the caller
+      // made fresh for this deployment (preflight's temporary worktree: secrets placed, then setup, nothing else), so it is
+      // the clean run already; every other deployment runs setup in a scratch tree here
+      if (Array.isArray(clean_setup_output)) copyProduced(dir, path.resolve(destination, rel), clean_setup_output);
+      else {
+        const given = typeof setupOutput === "object" ? setupOutput[rel] : undefined;
+        copySetupOutput(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir));
       }
     }
     contents[rel] = hash.digest("hex");
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
+}
+
+const SETUP_TIMEOUT_SEC = 900;
+const SKIPPED_PARTS = [".git", ".spec-ralph", "review-run"];
+
+// The setup commands and secret files of the valid recipe in `dir`, or null when it has none or an invalid one.
+function recipeSetup(dir) {
+  let loaded;
+  try { loaded = loadRecipe(dir); } catch { return null; }
+  if (!loaded.exists || loaded.problems.length) return null;
+  return { setup_cmds: loaded.recipe?.setup_cmds ?? [], secret_files: loaded.secret_files ?? [] };
+}
+
+// Every file and symlink under `root` (repo-relative, "/"-separated); links are listed, never followed.
+function listTree(root) {
+  const out = new Map();
+  const walk = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const name = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(abs, entry.name), name);
+      else if (entry.isSymbolicLink() || entry.isFile()) out.set(name, entry.isSymbolicLink() ? "link" : "file");
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+const secretPath = (secretFiles, name) => (secretFiles ?? []).map((s) => String(s).replace(/\/+$/, "")).some((s) => name === s || name.startsWith(s + "/"));
+
+// The setup output of a clean run: the ignored files Git lists in `tree` (a Git worktree made fresh for the run, holding
+// only the snapshot's files and the secret files before setup ran), less every path under a `secret_files` entry, `.git`,
+// `.spec-ralph` or `review-run`. Sorted repo-relative paths. The one rule every deployment's setup output follows.
+export function setupProduced(tree, secretFiles = []) {
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
+  return execFileSync("git", ["-C", tree, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], { env, maxBuffer: 1024 * 1024 * 1024 })
+    .toString().split("\0").filter(Boolean)
+    .filter((name) => !secretPath(secretFiles, name) && !name.split("/").some((part) => SKIPPED_PARTS.includes(part))).sort();
+}
+
+// Copy the setup output `names` from the clean-run tree `from` into the snapshot `to`. Left out: a path in a nested repo, a
+// path the snapshot already holds (its bytes are the hashed bytes), one that is no longer a file or symlink, and a symlink
+// whose target, absolute or relative, leaves `from`; a kept link is written relative, so it resolves wherever the tree is
+// mounted. A failure to copy one entry is skipped.
+function copyProduced(from, to, names) {
+  const root = fs.realpathSync(from);
+  const realTo = fs.realpathSync(to);
+  const nested = new Map();
+  const inNestedRepo = (name) => {
+    const parts = name.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const sub = parts.slice(0, i).join("/");
+      if (!nested.has(sub)) nested.set(sub, fs.existsSync(path.join(root, sub, ".git")));
+      if (nested.get(sub)) return true;
+    }
+    return false;
+  };
+  for (const name of [...new Set(names)].sort()) {
+    if (name.split("/").some((part) => SKIPPED_PARTS.includes(part)) || inNestedRepo(name)) continue;
+    const src = path.join(root, name), dest = path.join(to, name);
+    if (!inside(root, src) || !inside(to, dest) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+    try {
+      if (!inside(root, fs.realpathSync(path.dirname(src)))) continue;
+      const st = fs.lstatSync(src);
+      let link = null;
+      if (st.isSymbolicLink()) {
+        const raw = fs.readlinkSync(src);
+        // an absolute target may name the tree by either spelling of its path
+        const target = path.isAbsolute(raw) && inside(from, path.resolve(raw)) ? path.join(root, path.relative(from, path.resolve(raw))) : path.resolve(path.dirname(src), raw);
+        if (!inside(root, target)) continue;
+        link = path.relative(path.dirname(src), target) || ".";
+      } else if (!st.isFile()) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!inside(realTo, fs.realpathSync(path.dirname(dest)))) continue;
+      if (link !== null) fs.symlinkSync(link, dest);
+      else {
+        fs.copyFileSync(src, dest);
+        fs.chmodSync(dest, st.mode & 0o777);
+      }
+    } catch { /* left out */ }
+  }
+}
+
+// Add to `to` the setup output of one clean run of `setup.setup_cmds` (the only source of a deployment's setup output; the
+// worktree `dir` is never searched for it, since what its ignored files hold depends on its history). The clean run: the
+// snapshot's files (`written`, already in `to`) are laid out in a scratch tree, a temporary detached worktree of `dir`'s
+// repo at HEAD with its index read from HEAD, so a setup command that reads Git metadata (the revision, `git diff`, a
+// `prepare` hook) sees what it sees in `dir`; the recipe's `secret_files` are copied in from `dir` (a setup command may read
+// one, as it may in preflight); the setup commands run there; and the setup output is exactly the ignored paths the scratch
+// tree then holds (Git's own listing; without Git, a plain directory, the paths that appeared). Never copied: a path the
+// recipe lists in `secret_files` (or one under it) even if setup wrote it, a path under `.git`, `.spec-ralph` or
+// `review-run` or in a nested repo, a path the snapshot already holds (its bytes are the hashed bytes), and a symlink whose
+// target, absolute or relative, leaves the scratch tree; a kept link is written relative, so it resolves wherever the tree
+// is mounted. A recipe with no `setup_cmds` copies nothing and runs nothing. A failing setup command stops the rest and is
+// not thrown (the deployment's checks then report what is missing); its output is discarded, since it may print a secret.
+function copySetupOutput(dir, to, written, setup) {
+  const cmds = (setup?.setup_cmds ?? []).filter((cmd) => typeof cmd === "string");
+  if (!cmds.length) return;
+  const secrets = setup.secret_files ?? [];
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
+  const scratch = path.join(parent, `tree-${crypto.randomUUID()}`);
+  // Without Git (or if adding the worktree fails) setup runs in a plain directory.
+  let worktree = false;
+  try {
+    git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", scratch, "HEAD"]);
+    worktree = true;
+    git(scratch, ["read-tree", "HEAD"]);
+  } catch { fs.mkdirSync(scratch, { recursive: true }); }
+  const env = { ...process.env, PWD: scratch };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
+  try {
+    for (const name of written) {
+      const from = path.join(to, name), into = path.join(scratch, name);
+      fs.mkdirSync(path.dirname(into), { recursive: true });
+      fs.cpSync(from, into, { verbatimSymlinks: true });
+    }
+    const realDir = fs.realpathSync(dir);
+    for (const name of secrets.map((s) => String(s).replace(/\/+$/, ""))) {
+      try {
+        const real = fs.realpathSync(path.join(dir, name));
+        if (!inside(realDir, real) || !fs.statSync(real).isFile()) continue;
+        const into = path.join(scratch, name);
+        if (!inside(scratch, into)) continue;
+        fs.mkdirSync(path.dirname(into), { recursive: true });
+        if (!inside(scratch, fs.realpathSync(path.dirname(into)))) continue;
+        fs.rmSync(into, { force: true });
+        fs.copyFileSync(real, into);
+        fs.chmodSync(into, fs.statSync(real).mode & 0o777);
+      } catch { /* absent: setup runs without it, as in preflight */ }
+    }
+    const before = worktree ? null : listTree(scratch);
+    for (const cmd of cmds) {
+      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
+      if (r.error || r.status !== 0) break;
+    }
+    if (worktree) copyProduced(scratch, to, setupProduced(scratch, secrets));
+    else {
+      const kinds = listTree(scratch);
+      copyProduced(scratch, to, [...kinds.keys()].filter((name) => !before.has(name) && !secretPath(secrets, name) && !SKIPPED_PARTS.some((part) => name.split("/").includes(part))));
+    }
+  } finally {
+    let removed = !worktree;
+    if (worktree) try { git(dir, ["worktree", "remove", "--force", "--force", scratch]); removed = true; } catch { /* pruned below */ }
+    fs.rmSync(parent, { recursive: true, force: true });
+    if (!removed) try { git(dir, ["worktree", "prune"]); } catch { /* left for git's own prune */ }
+  }
 }
 
 // Where a container reads the changed-file list of its revision pair; every exec names it in SPEC_RALPH_CHANGED_FILES.
@@ -111,11 +277,14 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo", anyApproved: false };
   const hashes = Object.fromEntries(found.map((e) => [e.alias, e.sha256]));
   const service_repos = Object.fromEntries(found.flatMap((e) => Object.keys(e.recipe.compose?.services ?? {}).map((name) => [name, e.alias])));
-  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos };
+  // each repo's approved setup commands and secret files, by its directory in the snapshot: what a deployment's snapshot runs
+  // once in a clean tree to give it the recipe's setup output (copySetupOutput)
+  const setup = Object.fromEntries(found.map((e) => [e.rel ?? ".", { setup_cmds: e.recipe.setup_cmds ?? [], secret_files: e.secret_files ?? [] }]));
+  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos, setup };
   const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
   // the same problems preflight reports; at least one repo is approved, so this is a refusal, never a fallback
   if (merged.problems.length) return { approved: false, reason: "union", detail: `the approved recipes of the workspace repos do not merge: ${merged.problems.join("; ")}`, anyApproved: true };
-  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos };
+  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos, setup };
 }
 
 // The answer for a target where some repo's recipe is not approved. anyApproved says whether any repo of the target has an
@@ -617,7 +786,8 @@ export function deploymentStore(stateDir) {
     save(dir, info);
     let phase = "snapshot";
     try {
-      info.source = snapshot(target.repos, root);
+      // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
+      info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
       phase = "resolve Compose recipe";
       const input = path.join(dir, "recipe.json");
