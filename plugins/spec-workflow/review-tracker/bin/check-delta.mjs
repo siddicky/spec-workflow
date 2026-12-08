@@ -693,17 +693,19 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
 // The failed entries of a Node report, as { wrappers, bodies }, or null when the text is no Node report. A wrapper is the entry
 // Node adds for a test file whose process failed (a parse error, a throw at import, a non-zero process.exitCode): it is no
-// test body. The two are told apart only by Node's own failure metadata, never by a title or a file name:
+// test body. The two are told apart only by Node's own failure metadata, never by what a test's title says:
 //   - TAP: a top-level "not ok" entry whose YAML block has an `exitCode:` key (Node writes it only for a failed file process);
-//   - spec: an entry of the closing "✖ failing tests:" section framed as Node frames a file: located at ":1:1", a one-line
-//     title, then the single diagnostic line 'test failed' (ERR_TEST_FAILURE). Nothing before that section is read, and no
-//     line of a title is matched as text: entries are found by Node's frame, not by what a title says.
+//   - spec: an entry of the closing "✖ failing tests:" section in the frame Node gives a file (see below).
+// Which reporter wrote the report is read from its own closing summary (the last "# tests N" or "ℹ tests N" line), never from
+// a "TAP version" line a test may print to stdout. The spec section is read for at most as many entries as the summary's own
+// "ℹ fail N" count: anything printed after the report (a wrapper script's cleanup message) is never an entry.
 export function nodeFailedEntries(output) {
   const text = String(output ?? "").replace(ANSI, "");
   if (!isNodeReport(text)) return null;
   const lines = text.split("\n");
   let wrappers = 0, bodies = 0;
-  if (/^TAP version \d+/m.test(text)) {
+  const summaries = [...text.matchAll(/^(#|ℹ) tests \d+\s*$/gm)];
+  if (summaries[summaries.length - 1][1] === "#") {
     lines.forEach((line, i) => {
       if (!/^not ok \d+ - /.test(line)) return;
       let wrapper = false;
@@ -719,31 +721,34 @@ export function nodeFailedEntries(output) {
     });
     return { wrappers, bodies };
   }
-  // The spec reporter's closing summary: a "✖ failing tests:" header right after the run's own "ℹ duration_ms" line and a
-  // blank line. A title is printed verbatim and may span lines that look like anything (a header, a "✖" line, a quoted
-  // diagnostic), so no line is read by its text alone: only that anchored header opens a section (several runs print one
-  // each), and only Node's entry frame opens an entry (a blank line, "test at <location>", then "✖ " and the title's first line).
-  const headers = [];
+  // The spec reporter's closing summary: "ℹ fail N" ... "ℹ duration_ms", a blank line, then "✖ failing tests:". Node prints
+  // exactly N entries there, each "test at <location>", "✖ <title> (<duration>)", then the diagnostic. A title is printed
+  // verbatim and may span lines that look like anything, so entries are taken in order up to N, each opened by Node's frame.
   lines.forEach((line, i) => {
-    if (/^✖ failing tests:\s*$/.test(line) && lines[i - 1] === "" && /^ℹ duration_ms [\d.]+\s*$/.test(lines[i - 2] ?? "")) headers.push(i);
-  });
-  headers.forEach((start, h) => {
-    const end = h + 1 < headers.length ? headers[h + 1] : lines.length;
+    if (!/^✖ failing tests:\s*$/.test(line) || lines[i - 1] !== "" || !/^ℹ duration_ms [\d.]+\s*$/.test(lines[i - 2] ?? "")) return;
+    let failCount = 0;
+    for (let j = i - 3; j >= 0 && /^ℹ /.test(lines[j]); j--) {
+      const m = lines[j].match(/^ℹ fail (\d+)\s*$/);
+      if (m) { failCount = Number(m[1]); break; }
+    }
     const starts = [];
-    for (let i = start + 1; i < end; i++)
-      if (lines[i - 1] === "" && /^test at \S/.test(lines[i]) && (lines[i + 1] ?? "").startsWith("✖ ")) starts.push(i);
-    starts.forEach((first, e) => {
-      const entry = lines.slice(first, e + 1 < starts.length ? starts[e + 1] : end);
-      // A wrapper entry has one fixed frame: Node locates the file itself at ":1:1", the title is the file's path on one line
-      // closed by its duration, and the whole diagnostic is ERR_TEST_FAILURE, one indented "'test failed'" line. Only the
-      // first three lines are read, so text printed after the report never changes the reading. A real test's title can only
-      // forge that frame if the test also sits at line 1, column 1 and its first title line ends like a duration; it then
-      // reads as a wrapper, which fails safe (the run is not credited). A body that throws the very string "test failed"
-      // prints the same diagnostic but sits at its own location, so it reads as a body, as it does under TAP; only at
-      // line 1, column 1 would it read as a wrapper, which again fails safe.
-      const wrapper = /:1:1\s*$/.test(entry[0]) && /^✖ .*\([\d.]+m?s\)\s*$/.test(entry[1]) && entry[2] === "  'test failed'";
+    for (let k = i + 1; k < lines.length && starts.length < failCount; k++)
+      if (lines[k - 1] === "" && /^test at \S/.test(lines[k]) && (lines[k + 1] ?? "").startsWith("✖ ")) starts.push(k);
+    // A file wrapper's frame: Node locates the file itself at ":1:1" (a path relative to the working directory), titles the
+    // entry with that same file's path as the command spelled it (relative, or absolute) on one line, closed by its
+    // duration, and the diagnostic is ERR_TEST_FAILURE, one "'test failed'" line. A real test sits where its call is and its
+    // title is the author's text; only a test called at line 1, column 1, titled with the path of its own file and failing
+    // with that very diagnostic matches all of it, and it then reads as a wrapper, which fails safe (the run is not credited).
+    for (const k of starts) {
+      const loc = lines[k].match(/^test at (.+):1:1\s*$/);
+      const title = lines[k + 1].match(/^✖ (.+) \([\d.]+m?s\)\s*$/);
+      const norm = (p) => p.replace(/\\/g, "/").replace(/^(?:\.\.?\/)+/, "");
+      const rel = loc ? norm(loc[1]) : null;
+      const named = title ? norm(title[1]) : null;
+      const sameFile = Boolean(rel && named && (named === rel || (isAbsolutePath(named) && named.endsWith(`/${rel}`))));
+      const wrapper = sameFile && lines[k + 2] === "  'test failed'";
       if (wrapper) wrappers++; else bodies++;
-    });
+    }
   });
   return { wrappers, bodies };
 }

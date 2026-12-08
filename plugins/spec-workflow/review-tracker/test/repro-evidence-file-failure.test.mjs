@@ -24,7 +24,9 @@ const FILES = {
   "multilead.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("  first\\n second\\n✖ failing tests:", () => { assert.equal(1, 2); });\n',
   "forged.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("forged.test.mjs (1ms)\\n  \'test failed\'\\nmore", () => { assert.equal(1, 2); });\n',
   "throwstr.test.mjs": 'import test from "node:test";\ntest("throws a string", () => { throw "test failed"; });\n',
-  "pass.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\n',
+  "tapline.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("real", () => { console.log("TAP version 13"); assert.equal(1, 2); });\n',
+  "lineone.test.mjs": 'test("first (1ms)\\n  \'test failed\'\\nthird", () => assert.equal(1, 2));\nimport test from "node:test";\nimport assert from "node:assert";\n',
+  "pass.test.mjs":'import test from "node:test";\ntest("passes", () => {});\n',
   "empty.test.mjs": "export const nothing = 1;\n",
   "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
 };
@@ -194,6 +196,8 @@ test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from Node's o
 // must give the same classification and verdict.
 test("P-2.5 the same fixtures classify identically under the default reporter, TAP and colour", () => {
   const cleanup = (file) => (flag) => `( node --test ${flag}${file}; r=$?; echo "✖ cleanup incomplete"; exit $r )`;
+  const located = (file) => (flag) =>
+    `( node --test ${flag}${file}; r=$?; printf "\\n\\ntest at cleanup.mjs:10:3\\n✖ cleanup (3ms)\\n  cache is still locked\\n"; exit $r )`;
   const CASES = [
     { name: "leading-space title (R-1)", cmdFor: node("lead.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
     { name: "wrapper output after the report (R-2)", cmdFor: cleanup("exitcode.test.mjs"),
@@ -206,6 +210,10 @@ test("P-2.5 the same fixtures classify identically under the default reporter, T
     { name: "title that spells a wrapper's diagnostic", cmdFor: node("forged.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
     { name: "a body that throws the string 'test failed'", cmdFor: node("throwstr.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
     { name: "title equal to its file name", cmdFor: node("same.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "a test that prints a TAP header to stdout (R-5)", cmdFor: node("tapline.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "a line-one test whose title spells a wrapper frame (R-4)", cmdFor: node("lineone.test.mjs"), expect: { class: "confirmed", executed: 1 }, ok: true },
+    { name: "a located cleanup message after the report (R-6)", cmdFor: located("exitcode.test.mjs"),
+      expect: { class: "unresolved", reason: "test report does not agree with exit status", executed: 1 }, ok: false },
   ];
   for (const { name, cmdFor, expect, ok } of CASES) {
     const seen = {};
