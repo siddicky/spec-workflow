@@ -27,6 +27,18 @@ export function creditFor(s, rep, expect, store) {
   return creditProblem({ record, expect, receiptBytes: record ? store.evidenceBytes(s.run_id, record.evidence_id) : null });
 }
 
+export function overlayFor(reproductions) {
+  const entries = [];
+  const mismatched = [];
+  for (const repro of reproductions) {
+    let bytes;
+    try { bytes = fs.readFileSync(repro.content_file); } catch {}
+    if (!bytes || evidenceDigest(bytes) !== repro.content_sha256) mismatched.push(repro.id);
+    else entries.push({ path: repro.file, bytes });
+  }
+  return { overlay: entries, mismatched };
+}
+
 export async function runSet({ s, task, target, reps, phase, attempt, outDir, store, git, deploy, environmentHash }) {
   const results = [];
   if (!reps.length) return results;
@@ -39,11 +51,10 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
       oracle: { path: rep.file, sha256: rep.content_sha256 }, requested_heads: target.heads,
       environment_sha256: environmentHash, timeout_sec: s.check_timeout_sec,
     };
-    let bytes = null;
-    try { bytes = fs.readFileSync(rep.content_file); } catch {}
+    const { overlay, mismatched } = overlayFor([rep]);
     const problem = !clean ? "worktree not clean at the requested head"
       : !input.service ? s.repro_container.reason
-      : !bytes || evidenceDigest(bytes) !== rep.content_sha256 ? "stored bytes do not match content_sha256"
+      : mismatched.length > 0 ? "stored bytes do not match content_sha256"
       : cmdProblem(rep.cmd, rep.file, {
         isTest: (file) => isTestPath(file, s.test_paths ?? []),
         exists: (file) => fs.existsSync(path.resolve(repo.dir, file)),
@@ -54,7 +65,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
     else {
       let deployment;
       try {
-        deployment = await deploy(s, target, { overlay: [{ path: rep.file, bytes }] });
+        deployment = await deploy(s, target, { overlay });
         if (deployment.status !== "ready" || deployment.environment_sha256 !== environmentHash
           || !isDeepStrictEqual(deployment.source?.heads, target.heads)) throw new Error("deployment does not match the requested head and approved environment");
         log = path.join(outDir, `repro-container-${rep.id}-${randomUUID()}.log`);

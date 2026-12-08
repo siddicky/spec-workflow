@@ -7,11 +7,14 @@ import { execSync, spawnSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
 import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { planningProfile } from "../../../review-tracker/server/planning-profile.mjs";
 import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 
 // A plan with "## Repos" changes several repos of a workspace: the second argument is then the workspace root
 // (default: the nearest .spec-workspace.json above the plan); otherwise it is the repo (default: the plan's git toplevel).
-const [plan, rootArg] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const contested = args.includes("--contested");
+const [plan, rootArg] = args.filter((arg) => arg !== "--contested");
 if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace]"); process.exit(2); }
 const text = fs.readFileSync(plan, "utf8");
 const multi = planRepos(text) !== null;
@@ -39,6 +42,7 @@ const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
   for (const [a, b] of Object.entries(checked)) if (!b.commit) r.problems.push(`${ws ? `repo ${a}` : "the repo"}: no base commit to check "Builds on:" paths in (${b.source})`);
   console.log(JSON.stringify({
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
+    planning_profile: planningProfile(r, { contested }),
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
     verification_bullets_skipped: r.skippedVerification,
     tasks: r.tasks.map((t) => ({ id: t.id, title: t.title, ...(t.acceptance ? { acceptance: t.acceptance } : {}), ...(t.repo !== undefined ? { repo: t.repo } : {}), depends_on: t.depends_on, checks: t.local_checks.map((c) => `${c.ac}: ${c.cmd}`), attest_only: t.attest_only, ...(t.step_text.length >= STEP_CLIP ? { clipped: `step text cut at ${STEP_CLIP} chars; lanes and attesters see only that` } : {}) })),

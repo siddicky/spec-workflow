@@ -36,3 +36,49 @@ test("executor profiles are opt-in and distinguish a companion default from an e
   assert.equal(guidanceText(defaults), "");
   assert.throws(() => guidancePolicy("unknown"), /executor_guidance/);
 });
+
+test("planning depth keeps the default roster and bounds the contested design option", async () => {
+  const { planningProfile } = await import("../server/planning-profile.mjs");
+  const simple = planningProfile({ tasks: [{}] });
+  assert.equal(simple.depth, "routine");
+  assert.equal(simple.review.mode, "adversary");
+  const spread = planningProfile({ tasks: [{ repo: "web" }, { repo: "api" }] });
+  assert.deepEqual(spread.reasons, ["cross-repository contract"]);
+  assert.equal(spread.review.extra_attack_lanes, 0);
+  const contested = planningProfile({ tasks: [{}] }, { contested: true });
+  assert.equal(contested.depth, "architecture");
+  assert.deepEqual(contested.review, { mode: "combo", extra_attack_lanes: 1, competing_designs: 2 });
+});
+
+test("an explicit engineering profile binds all evidence requirements to traced acceptance claims", async () => {
+  const { engineeringProfile } = await import("../server/verification-tier.mjs");
+  const acs = [{ ac: "AC-1" }, { ac: "AC-2" }];
+  assert.equal(engineeringProfile("# Ordinary plan", acs).profile, null);
+  const refactor = engineeringProfile("## Verification profile\nProfile: refactor\n- behavioral-baseline: AC-1\n- behavior-after: AC-2\n## Steps\n", acs);
+  assert.deepEqual(refactor.problems, []);
+  assert.deepEqual(refactor.profile.claims, { "behavioral-baseline": "AC-1", "behavior-after": "AC-2" });
+  const bad = engineeringProfile("## Verification profile\nProfile: bug-fix\n- failing-before: AC-404\n- passing-after: AC-2", acs);
+  assert.match(bad.problems[0], /failing-before.*AC/);
+  assert.doesNotMatch(bad.problems.join(" "), /passing-after/);
+});
+
+test("a model profile is offered only for a model covered by the calibration", () => {
+  const calibrated = launchConfiguration({ vendor: "codex", model: "gpt-6.2-sol", effort: "medium", guidance: "model-v1" });
+  assert.equal(calibrated.guidance, "model-v1");
+  assert.match(guidanceText(calibrated), /three separate lines/);
+  assert.equal(launchConfiguration({ vendor: "codex", model: "different", guidance: "model-v1" }).guidance, "off");
+});
+
+test("shared model defaults validate provider overrides and can be frozen on a run", async () => {
+  const { modelDefaults, resolveModelConfig } = await import("../server/model-config.mjs");
+  const env = { CLAUDE_COMPANION_MODEL: "claude-custom" };
+  const defaults = modelDefaults(env);
+  env.CLAUDE_COMPANION_MODEL = "claude-changed";
+  assert.equal(defaults.claude, "claude-custom");
+  assert.equal(resolveModelConfig("plan", "claude", {}, {}).model, "claude-opus-5-5");
+  assert.equal(resolveModelConfig("pr-review", "claude", { model: "specified" }, env).model, "specified");
+  assert.equal(resolveModelConfig("plan", "muse", {}, {}).model, "muse-wonder-1.0");
+  assert.equal(resolveModelConfig("plan", "grok", {}, {}).model, "grok-4.7-build-fast");
+  assert.throws(() => resolveModelConfig("plan", "other"), /unknown provider/);
+  assert.throws(() => resolveModelConfig("plan", "codex", { effort: "unlimited" }), /effort/);
+});

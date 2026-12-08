@@ -15,7 +15,7 @@ test("P-4.1 every operator preserves the uint32 tape domain and its input", () =
   for (const tape of [[], [-1], [0x100000000], [NaN], Array(1)]) assert.equal(supportsTape(tape), false);
 });
 
-test("P-1.4 pool retains novelty first and evicts the strongest duplicate coverage", () => {
+test("P-2.1 pool retains novelty first and evicts the strongest duplicate coverage", () => {
   const pool = new Pool({ rare: 1, limit: 2 });
   assert.deepEqual(pool.observe([1], { common: 8 }).new, ["common"]);
   assert.equal(pool.observe([9], { common: 4 }).kept, false);
@@ -63,4 +63,28 @@ test("P-4.5 bounded shrinking preserves failure class and measured cost", async 
   assert.equal(best.class, cls);
   assert.ok(best.calls <= 6);
   assert.ok(tried <= 20);
+});
+
+test("P-4.2 the support predicate rejects unsafe draws before replay", () => {
+  for (const value of [[], [0x100000000], [-1], [1.5], ["1"], null]) assert.equal(supportsTape(value), false);
+  assert.throws(() => mutateTape("extend", [0x100000000], () => 0), /unsupported tape/);
+  assert.throws(() => mutateTape("extend", [1], () => 0x100000000), /unsupported tape from extend/);
+});
+
+test("P-4.3 every operation is exercised against the same replayable seed input", () => {
+  const input = [0xffffffff, 1, 0, 7, 17, 9];
+  const exercised = new Set();
+  for (const op of Object.keys(MUTATION_OPS)) {
+    const produced = mutateTape(op, input, makeRand(7), [[7, 19]]);
+    assert.ok(supportsTape(produced));
+    exercised.add(op);
+  }
+  assert.deepEqual([...exercised], Object.keys(MUTATION_OPS));
+});
+
+test("P-4.6 reconstructed cost excludes successful probes and retains the final failing probe", () => {
+  const before = "  [1] (probe) route_wave {}\n  [1] impl_status {}\n  [1] assign_lane_iteration {}\n";
+  const tail = "  [1] (probe) record_lane_iteration {}\n  [1] (probe) record_lane_attest {}\nFAIL: inproc sequence seed 1\n  target: same invariant\nSUMMARY {\"calls\":2}";
+  assert.equal(parseRunOutput(before + tail).cost, 2);
+  assert.equal(parseRunOutput(before + tail + "\n  the failing call was made inside an operator-call probe").cost, 4);
 });

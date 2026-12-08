@@ -63,19 +63,20 @@ export async function guidedRun(options) {
     delete env.NODE_TEST_CONTEXT;
     delete env.SPEC_RALPH_EXECUTOR_CMD;
     const preload = env.S08_FS_TRACE ? ["--import", path.join(here, "helpers/s08-fs-trace.mjs")] : [];
-    const run = spawnSync(process.execPath, [...preload, implSeq, "--server", source, "--work", path.join(dir, "work"), "--mode", "inproc", "--gen", "2",
-      ...(stored ? ["--tape", stored] : ["--seeds", String(jobSeed), "--record-tapes", recordTapes]), "--trans", "--no-shrink"],
+    const argv = [...preload, implSeq, "--server", source, "--work", path.join(dir, "work"), "--mode", "inproc", "--gen", "2",
+      ...(stored ? ["--tape", stored] : ["--seeds", String(jobSeed), "--record-tapes", recordTapes]), "--trans", "--no-shrink"];
+    const run = spawnSync(process.execPath, argv,
     { encoding: "utf8", timeout: timeout * 1000, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, env });
     const parsed = parseRunOutput(run.stdout ?? "");
     const summaryOk = Number.isSafeInteger(parsed.summary?.calls) && parsed.summary.calls >= 0;
     const calls = summaryOk ? parsed.summary.calls : 0;
-    const row = { index, phase, ...(tape ? { tape_sha256: hash(JSON.stringify(tape)) } : { seed: jobSeed }), calls,
+    const row = { index, phase, argv, ...(tape ? { tape_sha256: hash(JSON.stringify(tape)) } : { seed: jobSeed }), calls,
       probed: parsed.summary?.probed ?? null, exit: run.status, timed_out: run.error?.code === "ETIMEDOUT", summary_ok: summaryOk, parent, op };
     result.children.push(row);
     if (phase === "search") { result.spent_calls += calls; result.sequences++; }
     if (phase === "check") result.check_calls += calls;
     if (phase === "shrink") result.shrink_calls += calls;
-    const error = run.error ? run.error.message : ![0, 1].includes(run.status) ? `unexpected exit ${run.status}`
+    const error = run.error?.code === "ETIMEDOUT" ? "timeout" : run.error ? run.error.message : ![0, 1].includes(run.status) ? `unexpected exit ${run.status}`
       : !summaryOk ? "missing or malformed SUMMARY"
       : run.status === 1 && !parsed.fail ? "failed child has no failing sequence"
       : run.status === 0 && parsed.fail ? "a failing sequence exited zero" : null;

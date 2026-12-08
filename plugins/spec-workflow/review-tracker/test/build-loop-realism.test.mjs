@@ -71,6 +71,10 @@ async function build({ params = {} } = {}) {
   write(planFile, planText({ steps: 2, extra: EXTRA }).replace(/^\| AC-2 \| 2 \|.*\n/m, ""));
   write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n`);
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: { steps: 1 }, runtime: runtimeFor(CLAIMS), params });
+  // Preserve the stored format these historical fixtures exercise. Current builds use the S05 suite.
+  const existing = read(run.state_file);
+  delete existing.repro_container;
+  write(run.state_file, existing);
   const state = () => read(run.state_file);
   const task = (id) => state().tasks.find((t) => t.id === id);
   const lane = (id) => state().lanes.find((l) => l.id === id);

@@ -1,3 +1,5 @@
+import MarkdownIt from "markdown-it";
+
 export const VERIFICATION_TIER_POLICY = "verification-v1";
 
 export function verificationTier({ checks, runtimeClaims, reproductions, approvedRuntime }) {
@@ -26,4 +28,35 @@ export function adaptiveReviewReason({ final, wave, boundary, conflicts, unresol
   if (replan) return "review streak reached the replan threshold";
   if (wave % boundary === 0) return "predefined integration boundary";
   return null;
+}
+
+const profileRequirements = {
+  feature: ["behavior"],
+  "bug-fix": ["failing-before", "passing-after"],
+  refactor: ["behavioral-baseline", "behavior-after"],
+  performance: ["workload", "measurement-baseline", "repeat-measurement", "error-accounting"],
+  "visual-parity": ["frozen-reference", "independent-comparison"],
+};
+
+export function engineeringProfile(text, acs) {
+  const tokens = new MarkdownIt().parse(text, {});
+  const headings = tokens.flatMap((token, index) => token.type === "heading_open" && token.level === 0 && token.tag === "h2"
+    ? [{ text: tokens[index + 1]?.content?.trim().toLowerCase(), line: token.map[0] }] : []);
+  const index = headings.findIndex(({ text }) => text === "verification profile");
+  if (index < 0) return { profile: null, problems: [] };
+  if (headings.slice(index + 1).some(({ text }) => text === "verification profile"))
+    return { profile: null, problems: ["Only one Verification profile section is allowed"] };
+  const section = text.split(/\r?\n/).slice(headings[index].line + 1, headings[index + 1]?.line).join("\n");
+  const name = /^Profile:[ \t]*([a-z-]+)[ \t]*$/mi.exec(section)?.[1]?.toLowerCase();
+  if (!Object.hasOwn(profileRequirements, name)) return { profile: null, problems: ["Verification profile must name feature, bug-fix, refactor, performance, or visual-parity"] };
+  const ids = new Set(acs.map((row) => row.ac));
+  const claims = {};
+  const problems = [];
+  for (const key of profileRequirements[name]) {
+    const matches = [...section.matchAll(new RegExp(`^-[ \\t]+${key}:[ \\t]*(AC-\\d+)[ \\t]*$`, "gmi"))];
+    if (matches.length !== 1 || !ids.has(matches[0]?.[1]?.toUpperCase()))
+      problems.push(`Verification profile ${name} needs one ${key} entry naming an AC in the trace table`);
+    else claims[key] = matches[0][1].toUpperCase();
+  }
+  return { profile: { policy: "engineering-verification-v1", name, claims }, problems };
 }

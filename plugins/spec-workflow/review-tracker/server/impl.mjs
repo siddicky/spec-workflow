@@ -18,8 +18,9 @@ import * as Orb from "./orbstack.mjs";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import * as RE from "./repro-container.mjs";
+import { modelDefaults } from "./model-config.mjs";
 import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
-import { adaptiveReviewReason, verificationTier } from "./verification-tier.mjs";
+import { adaptiveReviewReason, engineeringProfile, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -3174,7 +3175,8 @@ export function registerImplTools(tools, H) {
   };
 
   function buildProblems(cfg, parsed, repos) {
-    const problems = [...parsed.problems];
+    cfg.engineeringProfile = engineeringProfile(cfg.planText, parsed.acs);
+    const problems = [...cfg.engineeringProfile.problems, ...parsed.problems];
     if (cfg.proposalGate && cfg.discretionaryBudget > 0)
       problems.push("discretionary_wave_budget must be zero for new runs; authorize individual issues instead");
     for (const [alias, repo] of Object.entries(repos)) {
@@ -3635,6 +3637,7 @@ export function registerImplTools(tools, H) {
     unattended: cfg.unattended,
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
+    ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
     review_policy: cfg.reviewPolicy,
     review_boundary_interval: cfg.reviewBoundary,
     review_contract_version: cfg.reviewContract,
@@ -3649,8 +3652,10 @@ export function registerImplTools(tools, H) {
     check_timeout_sec: cfg.checkTimeout,
     claim_check_ceiling_sec: cfg.claimCheckCeiling,
     discretionary_wave_budget: cfg.discretionaryBudget,
+    ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
     ...(cfg.executorGuidance !== "off" && cfg.executorGuidance ? { executor_guidance: cfg.executorGuidance } : {}),
     repro_handoff: cfg.reproHandoff !== false,
+    repro_container: { on: false, service: null, reason: "workspace build" },
     // runs created before citations existed have no repro_cite: every block is kept, as before
     repro_cite: cfg.reproCite === true,
     stakes: cfg.reproCite === true ? stakesLines(cfg.planText) : [],
@@ -3902,7 +3907,7 @@ export function registerImplTools(tools, H) {
         lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
         repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
-        executor_guidance: { type: "string", enum: ["off", "vendor-v1"], description: "Opt-in executor guidance profile recorded on each attempt" },
+        executor_guidance: { type: "string", enum: ["off", "vendor-v1", "model-v1"], description: "Opt-in executor guidance profile recorded on each attempt" },
         repro_service: { type: "string", description: "Approved service for isolated reproduction runs on a new single-repo build" },
         repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
@@ -4057,6 +4062,7 @@ export function registerImplTools(tools, H) {
       const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
+      cfg.modelDefaults = rules2 ? modelDefaults() : null;
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.preflight = preflight;
@@ -4196,6 +4202,7 @@ export function registerImplTools(tools, H) {
           unattended,
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
+          ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
           review_policy: params.review_policy ?? "standard",
           review_boundary_interval: params.review_boundary_interval ?? 2,
           review_contract_version: params.review_contract_version ?? 1,
@@ -4207,6 +4214,7 @@ export function registerImplTools(tools, H) {
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
+          ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
           ...(cfg.executorGuidance !== "off" ? { executor_guidance: cfg.executorGuidance } : {}),
           repro_handoff: reproHandoff,
           repro_container: reproContainer,
@@ -5497,8 +5505,8 @@ export function registerImplTools(tools, H) {
   // The settings an executor iteration launches with when the decision does not say: the run's own for its executor's vendor, else the
   // other vendor's fixed settings (PD-6: BUILD_EFFORT, no model, the advisor only for claude).
   const executorFixedSettings = (s, vendor) => vendor === s.executor
-    ? { model: s.executor_model ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
-    : { model: null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+    ? { model: s.executor_model ?? s.model_defaults?.[vendor] ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
+    : { model: s.model_defaults?.[vendor] ?? null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
 
   tools.assign_lane_iteration = {
     description:
@@ -5621,11 +5629,11 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
-      const verification = verificationTier({
+      const verification = { ...verificationTier({
         checks, approvedRuntime: Boolean(s.runtime),
         runtimeClaims: s.runtime ? withoutFinalManual(s, laneRuntimeClaims(s, task, checks)) : [],
         reproductions: [...(reproPlan?.to_verify ?? []), ...(reproPlan?.carried ?? [])],
-      });
+      }), ...(s.engineering_profile ? { engineering_profile: s.engineering_profile } : {}) };
       // property pins: the first iteration of a lane of the task that delivers a property AC starts with the approved
       // model files (lane-iter --place-file); a later iteration keeps what the lane has, so a deleted bound file stays
       // missing and the binding check names it
@@ -6203,7 +6211,7 @@ export function registerImplTools(tools, H) {
         : lane.executor !== s.executor ? { model: null, effort: BUILD_EFFORT[H.laneBase(attester)] ?? null } : { model: null, effort: null };
       // model routing (plan step 4): one decision per assignment, before the command is built (see assign_lane_iteration)
       const routeMode = routingModeNow(s);
-      let model = fixedAtt.model;
+      let model = fixedAtt.model ?? s.model_defaults?.[H.laneBase(attester)] ?? null;
       let effort = fixedAtt.effort;
       // the tier this attestation launches at (step 5's lock stamp): null when it runs the fixed settings
       let attestTier = null;
@@ -6212,7 +6220,7 @@ export function registerImplTools(tools, H) {
         const minTier = routingMinTier(s, task, "attester");
         const decision = routeAssignment(s, {
           point: "attester", role: "attester", task, lane, iteration: lane.iterations, mode: routeMode, fixedReason, minTier,
-          fixed: { vendor: H.laneBase(attester), model: fixedAtt.model, effort: fixedAtt.effort, tier: null },
+          fixed: { vendor: H.laneBase(attester), model, effort: fixedAtt.effort, tier: null },
           inputs: () => {
             // PD-5: everything the lane changed that no attestation has covered, from the lane head at its last attested
             // iteration (else the wave base) to the lane head now

@@ -775,6 +775,14 @@ export function deploymentStore(stateDir) {
   // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
   const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [] } = {}) => {
     if (overlay.length && (!approved || target.repos.length !== 1)) throw new Error("oracle overlays require an approved single-repo deployment");
+    for (const entry of overlay) {
+      const { path: rel, bytes } = entry ?? {};
+      if (!Buffer.isBuffer(bytes) || typeof rel !== "string" || rel.includes("\0")
+        || rel.split("/").some((part) => !part || [".", "..", ".git", ".spec-ralph"].includes(part.toLowerCase()) || part.includes("\\"))
+        || target.repos[0].exclude?.some((excluded) => path.resolve(target.repos[0].dir, rel) === path.resolve(excluded)))
+        throw new Error("invalid reproduction oracle path or bytes");
+    }
+    if (new Set(overlay.map((entry) => entry.path)).size !== overlay.length) throw new Error("duplicate reproduction oracle path");
     if (approved) {
       if (compose_file !== undefined || recipe !== undefined) throw new Error(ONLY_SOURCE);
       const model = approved.compose;
@@ -800,9 +808,6 @@ export function deploymentStore(stateDir) {
         info.overlay = Object.create(null);
         for (const { path: rel, bytes } of overlay) {
           const parts = rel.split("/");
-          if (parts.some((part) => !part || [".", "..", ".git"].includes(part) || part.includes("\\"))
-            || target.repos[0].exclude?.some((excluded) => path.resolve(target.repos[0].dir, rel) === path.resolve(excluded)))
-            throw new Error("invalid reproduction oracle path");
           let dest = root;
           for (const part of parts.slice(0, -1)) {
             dest = path.join(dest, part);

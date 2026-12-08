@@ -3,6 +3,9 @@ import { isDeepStrictEqual } from "node:util";
 import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
+export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
+export const RECEIPT_REPRO_KEYS = ["task", "id", "oracle_path", "oracle_sha256", "phase", "attempt", "class", "executed"];
+
 export const evidenceDigest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 export function classifyRun({ phase, cmd, exit, timedOut, killed, text }) {
@@ -38,7 +41,10 @@ export function creditProblem({ record, receiptBytes, expect }) {
   try { receipt = JSON.parse(receiptBytes.toString("utf8")); }
   catch { return "invalid receipt JSON"; }
   const oracle = receipt?.repro;
-  if (!oracle || typeof oracle.oracle_path !== "string" || !Number.isInteger(oracle.executed)) return "missing reproduction receipt fields";
+  const hasKeys = (value, keys) => Boolean(value && typeof value === "object" && keys.every((key) => Object.hasOwn(value, key)));
+  if (!hasKeys(receipt, RECEIPT_TOP_KEYS) || !hasKeys(oracle, RECEIPT_REPRO_KEYS)
+    || typeof oracle.oracle_path !== "string" || !Number.isInteger(oracle.executed) || oracle.executed < 0)
+    return "missing reproduction receipt fields";
   for (const [name, actual, expected] of [
     ["evidence id", receipt.evidence_id, record.evidence_id],
     ["claim", receipt.claim, reproClaim(oracle.task, oracle.id)],

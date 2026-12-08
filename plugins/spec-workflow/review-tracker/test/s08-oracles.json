@@ -1,0 +1,43 @@
+{
+  "revision": "88163db955bfd8107558bc0d1a9afefaef36ca22",
+  "directories": [
+    "test/mutants",
+    "test/corpus/impl-seq"
+  ],
+  "files": {
+    "companions/claude/2.1.0/scripts/claude-companion.mjs": "a56a11856bd5e955dc4a8c4a213e394051237d168188f8b005df532b91a1db78",
+    "companions/codex/2.1.0/scripts/codex-companion.mjs": "dde7f594a88a765af7b548e5a0886adaf2523cb3063287bb348e925a63dbb1cc",
+    "test/corpus/impl-seq/seed-1199.json": "4488eba8052020094f7aa728313e40b3be1f7833a14e658ca80fb5e8222f38fb",
+    "test/corpus/impl-seq/seed-12684.json": "a35123a4401919f60fb49a253c3f4149f8f979802af2880c2e50415448fa0cee",
+    "test/diagnostic-fields.mjs": "d79c8487cf0108980a2b78cb4bf2b90be3f186d1fa9f8ccc7ccf93c58a96bf02",
+    "test/helpers/require-pins.mjs": "1696327a84906fae8ebc6340a0e6c4a3a71d3f9b9f5dfdccc10158fa41a7720b",
+    "test/impl-invariants.mjs": "443d6ee41c5ea6608b2dac9ba2315ccd5ee18afebc0a644fe5391c6b1883d71a",
+    "test/impl-seq.mjs": "9ac3fe3ba9647e3a8092e870491256648819f75bc29ba89ca18254af9a8583a2",
+    "test/mutants-run.mjs": "4464934bcd9233c1c663fbbb79b3ace3696f3353f2414366656922d98ea04241",
+    "test/mutants/check-delta-node-zero-off.json": "c5d767965b77b24f005b7a4229b87dbef74f11277be0b80f9174447080084b60",
+    "test/mutants/check-delta-test-kind-count-off.json": "19dca6308d02c39dfdf6bfb0096d5923f9a834fde7c205653b539a89f3a0698b",
+    "test/mutants/env-delete-ignores-generation.json": "097e488fab898d7c2aa3c019ec6d62d8655ce01e50686247596fc23815ea741a",
+    "test/mutants/env-reserve-keeps-record.json": "07016e7ff4090c94ca59061f9a7a3faa0a0578888f5955eb6b89495486a52c6e",
+    "test/mutants/env-write-ignores-token.json": "27e52aef65606b20f25a3c5ba85098a2b9efa2f5bf114ee9ac734aab2e90b283",
+    "test/mutants/history-1199-closed-branch-merged.json": "cc54c0495cbda048fb87c06a9a4914deeb7c0c41bbc29be1afba9080f438e602",
+    "test/mutants/history-12684-gate-close-unverified.json": "689d7ea9a9f22dc06b6fcb3071d534b2b0ef38591e124654abead3656451d448",
+    "test/mutants/history-ki22-pass-record-generation.json": "55474d1bf3d1a1eca1a1d95b2c743fc03b0897206e0c7c16ce1ccb6a819f24c1",
+    "test/mutants/history-ki42-container-failure-refused.json": "7a9648b112598909bbc8cf653c0ebece5a5fd6be5bd080cbb7b31d83d5a02d13",
+    "test/mutants/history-ki53-node-zero-any-tag.json": "cbe32c1ac4da8cf2f1950556e9598da6558b9ea8391127446f1a295571f1e8fc",
+    "test/mutants/impl-attempt-id-kept.json": "382ec68c4701b7d9a273c3c342ed2d09780aad906913402e7c6742b67dddbfcd",
+    "test/mutants/impl-mergeable-held-branch.json": "75c589e5a7436dacb8b753351967ad0a408c8d340ebc0b8f66e0d310e2a6d219",
+    "test/mutants/impl-no-pause-off.json": "79e8df2181ccb20f6e7c391a7145957ee078386aeca30af1de63e6574a1396d9",
+    "test/mutants/impl-record-retired-lane.json": "d8bd7613d56e884d82cef82d4456ebe29ed18344eca8a78c5a4809fca4a1e3fa",
+    "test/mutants/impl-resolve-keeps-branch.json": "e2a6ba327d8ee828819b56fa3bb8dbf1b0d2b34f7465f8aee31f4a5cda07180c",
+    "test/mutants/impl-rollback-ignores-generation.json": "4dcbae2e024d14bc1c1687c68f213bf6c8f5a7dc9dac53b8c22e5d297b993ba3",
+    "test/mutants/impl-route-no-path-clash.json": "592b96d71d71aacb9de1bdfa106b831d43bc939cea3dc924fa708980173aaeed",
+    "test/mutants/impl-unowned-finding-dropped.json": "9b04c2a888c3af3015de166db92e07a1839e7f7df3f7a0e087f6caa5466325a5",
+    "test/mutants/impl-unpause-touches-state.json": "dd7b098bcdf75055998326ca7b7b64fb0570842d86106e8358a480e4ced35a1c",
+    "test/mutants/refusal-writes-authoritative.json": "ae455d8cd84613d1311b53272e7ce1f19aa6c8c34473261dea541a8b1954b28e",
+    "test/mutants/refusal-writes-diagnostic-only.json": "5a8f41a9ee7b11e4d1d1dfe39ecdfcca14d4968a521c11c309fd0e1f0b013a04",
+    "test/preflight-generation-model.test.mjs": "85224e850a3e130eae569fda2d9a947c5ba74cc3aa23f9de7e55edb901123a3a",
+    "test/test-impl-seq.sh": "be34cfb0bdab13367b648da0a73992787beb774b46147d42c507779f4ab9974f",
+    "test/test-mutants.sh": "465d38bf32f037b240f5a4829b07a4231dc02c97c775a4c9b310d518ce9dcda5",
+    "test/zero-test-property.test.mjs": "0175da122106ac0e0d5978be2ee249e5c2c8e669e649dfdb708d0f62f0e7b8f3"
+  }
+}
