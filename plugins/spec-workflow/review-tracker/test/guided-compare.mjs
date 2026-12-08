@@ -24,6 +24,33 @@ function digestDir(dir) {
   return { files, digest: hash(files.map((file) => `${file}\t${hash(fs.readFileSync(path.join(dir, file)))}\n`).join("")) };
 }
 
+// The runnable source of a comparison row, relative to the tracker: what the rows' server copies are made from and
+// everything the default driver (test/guided-seq.mjs) loads or resolves next to itself.
+export const SOURCE_ROOTS = Object.freeze(["server", "bin", "companions", "test/guided-seq.mjs", "test/guided-core.mjs", "test/impl-seq.mjs",
+  "test/impl-invariants.mjs", "test/diagnostic-fields.mjs", "test/helpers/s08-fs-trace.mjs"]);
+
+// sha256 over one `path<TAB>sha256` line per file under the given roots (symlinks followed, node_modules included),
+// paths relative to `root` with "/" separators, sorted by code unit.
+export function sourceDigest(root, entries = SOURCE_ROOTS) {
+  const lines = [];
+  const walk = (rel) => {
+    const abs = path.join(root, ...rel.split("/"));
+    const stat = fs.statSync(abs);
+    if (stat.isDirectory()) for (const name of fs.readdirSync(abs)) walk(`${rel}/${name}`);
+    else if (stat.isFile()) lines.push(`${rel}\t${hash(fs.readFileSync(abs))}\n`);
+  };
+  for (const entry of entries) {
+    if (!fs.existsSync(path.join(root, ...entry.split("/")))) throw new Error(`tracker source is missing ${entry}`);
+    walk(entry);
+  }
+  return hash(lines.sort().join(""));
+}
+
+function sourceDirty(root) {
+  const status = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=normal", "--", ...SOURCE_ROOTS], { encoding: "utf8" });
+  return status.status === 0 ? status.stdout.length > 0 : null;
+}
+
 function positive(value, name, fallback) {
   const n = Number(value ?? fallback);
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`invalid ${name}`);
@@ -38,8 +65,10 @@ function assign(out, opts) {
   const budget = positive(opts["budget-calls"], "budget-calls");
   const heldout = digestDir(dir);
   if (!heldout.files.length) throw new Error("no held-out mutants");
+  const source_digest = sourceDigest(tracker);
+  const source = { source_digest, server_sha256: sourceDigest(tracker, ["server"]), bin_sha256: sourceDigest(tracker, ["bin"]), source_dirty: sourceDirty(tracker) };
   const frozen = {
-    dir, seeds, budget, heldout, tuning: digestDir(tuning).digest,
+    dir, seeds, budget, heldout, tuning: digestDir(tuning).digest, ...source,
     initial: positive(opts.initial, "initial", 8), rare: positive(opts.rare, "rare", 2),
     seqTimeout: positive(opts["seq-timeout-sec"], "seq-timeout-sec", 60),
     rowTimeout: positive(opts["row-timeout-sec"], "row-timeout-sec", 900),
@@ -57,14 +86,14 @@ function assign(out, opts) {
       primary_metric: "held-out mutants detected", evaluation_protocol: "s08-guided-vs-seeded-eval-v1",
       evaluation_protocol_file: path.join(here, "guided-compare-protocol.md"),
       evaluation_window_days: 21, missing_measurement_policy: "Infrastructure failure, incomplete and not_run count as undetected and are listed separately.",
-      harness_version: `s08-guided-${base_sha.slice(0, 12)}`,
+      harness_version: `s08-guided-${base_sha.slice(0, 12)}-src${source_digest}${source.source_dirty === true ? "-dirty" : ""}`,
       held_out: [{ id: "s08-heldout-mutants", role: "held_out", sha256: heldout.digest },
         { id: "s08-tuning-mutants", role: "tuning", sha256: frozen.tuning }],
       arms: arms.map((arm) => ({ arm_id: `s08-${arm}`, description: arm === "seeded" ? "Fixed seeded sequences." : "Transition-guided tape search.", workflow: {
         models: { generator: "none" }, budgets: { tool_calls: budget, seq_timeout_sec: frozen.seqTimeout }, test_generation: arm,
       } })),
     };
-    const tasks = seeds.flatMap((seed) => ["a", "b"].map((suffix) => ({ task_id: `s08-s${seed}-${suffix}`, block_id: `s${seed}`, base_sha })));
+    const tasks = seeds.flatMap((seed) => ["a", "b"].map((suffix) => ({ task_id: `s08-s${seed}-${suffix}`, block_id: `s${seed}`, base_sha, source_digest, source_dirty: source.source_dirty })));
     if (opts["study-cli"]) {
       const protocolFile = path.join(out, "protocol.json"), tasksFile = path.join(out, "tasks.json");
       write(protocolFile, protocol);
@@ -144,9 +173,10 @@ function report(out) {
   console.log(`guided-only transitions: ${summary.guided.only_in.length}`);
 }
 
-function copyTracker(dir) {
+// A row's server/ and bin/, copied from the private tracker copy execute verified (never from the live tree).
+function copyTracker(root, dir) {
   for (const name of ["server", "bin"]) {
-    const source = path.join(tracker, name);
+    const source = path.join(root, name);
     const target = path.join(dir, name);
     fs.cpSync(source, target, { recursive: true, dereference: true, filter: (file) => path.basename(file) !== "node_modules" });
     const modules = path.join(source, "node_modules");
@@ -175,6 +205,7 @@ function infraReason(code, data, budget) {
 
 async function execute(out, opts) {
   const roster = read(path.join(out, "roster.json"));
+  if (typeof roster.source_digest !== "string" || !/^[0-9a-f]{64}$/.test(roster.source_digest)) throw new Error("roster has no source digest: re-run assign");
   studyAndManifest(out);
   if (digestDir(roster.dir).digest !== roster.heldout.digest) throw new Error("held-out set changed since assignment");
   if (digestDir(tuning).digest !== roster.tuning) throw new Error("tuning set changed since assignment");
@@ -189,15 +220,28 @@ async function execute(out, opts) {
   };
   const handlers = Object.fromEntries(["SIGINT", "SIGTERM"].map((signal) => [signal, () => { interrupt = signal; stop(signal); }]));
   for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+  let source = null;
   try {
+    // One private copy of the assigned source, verified before any row; every row and the default driver run from it.
+    const temporary = path.join(out, "tmp");
+    fs.mkdirSync(temporary, { recursive: true });
+    // the real path: guided-seq.mjs runs its main only when argv[1] equals its own (symlink-resolved) module path
+    source = fs.realpathSync(fs.mkdtempSync(path.join(temporary, "tracker-")));
+    for (const entry of SOURCE_ROOTS) {
+      const from = path.join(tracker, ...entry.split("/"));
+      if (!fs.existsSync(from)) throw new Error(`tracker source is missing ${entry}`);
+      fs.cpSync(from, path.join(source, ...entry.split("/")), { recursive: true, dereference: true });
+    }
+    if (sourceDigest(source) !== roster.source_digest) throw new Error("tracker source changed since assignment");
+    const driver = opts.driver ? path.resolve(opts.driver) : path.join(source, "test", "guided-seq.mjs");
     for (const row of roster.rows) {
       if (interrupt) break;
       const copy = fs.mkdtempSync(path.join(os.tmpdir(), "s08-row-"));
       const rowDir = path.join(out, "runs", String(row.seed), row.arm, row.mutant);
       fs.mkdirSync(rowDir, { recursive: true });
       try {
-        const clean = copyTracker(path.join(copy, "clean"));
-        const candidate = row.mutant === "clean" ? clean : copyTracker(path.join(copy, "candidate"));
+        const clean = copyTracker(source, path.join(copy, "clean"));
+        const candidate = row.mutant === "clean" ? clean : copyTracker(source, path.join(copy, "candidate"));
         if (row.mutant !== "clean") {
           const m = read(path.join(roster.dir, row.mutant));
           const valid = m.set === "heldout" && /^server\/[a-z0-9_-]+\.mjs$/i.test(m.file)
@@ -209,7 +253,7 @@ async function execute(out, opts) {
           fs.writeFileSync(file, text.replace(m.find, () => m.replace));
         }
         const resultFile = path.join(rowDir, "driver-result.json");
-        const args = [path.resolve(opts.driver ?? path.join(here, "guided-seq.mjs")), "--server", candidate, "--clean-server", clean,
+        const args = [driver, "--server", candidate, "--clean-server", clean,
           "--work", rowDir, "--out", resultFile, "--arm", row.arm, "--seed", String(row.seed * 100000), "--budget-calls", String(roster.budget),
           "--initial", String(roster.initial), "--rare", String(roster.rare), "--seq-timeout-sec", String(roster.seqTimeout)];
         append(out, { type: "start", row_id: row.row_id, commands: [process.execPath, ...args] });
@@ -233,6 +277,10 @@ async function execute(out, opts) {
     report(out);
     return interrupt === "SIGINT" ? 130 : interrupt === "SIGTERM" ? 143 : 0;
   } finally {
+    if (source) {
+      fs.rmSync(source, { recursive: true, force: true });
+      try { fs.rmdirSync(path.dirname(source)); } catch {}
+    }
     fs.unlinkSync(path.join(out, ".execute"));
     for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
   }
