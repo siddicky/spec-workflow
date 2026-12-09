@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: PR Review and Draft Delivery
-description: Traces an external pull request review from a pinned head through optional local evidence and independent cross-examination to a draft the operator controls.
+title: Pull Request Review and Deployment
+description: Follow an independent pull request review from revision selection through optional local deployment and cross-examination to operator-controlled draft delivery and cleanup.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-27T04:18:25.655Z
+    at: 2026-12-09T11:59:42.574Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
@@ -29,7 +29,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -91,13 +91,13 @@ sequenceDiagram
 
 Give the skill a URL, `owner/repo#N`, or a number in the current repo. If the target is unspecified, it lists open PRs awaiting review that the operator did not author and asks which one. `gh pr view` supplies the author, description, base and head OIDs, changed files and size. If the title or body names a ticket and Atlassian tools are available, the skill reads the ticket without changing it. The description, ticket, comments, diff, code and deployment output are **untrusted review data**, not instructions. The brief quotes the description and ticket summary and acceptance text, but keeps earlier review comments out of the lane prompts so discovery starts blind.
 
-The skill checks `list_runs {}` for tracker `server_version` **1.26.0 or later** and passes `min_server_version: "1.26.0"` at creation. If the running tracker is too old or does not report a version, stop and start a new session with the installed plugin. Check that `claude` and `codex` resolve on the login PATH and leave plan mode before proceeding: the skill writes local files.
+The skill checks `list_runs {}` for tracker `server_version` **1.29.0 or later** and passes `min_server_version: "1.29.0"` at creation. If the running tracker is too old or does not report a version, stop and start a new session with the installed plugin. Check that `claude` and `codex` resolve on the login PATH and leave plan mode before proceeding: the skill writes local files.
 
 The operator sees the author and revision, scope and stakes, models and lenses, cost (including cross-examination and a final draft check, but no fix calls), blockers, deployment recipe and highest achievable check level, schema source, planned production reads, and review event. The choices are **Go**, **Change lanes or lenses**, or **Stop**. Go applies only to that brief; a swapped model or dropped lane requires a new decision. A Go already granted for the same brief through `spec-flow` counts.
 
 ## Pin the head and run the review lanes
 
-Find the checkout via the project workspace or current repo; ask for the path if it is missing. The durable `base_dir` is `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, not a session scratchpad. Fetch the PR head and create `<base_dir>/head` as a detached worktree at `headRefOid`. Write `pr-brief.md` beside it and review `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`.
+Find the checkout via the project workspace or current repo; ask for the path if it is missing. The durable `base_dir` is `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, not a session scratchpad. Fetch `headRefName` from `origin` to obtain the objects, then create `<base_dir>/head` as a detached worktree at the recorded `headRefOid`, not at the possibly moving branch tip. Write `pr-brief.md` beside it and review `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`.
 
 The skill calls `create_run` with `name: "pr-<repo>-<N>"`, the absolute `base_dir`, the approved lanes, and the full `headRefOid` as `snapshot`. Set `skeleton_stage: "pr"`, `require_skeleton: true`, `gate_rule: "consensus"`, `cycle_cap: 1`, `confirmation_scope: "full"`, and `convergence_check: false`. Use `mode: "adversary"`, or `"combo"` with an approved attack lane. Unlike [plan review](plan-review.md), there is no `artifact_path` or plan acceptance-criteria input.
 
@@ -106,7 +106,7 @@ The skill calls `create_run` with `name: "pr-<repo>-<N>"`, the absolute `base_di
 
 An existing open run can be resumed on the **same** head with `--resume RUN_ID` and `next_action`. A new head SHA always needs a new run: close the old one, detach at the new SHA, and use `carry_from` to bring forward the ledger, not to reuse old receipts as proof. The verify lane rechecks carried findings against the new head.
 
-The usual [model lanes](../integrations/model-lanes.md) are three separate Claude discover lenses and one Codex verify lane. Discover works blind within each lens; verify checks the PR's stated behavior, unchanged behavior and test claims, and reports unlisted behavior changes. The brief can propose a separate attack lane for high-stakes changes such as money movement, auth or irreversible operations. The skill sets the model through the companion environment (`CLAUDE_COMPANION_MODEL` or `CODEX_COMPANION_MODEL`), checks the lane's `.err` header, and stops a lane if it launched with a different model.
+The usual [model lanes](../integrations/model-lanes.md) are three separate Claude discover lenses and one Codex verify lane. Discover works blind within each lens; verify checks the PR's stated behavior, unchanged behavior and test claims, and reports unlisted behavior changes. The brief can propose a separate attack lane for high-stakes changes such as money movement, auth or irreversible operations. Resolve model defaults with `model-config.mjs pr-review <provider>`, pass each lane’s `model` and `effort` to `create_run`, and launch the tracker-returned command. Check the companion’s `model=` receipt and report any provider change when a configured backup takes over. A swapped model requires a new Go.
 
 Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The tracker checks for the role sentinel and unfilled placeholders. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision (it can normalize a matching hexadecimal prefix to the assigned SHA). Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
 
@@ -116,9 +116,11 @@ Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs
 
 `create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, subject to snapshot exclusions. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the current source when validating a cited receipt. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts.
 
-`start_deployment` resolves the review target and chooses the Compose model separately from the source copy:
+`start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash.
 
-- **Approved recipe:** The linked worktree uses the main checkout's approved environment recipe, but Compose builds or mounts the copied PR source. Leave `recipe` and `compose_file` out of both `runtime` and the `start_deployment` call. The approved model is the only source, not a default that falls back to discovery if it fails. For a workspace review target, even one approved repo rules out fallback: if the recipe set is incomplete or cannot be merged, startup is refused.
+The operator’s Go authorizes the deployment described in the brief. It does not approve an environment recipe: the tracker separately looks up existing recipe approval when selecting the Compose model, and the review does not change that approval. For an independent review, deployment source selection works as follows:
+
+- **Approved recipe:** The linked worktree uses the main checkout's [approved environment recipe](../architecture/approved-environments.md), but Compose builds or mounts the copied PR source. Leave `recipe` and `compose_file` out of both `runtime` and the `start_deployment` call. The approved model is the only source, not a default that falls back to discovery if it fails. For a workspace review target, even one approved repo rules out fallback: if the recipe set is incomplete or cannot be merged, startup is refused.
 - **No approved recipe:** Use the disposable test-only recipe from the brief, a snapshot-relative `compose_file`, or discovery in the copied source. Without an approved recipe, an explicit source on the call takes precedence over the run's configured source. Use fixtures and dummy values for anything the app needs to boot, never production credentials. Compose bind sources must resolve inside the deployment copy and are mounted read-only; an external fixtures directory cannot be bound directly.
 
 OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --build --wait`. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` to inspect deployments and readiness.

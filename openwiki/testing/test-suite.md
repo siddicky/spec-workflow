@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Release Contracts
-description: Choose the smallest review-tracker or Orca test that exercises a change. Distinguish the plugin 0.23.0 and tracker 1.26.0 release contracts from legacy fixtures, fake-Docker tests, and opt-in live checks.
+title: Choosing and Running Repository Tests
+description: Choose a focused review-tracker or Orca regression, inspect the runner tiers, replay generated failures, or opt in to live checks.
 tags: [testing, release-contracts, review-tracker, orca]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-27T04:18:25.655Z
+    at: 2026-12-09T11:59:42.574Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -31,8 +31,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
+  - id: openwiki-source-0ec6fb6a20489c7fc507e9a7
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs
   - id: openwiki-source-ea528ad27affa468ffcbf1ff
     resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
+  - id: openwiki-source-c7a86f8c6bbf9836d5abd95c
+    resource: repo://plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs
+  - id: openwiki-source-a39c7d5805b9542a7e178e01
+    resource: repo://plugins/spec-workflow/review-tracker/test/default-node.txt
   - id: openwiki-source-9f1851ba66a05bb4dbd928d4
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs
   - id: openwiki-source-039c240340145cf189e8d6ee
@@ -51,10 +57,20 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
   - id: openwiki-source-98f59f458c0e95498106c89f
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-rooted-output-pin.test.mjs
+  - id: openwiki-source-00e8d0d3b271a7cfdaff0b33
+    resource: repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt
+  - id: openwiki-source-f32183ef284aef4d45032660
+    resource: repo://plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs
+  - id: openwiki-source-66b9244445d6e7045eb0af7a
+    resource: repo://plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs
   - id: openwiki-source-991416edd6ae75db0a75d0ea
     resource: repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs
+  - id: openwiki-source-50ac41f667583ca51d396b05
+    resource: repo://plugins/spec-workflow/review-tracker/test/impl-seq.mjs
   - id: openwiki-source-087f024e84715ebe4b47c86e
     resource: repo://plugins/spec-workflow/review-tracker/test/legacy-server.mjs
+  - id: openwiki-source-1861a7d7b874a9353e81c1e3
+    resource: repo://plugins/spec-workflow/review-tracker/test/mutants-run.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
   - id: openwiki-source-64a4b52e82f83b45a147a5a1
@@ -63,6 +79,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
   - id: openwiki-source-33c2a324a45c2423a3bfbf28
     resource: repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs
+  - id: openwiki-source-f9a9a37f016cf0c6c13b24eb
+    resource: repo://plugins/spec-workflow/review-tracker/test/ordinary-suite.sh
   - id: openwiki-source-3e57ba38bbb7b26e488fb47f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs
   - id: openwiki-source-d6b02701dfd216b49a020655
@@ -77,8 +95,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
   - id: openwiki-source-7ed42e1d9ce646b6b1be4455
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
-  - id: openwiki-source-6dcb3e57dcf1d4ae71d3e012
-    resource: repo://plugins/spec-workflow/review-tracker/test/repro-handoff.mjs
   - id: openwiki-source-09aa600086546941a265573d
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs
   - id: openwiki-source-93ec1b47c5ad38aaea4556f4
@@ -109,10 +125,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-runners.sh
   - id: openwiki-source-183506df03d580fe097703fa
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
-generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
+  - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
+generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
 ---
 
-# Test Suite and Release Contracts
+# Choosing and Running Repository Tests
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -123,9 +141,10 @@ Start with the boundary that changed. A parser or refusal test can prove a speci
 | Plan parsing, path grounding, or edit scope | [`builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) checks the step's own repo at the base commit and files declared by direct or transitive dependencies. A missing `Builds on:` line warns; an invalid citation is a problem. A shared citation alone does not serialize routing. [`tamper-builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs) checks the other half: a read-only citation, including a continuation, does not exempt edits to a protected file or check script. |
 | Property-check scope | [`no-property-pins.test.mjs`](../../plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs) checks that new builds refuse property markers, `## Property files`, or runnable TLC checks and point to `spec-guard`; it also checks that an unstamped historical run with pins can resume. For false positives in prose use the `property-*-prose.test.mjs` regressions; for guard recording use [`spec-guard.test.mjs`](../../plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs) with its fake checker. |
 | Recipe validation, approval, creation, or preflight | Use the focused environment tests below to distinguish the drafted recipe, terminal approval, and build preflight. Call `create_impl_run` directly for a creation refusal (`creation-gate*.test.mjs`). For successful new-rules builds use the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs): it provides temporary Git repos, plan and recipe writers, and a fake-Docker preflight that must return `ready: true` before creation. Empty environment rows do not make a refusal a pass. |
+| Verification-map credit | [`verification-map-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs) distinguishes passing execution from credit: a draft requires a passing run with explicit approval using the current feature hash prefix. Failures, incomplete cleanup, and mid-run map edits yield no credit; editing a feature, its procedure or a helper invalidates that feature without changing another feature's credit. See [Verification Maps](../workflows/verification-maps.md). |
 | Deployment provenance or gate inheritance | [`approved-deployments.test.mjs`](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs) covers rejecting alternative Compose sources when a recipe is approved, workspace recipe union, unhealthy-start cleanup, and close refusing missing or wrong recipe hashes. [`approved-deployment-gate-run.test.mjs`](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs) checks that a rules-2 gate uses the build's pinned recipe and that editing or reapproving different content causes the same refusal as the parent build, before Docker runs. |
 | Report output or merge check accounting | [`proof-report.test.mjs`](../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs) pins the opening `## Proof` table: plan order, receipt and revision from the **last** merge, workspace heads, `Not shown locally` reasons, and missing proof after an abort. [`repro-merge-strict.test.mjs`](../../plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs) checks that a reproduction sharing an acceptance check's command marks every matching row `require_ran` while preserving its criterion and carrying reproduction IDs. Exit zero with only a Node file-level TAP entry following `1..0` is not a pass; a real executed test is. Use [`test-repro-handoff.sh`](../../plugins/spec-workflow/review-tracker/test/test-repro-handoff.sh) for the broader finding-to-test handoff. |
-| Legal transitions, ordering, or recovery | [`test-impl-seq.sh`](../../plugins/spec-workflow/review-tracker/test/test-impl-seq.sh) runs seeded build sequences in memory, then samples the same driver through a real server. It checks invariants after every call, non-mutation on refusal, and that issuing `impl_status.next[0]` can drive a run to `complete` or `wave_cap`. [`test-gate-model.sh`](../../plugins/spec-workflow/review-tracker/test/test-gate-model.sh) varies review arrival order and checks generated transitions against the expected hold state and `next_action`. For targeted fault injection and retries start with [`test-reliability.sh`](../../plugins/spec-workflow/review-tracker/test/test-reliability.sh). |
+| Legal transitions, ordering, or recovery | [`test-impl-seq.sh`](../../plugins/spec-workflow/review-tracker/test/test-impl-seq.sh) runs seeded build sequences in memory, then samples the same driver through a real server. It checks invariants after every call, preservation of authoritative state on refusal, and that issuing `impl_status.next[0]` can drive a run to `complete` or `wave_cap`. [`test-gate-model.sh`](../../plugins/spec-workflow/review-tracker/test/test-gate-model.sh) varies review arrival order and checks generated transitions against the expected hold state and `next_action`. For targeted fault injection and retries start with [`test-reliability.sh`](../../plugins/spec-workflow/review-tracker/test/test-reliability.sh). |
 | Orchestration prompts, pause, or timing | [`test-orchestration.sh`](../../plugins/spec-workflow/review-tracker/test/test-orchestration.sh) locates [`orchestration.mjs`](../../plugins/spec-workflow/review-tracker/test/orchestration.mjs) via `RT_TD` or the wrapper's directory, runs it without forwarding arguments, and leaves the pass/fail summary to Node. It calls real handlers against legacy builds with hand-written worker output, not live lanes. It tests defect streaks across lanes, replan in status and prompts, optional `PRIOR` lines, ready-time accounting, assignment refusal while paused (recording still works), mechanical `next_actions` and their replan hold, the unattended flag, and older trackers without those fields. To select by name, pass a regex as the first argument to `node …/orchestration.mjs` itself and verify a positive pass count. |
 | Runner execution, MCP, or startup | [`test-runners.sh`](../../plugins/spec-workflow/review-tracker/test/test-runners.sh) exercises the real lane and merge runners in real Git repos with a fake executor. For on-the-wire tool contracts use the shell suites: their [persistent harness](../../plugins/spec-workflow/review-tracker/test/rt-persist.zsh) sends JSON-RPC over stdio. By contrast, in-process tests set `REVIEW_TRACKER_NO_STDIO=1` before import and call `tools[name].run(args)` directly. Use the `launcher` or `state-dir` shard if the change is to startup or state location. |
 
@@ -139,9 +158,11 @@ For the underlying rules, see [Plan Review](../workflows/plan-review.md), [Build
 - **Terminal approval and recipe loading:** [`environment.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) checks byte-level hashes, non-terminal or wrong input, invalid recipes, Git exclusions, workspace path rebasing and union hashes, and absence of approval fields in MCP tool schemas. The narrower [`environment-approval-exact-input.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-exact-input.test.mjs) and [`environment-approval-update.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-update.test.mjs) rule out padded hash input and approval of bytes changed after the prompt. For path validation, use the closest targeted fixture; for example, [`environment-secret-env-file-symlink.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs) proves that a Compose `env_file` referring to a declared secret is refused even via a symlink.
 - **Build preflight:** `env-preflight*.test.mjs` exercise the fake-Docker preflight items, the separate pass record, and cleanup or retry. For example, [`env-preflight-direct-stop-retry.test.mjs`](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) checks that failed teardown leaves preflight not ready but returns deployment IDs that `stop_deployment` can retry under the direct server's default state configuration.
 
-## Release contracts: plugin 0.23.0, tracker 1.26.0
+## Release contracts and end-to-end fixtures
 
-[`realign-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) shares one walkthrough across the **P-25** pins:
+Use [`build-loop-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) for the bounded build review loop: two dependent tasks reach `complete` using the tracker's next actions, with one operator ruling. A kept reproduction runs as a merge check in the merge-only wave; the report records the edge note and the operator's reason. The lane and merge runners are real; the executor is scripted and attestation is hand-written.
+
+For approved-recipe lifecycle coverage, the historical [`realign-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) still exists in the heavy tier. It shares one walkthrough across the **P-25** pins:
 
 ```mermaid
 flowchart TD
@@ -155,7 +176,7 @@ flowchart TD
     Closed --> Proof["Assert the opening proof table"]
 ```
 
-P-25 walks one two-criterion build from the creation refusals to its final report.
+The P-25 walkthrough follows one two-criterion build from creation refusals to its final proof report.
 
 - **P-25.1** checks the full approval command in the refusal, no tracker creation on either refusal, and a stored `rules: 2` build with a passing preflight, the approved hash and clean `Builds on:` declarations. The fixture approves through the same module as `approve-environment.mjs`; it runs neither that CLI nor the environment-authoring trial in this walkthrough.
 - **P-25.2** tampers with `AC-2`'s receipt hashes after two gated waves. The rejected close names `AC-2`, not `AC-1`, without closing `complete`; restoring the receipts lets it close. The last merge has an approved-recipe receipt for each criterion.
@@ -163,7 +184,7 @@ P-25 walks one two-criterion build from the creation refusals to its final repor
 
 P-25 uses real tracker/runner paths and Git, scripted executors, canned attestation and review output, and fake `docker` on `PATH`. It proves that the build lifecycle enforces and reports the simulated deployment evidence, not that a real service started or that a model found the right defects.
 
-[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. The manifest and marketplace are pinned to `0.23.0` and `SERVER_VERSION` and stated skill floors to `1.26.0`. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
+[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. The manifest and marketplace are pinned to `0.29.0` and `SERVER_VERSION` and stated skill floors to `1.29.0`. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
 
 [`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) reads `SERVER_VERSION` from `server/review-tracker.mjs` and compares it with stdio `list_runs`, rather than duplicating the release literal. It checks [PR Review](../workflows/pr-review.md) prompt skeletons and placeholder refusals, and assigns a lane in a fixture PR-head repo. There is no deployment: the test exercises missing-evidence refusals, the operator-ruling exception, and a receipt-free PR `CONFIRM` that is stored as `read` and counts for no evidenced confirmation. Citing a nonexistent receipt still fails.
 
@@ -183,7 +204,21 @@ zsh plugins/spec-workflow/review-tracker/test/run-all.sh
 node --test orca-plugin/test
 ```
 
-For a named pin, run the explicit `node:test` file **directly** with `--test-name-pattern`. A nonmatching pattern can look like one passing file under `node --test`; the direct invocation reports `tests 0`. Verify that the intended named test ran, not just that the command returned zero. For broad coverage, the [`node-tests`](../../plugins/spec-workflow/review-tracker/test/node-tests.sh) shard uses `node --test --test-reporter=tap` across `test/*.test.mjs`, prints a filtered output tail, and translates TAP totals into the shard summary while preserving Node's exit status. Use direct execution to see details if the tail isn't enough.
+For a named pin, run the explicit `node:test` file **directly** with `--test-name-pattern`. A nonmatching pattern can look like one passing file under `node --test`; the direct invocation reports `tests 0`. Verify that the intended named test ran, not just that the command returned zero. The [`node-tests.sh`](../../plugins/spec-workflow/review-tracker/test/node-tests.sh) wrapper runs the selected files under Node's TAP reporter, prints a filtered tail, and preserves Node's exit status. Its summary does not count skips or TODOs whose bodies never ran as executed tests. Set `RT_NODE_TAP` to a file path to retain the unfiltered TAP.
+
+### Choose a tracker tier
+
+| `run-all.sh` option | What runs |
+|---|---|
+| No flag | The fast shell contracts and the essential Node files in [`default-node.txt`](../../plugins/spec-workflow/review-tracker/test/default-node.txt). Start here after the focused test. |
+| `--regression` | Node files outside the default, property and heavy selections. Unlisted new files land here. |
+| `--heavy` | Slow per-fault and end-to-end Node files in [`heavy-node.txt`](../../plugins/spec-workflow/review-tracker/test/heavy-node.txt). |
+| `--property` | The property Node selection and the `impl-seq` and `mutants` shell shards. |
+| `--integration` | The remaining shell contracts, excluding the default and property shards and the full Node glob. |
+| `--all` | Every ordinary shell shard and the full `test/*.test.mjs` glob. Use only when full coverage is explicitly needed. |
+| `--live` | Calls `tlc-live.sh` directly. It does not run OrbStack. |
+
+Use `RT_VALIDATE=1` to print the selected tier's shard and file list without running it. For ordinary execution, `RT_ONLY` bypasses tier membership and matches the full shard table: `RT_ONLY=node-tests` selects the full Node glob, not the default Node tier. Generated names like `node-default` aren't entries in that table.
 
 Orca is separate. [`read-state.test.mjs`](../../orca-plugin/test/read-state.test.mjs) projects fixture files into board and run views: for example, an open `HELD` review keeps its resume command and residue, a workspace picks its latest build from `state.json`, and a finished build has no next command. [`worker.test.mjs`](../../orca-plugin/test/worker.test.mjs) uses a mocked host. Neither substitutes for testing inside the [Orca panel](../integrations/orca-panel.md).
 
@@ -195,9 +230,21 @@ The runner is intended for local macOS testing (Node 22 and `uv`, with BSD tools
 
 The **legacy switch is test-only**. Older shell fixtures start through [`legacy-server.mjs`](../../plugins/spec-workflow/review-tracker/test/legacy-server.mjs); older in-process build fixtures can call `setLegacyRules(true)`. That skips the new creation gate so the old fixture shape (no runtime or approved recipe) still works, and marks created runs with `rules_note: "legacy rules (test harness)"` instead of `rules: 2`. There is no production environment variable or tool parameter for this switch. Resuming an existing unstamped historical run is separate from creating a legacy fixture. New-rules fake-Docker tests leave the creation gate on and substitute Docker, not the tracker rules.
 
+## Replay generated failures and check the harness
+
+- **Properties:** [`helpers/pbt.mjs`](../../plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs) uses pinned seeds and run counts by default. For `zero-test-property.test.mjs` or `preflight-generation-model.test.mjs`, replay a `PBT-REPLAY` diagnostic in a fresh process with its `RT_PBT_SEED`, `RT_PBT_PATH` and `RT_PBT_PROPERTY`. Set `RT_PBT_RUNS` to explore more cases; a replay path is not a substitute for a broad run.
+- **Build sequences:** [`impl-seq.mjs`](../../plugins/spec-workflow/review-tracker/test/impl-seq.mjs) prints the full `--tape` replay command on failure; use it rather than guessing which seed and generator produced the failure. The shell shard runs the pinned seeds, generator 2 (which adds pause, unattended and retry operations), and the saved counterexample corpus. `--corpus <dir>` replays the saved cases and rejects an empty corpus. Refusal checks compare authoritative state, excluding only the diagnostic fields; see [Development](../../docs/development.md#refused-calls-and-the-diagnostic-allowlist) for the known post-save refusal window.
+- **Mutations:** Run `node plugins/spec-workflow/review-tracker/test/mutants-run.mjs --clean-only` to check the clean controls. Use `--set tuning|history|heldout|all` or `--only <id>` to narrow the catalog. The harness mutates private tracker copies, not the checkout, and fails when observed outcomes disagree with the catalog. A kill must replay on the mutant and pass on the clean copy; `--artifacts <dir>` keeps the results and generated kill tapes.
+
+### Restricted ordinary suite (S01)
+
+This is a separate harness, not the default wave-gate tier. Run `zsh plugins/spec-workflow/review-tracker/test/ordinary-suite.sh <out-dir>` to produce a fresh run. It launches selected shards, full Node runs, seeded properties and generated build sequences under `env -i` with a private `HOME` and restricted `PATH`. A child probe checks that model CLIs and Rust tools don't resolve and that excluded variables are absent. Inspect `summary.json`, the per-run receipts and `bundle.json` in the output directory. The two `node-tests` shard runs must match the exact D7 baseline failure identities for their launch directories (none at repo root, five from `test/`), not just the baseline counts. The driver also reports KI-38 parser retries separately.
+
+[`clean-controls.test.mjs`](../../plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs) skips unless `RT_S01_HEAVY=1`. Its `S01-ORDINARY` diagnostic tells you whether it ran the driver or reused results. The [cache](../../plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs) keys on HEAD, the tracked diff and the `plugins/` tree contents, not mtimes. It accepts only a matching complete bundle with nonempty regular artifacts and publishes the completion marker last.
+
 ## When to go live
 
-The normal suite avoids paid model calls and keeps the live checks out of `run-all.sh`. Use [`tlc-live.sh`](../../plugins/spec-workflow/review-tracker/test/tlc-live.sh) when changing the real checker boundary: it runs a pinned TLC jar with Java 11+ (or `FORCE_CONTAINER=1` with Docker), testing holds, violations, unreachable witnesses, and guard recording. Use [`orbstack.mjs`](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs) for actual Compose/receipt behavior. It needs a running OrbStack context and local `nginx:latest`. It runs checks in containers and follows a gate finding into a second wave's real merge, checking that the finding receipt is bound to the merged head and can be cited by the `FIXED` attestation.
+The ordinary tiers avoid paid model calls and exclude live TLC and OrbStack. Use `run-all.sh --live` or run the TLC script directly; OrbStack is a separate opt-in command. Use [`tlc-live.sh`](../../plugins/spec-workflow/review-tracker/test/tlc-live.sh) when changing the real checker boundary: it runs the checksum-verified TLC jar with Java 11+ (or `FORCE_CONTAINER=1` with Docker), testing holds, violations, unreachable witnesses, and guard recording. Set `TLA2TOOLS_JAR` to use a local copy of the pinned jar; otherwise the script downloads it into the cache if missing. Use [`orbstack.mjs`](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs) for actual Compose/receipt behavior. It needs a running OrbStack context and local `nginx:latest`. It runs checks in containers and follows a gate finding into a second wave's real merge, checking that the finding receipt is bound to the merged head and can be cited by the `FIXED` attestation.
 
 ```sh
 zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh

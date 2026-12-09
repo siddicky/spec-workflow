@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Pipeline Panel
+title: Orca Workflow Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-27T04:18:25.655Z
+    at: 2026-12-09T11:59:42.574Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -35,12 +35,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
+  - id: openwiki-source-8b189db4d3651f20a30b25df
+    resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
+generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
 ---
 
-# Orca Pipeline Panel
+# Orca Workflow Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and the operator answers the workflow’s checkpoints in Claude Code. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
+
+Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers OrbStack MCP for local deployment evidence; deployments and their check receipts are part of the workflow, not something the Orca panel starts or validates. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
 
 ## From focused workspace to board
 
@@ -94,7 +98,8 @@ sequenceDiagram
         Host->>Claude: Start Claude in focused workspace
     end
     Claude->>Claude: Re-derive stage and run preflight
-    Note over Claude: Brief and ask the operator before starting a stage
+    Note over Claude: Brief the operator and omit stage Go when blocked
+    Note over Claude: Start a stage only after its own checkpoint
 ```
 *The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
@@ -108,7 +113,7 @@ The card previews a stage command, but Go sends **`/spec-workflow:spec-flow <spe
 
 The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. The panel’s paid confirmation authorizes only the handoff.
 
-Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. It then asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization.
+Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. It then asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization. For planning and building, including light runs, `spec-flow` checks the running tracker’s `list_runs.server_version` before the brief. A missing version or one below `1.29.0` blocks Go in Claude Code even if the panel offered the handoff. See [Recovery](../operations/recovery.md).
 
 ## After the build closes
 

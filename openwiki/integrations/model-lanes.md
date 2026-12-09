@@ -1,14 +1,16 @@
 ---
 type: runtime integration
-title: Model Companions, Lane Isolation and Rex
-description: Follow a tracker assignment through vendor CLI launch, scoped review hand-in, and result recording. Distinguish review permissions, executor worktrees, optional Rex terminals, and TypeSafe test-edit checks.
-tags: [review-tracker, model-companions, lane-isolation, mcp, rex, test-integrity]
+title: Model Lanes, Companions and Routing
+description: Follow a tracker assignment from fixed provider settings or dynamic routing through companion launch and result recording. Distinguish review permissions, executor worktrees, independent attestation, and optional Rex terminals.
+tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-12-09T11:59:42.574Z
 sources:
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
+  - id: openwiki-source-246cfc81e6d6d16d1827763a
+    resource: repo://plugins/spec-workflow/review-tracker/bin/routing.mjs
   - id: openwiki-source-44ed5b3da233eeea4837f1ab
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/companion-core.mjs
   - id: openwiki-source-f9d20e79d88fddb5865607f8
@@ -35,25 +37,39 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/jev-integrity.mjs
   - id: openwiki-source-73f8e81bc7de1972da3566bd
     resource: repo://plugins/spec-workflow/review-tracker/server/jev.mjs
+  - id: openwiki-source-c4f0b4f5528f130bd550d3ef
+    resource: repo://plugins/spec-workflow/review-tracker/server/model-config.mjs
   - id: openwiki-source-c83c0c761a4bb47ab4a27be8
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-82100d32991159c8500510f6
     resource: repo://plugins/spec-workflow/review-tracker/server/rex.mjs
+  - id: openwiki-source-7597bb00168f1b7e1a60bc3b
+    resource: repo://plugins/spec-workflow/review-tracker/server/router-request.mjs
+  - id: openwiki-source-d5481bdecf58c6170abf618b
+    resource: repo://plugins/spec-workflow/review-tracker/server/router-schema.mjs
+  - id: openwiki-source-13b12a9979c96393e430c484
+    resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
+  - id: openwiki-source-7006ddb7ac0422de80402a72
+    resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
   - id: openwiki-source-19d1b74904cb305ae2a76b82
     resource: repo://plugins/spec-workflow/review-tracker/test/companion-core.test.mjs
+  - id: openwiki-source-59d301d409cd52bc06679d45
+    resource: repo://plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs
   - id: openwiki-source-9f77fd3b252f9dcf4cefd81e
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs
   - id: openwiki-source-7ebe262c9641ac6a4432fb79
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs
+  - id: openwiki-source-8252154fd50337b56cb5b135
+    resource: repo://plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs
   - id: openwiki-source-f1b9a9d1363c4b5948612c1b
     resource: repo://plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs
   - id: openwiki-source-58b0a71f534597ed2acf9114
     resource: repo://plugins/spec-workflow/review-tracker/test/test-rex.sh
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, or Muse and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -94,6 +110,45 @@ sequenceDiagram
 - **Record before retrying.** Headless companions supervise detached CLI groups; wall-clock timeout, configured output-idle timeout, and cancellation stop the group, with `SIGTERM` followed by `SIGKILL` as needed. Timeouts exit `124`. Call `record_result` with the actual exit code. It checks output ownership and freshness and parses the final verdict. It never accepts another lane's output, even with `force`; stale artifacts and contradicted verdicts require a forced override. A verdict already returned cannot be discarded by marking the lane dead. Without a verdict, nonzero exit (or `dead=true`) yields `dead`; on exit zero, missing or empty output yields `violated`, as does a missing required voting verdict under the verdict rule. Under consensus a nonempty review without a verdict can return, with the ledger deciding the gate.
 - **Failover changes the roster, not the session.** A dead or violated lane gets one retry that cycle; a returned lane cannot be reassigned to shop for a verdict. After a second recorded failure, a configured backup takes the same role and lens and the primary stays out of later cycles. The caller still writes the backup prompt and launches its new assignment. Without a backup, moving the lens in-session loses independent coverage. See [Recovery](../operations/recovery.md).
 
+## Fixed settings and dynamic routing
+
+**Fixed settings are the baseline, not the router's recommendation.** The [model configuration resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs) takes an explicit override first, then the provider's `*_COMPANION_MODEL` value, then the stage default (for instance, Claude plan review defaults to Opus rather than Sonnet). An exactly empty variable selects the CLI default in build only; whitespace alone uses the fallback. Review stages resolve an explicit ID and default effort to `high`; build can leave effort unset. Claude never inherits the caller's advisor: read-only tasks turn it off, and a write-capable executor can explicitly opt in with `executor_advisor_model`.
+
+| Routing mode | What the worker launches |
+| --- | --- |
+| `off` | Fixed settings, no routing request or decision. Light runs are off. `SPEC_ROUTING=off` takes effect without rewriting the saved mode. |
+| `shadow` | Fixed settings. Eligible assignments still request a recommendation and record what would have been routed. This is the default when no mode is requested and TypeSafe is available; otherwise the default is `off`. |
+| `live` | The selected menu settings for eligible assignments, subject to the fallback and guards below. |
+
+Build executor iterations and build attestations are routing points. Plan-review routing is limited to cycles 2 and 3; build gate reviews can route across cycles, but the closing gate stays fixed. Review assignments covering pending fix attestations, lanes without a vendor menu, and auxiliary review `attest`/`propose` tasks stay fixed without a request. A permitted custom review command bypasses routing. Live review overrides the pair for that attempt only; `record_result` compares the wrapper's banner to that pair, not to the lane's saved baseline.
+
+```mermaid
+sequenceDiagram
+    participant T as Tracker assignment
+    participant R as Router
+    participant C as Request child
+    participant J as TypeSafe System One
+    T->>R: Saved mode, policy, menu and bounded assignment inputs
+    alt Off or fixed assignment
+        R-->>T: No decision or fixed decision
+    else Eligible assignment
+        R->>C: Validated state and four questions with deadline
+        C->>J: System One request
+        J-->>C: Typed answers or service error
+        C-->>R: Answers or failure
+        R->>R: Validate, apply guards and resolve menu entry
+        R-->>T: Decision with fixed choice, recommendation and launch choice
+    end
+    T->>T: Save assignment and build the companion command
+```
+*Figure: The tracker decides what to launch before handing back the command. TypeSafe answers questions about the work; it does not choose a provider, model, or effort.*
+
+**Bounded request.** The router builds an allowlisted state for each decision point. Build state includes task metadata, clipped step text and stakes, paths and review counters; attestations also carry diffstat rows. Review state carries role, lens, cycle, stakes, finding counts and diffstat, plus landed task IDs and titles and scope for build gates. The routing request does not send the full prompt or raw patch. The child makes a synchronous, deadline-bound request on behalf of the tracker (3.5 seconds under both saved policies); it can retry a 429 or 529 once if time remains.
+
+**Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to model and effort pairs for Claude and Codex. It defaults to the run's executor vendor at every tier; attesters and reviewers keep their assigned vendor.
+
+**Fallback and replay.** Timeout, missing key or SDK, request errors, invalid input or answer, and low confidence normally keep the fixed settings. In live mode, a build attester or plan-review fallback with a prior minimum tier and a valid menu entry keeps that minimum rather than dropping to fixed. This routing fallback is separate from test-edit scoring below. The run saves its menu, ceiling and policy version; build resume cannot switch the policy and the build's gate inherits it. New shadow runs default to `routing-policy-v2`; live runs default to v1 unless explicitly set to v2. Older unversioned records use v1. V2 raises the high-tier and deep-reasoning thresholds and separates the stakes floors for executors and attesters. Decisions record the policy version, bounded state and hash, answers or failure, guard trace, and fixed, routed and launch choices. [Offline replay](../../plugins/spec-workflow/review-tracker/bin/routing.mjs) can check recorded decisions or compare a different policy without contacting TypeSafe; see [Experiment Capture](../operations/experiment-capture.md).
+
 ## Review permissions and scoped hand-in
 
 **Read-only is a combination of CLI controls and, for some vendors, OS write restrictions.** Headless Claude uses plan mode and tool denials; Codex uses its native `read-only` sandbox mode. Grok and Muse's CLI switches alone do not reliably stop shell writes. On supported macOS hosts their companions add a `sandbox-exec` profile that permits temp and CLI state writes but denies writes to both the checkout and its Git common dir, even when the checkout is under temp. When the wrapper is unavailable it warns and runs with CLI controls alone. Rex does not strengthen these controls: notably, live Claude defaults to skipping permission prompts instead of plan mode while still denying edit tools; its shell can write. Do not treat a worktree or a read-only prompt as a security sandbox.
@@ -106,9 +161,9 @@ For structured results, `record_result` prefers an explicit `review_result`, the
 
 ## Executors and test edits
 
-In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. The executor (Claude or Codex) runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err`, stops a surviving recorded child before committing, then runs the checks. Its environment points Git's `core.hooksPath` to the `no-push` hook; Codex sets those variables explicitly for its filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. Build attestation is a separate read-only assignment.
+In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. The executor (Claude or Codex) runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err`, stops a surviving recorded child before committing, then runs the checks. Its environment points Git's `core.hooksPath` to the `no-push` hook; Codex sets those variables explicitly for its filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. Build attestation is a separate read-only assignment against the recorded lane head. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
 
-`record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. Runnable checks and tamper checks are separate.
+`record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head; if still unanswered, it is recorded as such. Runnable checks and tamper checks are separate.
 
 Build setup reports TypeSafe availability without making a network call. Install `@typesafe-ai/sdk` with `npm ci` in the tracker server directory and provide `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. With test hunks but no key or SDK, the tracker logs the reason and automatically runs deterministic rules on the same hunks: removed or commented-out assertions, obvious weakening, lowered assertion counts, and new skip/only markers. This can miss subtler weakening. A configured service that errors **refuses the record** instead of silently falling back; retry, or explicitly record with `jev:false` and `jev_skip_reason` to use the heuristic and retain the reason in the report.
 
@@ -119,6 +174,8 @@ The tracker writes lane metadata and passes `SPEC_LANE_META` only after confirmi
 If Rex is unavailable before a session starts, the companion can run headless. If a launch may already have started, it does **not** start a duplicate headless session. A block that closes before the CLI answers is a failed attempt, not a reason to relaunch transparently.
 
 ## Tests for these boundaries
+
+- [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
 
 - [Lane mode](../../plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs) exercises the actual stdio tool surface, invalid findings, spool ingestion with a missing final line, and wrong-token fallback. [MCP wiring](../../plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs) checks role filtering and generated Claude/Codex config, not vendor enforcement.
 - [Companion supervision](../../plugins/spec-workflow/review-tracker/test/companion-core.test.mjs) uses fake CLIs to check timeout exit `124`, grandchild cleanup, and repo-scoped resume. [Rex tests](../../plugins/spec-workflow/review-tracker/test/test-rex.sh) cover pane replacement, uncertain starts, result sidecars, and tab closure.

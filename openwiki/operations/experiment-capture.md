@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Experiment Capture and Run Measurements
-description: Follow an opt-in workflow episode from frozen enrollment through durable archive capture, repair, export, and independent evaluation. Distinguishes measured evidence from workflow authority and missing data from zero.
+title: Experiment Capture and Study Evaluation
+description: Follow opt-in workflow capture from frozen enrollment through archive repair, export, and artifact-bound independent evaluation. Learn how study rosters and analysis preserve assignments and distinguish missing measurements from zero.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-12-09T11:59:42.574Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -15,6 +15,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-fca918fe3996ebc9dd969a7e
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
+  - id: openwiki-source-5c3b0c63570b03fcee63fd5e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
+  - id: openwiki-source-c38ff93ff57e0c0e713d735b
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-candidate.mjs
+  - id: openwiki-source-3d740f1a6105c92219473f2b
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
+  - id: openwiki-source-8eb7711e1f565feefc383dc0
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-roster.mjs
   - id: openwiki-source-a52ddef1f895d4d12ea7b35f
     resource: repo://plugins/spec-workflow/review-tracker/bin/study.mjs
   - id: openwiki-source-36cf7440324caadefe07e0b1
@@ -31,22 +39,29 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/experiment.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
     resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
+  - id: openwiki-source-dde74e2fbfee8e3c6e0e3ea6
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-binding-guard.test.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
 ---
 
-# Experiment Capture and Run Measurements
+# Experiment Capture and Study Evaluation
 
 `--experiment <manifest.json>` measures a workflow without authorizing or changing it. The live tracker still owns routing, gates and run outcomes; normal stage approvals and paid-call limits still apply. The archive records what happened. An `arm` labels the assigned workflow and `workflow` describes the intended settings; neither configures the run. Use the normal, approved stage options to execute the assignment. If the assigned settings are unsupported, report the blocker rather than silently substituting another workflow. See [Spec Lifecycle](../workflows/spec-lifecycle.md) and [Tracker Runtime](../architecture/tracker-runtime.md).
 
 ```mermaid
 flowchart TD
-    Protocol["Task assignment and protocol"] --> Manifest["Frozen episode manifest"]
+    Protocol["Study protocol and task blocks"] --> Roster["Frozen assignment roster"]
+    Roster --> Manifest["Frozen episode manifest"]
+    Roster --> Candidate["Candidate preflight"]
+    Candidate -.-> Build
+    Roster --> Packet
+    Roster --> Analysis
     Manifest --> Review["Plan review run"]
     Manifest --> Build["Implementation run"]
     Build --> Gate["Wave gate review run"]
@@ -63,9 +78,12 @@ flowchart TD
     Archive --> Export["Read-only dataset export"]
     Archive --> Packet["Blinded evaluation packet"]
     Packet --> Scorer["Independent evaluator"]
-    Scorer -->|Append evaluation| Archive
+    Scorer --> Binding["Validate against rebuilt packet"]
+    Archive --> Binding
+    Binding -->|Append external observation| Archive
+    Archive --> Analysis["Descriptive analysis by assigned arm"]
 ```
-*Figure: One manifest ties review, build, and gate evidence to an episode. Capture retry drains the saved queue without replaying the workflow action, and independent scores return as observations rather than gate decisions.*
+*Figure: In a version 2 study, the roster freezes assignments before capture. Retry drains saved snapshots without replaying workflow actions, and bound evaluations return to the archive as observations, not gate decisions.*
 
 ## Enroll before starting
 
@@ -76,14 +94,16 @@ flowchart TD
    ```
 
    The helper sets `schema_version: 1`, supplies an `episode_id` if omitted, freezes the manifest, and prints the absolute path of `<episode_id>.experiment.json`. Helpers and tracker must use the same state directory: `${REVIEW_TRACKER_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/review-tracker}`.
-2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. The current skills require tracker **1.26.0** or later for stages 2 and 3; check `list_runs.server_version` before going ahead, because older servers can silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
+2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. The current skills require tracker **1.29.0** or later for stages 2 and 3; check `list_runs.server_version` before going ahead, because older servers can silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
 3. Carry that same manifest through review and build, including light invocations and restarts. The skills pass `experiment_manifest` to `create_run` or `create_impl_run`; the build opens gate reviews from the **archived** manifest. An enrolled build keeps its enrollment if the flag is omitted on resume. Verify a resumed review's enrollment against its tracker. Do not attach capture to an already-open unenrolled run, switch its episode on resume, or edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
 
-For the policy pilot, select `--review-policy standard|reduced` explicitly, with `--review-boundary-interval N` if the protocol specifies it. `standard` is the default. Both settings are fixed at build creation (the interval defaults to 2). Reduced policy keeps deterministic checks and cross-vendor task attestation; between boundaries it focuses gate review on the verify lane, escalating for conflicts or a missing verify lane. Boundary and final broad reviews under this policy are cumulative from the build base. This is a pilot, not evidence that the default should change.
+For the two-arm policy pilot, select `--review-policy standard|reduced` explicitly, with `--review-boundary-interval N` if the protocol specifies it. `standard` is the default. Both settings are fixed at build creation (the interval defaults to 2). Reduced policy keeps deterministic checks and cross-vendor task attestation; between boundaries it focuses gate review on the verify lane, escalating for conflicts or a missing verify lane. Boundary and final broad reviews under this policy are cumulative from the build base. For a separate arm, `adaptive-v1` also escalates for approved protected-path edits, unresolved reproductions or repeated repair at the replan threshold; the gate records the reason. These policies are opt-in, not evidence that the default should change.
 
 ## What goes into the archive
 
-Under the state directory, `experiments/<study_id>/<episode_id>/` contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
+Under the state directory, standalone and version 1 study episodes use `experiments/<study_id>/<episode_id>/`. New version 2 study episodes use `experiments/.episodes-v2/<episode_id>/`; existing archives at the old location remain usable. The version 2 manifest still has `schema_version: 1`, but its `roster_sha256` marks the enrollment as part of a version 2 study. The live enrollment record then keeps only the episode ID, manifest digest and archive root, not the arm or study labels.
+
+Each episode directory contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
 
 Capture copies referenced files, not the whole repository or QA tree. It follows known tracker and runner fields, resolves nested relative references against the containing artifact, and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
 
@@ -113,10 +133,35 @@ Export also accepts a manifest pointing to an existing archive, but directory fo
 
 ## Score separately from the workflow
 
+### Version 1: matched pairs
+
+Study schema and dataset schema are independent: the episode export is schema 2 for either study version. The following matched-pair commands apply to protocols without an `arms` array.
+
 The [study helper](../../plugins/spec-workflow/review-tracker/bin/study.mjs) supports a descriptive matched-pair pilot. `assign <protocol.json> <matched-tasks.json> <directory>` randomizes one `standard` and one `reduced` episode per two-task pair and writes the assignment roster before enrolling the archives, so even setups that fail to start count. Preregister the evaluation window, missing-measurement policy, harness version, starting bases and actual workflow settings. Use the same independent scoring protocol for both arms.
 
 Run `blind <archive>` and share only that packet with the evaluator, not the roster, raw archive or dataset. The packet contains revision and patch evidence and the protocol, but omits arm labels, prompts, reviews and workflow history. Blinding still depends on what the operator shares. `evaluate <blind.json> <evaluation.json> <archive>` validates evaluator identity, protocol and exact revisions, and appends an external observation. The evaluation needs schema version 1, a boolean `verified_delivery`, a nonnegative integer `important_defects`, and concrete evidence; it cannot verify a delivery the packet marks absent.
 
 `analyze <study.json>` checks evaluations against the archived packet and the window measured from assignment. It reports settings departures, usage gaps, measured elapsed and human time, observed recoveries and capture failures. All assignments stay in the verified-delivery denominator, including aborted, missing and unevaluated episodes. Missing verification adds no confirmed delivery; unmeasured defects stay unknown and are reported separately from observed defects. Neither `complete`, adopted findings, passing checks nor the absence of escaped-defect reports substitutes for independent scoring. The report is descriptive, not an efficacy claim, a power estimate or a default-policy recommendation.
+
+### Version 2: randomized blocks and bound evaluations
+
+Use an `arms` array with at least two arms, each with an ID, description, and nonempty `workflow.models` and `workflow.budgets`. Freeze the evaluation protocol file by SHA-256, and list tuning and held-out material by reference and hash, not by contents. Supply tasks with `task_id`, `block_id`, `base_sha`, and optionally an absolute `task_file` to hash. Each block has one task per arm. `assign` uses a seeded permutation within each block and writes the complete `study.json` with the seed, roster digest, and per-episode manifest digests before enrolling any episode. Choose a new output directory. See the [protocol reference](../../docs/experiments.md#schema-2-studies-arms-rosters-and-bound-evaluations) for the full input contract.
+
+```sh
+node plugins/spec-workflow/review-tracker/bin/study.mjs assign protocol.json tasks.json ./pilot
+node plugins/spec-workflow/review-tracker/bin/study.mjs check-candidate ./pilot/study.json "$EPISODE_ID" /path/to/candidate/repo
+node plugins/spec-workflow/review-tracker/bin/study.mjs blind /absolute/episode/archive ./pilot/study.json > packet.json
+node plugins/spec-workflow/review-tracker/bin/study.mjs evaluate packet.json evaluation.json /absolute/episode/archive ./pilot/study.json
+node plugins/spec-workflow/review-tracker/bin/study.mjs analyze ./pilot/study.json > analysis.json
+```
+
+1. **Check the candidate before starting.** `check-candidate` scans the assigned base commit, not the working tree. It flags declared test paths, matching tuning or held-out blob hashes, and literal study metadata. It also checks the task text against its frozen hash and checks that the study directory, episode manifest, and archive are outside the candidate repository. A failed check exits nonzero; fix the exposure before proceeding. This is an accidental-leak check, not a sanitizer or a guarantee against paraphrases.
+2. **Prepare the packet from the archive after the run.** `blind` checks the roster and manifest binding. It uses the implementation run with the latest creation time (ties: latest close time, then run ID), not the latest successful build. The packet includes final revisions and verified patch blobs from that build's closed snapshot; missing, corrupt, or non-UTF-8 patch data is marked unavailable. The canonical packet hash covers the body, including `leak_flags`. Inspect those flags before sharing: they identify locations of literal study metadata but do not redact the packet. Keep the roster and raw evidence private.
+3. **Bind the score to the artifact.** The evaluator supplies schema 2, evaluator ID, protocol and protocol hash, packet hash, exact final revisions, ordered patch hashes, boolean `verified_delivery`, `findings`, and nonempty evidence. `evaluate` selects the version from the archived manifest, rebuilds the packet from the archive and roster, and appends an external observation only after the packet matches and the score validates. It refuses a stale or altered packet, a version 1 score, or an unreadable manifest. An unreadable or structurally invalid run snapshot (including JSON `null`) also blocks binding: it might be the newest build. Do not substitute an older readable build. The [binding guard tests](../../plugins/spec-workflow/review-tracker/test/study-binding-guard.test.mjs) check that this refusal writes nothing and that analysis leaves the score unknown.
+4. **Analyze every assignment.** Analysis selects the latest external score within the assignment window that still binds to the rebuilt packet. It reports missing inputs and departures and can retain readable evidence even when other inputs fail. The outcome distinguishes a missing archive, a not-started or blocked episode, a run with no build, an open build, and a recorded closed outcome. Confirmed `CRITICAL` or `MAJOR` findings count as important defects; confirmed findings and false positives are split by observed evidence versus judgment. Findings need a stable ID, disposition, severity, and a basis: `observed` requires a command and exit code or an artifact SHA-256; `judgment` requires a model or human judge ID. Without a valid bound evaluation, counts stay null. The arm denominator still includes the episode.
+
+Version 2 separates episode elapsed time (first recorded run to the counting build's close) from per-call time, usage counters and measured intervention time. Record `duration_sec` or `active_minutes` on each intervention; no interventions or an untimed intervention leaves the total unknown. Arm summaries distinguish measured from missing values and use a null sum when none were measured. If freezing harness source hashes, do so after edits to the study helpers: their hashes are part of the captured source identity, and changes can show up as departures.
+
+For structured decision evidence, use CLI `observe` with `kind: "decision"`; the MCP tool does not accept that kind. Include `type`, `rationale`, `evidence_ids`, `decided_by` (operator, model or harness with an ID), and the observed or judgment basis described above. Operator decisions require `source: "operator"`. Analysis lists the recorded decisions and their basis; an observation does not execute a decision.
 
 For protocol and command examples, see the [experiment guide](../../docs/experiments.md). The [capture fixtures](../../plugins/spec-workflow/review-tracker/test/experiment.mjs) cover enrollment continuity, interrupted dispatches, export after source cleanup and telemetry via fake CLIs. The [reliability fixtures](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) inject an archive write failure and verify that repair leaves the attempt and revision unchanged; they also cover missing/corrupt evidence and missing or stale evaluations. See [Test Suite](../testing/test-suite.md) for broader coverage.
