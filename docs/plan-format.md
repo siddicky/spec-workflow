@@ -47,6 +47,9 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 # Export as JSON
 > Status: APPROVED by user on 2026-11-14
 
+## Service status
+None: no step depends on a service.
+
 ## Stakes
 - Never acceptable: a record dropped from the export without an error.
 - Routine scale and workflow: up to 10,000 records, run by hand.
@@ -78,6 +81,22 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 ## Protected paths
 - `test/fixtures/golden/**`
 ```
+
+### Service status
+
+One row per service or integration outside the changed code that a step, pin or check calls, reads or writes (a search backend, a queue, a CDN, a third-party API, another team's service), or the line `None: no step depends on a service.`
+
+```markdown
+## Service status
+| Service | Status | Operator's answer | Evidence | Depends on it |
+|---|---|---|---|---|
+| search index | retired, calls kept | "Search moved to the database in March; leave the calls." (2026-12-08) | config `search.backend=db` (prod, read-only: `SELECT ...`); #412 merged 2026-03-02; stand-up notes 2026-02-27 | step 2, P-3.1, AC-3 check |
+| mail provider | not known | "Not sure, ask ops." (2026-12-08). Ops asked 2026-12-08; verified by the plan owner before step 4 starts; either way the send is queued and retried | no production access to the provider console | step 4 |
+```
+
+The status is one of `in service`, `retired, calls kept`, `retired, calls removed`, `not known`. `/spec-ralplan` fills a row before the plan builds on the service: it researches first (code and configuration, read-only production, meeting notes, chat, tickets, pull requests in this repo and the organization's others), asks the operator with what it found, and records the answer in the operator's words with the date. The operator's answer decides, also against the research. A `not known` row says who verifies the status, when, and the behaviour in either state; it blocks only a step that would differ between the two.
+
+The build does not parse the section. Plan reviewers check it: a step that depends on a service with no row, or a row with no operator answer, is a must-fix. A retired service never drops an acceptance criterion: the plan shows with a check that the promised behaviour still holds, or the criterion goes back to the operator as a spec change.
 
 ### Stakes
 

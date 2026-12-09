@@ -90,8 +90,10 @@ const CHECK_STRENGTH_TABLE = [
 
 // Grounding: a plan step is checked against the spec's "## Project state" and its own "Builds on:" line, so a step
 // that ignores a stated limit or cites code that is not there is caught at plan review, not at build time.
+// Service status: a step that builds on a service whose status the plan does not record is caught here too.
 const PLAN_GROUNDING = [
   "4. Grounding: read the spec's `## Project state`. For each plan step, read its `Builds on:` line and check that every cited path exists (in the repo the step belongs to) and that the step respects each limit the Project state states. Report a step that ignores a stated limit, or cites code that does not exist, as a must-fix with `Realism: EXPECTED`, naming the step, the path or limit, and what you checked.",
+  "5. Service status: read the plan's `## Service status`. For each service or integration outside the changed code that a step, pin or check calls, reads or writes, check that a row records its status and the operator's answer. Report a step, pin or check that depends on a service with no row, a row with no operator answer, or a `not known` row that does not say who verifies the status, when, and the behaviour in either state, as a must-fix with `Realism: EXPECTED`, naming the step and the service. The operator's recorded answer settles the status: a finding whose only claim is that the answer is wrong is a NOTE with its evidence. For a service recorded as retired, an AC that promised a behaviour through it still needs a check that the behaviour holds, and what a kept call does to its live caller is reviewed as usual.",
 ];
 // Property pins ("P-3.1 [property: model] <rule>", files under "## Property files"): kept for gates of runs under the old rules.
 const GATE_PROPERTY = [
