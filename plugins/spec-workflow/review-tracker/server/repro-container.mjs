@@ -44,7 +44,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
   if (!reps.length) return results;
   const repo = target.repos[0];
   const clean = repo && target.heads && git(repo.dir, ["rev-parse", "HEAD"], { allowFail: true }) === repo.head
-    && git(repo.dir, ["status", "--porcelain", "--untracked-files=no"], { allowFail: true }) === "";
+    && git(repo.dir, ["status", "--porcelain", "--untracked-files=normal"], { allowFail: true }) === "";
   for (const rep of reps) {
     const input = {
       task, id: rep.id, phase, attempt, cmd: rep.cmd, service: s.repro_container.service,
