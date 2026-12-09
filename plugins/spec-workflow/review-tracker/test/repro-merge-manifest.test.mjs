@@ -230,7 +230,7 @@ test("P-5.8 with the reproduction container, a passing row with no merge-phase r
   assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
 });
 
-test("P-5.1 with the reproduction container, a result that keeps the landing entry but omits the reproduction's row fails the merge", async (t) => {
+test("with the reproduction container, a result that keeps the landing entry but omits the reproduction's row fails the merge", async (t) => {
   setLegacyRules(false);
   t.after(() => setLegacyRules(true));
   const h = await reproBuild(t);
@@ -251,7 +251,7 @@ test("P-5.1 with the reproduction container, a result that keeps the landing ent
   assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
 });
 
-test("P-5.10 a failing reproduction tagged onto a plan merge check fails the merge even when its AC's task did not land", async () => {
+test("a failing reproduction tagged onto a plan merge check fails the merge even when its AC's task did not land", async () => {
   const b = await build("p510-fail", { acCmd: REPRO_CMD });
   const { rec } = await merge(b, (result) => {
     const rows = result.merge_checks.filter((c) => names(c).includes("T-1/R-1"));
