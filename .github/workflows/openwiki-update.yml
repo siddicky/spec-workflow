@@ -2,12 +2,8 @@ name: OpenWiki Update
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    # The wiki commit this job pushes uses GITHUB_TOKEN, which does not start
-    # another run; ignoring openwiki/ keeps a manual wiki edit from starting one.
-    paths-ignore:
-      - "openwiki/**"
+  schedule:
+    - cron: "0 8 * * *"
 
 permissions:
   contents: write
