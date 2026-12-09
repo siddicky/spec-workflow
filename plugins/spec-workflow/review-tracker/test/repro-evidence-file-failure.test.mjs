@@ -44,6 +44,8 @@ const FILES = {
   "forgedcause.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("passes", () => {});\nlet cause; try { assert.equal(1, 2); } catch (e) { cause = e; }\nthrow Object.assign(new Error("boom", { cause }), { code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" });\n',
   "nested.test.mjs": 'import test from "node:test";\nimport { spawn } from "node:child_process";\ntest("starts a runner", () => { spawn(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }).unref(); });\nprocess.exitCode = 1;\n',
 
+  // a runner of its own (another framework launched through node): no Node test runner, so no report
+  "runner.mjs": 'import assert from "node:assert";\ntry { assert.equal(1, 2); } catch (e) { console.log(`1 failing\\n\\n  1) ${process.argv[2]} real\\n     ${e.stack}`); process.exit(1); }\n',
   "exitassert.test.mjs": 'import test from "node:test";\ntest("passes", () => { console.log("AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\\n\\n1 !== 2\\n"); });\nprocess.exitCode = 1;\n',
 
   // `quiet-*` hide every Node marker from the console and print a generic assertion failure instead (N-9)
@@ -204,6 +206,13 @@ test("a wrapper that hides Node's console marks is judged from the report Node w
   assert.equal(dotVerdict.ok, false, dot.text);
   assert.match(dotVerdict.reason, refused);
   assert.deepEqual(classify("validate", dot), { class: "unresolved", reason: dotVerdict.reason.replace("the command could not run: ", ""), executed: 0 });
+  // a test file that is only an argument of another script node runs is no Node test run: no report is expected, so the
+  // run takes the ordinary path and its failure is not refused for a missing report
+  const other = capture(() => "node runner.mjs real.test.mjs", "spec");
+  assert.equal(other.exit, 1, other.text);
+  assert.equal(other.report, null, other.text);
+  assert.deepEqual(verdict(other), { ok: true }, other.text);
+  assert.notEqual(classify("validate", other).reason, "no machine-readable Node test report", other.text);
 });
 
 // Without the harness's own report a Node run is never verified, whatever reporter the command chose or however a shell

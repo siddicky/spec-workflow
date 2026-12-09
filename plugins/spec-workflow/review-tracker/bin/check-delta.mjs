@@ -697,15 +697,35 @@ const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|
 //   - the side report Node's test runner writes whenever it runs, wrappers (`npm test`, `sh -c`, make) included, since they
 //     pass the environment on. The callers (classifyRun, reproVerdict) check it first: a run with a report is a Node run and
 //     is classified from the report alone, whatever its console says.
-//   - the command the attester recorded, read here: a `node --test` command, or one that names a node binary and either a
-//     `--test` flag or a test-file-shaped word (`x.test.mjs`, `x_test.js`, `x.spec.ts`: a test file run directly, which
-//     loads the harness's reporter only late) anywhere, inside a quoted `sh -c` script or a wrapper's argument too. Such a
-//     run without a report is refused.
+//   - the command the attester recorded, read here: a `node --test` command, one that names a node binary and a `--test`
+//     flag anywhere (inside a quoted `sh -c` script or a wrapper's argument too), or one that runs a test-file-shaped script
+//     with node directly (`node x.test.mjs`: such a run loads the harness's reporter only late, see nodeRunsTestFile).
+//     Such a run without a report is refused.
 // A run whose command names none of these and that wrote no report is no Node run and takes the ordinary path (a wrapper
 // that strips the environment so that Node writes no report is a known refuse-credit gap). Console text is never read here.
 const NODE_CMD_BINARY = /(?:^|[\s'"/=(;&|])node(?:js)?(?:\.exe)?(?=$|[\s'";&|)])/;
 const NODE_CMD_TEST_FLAG = /(?:^|[\s'"])--test(?=$|[\s'"=;&|)-])/;
-const NODE_CMD_TEST_FILE = /[._-](?:test|spec)\.[cm]?[jt]sx?(?=$|[\s'";&|)])/;
+const NODE_CMD_TEST_FILE = /[._-](?:test|spec)\.[cm]?[jt]sx?$/;
+// Whether some simple command runs node with a test-file-shaped script (`node x.test.mjs`): the first operand after the node
+// binary that is no flag (nor a flag's value). A test file named only as an argument of another script that node runs
+// (`node runner.mjs a.test.mjs`, `node node_modules/.bin/jest a.test.js`) is not node's script, so it is no such run.
+function nodeRunsTestFile(cmd) {
+  const commands = shellCommands(cmd);
+  if (commands.unparsed) return false;
+  for (const { operands } of commands) {
+    if (INSPECT_ONLY.has(operands[0]?.value)) continue;
+    const at = operands.findIndex((w) => /(?:^|\/)node(?:js)?(?:\.exe)?$/.test(w.value));
+    if (at < 0) continue;
+    for (let i = at + 1; i < operands.length; i++) {
+      const w = operands[i].value;
+      if (w === "--") { i++; if (i < operands.length && NODE_CMD_TEST_FILE.test(operands[i].value)) return true; break; }
+      if (w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
+      if (NODE_CMD_TEST_FILE.test(w)) return true;
+      break;
+    }
+  }
+  return false;
+}
 // Node's refusal to start its test runner because the --test-reporter and --test-reporter-destination flags do not pair up:
 // a reporter set inside a wrapper (an `npm test` script's own `--test-reporter=dot`) is invisible to the harness, so the
 // flags it appends to NODE_OPTIONS for its report no longer pair and Node runs no test at all. Read only to refuse credit:
@@ -715,7 +735,7 @@ export const nodeReporterRefusal = (text) => NODE_REPORTER_REFUSAL.test(String(t
   ? "Node refused the harness's report flags (a reporter set inside the command has no destination), so no test ran" : null;
 export const isNodeRun = (cmd) => {
   const c = String(cmd ?? "");
-  return isNodeTestRun(c) || (NODE_CMD_BINARY.test(c) && (NODE_CMD_TEST_FLAG.test(c) || NODE_CMD_TEST_FILE.test(c)));
+  return isNodeTestRun(c) || (NODE_CMD_BINARY.test(c) && NODE_CMD_TEST_FLAG.test(c)) || nodeRunsTestFile(c);
 };
 // The entries of the machine-readable Node report (the TAP side file the harness's reporter writes, see lane-iter's
 // nodeReportEnv), as { wrappers, bodies, executed }, or null when the text is no such report (missing, empty, not TAP).
