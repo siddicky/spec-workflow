@@ -229,3 +229,52 @@ test("P-5.8 with the reproduction container, a passing row with no merge-phase r
   assert.equal(rec.all_checks_passed, false);
   assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
 });
+
+test("with the reproduction container, a result that keeps the landing entry but omits the reproduction's row fails the merge", async (t) => {
+  setLegacyRules(false);
+  t.after(() => setLegacyRules(true));
+  const h = await reproBuild(t);
+  assert.equal(h.state().repro_container?.on, true);
+  await h.attest(containerBlock("R-1"));
+  assert.equal(h.reps()[0].status, "verified");
+  await h.d.iterate(h.build, "T-1", "printf '%s\\n' 'export const value = 2;' > src/f.mjs");
+  await h.attest("", "FIXED");
+  const a = await h.d.assignMerge(h.build);
+  const result = read(a.result_path);
+  assert.ok(result.merge_checks.some((c) => names(c).includes("T-1/R-1")), "the worker reported the reproduction's row");
+  assert.ok([...(result.merged ?? []), ...(result.already ?? [])].length, "the lane's landing entry is in the result");
+  dropRepro(result);
+  write(a.result_path, result);
+  const rec = await h.d.call("record_wave_merge", h.args);
+  assert.deepEqual(rec.merged, [h.laneId]);
+  assert.equal(rec.all_checks_passed, false);
+  assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
+});
+
+test("a failing reproduction tagged onto a plan merge check fails the merge even when its AC's task did not land", async () => {
+  const b = await build("p510-fail", { acCmd: REPRO_CMD });
+  const { rec } = await merge(b, (result) => {
+    const rows = result.merge_checks.filter((c) => names(c).includes("T-1/R-1"));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].ac, "AC-1");
+    Object.assign(rows[0], { exit: 1, acceptance_valid: false });
+    result.merged = []; result.already = [];
+  });
+  assert.equal(rec.all_checks_passed, false);
+  assert.ok(rec.failing.some((f) => f.kind === "merge" && f.cmd === REPRO_CMD && f.exit === 1), JSON.stringify(rec));
+  assert.equal(b.state().tasks[0].repros[0].merge.passed, false);
+});
+
+test("an assignment with no stored repro_rows is refused until assign_wave_merge runs again", async () => {
+  const b = await build("no-repro-rows");
+  const a = await call("assign_wave_merge", { run_id: b.run.run_id });
+  runShell(a.command);
+  const st = b.state();
+  delete st.waves[0].merge_assigned.repro_rows; // assigned by a tracker from before repro_rows existed
+  write(b.run.state_file, st);
+  await assert.rejects(call("record_wave_merge", { run_id: b.run.run_id }), /repro_rows[\s\S]*assign_wave_merge/);
+  assert.ok(!b.state().waves[0].merge, "nothing was recorded");
+  const { rec } = await merge(b, dropRepro);
+  assert.equal(rec.all_checks_passed, false);
+  assert.deepEqual(reproFailures(rec).map((f) => f.reason), [REASON]);
+});

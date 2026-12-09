@@ -5300,7 +5300,16 @@ export function registerImplTools(tools, H) {
   // row for, and, in a build that runs reproductions in the container, for each that has a row but no merge-phase receipt.
   const requiredReproRows = (s, wave, r) => {
     const unlandedBranches = new Set([...(r.conflicts ?? []), ...(r.errors ?? [])].map((x) => x.branch));
-    return (wave.merge_assigned?.repro_rows ?? []).filter((x) => x.carried || !unlandedBranches.has(s.lanes.find((l) => l.id === x.lane)?.branch));
+    // record_wave_merge refuses an assignment without the snapshot (assignedReproRows), so a missing one never reads as none
+    return assignedReproRows(wave).filter((x) => x.carried || !unlandedBranches.has(s.lanes.find((l) => l.id === x.lane)?.branch));
+  };
+  // the reproductions stored at assign_wave_merge; an assignment made before repro_rows existed has no snapshot, and treating
+  // that as "no reproductions required" would credit a merge without the evidence it claims
+  const assignedReproRows = (wave) => {
+    const rows = wave.merge_assigned?.repro_rows;
+    if (!Array.isArray(rows))
+      throw new ToolError(`wave ${wave.n} merge was assigned without a repro_rows snapshot (by a tracker from before it was kept), so the reproductions it must answer for are unknown: run assign_wave_merge again, launch its command, then record_wave_merge`);
+    return rows;
   };
   const missingReproChecks = (s, wave, r, resultIds) => {
     const assigned = wave.merge_assigned;
@@ -6671,7 +6680,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const pre = loadImpl(params.run_id);
@@ -6679,6 +6688,7 @@ export function registerImplTools(tools, H) {
       const initialWave = needWave(pre);
       if (!initialWave.merge_assigned) throw new ToolError("assign_wave_merge first");
       if (initialWave.merge) throw new ToolError(`wave ${initialWave.n} merge is already recorded`);
+      assignedReproRows(initialWave);
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
@@ -6823,6 +6833,9 @@ export function registerImplTools(tools, H) {
       // failing check" task: the code it checks is not on the merged head yet. Verification and regression
       // checks never wait.
       const lateDeferred = [];
+      // a row that runs a reproduction this merge must answer for is that reproduction's evidence: it fails the merge even
+      // when the plan AC it is tagged onto waits on an unlanded task, or the merge would be credited without it
+      const requiredRepros = new Set(requiredReproRows(s, wave, r).map((x) => `${x.task}/${x.id}`));
       // A workspace run whose merge left a branch out of some repo (a conflict or an error) is not the whole change: a
       // Verification command that newly fails may fail only for that. It waits for the repair, like an AC check whose
       // step has not landed, instead of becoming a fix task for something a lane is already doing.
@@ -6835,6 +6848,7 @@ export function registerImplTools(tools, H) {
           if (waiting.length) return waiting;
         }
         if (c.kind === "verification" || !c.ac || s.merge_checks.some((m) => m.regression_for && m.cmd === c.cmd)) return [];
+        if (c.kind === "merge" && namedRepros(c).some((x) => requiredRepros.has(x.id))) return [];
         // who answers for the check: for an AC's merge check the done tasks that deliver the AC; for a local check
         // the task that holds it while that task is done; if that task was closed since the merge was assigned (or
         // the row names the closed task the check came from), the tasks that hold the check now, fix tasks aside
