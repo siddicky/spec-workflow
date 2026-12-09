@@ -1,18 +1,19 @@
 #!/bin/zsh
 # Run the review-tracker contract tests against the packaged server (../server), in parallel.
-# Usage: zsh run-all.sh [--regression|--property|--integration|--live|--all]
+# Usage: zsh run-all.sh [--regression|--heavy|--property|--integration|--live|--all]
 #   (no flag)       DEFAULT tier: the essential node:test files (test/default-node.txt) and the fast
 #                   contract shards — what every build's wave gate runs.
-#   --regression    every node:test file outside the default and property tiers (the per-fault
-#                   families: guard-record-*, repro-merge-*, environment-import-*, node-*, study-*, ...).
+#   --regression    every node:test file outside the default, property and heavy tiers (the light
+#                   per-fault families: guard-record-*, repro-merge-*, environment-import-*, node-*, study-*, ...).
 #                   A new test file that names no tier lands here.
+#   --heavy         the slow per-fault node files listed in test/heavy-node.txt (5 s or more each).
 #   --property      the property-based and slow node files plus the corpus/mutant shards (impl-seq, mutants).
 #   --integration   the server-spawning contract shards (test-impl.sh, test-v19.sh, test-dispatch.sh, ...).
 #   --live          the real Java/Docker checks: runs test/tlc-live.sh directly, by hand.
 #   --all           the full suite: every shell shard plus node-tests.sh over the whole test/*.test.mjs
 #                   glob — run it only when explicitly required; a warning prints first.
-# Every test/*.test.mjs file runs in exactly one of the three node tiers (default / property /
-# regression — the semantics live only in node-tests.sh), so the tiered runs and --all's full-glob
+# Every test/*.test.mjs file runs in exactly one of the four node tiers (default / property /
+# regression / heavy — the semantics live only in node-tests.sh), so the tiered runs and --all's full-glob
 # node shard cover the same files. RT_ONLY=<text> ignores the tiers and picks named shards from the
 # full table below (an explicit selection; tier-generated node shards are not in it).
 # Environment:
@@ -102,11 +103,12 @@ SHARDS=(
 tier=default
 for a in "$@"; do
   case $a in
-    --regression|--property|--integration|--live|--all) tier=${a#--} ;;
+    --regression|--heavy|--property|--integration|--live|--all) tier=${a#--} ;;
     *) { print -r -- "run-all: unknown argument: $a"
-         print -r -- "usage: zsh run-all.sh [--regression|--property|--integration|--live|--all]   (env: RT_JOBS, RT_LOGS, RT_ONLY, RT_KEEP, RT_VALIDATE)"
+         print -r -- "usage: zsh run-all.sh [--regression|--heavy|--property|--integration|--live|--all]   (env: RT_JOBS, RT_LOGS, RT_ONLY, RT_KEEP, RT_VALIDATE)"
          print -r -- "  (no flag)       DEFAULT: essential node files (node-tests.sh --default) + fast contract shards"
-         print -r -- "  --regression    node-tests.sh --regression (per-fault families; new node files land here)"
+         print -r -- "  --regression    node-tests.sh --regression (light per-fault families; new node files land here)"
+         print -r -- "  --heavy         node-tests.sh --heavy (the slow per-fault files in heavy-node.txt)"
          print -r -- "  --property      node-tests.sh --property + the corpus/mutant shards (impl-seq, mutants)"
          print -r -- "  --integration   the server-spawning contract shards"
          print -r -- "  --live          the real Java/Docker checks (tlc-live.sh, run by hand)"
@@ -144,6 +146,9 @@ else
     regression)
       node_flag=--regression
       tier_shards+=("node-regression|node-tests.sh|all|--regression") ;;
+    heavy)
+      node_flag=--heavy
+      tier_shards+=("node-heavy|node-tests.sh|all|--heavy") ;;
     property)
       for n in $PROPERTY_SHELL_SHARDS; do
         [[ -n ${shard_of[$n]:-} ]] || { print -r -- "run-all: the property tier names an unknown shard: $n" >&2; exit 2 }

@@ -2,12 +2,14 @@
 # The node:test tier runner over test/*.test.mjs. The node tier semantics live only here:
 #   (no flag|--default)  DEFAULT: the essential list in default-node.txt beside the test dir
 #                        (one path per line, #-comments allowed); every named file must exist.
-#   --regression         every file the default and property tiers do not name — the per-fault
-#                        families, and any new file that names no tier lands here.
+#   --regression         every file the default, property and heavy tiers do not name — the light
+#                        per-fault families, and any new file that names no tier lands here.
+#   --heavy              the slow per-fault files listed in heavy-node.txt beside the test dir
+#                        (5 s or more each when measured); kept out of --regression so that flag stays quick.
 #   --property           the property-based and slow files (the NODE_PROPERTY globs below).
 #   --all                the full test/*.test.mjs glob. The whole suite — run it only when
 #                        explicitly required; a warning prints first.
-# Every file runs in exactly one of the three named tiers, so --default + --regression +
+# Every file runs in exactly one of the four named tiers, so --default + --regression + --heavy +
 # --property cover the same files as --all. Without a default-node.txt beside the test dir (a
 # synthetic fixture dir, as the s01 shard tests build one) every tier runs that directory's full
 # glob — an ad-hoc directory has no tiers.
@@ -21,11 +23,12 @@ unset RT_ROOT
 tier=default
 for a in "$@"; do
   case $a in
-    --default|--regression|--property|--all) tier=${a#--} ;;
+    --default|--regression|--heavy|--property|--all) tier=${a#--} ;;
     *) print -r -- "node-tests: unknown argument: $a
-usage: zsh node-tests.sh [--default|--regression|--property|--all]   (no flag = default)
+usage: zsh node-tests.sh [--default|--regression|--heavy|--property|--all]   (no flag = default)
   --default      the essential list in default-node.txt
-  --regression   everything outside default and property (new files land here)
+  --regression   everything outside default, property and heavy (new files land here)
+  --heavy        the slow per-fault files in heavy-node.txt
   --property     the property-based and slow files
   --all          the full glob — only when explicitly required" >&2
        exit 2 ;;
@@ -58,18 +61,34 @@ else
   done
   typeset -U node_prop
 
-  node_all=($TD/*.test.mjs(:t))   # the full glob: what --all runs
-  typeset -A in_prop in_def
+  typeset -A in_prop in_def in_heavy
   for f in $node_prop; do in_prop[$f]=1; done
   for f in $node_default; do in_def[$f]=1; done
+
+  # the heavy tier's files: heavy-node.txt beside the test dir (optional); each must exist and belong to no other tier
+  node_heavy=()
+  if [[ -f $TD/heavy-node.txt ]]; then
+    while IFS= read -r line; do
+      line="${line##[[:space:]]#}"; line="${line%%[[:space:]]#}"
+      [[ -z $line || $line == \#* ]] && continue
+      [[ -f $TD/$line ]] || { print -r -- "node-tests: heavy-node.txt names a missing file: $line" >&2; exit 2 }
+      [[ -n ${in_def[$line]:-} || -n ${in_prop[$line]:-} ]] && { print -r -- "node-tests: heavy-node.txt names a file of another tier: $line" >&2; exit 2 }
+      node_heavy+=($line)
+    done < $TD/heavy-node.txt
+  fi
+  typeset -U node_heavy
+  for f in $node_heavy; do in_heavy[$f]=1; done
+
+  node_all=($TD/*.test.mjs(:t))   # the full glob: what --all runs
   node_regression=()
   for f in $node_all; do
-    [[ -n ${in_prop[$f]:-} || -n ${in_def[$f]:-} ]] || node_regression+=($f)
+    [[ -n ${in_prop[$f]:-} || -n ${in_def[$f]:-} || -n ${in_heavy[$f]:-} ]] || node_regression+=($f)
   done
 
   case $tier in
     default)    for f in $node_default; do files+=($TD/$f); done ;;
     regression) for f in $node_regression; do files+=($TD/$f); done ;;
+    heavy)      for f in $node_heavy; do files+=($TD/$f); done ;;
     property)   for f in $node_prop; do files+=($TD/$f); done ;;
     all)        for f in $node_all; do files+=($TD/$f); done ;;
   esac

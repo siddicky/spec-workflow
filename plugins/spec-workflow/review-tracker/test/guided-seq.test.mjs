@@ -59,7 +59,8 @@ test("P-5.1 a tuning mutant is detected and its counterexample replays independe
   assert.equal(counterexample.gen, 2);
   assert.equal(counterexample.class, response.result.detection.class);
   assert.ok(counterexample.tape.length > 0);
-  const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: path.join(root, "replay-state"), SPEC_RALPH_SERVER_ROOT: path.join(here, "..") };
+  // the fake router answers locally, as in every guided-seq child that recorded this tape; without it each routing request is a live call
+  const env = { ...process.env, REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_STATE_DIR: path.join(root, "replay-state"), SPEC_RALPH_SERVER_ROOT: path.join(here, "..") };
   delete env.NODE_TEST_CONTEXT;
   const replay = spawnSync(process.execPath, [path.join(here, "impl-seq.mjs"), "--server", copiedServer, "--work", path.join(root, "replay"),
     "--mode", "inproc", "--gen", "2", "--tape", response.result.counterexample, "--no-shrink"], { env, encoding: "utf8", timeout: 60000 });
@@ -104,7 +105,8 @@ test("P-5.3 each saved corpus entry independently replays on the clean server", 
     assert.ok(tape.length && tape.every((draw) => Number.isInteger(draw) && draw >= 0 && draw <= 0xffffffff));
     const file = path.join(root, `tape-${i}.json`);
     fs.writeFileSync(file, JSON.stringify({ gen: 2, seed: 1, tape }));
-    const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: path.join(root, `state-${i}`), SPEC_RALPH_SERVER_ROOT: path.join(here, "..") };
+    // fake router: the corpus was recorded with it, and a live routing call per request costs ~350 ms (24 per tape, 16 tapes)
+    const env = { ...process.env, REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_STATE_DIR: path.join(root, `state-${i}`), SPEC_RALPH_SERVER_ROOT: path.join(here, "..") };
     delete env.NODE_TEST_CONTEXT;
     const replay = spawnSync(process.execPath, [path.join(here, "impl-seq.mjs"), "--server", server, "--work", path.join(root, `work-${i}`),
       "--mode", "inproc", "--gen", "2", "--tape", file, "--no-shrink"], { env, encoding: "utf8", timeout: 60000 });
