@@ -114,6 +114,10 @@ function validate(protocol, tasks, directory) {
     if (!isId(task.task_id)) throw new Error(`task_id must be a safe identifier (1..100 characters): ${JSON.stringify(task.task_id)}`);
     if (!isId(task.block_id)) throw new Error(`block_id must be a safe identifier (1..100 characters): ${JSON.stringify(task.block_id)}`);
     if (!isText(task.base_sha)) throw new Error(`task ${task.task_id} needs base_sha`);
+    if (task.source_digest !== undefined && !(typeof task.source_digest === "string" && HEX64.test(task.source_digest)))
+      throw new Error(`task ${task.task_id} source_digest must be 64 hexadecimal characters`);
+    if (task.source_dirty !== undefined && task.source_dirty !== null && typeof task.source_dirty !== "boolean")
+      throw new Error(`task ${task.task_id} source_dirty must be a boolean or null`);
     if (taskIds.has(task.task_id)) throw new Error(`duplicate task ${task.task_id}`);
     taskIds.add(task.task_id);
     const list = blocks.get(task.block_id) ?? []; list.push(task); blocks.set(task.block_id, list);
@@ -121,7 +125,10 @@ function validate(protocol, tasks, directory) {
   for (const [block_id, list] of blocks) if (list.length !== protocol.arms.length) throw new Error(`block ${block_id} has ${list.length} tasks for ${protocol.arms.length} arms`);
   const revisions = new Map();
   for (const task of tasks) {
-    revisions.set(task.task_id, { base_sha: task.base_sha, task_sha256: task.task_file === undefined || task.task_file === null ? null : sha256(readFileOrRefuse(task.task_file, `task_file of ${task.task_id}`)) });
+    revisions.set(task.task_id, { base_sha: task.base_sha, task_sha256: task.task_file === undefined || task.task_file === null ? null : sha256(readFileOrRefuse(task.task_file, `task_file of ${task.task_id}`)),
+      // the comparison source a task runs, when its caller recorded one; tasks without it archive as before
+      ...(task.source_digest !== undefined ? { source_digest: task.source_digest } : {}),
+      ...(task.source_dirty !== undefined ? { source_dirty: task.source_dirty } : {}) });
   }
   return { armIds: protocol.arms.map((a) => a.arm_id), protocolBytes, heldOut, blocks, revisions };
 }
