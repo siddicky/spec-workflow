@@ -379,7 +379,15 @@ test("F-007 an archive of a dirty source whose digests match the roster still ex
   assert.ok(read(path.join(h.out, "study", "study.json")).protocol.harness_version.endsWith("-dirty"));
   const ran = h.execute(h.out, "--driver", h.driver);
   assert.equal(ran.status, 0, ran.stderr);
-  assert.equal(read(path.join(h.out, "result.json")).rows.length, 4);
+  const rows = read(path.join(h.out, "result.json")).rows;
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((row) => row.outcome === "survived"), JSON.stringify(rows.map((row) => [row.row_id, row.outcome, row.reason])));
+  const events = fs.readFileSync(path.join(h.out, "rows.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  for (const row of read(path.join(h.out, "roster.json")).rows) {
+    for (const type of ["start", "end"]) {
+      assert.equal(events.filter((e) => e.row_id === row.row_id && e.type === type).length, 1, `${row.row_id} ${type} events`);
+    }
+  }
 });
 
 test("F-007 an episode manifest enrolled for another source is refused naming the episode, though study.json agrees with the roster", (t) => {
