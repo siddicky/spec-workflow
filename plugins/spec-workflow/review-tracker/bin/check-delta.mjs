@@ -825,7 +825,8 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
   const result = { ...row, ...(noGit ? { git_absent: true } : {}), check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
-  result.acceptance_valid = Boolean(!noGit && !parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
+  result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
+  if (noGit) result.acceptance_valid = false;
   if (!result.acceptance_valid)
     result.acceptance_reason = noGit ? `blocked: ${GIT_ABSENT_REASON}`
       : parseLimited ? "command exceeds the shell parser input limit"

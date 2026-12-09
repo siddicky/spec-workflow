@@ -71,7 +71,7 @@ else
     default)    for f in $node_default; do files+=($TD/$f); done ;;
     regression) for f in $node_regression; do files+=($TD/$f); done ;;
     property)   for f in $node_prop; do files+=($TD/$f); done ;;
-    all)        files=($node_all) ;;
+    all)        for f in $node_all; do files+=($TD/$f); done ;;
   esac
 fi
 

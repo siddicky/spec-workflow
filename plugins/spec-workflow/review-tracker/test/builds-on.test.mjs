@@ -40,6 +40,7 @@ function plan(steps, { repos = null } = {}) {
       `${n}. **Step ${n}.**`,
       `   Depends on: ${s.depends?.length ? s.depends.map((d) => `step ${d}`).join(", ") : "none"}`,
       ...(s.builds === undefined ? [] : [`   Builds on: ${s.builds === "nothing" ? "nothing (new)" : s.builds.map((p) => `\`${p}\``).join(", ")}`]),
+      ...(s.profile ?? []).map((line) => `   ${line}`),
       `   Files: \`${s.file ?? `src/f${n}.txt`}\``,
       ...(repos ? [`   Repo: ${s.repo}`] : []),
     ].join("\n");
@@ -52,8 +53,8 @@ function plan(steps, { repos = null } = {}) {
 }
 
 // the plan preview as a person runs it: JSON on standard output
-function preview(planFile, repoOrWorkspace) {
-  const ran = spawnSync(process.execPath, [PREVIEW, planFile, repoOrWorkspace], { encoding: "utf8", env: { ...process.env }, timeout: 60000 });
+function preview(planFile, repoOrWorkspace, ...options) {
+  const ran = spawnSync(process.execPath, [PREVIEW, planFile, repoOrWorkspace, ...options], { encoding: "utf8", env: { ...process.env }, timeout: 60000 });
   assert.equal(ran.status, 0, ran.stderr);
   return JSON.parse(ran.stdout);
 }
@@ -297,4 +298,16 @@ test("Builds on CRLF a P-10 fixture plan with CRLF or lone-CR line endings gives
   // a CR or tab inside a backticked token stays a problem (the terminator is removed, the token is not trimmed)
   const tokenProblems = parsePlan(["## Steps", "", "1. One.", "   Depends on: none", "   Builds on: `src/a.mjs\t`", "   Files: `src/a.mjs`", "", "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | 1 | `node --version` |", ""].join("\r\n"), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /Builds on/.test(p));
   assert.equal(tokenProblems.length, 1);
+});
+
+
+test("the preview and saved build agree on an indented step profile", async () => {
+  const repo = makeRepo(root, "scoped-profile", { stateDir });
+  const planFile = plan([{ builds: "nothing", profile: ["Verification profile: feature", "- behavior: AC-1"] }, { builds: "nothing" }]);
+  const out = preview(planFile, repo, "--contested");
+  assert.deepEqual(out.problems, []);
+  assert.equal(out.planning_profile.review.mode, "combo");
+  assert.equal(out.engineering_task_profiles["T-1"].claims.behavior, "AC-1");
+  const build = await createNewRulesBuild(tools, root, { name: "scoped-profile", repo, plan: planFile, plan_opts: { steps: 2 } });
+  assert.deepEqual(read(build.state_file).engineering_task_profiles, out.engineering_task_profiles);
 });

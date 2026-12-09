@@ -68,7 +68,11 @@ async function build({ steps = 1, plan, claims = ["AC-1"], cap = 1, unprovable, 
     repo, plan: planFile, plan_opts: { steps }, runtime: runtimeFor(claims.filter((c) => !Object.hasOwn(unprovable ?? {}, c))), unprovable,
     params: { repro_citations: false, lane_iter_cap: cap },
   });
-  if (runtimeOff) { const st = read(run.state_file); delete st.runtime; write(run.state_file, st); }
+  // This suite supplies original claim receipts for reproductions from a pre-S05 build.
+  const existing = read(run.state_file);
+  delete existing.repro_container;
+  if (runtimeOff) delete existing.runtime;
+  write(run.state_file, existing);
   const b = {
     dir, repo, run, docker, claims,
     state: () => read(run.state_file),

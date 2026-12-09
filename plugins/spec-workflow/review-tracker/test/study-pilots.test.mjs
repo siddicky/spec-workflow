@@ -37,7 +37,7 @@ for (const name of NAMES) {
   });
   const manifests = fs.existsSync(path.join(studyDir, "study.json"))
     ? JSON.parse(fs.readFileSync(path.join(studyDir, "study.json"), "utf8")).episodes.map((e) =>
-      JSON.parse(fs.readFileSync(path.join(stateDir, "experiments", pilot.protocol.study_id, e.episode_id, "manifest.json"), "utf8")))
+      JSON.parse(fs.readFileSync(path.join(stateDir, "experiments", ".episodes-v2", e.episode_id, "manifest.json"), "utf8")))
     : [];
   assigned[name] = { run, protocol, tasks, study: fs.existsSync(path.join(studyDir, "study.json")) ? JSON.parse(fs.readFileSync(path.join(studyDir, "study.json"), "utf8")) : null, manifests };
 }
@@ -106,13 +106,13 @@ test("P-12.3 after assigning all four, the state directory holds only each episo
     }
   };
   walk(stateDir);
-  const expected = NAMES.flatMap((name) => assigned[name].study.episodes.map((e) => `experiments/${assigned[name].protocol.study_id}/${e.episode_id}/manifest.json`));
+  const expected = NAMES.flatMap((name) => assigned[name].study.episodes.map((e) => `experiments/.episodes-v2/${e.episode_id}/manifest.json`));
   assert.ok(expected.length > 0);
   assert.deepEqual(found.sort(), expected.sort());
   assert.deepEqual(fs.readdirSync(stateDir), ["experiments"]);
   for (const name of NAMES) {
     for (const e of assigned[name].study.episodes) {
-      assert.deepEqual(fs.readdirSync(path.join(stateDir, "experiments", assigned[name].protocol.study_id, e.episode_id)), ["manifest.json"]);
+      assert.deepEqual(fs.readdirSync(path.join(stateDir, "experiments", ".episodes-v2", e.episode_id)), ["manifest.json"]);
     }
   }
 });

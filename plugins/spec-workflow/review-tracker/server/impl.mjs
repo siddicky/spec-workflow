@@ -17,6 +17,10 @@
 import * as Orb from "./orbstack.mjs";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
+import * as RE from "./repro-container.mjs";
+import { modelDefaults } from "./model-config.mjs";
+import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
+import { adaptiveReviewReason, engineeringProfiles, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -1671,7 +1675,11 @@ export function reproCounts(t) {
   const filed = (t?.repro_notes ?? []).length;
   if (!rs.length && !filed) return null;
   const c = { proposed: 0, verified: 0, rejected: 0 };
-  for (const r of rs) c[r.status] = (c[r.status] ?? 0) + 1;
+  for (const r of rs) {
+    c[r.status] = (c[r.status] ?? 0) + 1;
+    const validated = r.runs?.findLast((item) => item.phase === "validate")?.class;
+    if (validated === "confirmed" || validated === "refuted") c[validated] = (c[validated] ?? 0) + 1;
+  }
   return { ...c, passing: rs.filter((r) => r.status === "verified" && r.passed).length, ...(filed ? { filed } : {}) };
 }
 
@@ -1680,6 +1688,7 @@ export function reproEnd(r) {
   const edits = (r.edits ?? []).map((e) => `${e.kind === "repro_deleted" ? "deleted" : "edited"} in ${e.lane} iteration ${e.iter}`);
   const tail = edits.length ? `; ${edits.join(", ")}` : "";
   if (r.status === "rejected") return `rejected: ${r.reject_reason ?? "no reason recorded"}`;
+  if (r.status === "unresolved") return r.unresolved_reason ?? "validation was unresolved";
   if (r.status === "proposed") return "never verified (no iteration has started since it was stored)";
   if (r.merge?.passed) return `passed on merge (wave ${r.merge_passed_wave ?? r.merge.wave})${tail}`;
   if (r.merge) return `failed on merge (wave ${r.merge.wave})${r.merge_passed_wave ? `, after passing in wave ${r.merge_passed_wave}` : ""}${tail}`;
@@ -1699,6 +1708,13 @@ export function reproReportLines(s) {
   for (const t of tasks)
     for (const r of t.repros)
       lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
+  const risks = RE.openRisks(s);
+  if (risks.length) lines.push("", "### Open risks", ...risks.map((risk) =>
+    `- ${risk.task} ${risk.id ?? risk.lane}: ${risk.reason ?? risk.note}${risk.evidence_id ? ` (${risk.evidence_id})` : ""}${risk.citation ? ` — ${risk.citation}` : ""}`));
+  for (const t of tasks) for (const r of t.repros) {
+    const receipt = r.runs?.at(-1);
+    if (receipt) lines.push(`- ${t.id} ${r.id} last container run: ${receipt.phase} ${receipt.class} (${receipt.evidence_id})`);
+  }
   if (notes.length) lines.push("", "Not kept:", ...notes);
   if (filed.length) {
     lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task, or that its reviewer rated EDGE: not a check, for the operator to weigh as a known issue):");
@@ -1927,7 +1943,7 @@ export function registerImplTools(tools, H) {
   const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
   const laneRuntimeClaims = (s, task, checks = []) => {
     const kept = checks.filter((row) => !reproRetired(task, row));
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept]);
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !s.repro_container?.on || !row.repro)]);
     return ids.length || kept.length < checks.length ? ids : [task.id];
   };
   // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
@@ -2129,7 +2145,7 @@ export function registerImplTools(tools, H) {
     const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
     if (decision.source === "discover") return legacy(changed_files);
     const environment = decision.environment;
-    return H.runtimeStore.start(s.run_id, target, { changed_files, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, path_env: owner.path_env ?? s.path_env } });
+    return H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, path_env: owner.path_env ?? s.path_env } });
   };
   // Each repo's paths changed from the build's base to the target's head, by the repo's alias in the target.
   const deploymentChangedFiles = async (s, target) => {
@@ -3159,7 +3175,8 @@ export function registerImplTools(tools, H) {
   };
 
   function buildProblems(cfg, parsed, repos) {
-    const problems = [...parsed.problems];
+    cfg.engineeringProfile = engineeringProfiles(cfg.planText, parsed.acs, parsed.tasks);
+    const problems = [...cfg.engineeringProfile.problems, ...parsed.problems];
     if (cfg.proposalGate && cfg.discretionaryBudget > 0)
       problems.push("discretionary_wave_budget must be zero for new runs; authorize individual issues instead");
     for (const [alias, repo] of Object.entries(repos)) {
@@ -3620,6 +3637,8 @@ export function registerImplTools(tools, H) {
     unattended: cfg.unattended,
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
+    ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
+    ...(Object.keys(cfg.engineeringProfile?.tasksById ?? {}).length ? { engineering_task_profiles: cfg.engineeringProfile.tasksById } : {}),
     review_policy: cfg.reviewPolicy,
     review_boundary_interval: cfg.reviewBoundary,
     review_contract_version: cfg.reviewContract,
@@ -3634,7 +3653,10 @@ export function registerImplTools(tools, H) {
     check_timeout_sec: cfg.checkTimeout,
     claim_check_ceiling_sec: cfg.claimCheckCeiling,
     discretionary_wave_budget: cfg.discretionaryBudget,
+    ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
+    ...(cfg.executorGuidance !== "off" && cfg.executorGuidance ? { executor_guidance: cfg.executorGuidance } : {}),
     repro_handoff: cfg.reproHandoff !== false,
+    repro_container: { on: false, service: null, reason: "workspace build" },
     // runs created before citations existed have no repro_cite: every block is kept, as before
     repro_cite: cfg.reproCite === true,
     stakes: cfg.reproCite === true ? stakesLines(cfg.planText) : [],
@@ -3707,6 +3729,7 @@ export function registerImplTools(tools, H) {
     if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
     if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
       throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
+    if (params.executor_guidance !== undefined && params.executor_guidance !== (s.executor_guidance ?? "off")) throw new ToolError("executor_guidance cannot change on resume");
     for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
@@ -3872,7 +3895,7 @@ export function registerImplTools(tools, H) {
         runtime: Orb.runtimeProperty,
         require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim (a new build always requires it)" },
         unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no check of its own: its claim is the task id, T-n) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
-        review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
+        review_policy: { type: "string", enum: ["standard", "reduced", "adaptive-v1"], description: "Opt-in review policies. Adaptive escalates focused review at boundaries and when the wave has unresolved evidence or repeated repair." },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
         experiment_manifest: EXP.experimentProperty,
@@ -3885,6 +3908,8 @@ export function registerImplTools(tools, H) {
         lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
         repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
+        executor_guidance: { type: "string", enum: ["off", "vendor-v1", "model-v1"], description: "Opt-in executor guidance profile recorded on each attempt" },
+        repro_service: { type: "string", description: "Approved service for isolated reproduction runs on a new single-repo build" },
         repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
@@ -3934,7 +3959,7 @@ export function registerImplTools(tools, H) {
     // generations: the tokens a preflight reserved for the request's repos (preflight_impl_run hands them in)
     async run(params, preflight = false, generations = null) {
       H.requireMinServerVersion(params.min_server_version);
-      if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
+      if (params.review_policy !== undefined && !["standard", "reduced", "adaptive-v1"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
       if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
       // a new-rules build refuses runtime.recipe and runtime.compose_file as build problems (so a dry run lists them
@@ -4036,6 +4061,9 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
       const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, attesterModel, routingIn };
+      try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
+      catch (err) { throw new ToolError(err.message); }
+      cfg.modelDefaults = rules2 ? modelDefaults() : null;
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.preflight = preflight;
@@ -4044,13 +4072,23 @@ export function registerImplTools(tools, H) {
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
       cfg.setupCmdsGiven = params.setup_cmds !== undefined;
-      if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
+      if (wsIn) {
+        if (params.repro_service !== undefined) throw new ToolError("repro_service is available only on single-repo builds");
+        return createWorkspaceRun(params, wsIn, cfg);
+      }
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
       if (!top) throw new ToolError(`${repoIn} is not a git repository`);
       const repo = fs.realpathSync(top);
       if (fs.realpathSync(repoIn) !== repo) throw new ToolError(`repo must be the repository root (${repo}), not a subdirectory`);
 
+      let reproContainer;
+      try {
+        reproContainer = RE.resolveReproContainer({
+          rules2, workspace: false, handoff: reproHandoff, services: rules2 ? recipeOf(repo).recipe?.services ?? [] : [],
+          checks: runtime?.checks, requested: params.repro_service,
+        });
+      } catch (err) { throw new ToolError(err.message); }
       const trackerFile = path.join(repo, ".spec-ralph", "tracker.json");
       let existing = null;
       if (fs.existsSync(trackerFile)) {
@@ -4067,6 +4105,8 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
         requireDirty(repo);
         validateResume(existing, params, cfg);
+        if (params.repro_service !== undefined && params.repro_service !== existing.repro_container?.service)
+          throw new ToolError("repro_service cannot change on resume");
         if (preflight) return { ready: true, resume: existing.run_id };
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
@@ -4163,6 +4203,8 @@ export function registerImplTools(tools, H) {
           unattended,
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
+          ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
+          ...(Object.keys(cfg.engineeringProfile?.tasksById ?? {}).length ? { engineering_task_profiles: cfg.engineeringProfile.tasksById } : {}),
           review_policy: params.review_policy ?? "standard",
           review_boundary_interval: params.review_boundary_interval ?? 2,
           review_contract_version: params.review_contract_version ?? 1,
@@ -4174,7 +4216,10 @@ export function registerImplTools(tools, H) {
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
+          ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
+          ...(cfg.executorGuidance !== "off" ? { executor_guidance: cfg.executorGuidance } : {}),
           repro_handoff: reproHandoff,
+          repro_container: reproContainer,
           repro_cite: reproCite,
           stakes: reproCite ? stakesLines(planText) : [],
           protected_paths: parsed.protectedPaths,
@@ -4930,7 +4975,13 @@ export function registerImplTools(tools, H) {
           else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
       }
       // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
-      const inContainer = lane.history.find((h) => h.iter === lastResult.iter)?.container_failures ?? [];
+      const priorIteration = lane.history.find((h) => h.iter === lastResult.iter);
+      const reproFailures = priorIteration?.repro_failures ?? [];
+      if (reproFailures.length) {
+        out.push("", "## Reproductions that did not pass in the approved environment");
+        for (const f of reproFailures) out.push(`- ${f.id}: ${f.class} (${f.reason})`, ...(f.log_file ? ["\`\`\`", logTail(f.log_file), "\`\`\`"] : []));
+      }
+      const inContainer = priorIteration?.container_failures ?? [];
       if (inContainer.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) passed on the host and failed in the approved environment`);
@@ -4986,6 +5037,16 @@ export function registerImplTools(tools, H) {
   // ---------- reproductions (the finding-to-test handoff): the parts that need run state ----------
   // A run created before repro_handoff existed has none: it counts as on.
   const reproOn = (s) => s.repro_handoff !== false;
+  const reproEnvironment = (s) => Orb.environmentHash(s.environment, multi(s));
+  const runRepros = (s, task, target, reps, phase, attempt, outDir) => RE.runSet({
+    s, task: task.id, target, reps, phase, attempt, outDir, store: H.runtimeStore, git, deploy: startDeployment,
+    environmentHash: reproEnvironment(s),
+  });
+  const reproCredit = (s, task, rep, target, phase, attempt, pass = true) =>
+    RE.creditFor(s, rep, RE.expectFor(s, task.id, rep, target, phase, attempt, pass), H.runtimeStore);
+  const fixAttempt = (lane, iter) => ({ lane: lane.id, iter, attempt_id: lane.attempt_id });
+  const verifiedRepros = (task) => (task.repros ?? []).filter((rep) => rep.status === "verified");
+  const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
   // Citations: only a run created with them. The contract a block is held against, or null when this task has none
   // (no AC of its own): then every block is kept.
   const reproCiteOn = (s) => reproOn(s) && s.repro_cite === true;
@@ -5041,7 +5102,7 @@ export function registerImplTools(tools, H) {
     const protectedRes = laneProtected(s, lane).map((g) => globToRe(g));
     if (!notesOnly) task.repros ??= [];
     const used = new Set((task.repros ?? []).map((r) => r.id));
-    const files = new Set((task.repros ?? []).filter((r) => r.status !== "rejected").map((r) => r.file));
+    const files = new Set((task.repros ?? []).filter((r) => !["rejected", "unresolved", "retired", "superseded"].includes(r.status)).map((r) => r.file));
     let over = 0;
     // blocks that did not parse well-formed, even those filed as notes for their citation: any one blocks a notes-only close
     const malformed = [];
@@ -5076,7 +5137,7 @@ export function registerImplTools(tools, H) {
       // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
       if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
-      const contentFile = od(s, "repros", task.id, `${id}.src`);
+      const contentFile = od(s, "repros", task.id, s.repro_container?.on ? `${id}-${crypto.randomUUID()}.src` : `${id}.src`);
       try {
         fs.mkdirSync(path.dirname(contentFile), { recursive: true });
         fs.writeFileSync(contentFile, b.content);
@@ -5113,7 +5174,7 @@ export function registerImplTools(tools, H) {
   // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
   function writeReprosFile(s, task, lane, outDir) {
     if (!reproOn(s)) return null;
-    const reps = (task.repros ?? []).filter((r) => ["proposed", "verified", "rejected"].includes(r.status));
+    const reps = (task.repros ?? []).filter((r) => ["verified", "rejected"].includes(r.status) || (!s.repro_container?.on && r.status === "proposed"));
     if (!reps.length) return null;
     const lr = laneRepo(s, lane);
     const rows = reps.map((r) => ({
@@ -5138,7 +5199,7 @@ export function registerImplTools(tools, H) {
       // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
       if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
-      if (x.outcome === "rejected") {
+      if (x.outcome === "rejected" && !s.repro_container?.on) {
         rep.status = "rejected";
         rep.reject_reason = x.reason ?? "rejected";
         rep.rejected_at = H.nowIso();
@@ -5146,7 +5207,7 @@ export function registerImplTools(tools, H) {
         H.pushEvent(s, `repro ${tag} rejected: ${rep.reject_reason}`);
         continue;
       }
-      if (x.outcome === "verified") {
+      if (x.outcome === "verified" && !s.repro_container?.on) {
         rep.status = "verified";
         rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
         out.verified.push(rep.id);
@@ -5155,7 +5216,7 @@ export function registerImplTools(tools, H) {
       if (rep.status !== "verified") continue;
       if (x.restored) out.restored.push(rep.id);
       const row = (r.checks ?? []).find((c) => c.repro === rep.id);
-      if (row) {
+      if (row && !s.repro_container?.on) {
         const ok = checkOk(row);
         rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: ok };
         if (ok) {
@@ -5221,20 +5282,30 @@ export function registerImplTools(tools, H) {
   };
   // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
   // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
-  const reproMergeResults = (s, wave, rows) => {
+  const namedRepros = (row) => row.repros ?? (row.repro ? [{ id: row.repro, lane: row.lane }] : []);
+  const reproMergeResults = (s, wave, rows, proof = null) => {
     const landed = (laneId) => {
       const l = s.lanes.find((x) => x.id === laneId);
       return Boolean(l && (l.merged === true || l.status === "superseded"));
     };
     // a row names its reproductions in `repros` ({id, lane}); a plain reproduction row from an older manifest names one in `repro`
-    const named = (c) => c.repros ?? (c.repro ? [{ id: c.repro, lane: c.lane }] : []);
+    const named = namedRepros;
     const kept = (rows ?? []).filter((c) => !c.repro || named(c).some((x) => landed(x.lane)));
     for (const c of kept) {
       for (const x of named(c).filter((y) => landed(y.lane))) {
         const [tid, rid] = x.id.split("/");
-        const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
+        const task = s.tasks.find((t) => t.id === tid);
+        const rep = (task?.repros ?? []).find((q) => q.id === rid);
         if (!rep) continue;
-        const passed = checkOk(c);
+        const hostPassed = checkOk(c);
+        let reason = null;
+        if (proof && rep.status === "verified") {
+          const run = proof.runs.get(x.id);
+          if (run && !rep.runs?.some((row) => row.evidence_id === run.evidence_id)) appendReproRun(rep, run);
+          reason = reproCredit(s, task, rep, proof.target, "merge", proof.attempt);
+          if (reason) Object.assign(c, { acceptance_valid: false, exit: c.exit || 1, acceptance_reason: reason, repro_class: run?.class ?? "unresolved" });
+        }
+        const passed = hostPassed && !reason;
         rep.merge = { wave: wave.n, passed, at: H.nowIso() };
         if (passed && !rep.merge_passed_wave) {
           rep.merge_passed_wave = wave.n;
@@ -5436,8 +5507,8 @@ export function registerImplTools(tools, H) {
   // The settings an executor iteration launches with when the decision does not say: the run's own for its executor's vendor, else the
   // other vendor's fixed settings (PD-6: BUILD_EFFORT, no model, the advisor only for claude).
   const executorFixedSettings = (s, vendor) => vendor === s.executor
-    ? { model: s.executor_model ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
-    : { model: null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+    ? { model: s.executor_model ?? s.model_defaults?.[vendor] ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
+    : { model: s.model_defaults?.[vendor] ?? null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
 
   tools.assign_lane_iteration = {
     description:
@@ -5560,6 +5631,12 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
+      const engineering = s.engineering_task_profiles?.[task.id] ?? s.engineering_profile;
+      const verification = { ...verificationTier({
+        checks, approvedRuntime: Boolean(s.runtime),
+        runtimeClaims: s.runtime ? withoutFinalManual(s, laneRuntimeClaims(s, task, checks)) : [],
+        reproductions: [...(reproPlan?.to_verify ?? []), ...(reproPlan?.carried ?? [])],
+      }), ...(engineering ? { engineering_profile: engineering } : {}) };
       // property pins: the first iteration of a lane of the task that delivers a property AC starts with the approved
       // model files (lane-iter --place-file); a later iteration keeps what the lane has, so a deleted bound file stays
       // missing and the binding check names it
@@ -5667,6 +5744,13 @@ export function registerImplTools(tools, H) {
       ];
       // kept (as arguments, not the command) so a dispatcher can launch an assignment a decider session made and left
       // unlaunched (impl_status lanes[].launch rebuilds the command)
+      const execution = launchConfiguration({
+        vendor: H.laneBase(lane.executor), model: launchExe.model, effort: launchExe.effort,
+        advisor: launchExe.advisor, guidance: s.executor_guidance,
+      });
+      const hint = guidanceText(execution);
+      if (hint) fs.appendFileSync(promptFile, `\n## Executor hand-in\n${hint}\n`);
+      Object.assign(lane.attempts.at(-1), { execution, verification });
       lane.launch_spec = { bin: "lane-iter.mjs", args, out: path.join(outDir, "lane-iter.out"), err: path.join(outDir, "lane-iter.err") };
       delete lane.launch_command;
       // inside Rex: lane-iter passes this to the executor companion (SPEC_LANE_META), which runs the executor as a live
@@ -5691,6 +5775,7 @@ export function registerImplTools(tools, H) {
         prompt_file: promptFile,
         operator_note: params.operator_note ?? null,
         attempt_id: dispatchId,
+        execution, verification,
         executor_timeout_sec: effectiveTimeout,
         executor_timeout_reason: lane.executor_timeout_reason,
         qa_dir: lane.qa_dir,
@@ -5766,20 +5851,24 @@ export function registerImplTools(tools, H) {
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
-      const claims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
+      const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
         ? laneRuntimeClaims(pre, taskOf(pre, preLane.task_id), r.checks) : [];
-      if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), claims);
+      if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
       // concurrent record of another lane is not overwritten.
-      const jevPass = await integrityPass(pre, preLane, taskOf(pre, preLane.task_id), r, { jev: params.jev, skipReason: params.jev_skip_reason });
+      const preTask = taskOf(pre, preLane.task_id);
+      const attempt = fixAttempt(preLane, r.iter);
+      const fixTarget = pre.repro_container?.on ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
+      const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
+      const jevPass = await integrityPass(pre, preLane, preTask, r, { jev: params.jev, skipReason: params.jev_skip_reason });
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      // The task may have retired a reproduction while deployment or review was in flight.
+      const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
-      // the claims are read again from the reloaded run: a reproduction retired while the deployment ran or Jev judged is not one
-      const claimsNow = s.runtime && claims.length ? laneRuntimeClaims(s, task, r.checks) : [];
-      const runtimeVerdict = claimsNow.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claimsNow) : null;
+      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
       const runtimeEvidence = runtimeVerdict?.evidence ?? null;
       const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
       const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));
@@ -5789,8 +5878,11 @@ export function registerImplTools(tools, H) {
       // the executor's live session in Rex, when it ran in one
       const execRex = REX.readRexSidecar(path.join(lane.out_dir, "executor.out"));
       if (execRex) lane.rex = execRex;
+      const assignedAttempt = lane.attempts?.findLast((entry) => entry.attempt_id === lane.attempt_id);
       const attemptEvidence = {
         attempt_id: lane.attempt_id ?? null,
+        ...(assignedAttempt?.execution ? { execution: assignedAttempt.execution } : {}),
+        ...(assignedAttempt?.verification ? { verification: assignedAttempt.verification } : {}),
         result_path: path.join(lane.out_dir, "result.json"),
         result_sha256: sha256(JSON.stringify(r)),
         executor_timeout_sec: lane.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800,
@@ -5851,7 +5943,18 @@ export function registerImplTools(tools, H) {
       }
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
+      const reproFailures = [];
+      if (fixTarget) for (const rep of verifiedRepros(task)) {
+        const run = reproRuns.find((item) => item.id === rep.id);
+        if (run) appendReproRun(rep, run);
+        const reason = reproCredit(s, task, rep, fixTarget, "fix", attempt);
+        rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: !reason };
+        rep.passed = reason ? null : { lane: lane.id, iter: r.iter, head_sha: r.head_sha };
+        if (!reason) rep.ever_passed = { lane: lane.id, iter: r.iter };
+        else reproFailures.push({ id: rep.id, class: run?.class ?? "unresolved", reason, evidence_id: run?.evidence_id, log_file: run?.log_file });
+      }
       const failing = [
+        ...reproFailures.map((f) => ({ ac: `repro ${f.id}`, cmd: verifiedRepros(task).find((item) => item.id === f.id).cmd, exit: 1, reason: f.reason })),
         // a check that ran no test (a missing named test file, a deleted reproduction, a runner that skipped everything) fails
         // the iteration and says why, so the answer and the next prompt name the missing test
         ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason || c.non_run ? { reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status } : {}), ...(c.missing_tests?.length ? { missing_tests: c.missing_tests } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
@@ -5877,6 +5980,7 @@ export function registerImplTools(tools, H) {
         head_sha: r.head_sha,
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
+        ...(reproFailures.length ? { repro_failures: reproFailures } : {}),
         ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),
@@ -6110,7 +6214,7 @@ export function registerImplTools(tools, H) {
         : lane.executor !== s.executor ? { model: null, effort: BUILD_EFFORT[H.laneBase(attester)] ?? null } : { model: null, effort: null };
       // model routing (plan step 4): one decision per assignment, before the command is built (see assign_lane_iteration)
       const routeMode = routingModeNow(s);
-      let model = fixedAtt.model;
+      let model = fixedAtt.model ?? s.model_defaults?.[H.laneBase(attester)] ?? null;
       let effort = fixedAtt.effort;
       // the tier this attestation launches at (step 5's lock stamp): null when it runs the fixed settings
       let attestTier = null;
@@ -6119,7 +6223,7 @@ export function registerImplTools(tools, H) {
         const minTier = routingMinTier(s, task, "attester");
         const decision = routeAssignment(s, {
           point: "attester", role: "attester", task, lane, iteration: lane.iterations, mode: routeMode, fixedReason, minTier,
-          fixed: { vendor: H.laneBase(attester), model: fixedAtt.model, effort: fixedAtt.effort, tier: null },
+          fixed: { vendor: H.laneBase(attester), model, effort: fixedAtt.effort, tier: null },
           inputs: () => {
             // PD-5: everything the lane changed that no attestation has covered, from the lane head at its last attested
             // iteration (else the wave base) to the lane head now
@@ -6162,6 +6266,7 @@ export function registerImplTools(tools, H) {
         iteration: lane.iterations,
         // how this attestation launches (step 5's lock reads it at record time): the tier, null for the fixed settings
         routing: { tier: attestTier },
+        execution: launchConfiguration({ vendor: H.laneBase(attester), model, effort }),
         flags,
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
@@ -6254,6 +6359,18 @@ export function registerImplTools(tools, H) {
         stance = "PARTIAL";
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
+      if (s.repro_container?.on && stance === "FIXED") {
+        const target = implRuntimeTarget(s, lane.id);
+        const iter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
+        for (const rep of verifiedRepros(task)) {
+          const reason = reproCredit(s, task, rep, target, "fix", fixAttempt(lane, iter));
+          if (!reason) continue;
+          contradiction = `reproduction ${rep.id} has no credited container pass on ${lane.last_head_sha}: ${reason}`;
+          evidence = `${contradiction}${evidence ? ` | ${evidence}` : ""}`;
+          stance = "PARTIAL";
+          break;
+        }
+      }
       if (s.runtime && stance === "FIXED") {
         const claims = recordedRowClaims(s, lane, task);
         if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
@@ -6265,6 +6382,7 @@ export function registerImplTools(tools, H) {
         reviewed_iter: lane.history.findLast((h) => Number.isInteger(h.iter) && h.attest === undefined && h.attest_unrecorded === undefined)?.iter ?? lane.attest.iteration,
         summary: OR.capSummary(evidence),
         output_file: lane.attest.output_file,
+        ...(lane.attest.execution ? { execution: lane.attest.execution } : {}),
         ...(finishedAt ? { finished_at: finishedAt } : {}),
         ...(prior.length ? { prior } : {}),
       };
@@ -6301,73 +6419,98 @@ export function registerImplTools(tools, H) {
       // nothing here refuses the verdict.
       for (const f of flags.filter((x) => x.repro))
         for (const e of (task.repros ?? []).find((q) => q.id === f.repro)?.edits ?? []) if (e.key === f.key) e.answered = true;
-      let reproAnswer = null;
-      if (reproOn(s)) {
-        const ro = storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" });
-        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}) };
-        if (ro.stored.length || ro.notes.length || ro.filed.length || ro.malformed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
-        reproAnswer = {
-          stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file })),
-          notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
-          ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
+      const finish = (ro) => {
+        let reproAnswer = null;
+        if (ro) {
+          lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}) };
+          if (ro.stored.length || ro.notes.length || ro.filed.length || ro.malformed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
+          reproAnswer = {
+            stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file, ...(s.repro_container?.on ? { status: r.status, class: r.runs?.at(-1)?.class } : {}) })),
+            notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
+            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+            ...(ro.stored.length ? { then: s.repro_container?.on ? "only container-confirmed reproductions are handed to the next executor" : "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
+          };
+        }
+        // Notes alone never block a task. A PARTIAL / NOT-FIXED verdict whose every reproduction block was filed as a note (it
+        // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
+        // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
+        // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
+        const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
+          (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
+          !(lane.attest.repros?.malformed ?? []).length;
+        if (notesOnly && s.runtime) {
+          const claims = recordedRowClaims(s, lane, task);
+          if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
+        }
+        if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
+        let next;
+        if (lane.attest.stance === "FIXED" || notesOnly) {
+          lane.status = "done";
+          task.status = "done";
+          note(task, s.wave, notesOnly
+            ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
+            : `${lane.id} attested FIXED by ${lane.attest.lane}`);
+          addRegressionChecks(s, task, s.wave);
+          next = "done";
+        } else if (lane.iterations >= s.lane_iter_cap) {
+          lane.status = "returned";
+          task.status = "returned";
+          task.last_branch = lane.branch;
+          note(task, s.wave, `${lane.id} ${lane.attest.stance} at the iteration cap: ${lane.attest.evidence ?? ""}`);
+          next = "returned to routing";
+        } else {
+          lane.status = "checking";
+          next = "assign_lane_iteration";
+        }
+        // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
+        // attested event, so the lane's own event stays last)
+        const streak = OR.reviewStatus(s, task, laneDirOf(s));
+        const replan = OR.replanFor(s, task, laneDirOf(s));
+        if (replan) H.pushEvent(s, OR.replanEvent(task, streak));
+        H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
+        H.saveRun(s);
+        return {
+          lane_id: lane.id,
+          task_id: task.id,
+          stance: lane.attest.stance,
+          evidence: lane.attest.evidence,
+          ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
+          ...(streak.streak ? { review_streak: streak.streak } : {}),
+          ...(replan ? { replan: [replan] } : {}),
+          ...(prior.length ? { prior } : {}),
+          ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.answer ?? "UNANSWERED"}${f.reason ? ` — ${f.reason}` : ""}`) } : {}),
+          ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
+          ...(contradiction ? { contradiction } : {}),
+          ...(reproAnswer ? { repros: reproAnswer } : {}),
+          lane_status: lane.status,
+          task_status: task.status,
+          next,
         };
-      }
-      // Notes alone never block a task. A PARTIAL / NOT-FIXED verdict whose every reproduction block was filed as a note (it
-      // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
-      // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
-      // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
-      const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
-        (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
-        !(lane.attest.repros?.malformed ?? []).length;
-      if (notesOnly && s.runtime) {
-        const claims = recordedRowClaims(s, lane, task);
-        if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
-      }
-      if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
-      let next;
-      if (lane.attest.stance === "FIXED" || notesOnly) {
-        lane.status = "done";
-        task.status = "done";
-        note(task, s.wave, notesOnly
-          ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
-          : `${lane.id} attested FIXED by ${lane.attest.lane}`);
-        addRegressionChecks(s, task, s.wave);
-        next = "done";
-      } else if (lane.iterations >= s.lane_iter_cap) {
-        lane.status = "returned";
-        task.status = "returned";
-        task.last_branch = lane.branch;
-        note(task, s.wave, `${lane.id} ${lane.attest.stance} at the iteration cap: ${lane.attest.evidence ?? ""}`);
-        next = "returned to routing";
-      } else {
-        lane.status = "checking";
-        next = "assign_lane_iteration";
-      }
-      // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
-      // attested event, so the lane's own event stays last)
-      const streak = OR.reviewStatus(s, task, laneDirOf(s));
-      const replan = OR.replanFor(s, task, laneDirOf(s));
-      if (replan) H.pushEvent(s, OR.replanEvent(task, streak));
-      H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
-      H.saveRun(s);
-      return {
-        lane_id: lane.id,
-        task_id: task.id,
-        stance: lane.attest.stance,
-        evidence: lane.attest.evidence,
-        ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
-        ...(streak.streak ? { review_streak: streak.streak } : {}),
-        ...(replan ? { replan: [replan] } : {}),
-        ...(prior.length ? { prior } : {}),
-        ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.answer ?? "UNANSWERED"}${f.reason ? ` — ${f.reason}` : ""}`) } : {}),
-        ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
-        ...(contradiction ? { contradiction } : {}),
-        ...(reproAnswer ? { repros: reproAnswer } : {}),
-        lane_status: lane.status,
-        task_status: task.status,
-        next,
       };
+      const ro = reproOn(s) ? storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" }) : null;
+      if (!s.repro_container?.on || !ro?.stored.length) return finish(ro);
+      const target = implRuntimeTarget(s, lane.id, lane.attest.snapshot);
+      const attempt = { lane: lane.id, iter: lane.attest.iteration, attest_id: lane.attest.attempt_id, kind: "validate" };
+      return runRepros(s, task, target, ro.stored, "validate", attempt, lane.out_dir).then((runs) => {
+        if (loadImpl(params.run_id).revision !== s.revision)
+          throw new ToolError("lane changed while recording; retry record_lane_attest");
+        for (const rep of ro.stored) {
+          const run = runs.find((item) => item.id === rep.id);
+          appendReproRun(rep, run);
+          const reason = reproCredit(s, task, rep, target, "validate", attempt, false);
+          if (!reason && run.class === "confirmed") {
+            rep.status = "verified";
+            rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id };
+          } else if (!reason && run.class === "refuted") {
+            rep.status = "rejected";
+            rep.reject_reason = "reproduction passed on the reviewed head";
+          } else {
+            rep.status = "unresolved";
+            rep.unresolved_reason = reason ?? run.reason ?? "the reproduction could not be classified";
+          }
+        }
+        return finish(ro);
+      });
     },
   };
 
@@ -6509,7 +6652,7 @@ export function registerImplTools(tools, H) {
       let claims = [];
       if (pre.runtime && !(r.errors?.length || r.conflicts?.length)) {
         const manifest = readJson(initialWave.merge_assigned.manifest_file, "merge manifest");
-        const rows = Object.values(manifest.checks).flat();
+        const rows = Object.values(manifest.checks).flat().filter((row) => !pre.repro_container?.on || !row.repro || row.ac);
         const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
         claims = Orb.runtimeClaims(liveAcs(pre), [...rows, ...liveAcs(pre).filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...(pre.manual_verification ?? []));
@@ -6521,6 +6664,23 @@ export function registerImplTools(tools, H) {
         const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
         if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? []), ...(r.activated_verification ?? [])].every(checkOk))
           await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
+      }
+      let reproProof = null;
+      if (pre.repro_container?.on && (r.merge_checks ?? []).some((row) => namedRepros(row).length)) {
+        const target = implRuntimeTarget(pre, null, expected);
+        const attempt = { wave: initialWave.n, attempt_id: initialWave.merge_assigned.attempt_id };
+        const runs = new Map();
+        const branches = new Set([...(r.merged ?? []), ...(r.already ?? [])].map((entry) => entry.branch));
+        const ids = new Set(r.merge_checks.flatMap(namedRepros).filter(({ lane }) => {
+          const row = pre.lanes.find((entry) => entry.id === lane);
+          return row && (branches.has(row.branch) || row.merged || row.status === "superseded");
+        }).map((entry) => entry.id));
+        for (const task of pre.tasks) {
+          const reps = verifiedRepros(task).filter((rep) => ids.has(`${task.id}/${rep.id}`));
+          for (const run of await runRepros(pre, task, target, reps, "merge", attempt, initialWave.merge_assigned.out_dir))
+            runs.set(`${task.id}/${run.id}`, run);
+        }
+        reproProof = { target, attempt, runs };
       }
       const s = loadImpl(params.run_id);
       const wave = needWave(s);
@@ -6543,7 +6703,7 @@ export function registerImplTools(tools, H) {
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
-      r.merge_checks = reproMergeResults(s, wave, r.merge_checks);
+      r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof);
       const newTasks = [];
       const conflicts = [];
       for (const c of r.conflicts ?? []) {
@@ -6773,7 +6933,7 @@ export function registerImplTools(tools, H) {
 
   // The {{DIFF_CMD}} of a gate lane: this wave's diff, run from the merge worktree (a workspace run: one git diff per
   // repo, from the merged workspace, each in that repo's directory)
-  const gateReviewBase = (s, wave, id = null) => s.review_policy === "reduced" && wave.gate_scope?.scope === "full" ? repoOf(s, id).base_sha : waveBase(s, wave, id);
+  const gateReviewBase = (s, wave, id = null) => ["reduced", "adaptive-v1"].includes(s.review_policy) && wave.gate_scope?.scope === "full" ? repoOf(s, id).base_sha : waveBase(s, wave, id);
   const gateDiffCmd = (s, wave) =>
     multi(s)
       ? repoIds(s)
@@ -6830,6 +6990,23 @@ export function registerImplTools(tools, H) {
   // has no carried finding never gets here: open_wave_gate records scope "none" (no review) for it.
   function gateScope(s, wave) {
     const full = (why) => ({ scope: "full", why, sat_out: [] });
+    if (s.review_policy === "adaptive-v1") {
+      const affected = new Set([...(wave.task_ids ?? []), ...(wave.merge.merged ?? []).map((id) => s.lanes.find((lane) => lane.id === id)?.task_id)]);
+      const tasks = s.tasks.filter((task) => affected.has(task.id));
+      const reason = adaptiveReviewReason({
+        final: !openTasks(s).length, wave: wave.n, boundary: s.review_boundary_interval ?? 2,
+        conflicts: Boolean(wave.merge.conflicts?.length),
+        unresolvedReproduction: tasks.some((task) => task.repros?.some((rep) => rep.status === "unresolved")),
+        replan: OR.replanAfterOf(s) > 0 && tasks.some((task) =>
+          OR.reviewStatus(s, task, laneDirOf(s)).max_streak >= OR.replanAfterOf(s)),
+        protectedChange: tasks.some((task) => task.protected_edits?.length),
+      });
+      if (reason) return full(`adaptive-v1: ${reason}`);
+      const lanes = gateRoster(s);
+      const keep = lanes.find((lane) => lane.role === "verify");
+      if (!keep) return full("adaptive-v1: no verify lane to keep");
+      return { scope: "light", why: "adaptive-v1: focused review between boundaries", sat_out: lanes.filter((lane) => lane.lane !== keep.lane).map((lane) => lane.lane) };
+    }
     if (s.review_policy === "reduced") {
       const final = !openTasks(s).length;
       if (final || wave.n % (s.review_boundary_interval ?? 2) === 0) return full(final ? "reduced policy final completion boundary" : "reduced policy predefined integration boundary");
@@ -7017,7 +7194,7 @@ export function registerImplTools(tools, H) {
         }
         return view(open, { note: "gate cycle already open for this wave", idempotent: true });
       }
-      if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
+      if (nothingLanded(s, wave) && !((s.review_policy === "reduced" || s.review_policy === "adaptive-v1") && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
         if (!waiting.length && !pendingDiscoveries(s).length) {
@@ -7741,6 +7918,8 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
+        repro_container: s.repro_container ?? { on: false, service: null, reason: "existing build" },
+        open_risks: RE.openRisks(s),
         routing: { ...routingView(s), summary: routingSummaryOf(s) },
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
         revision: s.revision ?? 0,
@@ -7803,6 +7982,8 @@ export function registerImplTools(tools, H) {
           reported_status: reportedStatus(l),
           iterations: l.iterations,
           current_iter: l.current_iter,
+          ...(l.attempts?.at(-1)?.execution ? { execution: l.attempts.at(-1).execution } : {}),
+          ...(l.attempts?.at(-1)?.verification ? { verification: l.attempts.at(-1).verification } : {}),
           operator_notes: l.operator_notes ?? [],
           executor_timeout_sec: l.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800,
           executor_timeout_reason: l.executor_timeout_reason ?? null,
@@ -8199,7 +8380,9 @@ export function registerImplTools(tools, H) {
     const kept = (rep) => {
       const host = checks.find((c) => c.repro === rep.id);
       return rep.status === "verified" && rep.passed?.lane === lane.id && rep.passed?.head_sha === lane.last_head_sha &&
-        !!host && checkOk(host) && (!s.runtime || (receiptOk(rep.id) && !containerFailed.has(rep.id)));
+        !!host && checkOk(host) && (s.repro_container?.on
+          ? !reproCredit(s, task, rep, implRuntimeTarget(s, lane.id), "fix", fixAttempt(lane, row.iter))
+          : !s.runtime || (receiptOk(rep.id) && !containerFailed.has(rep.id)));
     };
     const converting = (task.repros ?? []).filter((r) => ["proposed", "verified"].includes(r.status) && !kept(r));
     if (s.runtime) {
@@ -8551,6 +8734,7 @@ export function registerImplTools(tools, H) {
         run_id: s.run_id,
         status: "closed",
         outcome: s.outcome,
+        open_risks: RE.openRisks(s),
         report,
         integration_branch: multi(s) ? null : s.integration_branch,
         head_sha: multi(s) ? null : s.final_head,

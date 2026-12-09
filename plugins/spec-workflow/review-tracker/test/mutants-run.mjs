@@ -170,7 +170,7 @@ function copyTracker(label) {
   const notModules = (src) => path.basename(src) !== "node_modules" && !(path.dirname(src) === testDir && path.basename(src).startsWith("."));
   // dereference: a link in the checkout becomes a real file copy, so no mutation can reach the checkout through one
   const copyInto = (src, dest) => { guardWrite(dir, dest); fs.cpSync(src, dest, { recursive: true, filter: notModules, dereference: true }); guardWrite(dir, dest, { dirItself: true }); };
-  for (const d of ["bin", "server", "test", "companions"]) {
+  for (const d of ["bin", "server", "test", "companions", "hooks"]) {
     if (!fs.existsSync(path.join(RT, d))) continue;
     copyInto(path.join(RT, d), path.join(dir, d));
     if (fs.existsSync(path.join(RT, d, "node_modules"))) { guardWrite(dir, path.join(dir, d, "node_modules")); fs.symlinkSync(fs.realpathSync(path.join(RT, d, "node_modules")), path.join(dir, d, "node_modules")); }

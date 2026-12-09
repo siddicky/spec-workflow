@@ -50,7 +50,7 @@ Blocks:  <missing CLI, open run in base_dir, old server; "none">
 ```
 
 - **Lenses.** Split the diff into three areas a reviewer would take separately, from the file list and the PR's own sections (for #6650: legacy-mode equivalence; dispatch, auth and the phone provider; deletions, SQL and views). The operator may rename them. More than ~150 files: say which areas carry most of the risk.
-- **Models.** Codex `gpt-6.2-sol` (the checker), search lanes `claude-sonnet-5-5` unless `--search-model` or the operator says otherwise, codex-attack `gpt-6.2-sol`. The tracker has no per-lane model field: prefix each launched command with the env var (`export CLAUDE_COMPANION_MODEL=<id> && <command>`, `CODEX_COMPANION_MODEL` for codex) and check the `model=` line at the top of the lane's `.err` after launch; stop the lane if it differs.
+- **Models.** Resolve checker, search and attack model defaults with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/model-config.mjs pr-review <provider>`. Pass `--search-model` or the operator’s explicit model choice as `--model` for that lane. Pass the resolved `model` and `effort` in each lane entry at `create_run`. Launch the tracker command as returned and check the companion’s `model=` receipt. Report a provider change when a configured backup takes over.
 - **Check level.** Say plainly what the recipe can show. A PHP CLI container with no web server reaches `sql` or `unit` only: the review then cannot say "reproduced" or describe a user-facing effect (section 8). If an `app` level is cheap to add to the recipe (a web service), propose it here.
 - Check each CLI resolves on the login PATH (`zsh -lc 'command -v codex claude'`) before showing Go.
 

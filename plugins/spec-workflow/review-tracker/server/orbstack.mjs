@@ -6,6 +6,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
+import { classifyRun, evidenceDigest, reproClaim } from "./repro-evidence.mjs";
 import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
 
 const exec = promisify(execFile);
@@ -13,8 +14,10 @@ const digest = (value) => crypto.createHash("sha256").update(value).digest("hex"
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 function write(file, value) {
   const temp = file + "." + crypto.randomUUID();
-  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+  const bytes = JSON.stringify(value, null, 2) + "\n";
+  fs.writeFileSync(temp, bytes, { mode: 0o600 });
   fs.renameSync(temp, file);
+  return bytes;
 }
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
 const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: 16 * 1024 * 1024 });
@@ -770,7 +773,16 @@ export function deploymentStore(stateDir) {
   // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
   // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
   // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
-  const start = async (run, target, { compose_file, recipe, approved, changed_files = {} } = {}) => {
+  const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [] } = {}) => {
+    if (overlay.length && (!approved || target.repos.length !== 1)) throw new Error("oracle overlays require an approved single-repo deployment");
+    for (const entry of overlay) {
+      const { path: rel, bytes } = entry ?? {};
+      if (!Buffer.isBuffer(bytes) || typeof rel !== "string" || rel.includes("\0")
+        || rel.split("/").some((part) => !part || [".", "..", ".git", ".spec-ralph"].includes(part.toLowerCase()) || part.includes("\\"))
+        || target.repos[0].exclude?.some((excluded) => path.resolve(target.repos[0].dir, rel) === path.resolve(excluded)))
+        throw new Error("invalid reproduction oracle path or bytes");
+    }
+    if (new Set(overlay.map((entry) => entry.path)).size !== overlay.length) throw new Error("duplicate reproduction oracle path");
     if (approved) {
       if (compose_file !== undefined || recipe !== undefined) throw new Error(ONLY_SOURCE);
       const model = approved.compose;
@@ -791,6 +803,26 @@ export function deploymentStore(stateDir) {
       // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
       info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false, pathEnv: approved?.path_env });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
+      if (overlay.length) {
+        phase = "install reproduction oracle";
+        info.overlay = Object.create(null);
+        for (const { path: rel, bytes } of overlay) {
+          const parts = rel.split("/");
+          let dest = root;
+          for (const part of parts.slice(0, -1)) {
+            dest = path.join(dest, part);
+            if (!fs.existsSync(dest)) fs.mkdirSync(dest);
+            if (!fs.lstatSync(dest).isDirectory()) throw new Error("reproduction oracle parent is not a directory");
+          }
+          dest = path.join(dest, parts.at(-1));
+          try {
+            if (!fs.lstatSync(dest).isFile()) throw new Error("reproduction oracle target is not a regular file");
+            fs.unlinkSync(dest);
+          } catch (err) { if (err.code !== "ENOENT") throw err; }
+          fs.writeFileSync(dest, bytes, { flag: "wx", mode: 0o644 });
+          info.overlay[rel] = evidenceDigest(bytes);
+        }
+      }
       phase = "resolve Compose recipe";
       const input = path.join(dir, "recipe.json");
       const found = compose_file ?? recipeNames.find((name) => fs.existsSync(path.join(root, name)));
@@ -1211,6 +1243,62 @@ export function deploymentStore(stateDir) {
     if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
     return receipt;
   };
+  const writeRepro = (run, input, result, info, exit = null) => {
+    const { task, id, oracle, phase, attempt, service, environment_sha256, requested_heads } = input;
+    const receipt = {
+      evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run,
+      deployment_id: info?.deployment_id ?? null, target: info?.target ?? null,
+      source: info?.source ?? { heads: requested_heads, digest: null },
+      environment_sha256: info?.environment_sha256 ?? environment_sha256 ?? null,
+      recipe_digest: info?.recipe_digest ?? null,
+      claim: reproClaim(task, id), service, exit_code: exit, expected: null, observation: null,
+      outcome: ["confirmed", "passed"].includes(result.class) ? "verified"
+        : result.class === "unresolved" ? "blocked" : "contradicted",
+      ...(result.reason ? { reason: result.reason } : {}),
+      repro: { task, id, oracle_path: oracle.path, oracle_sha256: oracle.sha256, phase, attempt, class: result.class, executed: result.executed },
+      finished_at: new Date().toISOString(),
+    };
+    fs.mkdirSync(runDir(run), { recursive: true, mode: 0o700 });
+    const bytes = write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+    return { receipt, receipt_sha256: evidenceDigest(bytes) };
+  };
+  const blockedRepro = (run, input) => writeRepro(run, input, { class: "unresolved", reason: input.reason, executed: 0 });
+  const runRepro = async (run, input, ceiling = 120) => {
+    const { deployment_id, oracle, service, cmd, phase, log_file } = input;
+    const dir = location(run, deployment_id);
+    const info = metadata(dir);
+    const model = composeModel(dir);
+    if (info.status !== "ready" || !info.environment_sha256 || !Object.hasOwn(info.overlay ?? {}, oracle.path)
+      || info.overlay[oracle.path] !== oracle.sha256) throw new Error("deployment has no approved reproduction overlay");
+    const blocked = (reason) => writeRepro(run, input, { class: "unresolved", reason, executed: 0 }, info);
+    const matching = await services(dir, info).catch(() => []);
+    if (matching.filter((row) => row.service === service && healthy(row)).length !== 1
+      || matching.filter((row) => row.service === service).length !== 1) return blocked("reproduction service is not uniquely healthy");
+    const verifyOracle = async () => {
+      const { stdout } = await containerExec(dir, info, service, ["sha256sum", "--", oracle.path], 20);
+      return stdout.trim().split(/\s+/)[0] === oracle.sha256;
+    };
+    if (!await verifyOracle().catch(() => false)) return blocked("container oracle digest mismatch");
+    const timeout = Math.max(1, Math.min(input.timeout_sec ?? ceiling, ceiling));
+    let output, exit = 0, killed = false;
+    try { output = await containerExec(dir, info, service, ["sh", "-c", cmd], timeout); }
+    catch (err) {
+      output = err;
+      exit = Number.isInteger(err.code) ? err.code : null;
+      killed = !!err.killed || exit === null;
+    }
+    const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
+    if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
+    if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
+    const result = classifyRun({ phase, cmd, exit, killed, text });
+    if (result.reason) result.reason = redact(result.reason, model);
+    return writeRepro(run, input, result, info, exit);
+  };
+  const evidenceBytes = (run, id) => {
+    if (!/^E-[0-9a-f]{32}$/.test(id ?? "")) return null;
+    try { return fs.readFileSync(path.join(runDir(run), id + ".json")); }
+    catch { return null; }
+  };
   const evidence = (run, id) => {
     if (!/^E-[0-9a-f]{32}$/.test(id ?? "")) return null;
     try { return json(path.join(runDir(run), id + ".json")); }
@@ -1230,7 +1318,7 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, probe, list, evidence, receipts, cleanup, adoptPreflightCaptures };
+  return { start, status, stop, check, probe, list, evidence, evidenceBytes, receipts, cleanup, adoptPreflightCaptures, runRepro, blockedRepro };
 }
 
 // A container baseline record is {claim, base_commit, sigs, capped, truncated, environment, comparator, digest}; its digest

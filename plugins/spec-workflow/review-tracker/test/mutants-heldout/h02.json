@@ -1,0 +1,8 @@
+{
+  "id": "h02",
+  "file": "server/impl.mjs",
+  "find": "if (unassigned.length) throw new ToolError(`picked tasks without a lane:",
+  "replace": "if (unassigned.length > 1) throw new ToolError(`picked tasks without a lane:",
+  "set": "heldout",
+  "note": "A merge starts when a single picked task has never received a lane."
+}

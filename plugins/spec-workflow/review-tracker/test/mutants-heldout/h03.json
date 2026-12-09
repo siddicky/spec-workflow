@@ -1,0 +1,8 @@
+{
+  "id": "h03",
+  "file": "server/impl.mjs",
+  "find": "return s.lanes.filter((l) => l.status === \"done\" && !l.merged && !held.has(l.branch));",
+  "replace": "return s.lanes.filter((l) => l.status === \"done\" && !l.merged);",
+  "set": "heldout",
+  "note": "A completed lane branch can merge while a repair still holds it."
+}

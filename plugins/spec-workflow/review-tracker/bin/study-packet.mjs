@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { exportExperiment, validateBasis } from "../server/experiment.mjs";
-import { canonicalJson, sha256 } from "./study-canonical.mjs";
+import { canonicalJson, rosterDigest, sha256 } from "./study-canonical.mjs";
 
 const LEAK = "study metadata string";
 const BOUND = "evaluation bound to a different artifact";
@@ -132,6 +132,15 @@ export function blindEpisodeV2(archive, study) {
   const episode = (study?.episodes ?? []).find((e) => e?.episode_id === manifest.episode_id);
   if (!isObject(study) || !episode || manifest.roster_sha256 !== study.roster_sha256 || manifest.study_id !== study.protocol?.study_id
     || (manifest.evaluator_id !== undefined && manifest.evaluator_id !== episode.evaluator_id)) throw new Error(NOT_BELONG);
+  if (/^[0-9a-f]{64}$/.test(manifest.roster_sha256) && rosterDigest(study.episodes) !== manifest.roster_sha256)
+    throw new Error(NOT_BELONG);
+  if ((episode.manifest_sha256 !== undefined || /^[0-9a-f]{64}$/.test(manifest.roster_sha256))
+    && sha256(fs.readFileSync(path.join(archive, "manifest.json"))) !== episode.manifest_sha256)
+    throw new Error(NOT_BELONG);
+  if ((manifest.arm !== undefined && episode.arm_id !== undefined && manifest.arm !== episode.arm_id)
+    || (episode.task_id !== undefined && manifest.task_id !== episode.task_id)
+    || (episode.task_revision !== undefined && canonicalJson(manifest.task_revision ?? null) !== canonicalJson(episode.task_revision)))
+    throw new Error(NOT_BELONG);
   const build = latestImplementRun(data);
   const snapshot = build ? data.histories.flat().filter((h) => h.state.run_id === build.run_id && h.state.status === "closed").at(-1) : undefined;
   const missing = snapshot ? [] : ["final artifact missing"];

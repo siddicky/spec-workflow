@@ -2,12 +2,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { exportExperiment } from "../server/experiment.mjs";
+import { experimentArchive, exportExperiment } from "../server/experiment.mjs";
 import { sha256 } from "./study-canonical.mjs";
 import { blindEpisodeV2, latestImplementRun, unreadableRunState, validateEvaluationV2 } from "./study-packet.mjs";
 
 const stateDir = () => process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
-const BUILD_SETTINGS = ["executor_model", "executor_effort", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"];
+const BUILD_SETTINGS = ["executor", "attester", "executor_model", "attester_model", "executor_advisor_model", "executor_effort", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"];
 const IMPORTANT = ["CRITICAL", "MAJOR"];
 const BASES = ["observed", "judgment", "unknown"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -95,7 +95,12 @@ function departuresOf({ study, episode, arm, data, build, manifestBytes }) {
   const settings = { ...(arm?.workflow?.models ?? {}), ...(arm?.workflow?.budgets ?? {}) };
   for (const [key, value] of Object.entries(settings)) {
     if (BUILD_SETTINGS.includes(key)) {
-      if (build && !sameValue(build[key], value)) out.push(`${key} differs from arm`);
+      const role = key === "executor_model" || key === "executor_effort" ? "executor"
+        : key === "attester_model" || key === "attester_effort" ? "attester" : null;
+      const field = key.endsWith("_effort") ? "effort" : "model";
+      const changedCall = role !== null && data.calls.some((call) => call.role === role
+        && call[field] != null && !sameValue(call[field], value));
+      if ((build && !sameValue(build[key], value)) || changedCall) out.push(`${key} differs from arm`);
       continue;
     }
     const lane = /^lanes\.(.+)\.(model|effort)$/.exec(key);
@@ -105,6 +110,11 @@ function departuresOf({ study, episode, arm, data, build, manifestBytes }) {
   }
   const exposed = data.histories.flat().some((snapshot) => isObject(snapshot.state?.experiment) && ["arm", "study_id"].some((k) => Object.hasOwn(snapshot.state.experiment, k)));
   if (exposed) out.push("enrollment record exposes arm");
+  const legacyEnrollment = data.histories.flat().some(({ state }) => {
+    const root = state.experiment?.root;
+    return typeof root === "string" && path.basename(path.dirname(root)) === study.protocol.study_id;
+  });
+  if (legacyEnrollment) out.push("enrollment archive path exposes study id");
   return [...new Set(out)];
 }
 
@@ -154,7 +164,7 @@ function patchMissingOf(root, data, build) {
 }
 
 function episodeRow(study, episode, archiveRoot, diagnostics) {
-  const root = path.join(archiveRoot, study.protocol.study_id, episode.episode_id);
+  const root = experimentArchive(archiveRoot, study.protocol.study_id, episode.episode_id, { version2: true });
   const rowDiagnostics = [];
   const note = (error) => { rowDiagnostics.push(error); diagnostics.push({ episode_id: episode.episode_id, error }); };
   const exported = attempt(() => exportExperiment(root));

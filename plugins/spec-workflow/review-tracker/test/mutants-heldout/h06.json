@@ -1,0 +1,8 @@
+{
+  "id": "h06",
+  "file": "server/impl.mjs",
+  "find": "status: \"closed\",\n        outcome: s.outcome,\n        open_risks: RE.openRisks(s),",
+  "replace": "status: \"open\",\n        outcome: s.outcome,\n        open_risks: RE.openRisks(s),",
+  "set": "heldout",
+  "note": "The close result still reports an open run after completion."
+}

@@ -51,6 +51,15 @@ function exclusive(file, content) {
   }
 }
 
+export function experimentArchive(archiveDir, studyId, episodeId, { version2 = false } = {}) {
+  const legacy = path.join(archiveDir, studyId, episodeId);
+  if (!version2) return legacy;
+  const opaque = path.join(archiveDir, ".episodes-v2", episodeId);
+  // Existing archives remain readable and resumable; new episodes never publish their study id in the path.
+  if (!fs.existsSync(path.join(opaque, "manifest.json")) && fs.existsSync(path.join(legacy, "manifest.json"))) return legacy;
+  return opaque;
+}
+
 export function enrollExperiment(manifestPath, stateDir, { existingOnly = false, dryRun = false } = {}) {
   if (manifestPath === undefined) return null;
   if (typeof manifestPath !== "string" || !path.isAbsolute(manifestPath)) throw new Error("experiment_manifest must be an absolute path");
@@ -60,7 +69,8 @@ export function enrollExperiment(manifestPath, stateDir, { existingOnly = false,
   for (const k of ["hypothesis", "primary_metric", "evaluation_protocol", "assignment_method"]) if (!text(manifest[k])) throw new Error(`experiment ${k} is required`);
   if (!manifest.workflow || typeof manifest.workflow !== "object" || Array.isArray(manifest.workflow)) throw new Error("experiment workflow settings are required");
   // Freeze before the first run. A restart cannot silently relabel an arm or revise its protocol.
-  const root = path.join(stateDir, "experiments", manifest.study_id, manifest.episode_id);
+  const version2 = manifest.roster_sha256 !== undefined;
+  const root = experimentArchive(path.join(stateDir, "experiments"), manifest.study_id, manifest.episode_id, { version2 });
   const content = json(manifest);
   const frozen = path.join(root, "manifest.json");
   if (existingOnly && !fs.existsSync(frozen)) throw new Error("experiment archive does not exist in this state directory");
@@ -69,7 +79,7 @@ export function enrollExperiment(manifestPath, stateDir, { existingOnly = false,
       throw new Error("experiment manifest differs from the frozen archive");
   } else exclusive(frozen, content);
   // A v2 manifest (one with roster_sha256) keeps arm and study labels out of the record a run's state file carries (PD-6).
-  if (manifest.roster_sha256 !== undefined) return { manifest_sha256: hash(content), root, episode_id: manifest.episode_id };
+  if (version2) return { manifest_sha256: hash(content), root, episode_id: manifest.episode_id };
   return { manifest_path: frozen, original_manifest_path: manifestPath, manifest_sha256: hash(content), root, study_id: manifest.study_id, episode_id: manifest.episode_id, task_id: manifest.task_id, arm: manifest.arm };
 }
 
@@ -288,7 +298,8 @@ export function exportExperiment(root) {
     const start = task?.assigned_at ?? null, end = r.returned_at ?? r.recorded_at ?? null;
     const call = { attempt_id: task?.attempt_id ?? null, run_id: s.run_id, lane, role, kind, cycle: r.cycle ?? null, assigned_at: start, returned_at: end,
       elapsed_sec: r.executor_started_at && r.executor_finished_at ? (Date.parse(r.executor_finished_at) - Date.parse(r.executor_started_at))/1000 : start && end ? (Date.parse(end) - Date.parse(start))/1000 : null,
-      exit_code: r.exit_code ?? null, ...metadataOf(snapshot, task?.err_file), result: r };
+      exit_code: r.exit_code ?? null, ...metadataOf(snapshot, task?.err_file),
+      ...(task?.execution ? { launch_configuration: task.execution } : {}), result: r };
     // Assignment identity survives prompt reuse and later snapshots with missing logs.
     const key = `${s.run_id}:${lane}:${kind}:${task?.attempt_id ?? start ?? file}`;
     const previous = calls.get(key);
@@ -310,10 +321,11 @@ export function exportExperiment(root) {
     else for (const l of s.lanes) {
       if (l.attest) add(snapshot, l.id, "attester", l.attest.kind ?? "final", l.attest);
       for (const h of l.history ?? []) if (h.review_assignment) add(snapshot, l.id, "attester", h.review_assignment.kind ?? "final", h.review_assignment);
+      const execution = l.attempts?.findLast((a) => a.attempt_id === l.attempt_id)?.execution;
       const resultFile = l.out_dir && path.join(l.out_dir, "result.json");
       const resultArtifact = snapshot.artifacts.find((a) => a.path === resultFile && a.status === "captured");
       if (!resultArtifact && l.out_dir && l.assigned_at) add(snapshot, l.id, "executor", l.phase ?? "green", {
-        attempt_id: l.attempt_id, iter: l.current_iter, prompt_file: l.prompt_file, output_file: resultFile,
+        attempt_id: l.attempt_id, ...(execution ? { execution } : {}), iter: l.current_iter, prompt_file: l.prompt_file, output_file: resultFile,
         assigned_at: l.assigned_at, err_file: path.join(l.out_dir, "executor.err"),
         status: l.status === "running" ? "assigned" : "interrupted",
       });
@@ -322,7 +334,7 @@ export function exportExperiment(root) {
         try { const data = archiveBlob(resultArtifact); if (!data) continue; r = JSON.parse(data); }
         catch { diagnostics.push({ run_id: s.run_id, path: resultFile, status: "invalid_result_json" }); continue; }
         add(snapshot, l.id, "executor", r.phase ?? "green", {
-          ...r, attempt_id: l.attempt_id, output_file: resultFile, assigned_at: l.assigned_at ?? r.executor_started_at ?? r.started_at,
+          ...r, attempt_id: l.attempt_id, ...(execution ? { execution } : {}), output_file: resultFile, assigned_at: l.assigned_at ?? r.executor_started_at ?? r.started_at,
           returned_at: r.executor_finished_at ?? r.finished_at ?? null, exit_code: r.executor_exit ?? null,
           err_file: path.join(l.out_dir, "executor.err"),
         });

@@ -16,6 +16,9 @@ test("seed 45 rejects a different paused assignment refusal", (t) => {
   const server = path.join(tracker, "server");
   const copy = path.join(scratch, "server");
   const modules = path.join(server, "node_modules");
+  const bin = path.join(scratch, "bin");
+  fs.mkdirSync(bin);
+  fs.copyFileSync(path.join(tracker, "bin", "check-delta.mjs"), path.join(bin, "check-delta.mjs"));
   fs.cpSync(server, copy, { recursive: true, filter: (file) => file !== modules });
   fs.symlinkSync(modules, path.join(copy, "node_modules"));
 

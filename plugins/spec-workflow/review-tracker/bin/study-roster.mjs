@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { enrollExperiment } from "../server/experiment.mjs";
-import { canonicalJson, sha256 } from "./study-canonical.mjs";
+import { rosterDigest, sha256 } from "./study-canonical.mjs";
 
 const ASSIGNMENT_METHOD = "randomized complete blocks (seeded permutation per block)";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/; // the server/experiment.mjs id rule; it excludes ":"
@@ -140,7 +140,7 @@ export function assignStudyV2(protocol, tasks, directory, options = {}) {
     evaluator_id: crypto.randomUUID(),
     task_revision: revisions.get(row.task_id),
   }));
-  const roster_sha256 = sha256(canonicalJson(episodes.map(({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }) => ({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }))));
+  const roster_sha256 = rosterDigest(episodes);
   const protocol_sha256 = sha256(protocolBytes);
   const recorded = { ...protocol, held_out: heldOut };
   const arms = new Map(protocol.arms.map((a) => [a.arm_id, a]));

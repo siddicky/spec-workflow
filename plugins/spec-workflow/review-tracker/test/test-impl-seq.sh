@@ -13,9 +13,10 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl-seq   # real path: the tracker records realpaths
 [[ -n ${RT_IMPL_SEQ_DIR:-} ]] && { mkdir -p -- $RT_IMPL_SEQ_DIR && T=${RT_IMPL_SEQ_DIR:A}; }   # same, for a private directory
-rm -rf $T && mkdir -p $T/srv $T/state $T/work
+rm -rf $T && mkdir -p $T/srv $T/bin $T/state $T/work
 cp $SERVER/*.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 cp $SERVER/routing-menu.json $T/srv/ || exit 2   # router.mjs reads its menu beside itself
+cp $SERVER/../bin/check-delta.mjs $T/bin/ || exit 2
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 INPROC=${SEQ_INPROC:-400}   # sequences in-process (seeds 1..)

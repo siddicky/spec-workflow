@@ -17,3 +17,11 @@ export function canonicalJson(value) {
 export function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
+
+
+// Only preregistered assignment fields enter the roster hash. Paths and archive hashes are recorded separately.
+export function rosterDigest(episodes) {
+  return sha256(canonicalJson(episodes.map(({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }) => ({
+    block_id, task_id, arm_id, episode_id, evaluator_id, task_revision,
+  }))));
+}

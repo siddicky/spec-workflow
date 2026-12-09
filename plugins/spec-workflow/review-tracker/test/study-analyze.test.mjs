@@ -36,7 +36,7 @@ function makeStudy({ blockCount = 2, taskFiles = true, studyId = `analysis-study
     evaluation_window_days: 14, missing_measurement_policy: "count as failure", harness_version: "h-1",
     arms: ARMS.map((arm_id) => ({ arm_id, description: `${arm_id} description`, workflow: armWorkflow(arm_id) })), seed: "00".repeat(32) };
   const study = assignStudyV2(protocol, tasks, dir, { stateDir });
-  const roots = study.episodes.map((e) => path.join(stateDir, "experiments", studyId, e.episode_id));
+  const roots = study.episodes.map((e) => path.join(stateDir, "experiments", ".episodes-v2", e.episode_id));
   return { study, roots, episodes: study.episodes };
 }
 
@@ -118,6 +118,25 @@ test("P-2.3 departures from the arm and the frozen record are listed, and only t
   const expected = [["executor_model differs from arm"], ["executor_effort differs from arm"], ["wave_cap differs from arm"], ["lanes.codex.model differs from arm"],
     ["manifest differs from roster"], ["enrollment record exposes arm"], [], [], []];
   expected.forEach((departures, i) => assert.deepEqual(rowOf(result, episodes[i]).departures, departures, `episode ${i}`));
+});
+
+test("an older schema-2 enrollment reports the identifying archive path", () => {
+  const { study, roots, episodes } = makeStudy({ blockCount: 1 });
+  const archive = path.join(stateDir, "experiments", study.protocol.study_id, episodes[0].episode_id);
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.renameSync(roots[0], archive);
+  closedBuild(archive, { state: { experiment: { root: archive, episode_id: episodes[0].episode_id } } });
+  assert.deepEqual(rowOf(analyze(study), episodes[0]).departures, ["enrollment archive path exposes study id"]);
+});
+
+test("analysis reports frozen executor, attester, and advisor departures", () => {
+  const { study, roots, episodes } = makeStudy({ blockCount: 1 });
+  const arm = study.arms.find((entry) => entry.arm_id === episodes[0].arm_id);
+  Object.assign(arm.workflow.models, { executor: "claude", attester: "codex", executor_advisor_model: "advisor-x" });
+  closedBuild(roots[0], { state: { executor: "codex", attester: "claude", executor_advisor_model: null } });
+  assert.deepEqual(rowOf(analyze(study), episodes[0]).departures, [
+    "executor differs from arm", "attester differs from arm", "executor_advisor_model differs from arm",
+  ]);
 });
 
 test("P-2.4 a task assigned without task_file has task_sha256 null and the row lists task text as missing", () => {

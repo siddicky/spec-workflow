@@ -163,7 +163,11 @@ const FAULT = {
   replace: "    for (const l of retire) {\n      void 0;",
 };
 function serverCopy(name, { fault = false } = {}) {
-  const dir = fresh(name);
+  const trackerCopy = fresh(name);
+  const dir = path.join(trackerCopy, "server");
+  const bin = path.join(trackerCopy, "bin");
+  fs.mkdirSync(bin);
+  fs.copyFileSync(path.join(RT, "bin", "check-delta.mjs"), path.join(bin, "check-delta.mjs"));
   const source = path.join(RT, "server");
   fs.cpSync(source, dir, { recursive: true, filter: (s) => s !== path.join(source, "node_modules") });
   fs.symlinkSync(path.join(source, "node_modules"), path.join(dir, "node_modules"));

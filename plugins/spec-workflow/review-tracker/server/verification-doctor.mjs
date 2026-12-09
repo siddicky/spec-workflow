@@ -68,12 +68,18 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
   const id = deployment?.deployment_id;
   if (!DEPLOYMENT_ID.test(id ?? "")) return fail("ownership", "the deployment has no valid deployment_id");
   const project = `specwf-${id}`;
-  const runDir = path.join(path.resolve(String(stateDir)), "orbstack", String(executionId));
-  const dir = path.join(runDir, id);
-  let stored;
-  try { stored = readJson(path.join(dir, "deployment.json")); }
-  catch { return fail("ownership", "deployment.json cannot be read under the execution's own directory"); }
-  if (!inside(runDir, dir) || path.dirname(dir) !== runDir) return fail("ownership", "deployment.json is not under the execution's own directory");
+  if (typeof executionId !== "string" || !/^[A-Za-z0-9_-]+$/.test(executionId))
+    return fail("ownership", "the execution has no valid id");
+  let dir, stored;
+  try {
+    const root = fs.realpathSync(path.join(stateDir, "orbstack"));
+    const runDir = path.join(root, executionId);
+    dir = path.join(runDir, id);
+    const manifest = path.join(dir, "deployment.json");
+    if (fs.realpathSync(manifest) !== manifest)
+      return fail("ownership", "deployment.json resolves outside its recorded path");
+    stored = readJson(manifest);
+  } catch { return fail("ownership", "deployment.json cannot be read under the execution's own directory"); }
   // the deployment the caller holds and the record on disk must both be this deployment's
   for (const [where, info] of [["the deployment", deployment], ["deployment.json", stored]]) {
     if (info.deployment_id !== id || info.project !== project) return fail("ownership", `${where} does not name project ${project}`);

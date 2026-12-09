@@ -245,7 +245,7 @@ test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflo
     assert.equal(manifest.protocol_sha256, protocolHash);
     assert.equal(manifest.roster_sha256, study.roster_sha256);
     assert.equal("task_file" in manifest, false);
-    const archived = path.join(process.env.REVIEW_TRACKER_STATE_DIR, "experiments", "pilot-study-1", episode.episode_id, "manifest.json");
+    const archived = path.join(process.env.REVIEW_TRACKER_STATE_DIR, "experiments", ".episodes-v2", episode.episode_id, "manifest.json");
     assert.equal(hex(fs.readFileSync(archived)), episode.manifest_sha256);
   }
   // A task without a task file records a null hash.

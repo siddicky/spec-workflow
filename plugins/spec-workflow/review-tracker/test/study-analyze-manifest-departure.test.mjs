@@ -14,7 +14,7 @@ test("flags a changed manifest even when its replacement cannot be parsed", (t) 
 
   t.mock.method(fs, "existsSync", () => false);
   t.mock.method(fs, "readFileSync", (file, encoding) => {
-    assert.equal(file, "/fixture/pilot/e/manifest.json");
+    assert.equal(file, "/fixture/.episodes-v2/e/manifest.json");
     return encoding ? "{" : Buffer.from("{");
   });
 

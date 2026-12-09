@@ -50,6 +50,10 @@ async function scenario({ repros = [["R-1", "tests/r1.test.mjs"]], second = EXEC
   const planFile = path.join(dir, "build.plan.md");
   write(planFile, planText({ steps: 1 }));
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: { steps: 1 }, params: { repro_citations: false } });
+  // Preserve the stored format these historical fixtures exercise. Current builds use the S05 suite.
+  const existing = read(run.state_file);
+  delete existing.repro_container;
+  write(run.state_file, existing);
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const one = await driver.iterate(run, "T-1", EXEC_STEP);
   assert.equal(one.rec.lane_status, "attesting", JSON.stringify(one.rec));
