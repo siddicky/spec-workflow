@@ -206,10 +206,35 @@ function infraReason(code, data, budget) {
   return `driver exit ${code}`;
 }
 
+// Refuses a roster whose source digest is not the one the archived study was enrolled for, so a row is never credited to a
+// study for other source than it ran: the study's harness_version suffix and every enrolled episode's task_revision, in
+// study.json and in its experiment manifest, must name the roster's digest.
+function checkArchiveSource(roster, { study, file }) {
+  const archived = /-src([0-9a-f]{64})(?:-dirty)?$/.exec(String(study.protocol?.harness_version ?? ""))?.[1];
+  if (!archived) throw new Error("archived study's harness_version names no source digest: re-run assign");
+  if (archived !== roster.source_digest)
+    throw new Error(`roster source digest ${roster.source_digest} differs from the archived study's harness_version source digest ${archived}: re-run assign`);
+  if (!Array.isArray(study.episodes) || !study.episodes.length) throw new Error("archived study has no episodes: re-run assign");
+  for (const episode of study.episodes) {
+    const enrolled = episode.task_revision?.source_digest;
+    if (enrolled !== roster.source_digest)
+      throw new Error(`roster source digest ${roster.source_digest} differs from episode ${episode.episode_id} task_revision source digest ${enrolled ?? "(none)"}: re-run assign`);
+  }
+  // the manifest is what a row's observation is recorded into: it must name the same source
+  for (const episode of study.episodes) {
+    let manifest;
+    try { manifest = read(file(episode.episode_id)); } catch (error) { throw new Error(`episode ${episode.episode_id} manifest is unreadable: ${error.message}`); }
+    if (manifest.task_revision?.source_digest !== roster.source_digest)
+      throw new Error(`roster source digest ${roster.source_digest} differs from episode ${episode.episode_id} manifest task_revision source digest ${manifest.task_revision?.source_digest ?? "(none)"}: re-run assign`);
+    if (manifest.harness_version !== study.protocol.harness_version)
+      throw new Error(`episode ${episode.episode_id} manifest harness_version differs from the archived study's: re-run assign`);
+  }
+}
+
 async function execute(out, opts) {
   const roster = read(path.join(out, "roster.json"));
   if (typeof roster.source_digest !== "string" || !/^[0-9a-f]{64}$/.test(roster.source_digest)) throw new Error("roster has no source digest: re-run assign");
-  studyAndManifest(out);
+  checkArchiveSource(roster, studyAndManifest(out));
   if (digestDir(roster.dir).digest !== roster.heldout.digest) throw new Error("held-out set changed since assignment");
   if (digestDir(tuning).digest !== roster.tuning) throw new Error("tuning set changed since assignment");
   if (events(out).length || fs.existsSync(path.join(out, "result.json"))) throw new Error("comparison already started; report its recorded outcomes");

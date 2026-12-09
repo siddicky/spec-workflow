@@ -293,3 +293,104 @@ test("execute runs no live tracker module: a changed live experiment.mjs is refu
   assertRefused(h, h.execute(h.out, "--driver", h.driver));
   assert.equal(fs.existsSync(marker), false, "the live server/experiment.mjs ran before the source check");
 });
+
+// F-007: execute credits rows to the archived study, so the roster's source digest must be the one that study was
+// enrolled for: its harness_version suffix and every enrolled episode's task_revision.
+function archiveForOtherSource(h) {
+  const first = h.assign();
+  assert.equal(first.status, 0, first.stderr);
+  const archiveA = read(path.join(h.out, "study", "study.json"));
+  fs.appendFileSync(path.join(h.tracker, "server", "impl.mjs"), " ");
+  const other = path.join(h.root, "out-b");
+  const second = h.assign(other);
+  assert.equal(second.status, 0, second.stderr);
+  const rosterB = read(path.join(other, "roster.json"));
+  const archiveB = read(path.join(other, "study", "study.json"));
+  assert.notEqual(rosterB.source_digest, read(path.join(h.out, "roster.json")).source_digest);
+  fs.copyFileSync(path.join(other, "roster.json"), path.join(h.out, "roster.json"));
+  return { rosterB, archiveA, archiveB };
+}
+
+function patchStudy(h, edit) {
+  const file = path.join(h.out, "study", "study.json");
+  const study = read(file);
+  edit(study);
+  fs.writeFileSync(file, JSON.stringify(study, null, 2));
+}
+
+function assertArchiveRefused(h, pattern) {
+  const refused = h.execute(h.out, "--driver", h.driver);
+  assert.notEqual(refused.status, 0, "execute ran rows for a roster whose source the archived study was not enrolled for");
+  assert.match(refused.stderr, pattern);
+  for (const name of ["rows.jsonl", "result.json", "tmp", ".execute"]) assert.equal(fs.existsSync(path.join(h.out, name)), false, `${name} exists after the refusal`);
+}
+
+test("F-007 a roster for another source than the archived study's is refused before any row", (t) => {
+  const h = freshTracker(t);
+  const { rosterB, archiveA } = archiveForOtherSource(h);
+  const suffix = `-src${rosterB.source_digest}`;
+  assert.ok(!archiveA.protocol.harness_version.includes(suffix), "the archive was enrolled for the other source");
+  assertArchiveRefused(h, /roster source digest .* differs from the archived study's harness_version/);
+});
+
+test("F-007 an archive whose harness_version names the roster's source but whose episode does not is refused naming the episode", (t) => {
+  const h = freshTracker(t);
+  const { rosterB, archiveB } = archiveForOtherSource(h);
+  patchStudy(h, (study) => {
+    study.protocol.harness_version = archiveB.protocol.harness_version;
+    study.episodes[0].task_revision.source_digest = rosterB.source_digest;
+  });
+  const stale = read(path.join(h.out, "study", "study.json")).episodes[1];
+  assert.notEqual(stale.task_revision.source_digest, rosterB.source_digest);
+  assertArchiveRefused(h, new RegExp(`episode ${stale.episode_id} task_revision`));
+});
+
+test("F-007 an archive whose episodes name the roster's source but whose harness_version does not is refused", (t) => {
+  const h = freshTracker(t);
+  const { rosterB } = archiveForOtherSource(h);
+  patchStudy(h, (study) => { for (const episode of study.episodes) episode.task_revision.source_digest = rosterB.source_digest; });
+  assertArchiveRefused(h, /roster source digest .* differs from the archived study's harness_version/);
+});
+
+test("F-007 an archive that records no source digest is refused", (t) => {
+  const h = freshTracker(t);
+  assert.equal(h.assign().status, 0);
+  patchStudy(h, (study) => { study.protocol.harness_version = study.protocol.harness_version.replace(/-src[0-9a-f]{64}(-dirty)?$/, ""); });
+  assertArchiveRefused(h, /archived study's harness_version names no source digest/);
+  patchStudy(h, (study) => {
+    study.protocol.harness_version += `-src${read(path.join(h.out, "roster.json")).source_digest}`;
+    delete study.episodes[0].task_revision.source_digest;
+  });
+  assertArchiveRefused(h, new RegExp(`episode ${read(path.join(h.out, "study", "study.json")).episodes[0].episode_id} task_revision`));
+});
+
+test("F-007 an archive of a dirty source whose digests match the roster still executes every row", (t) => {
+  const h = freshTracker(t);
+  const git = (...args) => {
+    const r = spawnSync("git", ["-C", h.tracker, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+  };
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+  fs.appendFileSync(path.join(h.tracker, "server", "impl.mjs"), " ");
+  const assigned = h.assign();
+  assert.equal(assigned.status, 0, assigned.stderr);
+  assert.ok(read(path.join(h.out, "study", "study.json")).protocol.harness_version.endsWith("-dirty"));
+  const ran = h.execute(h.out, "--driver", h.driver);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(read(path.join(h.out, "result.json")).rows.length, 4);
+});
+
+test("F-007 an episode manifest enrolled for another source is refused naming the episode, though study.json agrees with the roster", (t) => {
+  const h = freshTracker(t);
+  assert.equal(h.assign().status, 0);
+  const study = read(path.join(h.out, "study", "study.json"));
+  const episode = study.episodes[1];
+  const file = path.join(h.out, "study", `${episode.episode_id}.experiment.json`);
+  const manifest = read(file);
+  assert.equal(manifest.task_revision.source_digest, read(path.join(h.out, "roster.json")).source_digest);
+  manifest.task_revision.source_digest = "0".repeat(64);
+  fs.writeFileSync(file, JSON.stringify(manifest, null, 2));
+  assertArchiveRefused(h, new RegExp(`episode ${episode.episode_id} manifest task_revision`));
+});
