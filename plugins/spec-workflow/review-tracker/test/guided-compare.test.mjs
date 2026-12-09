@@ -175,7 +175,7 @@ test("P-10.3 export refuses when an assigned row's observation is missing", (t) 
 test("P-7.3 planting a known killing tape in either corpus does not affect a fresh comparison", (t) => {
   const h = campaign(t);
   const copied = path.join(h.root, "tracker");
-  for (const name of ["server", "bin", "test"]) {
+  for (const name of ["server", "bin", "companions", "test"]) {
     const from = path.join(here, "..", name), to = path.join(copied, name);
     fs.cpSync(from, to, { recursive: true, filter: (file) => path.basename(file) !== "node_modules" });
   }
