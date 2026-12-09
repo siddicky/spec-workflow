@@ -691,6 +691,95 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 // Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
 // summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
+// Whether a reproduction run that wrote no harness report must still be refused as a Node run. Whether a run is a Node test
+// run is decided only by the harness's own evidence, never by its console text, which the code under test and any wrapper
+// write and can fake or hide:
+//   - the side report Node's test runner writes whenever it runs, wrappers (`npm test`, `sh -c`, make) included, since they
+//     pass the environment on. The callers (classifyRun, reproVerdict) check it first: a run with a report is a Node run and
+//     is classified from the report alone, whatever its console says.
+//   - the command the attester recorded, read here: a `node --test` command, one that names a node binary and a `--test`
+//     flag anywhere (inside a quoted `sh -c` script or a wrapper's argument too), or one that runs a test-file-shaped script
+//     with node directly (`node x.test.mjs`: such a run loads the harness's reporter only late, see nodeRunsTestFile).
+//     Such a run without a report is refused.
+// A run whose command names none of these and that wrote no report is no Node run and takes the ordinary path (a wrapper
+// that strips the environment so that Node writes no report is a known refuse-credit gap). Console text is never read here.
+const NODE_CMD_BINARY = /(?:^|[\s'"/=(;&|])node(?:js)?(?:\.exe)?(?=$|[\s'";&|)])/;
+const NODE_CMD_TEST_FLAG = /(?:^|[\s'"])--test(?=$|[\s'"=;&|)-])/;
+const NODE_CMD_TEST_FILE = /[._-](?:test|spec)\.[cm]?[jt]sx?$/;
+// Whether some simple command runs node with a test-file-shaped script (`node x.test.mjs`): the first operand after the node
+// binary that is no flag (nor a flag's value). A test file named only as an argument of another script that node runs
+// (`node runner.mjs a.test.mjs`, `node node_modules/.bin/jest a.test.js`) is not node's script, so it is no such run.
+function nodeRunsTestFile(cmd) {
+  const commands = shellCommands(cmd);
+  if (commands.unparsed) return false;
+  for (const { operands } of commands) {
+    if (INSPECT_ONLY.has(operands[0]?.value)) continue;
+    const at = operands.findIndex((w) => /(?:^|\/)node(?:js)?(?:\.exe)?$/.test(w.value));
+    if (at < 0) continue;
+    for (let i = at + 1; i < operands.length; i++) {
+      const w = operands[i].value;
+      if (w === "--") { i++; if (i < operands.length && NODE_CMD_TEST_FILE.test(operands[i].value)) return true; break; }
+      if (w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
+      if (NODE_CMD_TEST_FILE.test(w)) return true;
+      break;
+    }
+  }
+  return false;
+}
+// Node's refusal to start its test runner because the --test-reporter and --test-reporter-destination flags do not pair up:
+// a reporter set inside a wrapper (an `npm test` script's own `--test-reporter=dot`) is invisible to the harness, so the
+// flags it appends to NODE_OPTIONS for its report no longer pair and Node runs no test at all. Read only to refuse credit:
+// a run that prints it is never credited, so output that imitates it only costs that run its own credit.
+const NODE_REPORTER_REFUSAL = /--test-reporter\b[\s\S]{0,4000}?must match the number of specified '--test-reporter-destination'/;
+export const nodeReporterRefusal = (text) => NODE_REPORTER_REFUSAL.test(String(text ?? "").replace(ANSI, ""))
+  ? "Node refused the harness's report flags (a reporter set inside the command has no destination), so no test ran" : null;
+export const isNodeRun = (cmd) => {
+  const c = String(cmd ?? "");
+  return isNodeTestRun(c) || (NODE_CMD_BINARY.test(c) && NODE_CMD_TEST_FLAG.test(c)) || nodeRunsTestFile(c);
+};
+// The entries of the machine-readable Node report (the TAP side file the harness's reporter writes, see lane-iter's
+// nodeReportEnv), as { wrappers, bodies, executed }, or null when the text is no such report (missing, empty, not TAP).
+//   - wrappers: failed file-level entries (a parse error, a throw at import, a non-zero process.exitCode). The harness's
+//     reporter types a file-level entry 'file'. Node's own TAP marks a failed one with an `exitCode:` key in its block but
+//     types it 'test'; a text with such an entry is Node's console TAP, not the harness's report, and gives null.
+//   - bodies: failed real test bodies, at any nesting: failureType 'testCodeFailure', no `exitCode:` key, no SKIP/TODO.
+//   - executed: real test bodies that ran: those failed bodies plus every passing test entry that is no suite, no file
+//     entry and no SKIP/TODO.
+// Every key is read only at the entry's own block indentation, never from a nested value (an assertion's `expected:`). A
+// test's own stdout never reaches the file (the reporter drops it), and the TAP reporter escapes a title, so no line of a
+// title or of a test's output can open an entry. Counter comment lines ("# pass N") are never read.
+export function nodeFailedEntries(report) {
+  const lines = String(report ?? "").split(/\r?\n/);
+  if (!/^TAP version \d+\s*$/.test(lines[0])) return null;
+  let wrappers = 0, bodies = 0, executed = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^((?: {4})*)(not ok|ok) \d+ - (.*)$/);
+    if (!m) continue;
+    const pad = `${m[1]}  `;
+    const keys = new Map();
+    // An entry's block runs to its own "..." terminator, and the scan resumes after it: a block's content (a multi-line
+    // error message, an assertion's values) is indented deeper and cannot spell that terminator, so nothing a test puts in
+    // a block is ever read as an entry. A nested entry comes before its parent's line, never inside its block.
+    if (lines[i + 1] === `${pad}---`) {
+      let j = i + 2;
+      for (; j < lines.length && lines[j] !== `${pad}...`; j++) {
+        const k = lines[j].startsWith(pad) && lines[j].slice(pad.length).match(/^([A-Za-z_]\w*):(?: (.*))?$/);
+        if (k && !keys.has(k[1])) keys.set(k[1], (k[2] ?? "").trim());
+      }
+      i = j;
+    }
+    const failed = m[2] === "not ok";
+    // The harness's reporter types every entry that carries a file process's exitCode 'file'; Node's stock TAP reporter
+    // (`--test-reporter=tap` on the console) leaves it 'test'. Such text is the console, not the harness's report.
+    if (keys.has("exitCode") && keys.get("type") !== "'file'") return null;
+    if (keys.get("type") === "'file'") { if (failed) wrappers++; continue; }
+    // a directive follows an unescaped "#": the reporter writes a title's own "#" as "\#"
+    if (keys.get("type") === "'suite'" || / # (?:SKIP|TODO)\b/i.test(m[3].replace(/\\./g, ""))) continue;
+    if (!failed) executed++;
+    else if (keys.get("failureType") === "'testCodeFailure'") { executed++; bodies++; }
+  }
+  return { wrappers, bodies, executed };
+}
 // Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
 // first: an unindented "1..0", then (optionally) the "# Subtest: <file>" line, then the unindented "ok N - <file>" entry.
 // That structure, not the entry's name or the command that ran it, marks a file entry. A file that registers no test at all

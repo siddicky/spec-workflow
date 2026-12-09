@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { classifyRun, creditProblem, cmdProblem, evidenceDigest, RECEIPT_TOP_KEYS, RECEIPT_REPRO_KEYS } from "../server/repro-evidence.mjs";
 
-const PASS = "TAP version 13\nok 1 - value\n1..1\n# tests 1\n# pass 1\n# fail 0\n";
-const FAIL = "TAP version 13\nnot ok 1 - value\n1..1\n# tests 1\n# pass 0\n# fail 1\n";
+// A Node run is classified from the machine-readable report the harness asks Node for (nodeReportFlags), so each fixture
+// is passed as that report, in the reporter's format (an entry's YAML block carries Node's own failure metadata).
+const PASS = "TAP version 13\n# Subtest: value\nok 1 - value\n  ---\n  duration_ms: 0.5\n  type: 'test'\n  ...\n1..1\n# tests 1\n# pass 1\n# fail 0\n";
+const FAIL = "TAP version 13\n# Subtest: value\nnot ok 1 - value\n  ---\n  duration_ms: 0.5\n  type: 'test'\n  failureType: 'testCodeFailure'\n  error: 'Expected values to be strictly equal'\n  code: 'ERR_ASSERTION'\n  ...\n1..1\n# tests 1\n# pass 0\n# fail 1\n";
 const cmd = "node --test tests/a.test.mjs";
-const run = (phase, exit, text, extra) => classifyRun({ phase, exit, text, cmd, ...extra });
+const run = (phase, exit, text, extra) => classifyRun({ phase, exit, text, report: text, cmd, ...extra });
 
 test("P-5.1 interrupted, empty, skipped, refused, missing-module and unrecognized runs are unresolved", () => {
   assert.equal(run("fix", 0, PASS, { timedOut: true }).class, "unresolved");

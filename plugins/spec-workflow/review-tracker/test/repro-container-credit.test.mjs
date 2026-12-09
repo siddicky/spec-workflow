@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { block, reproBuild } from "./helpers/repro-build.mjs";
 import { read, write, receiptsOf } from "./helpers/realign.mjs";
+// What the harness's report request makes Node write for the faked failing run (nodeReportContainerScript): the fake
+// docker's rule writes it where the run asked for it, as Node's own run would.
+const FAILED_REPORT = "TAP version 13\n# Subtest: fixture\nnot ok 1 - fixture\n  ---\n  duration_ms: 0.5\n  type: 'test'\n  failureType: 'testCodeFailure'\n  error: 'Expected values to be strictly equal'\n  code: 'ERR_ASSERTION'\n  ...\n1..1\n# tests 1\n# pass 0\n# fail 1\n";
 
 const fix = "printf '%s\\n' 'export const value = 2;' > src/f.mjs";
 const on = (h, phase, id = "R-1") => h.reps().find((rep) => rep.id === id).runs?.findLast((run) => run.phase === phase);
@@ -144,7 +147,7 @@ test("P-9.3 a passing host merge row still needs independent container credit", 
   await h.attest("", "FIXED");
   const assignment = await h.d.assignMerge(h.build);
   assert.equal(read(assignment.result_path).merge_checks.find((row) => row.repro).exit, 0);
-  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", status: 1, stdout: "TAP version 13\nnot ok 1 - fixture\n1..1\n# tests 1\n# fail 1\n" }] });
+  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", status: 1, stdout: "TAP version 13\nnot ok 1 - fixture\n1..1\n# tests 1\n# fail 1\n", report: FAILED_REPORT }] });
   const merged = await h.d.call("record_wave_merge", h.args);
   assert.equal(merged.all_checks_passed, false);
   assert.equal(h.reps()[0].merge.passed, false);
@@ -214,7 +217,7 @@ test("P-3.5 a corrupted merge receipt causes the tracker to record the merge che
 test("P-3.6 a merge retry credits its fresh receipt on the same revision", async (t) => {
   const h = await fixed(t);
   await h.attest("", "FIXED");
-  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", status: 1, stdout: "TAP version 13\nnot ok 1 - fixture\n1..1\n# tests 1\n# fail 1\n" }] });
+  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", status: 1, stdout: "TAP version 13\nnot ok 1 - fixture\n1..1\n# tests 1\n# fail 1\n", report: FAILED_REPORT }] });
   await h.d.merge(h.build);
   const first = on(h, "merge");
   assert.equal(first.class, "failed");

@@ -46,7 +46,9 @@
 //   unhealthy     [service] or keyed: `ps` reports these services of a running project with Health "unhealthy"
 //   labelOverride {<service>: <project>}: `up` labels that service's container for another project
 //   leave         ["volume", ...]: kinds `down` leaves behind
-//   exec          [{when, service?, stdout, stderr, status}], or keyed {<project>: rules | {<service>: rules}}
+//   exec          [{when, service?, stdout, stderr, status, report?}], or keyed {<project>: rules | {<service>: rules}}; with
+//                 `report`, the rule also writes that text where the run asked Node for its machine-readable report (the
+//                 first quoted --test-reporter-destination in the exec's argv), as Node's own run would
 //   logs, logsHistory   text, or keyed {<project>: text | {<service>: text}}
 // registry.json: {containers: [{id, name, project, service, state, health, image, labels}], volumes: [{id, project, labels}],
 //   networks: [{id, project, labels}], projects: {<project>: {foreign: true}}}. A test may write it before the first call.
@@ -244,7 +246,11 @@ function execOn(c) {
   let rules = keyed(control.exec, project);
   if (rules !== null && typeof rules === "object" && !Array.isArray(rules)) rules = rules[service];
   const rule = (Array.isArray(rules) ? rules : []).find((r) => line.includes(r.when) && (r.service === undefined || r.service === service));
-  if (rule) return { entry: execEntry, status: rule.status ?? 0, stdout: rule.stdout ?? "", stderr: rule.stderr ?? "" };
+  if (rule) {
+    const destination = typeof rule.report === "string" ? /--test-reporter-destination="([^"]+)"/.exec(line)?.[1] : undefined;
+    if (destination) { fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.writeFileSync(destination, rule.report); }
+    return { entry: execEntry, status: rule.status ?? 0, stdout: rule.stdout ?? "", stderr: rule.stderr ?? "" };
+  }
   const cwd = projectDir ?? process.cwd();
   if ((argv[0] === "sha256sum" || argv[0] === "base64") && argv[1] === "--" && argv[2]) {
     let bytes;
