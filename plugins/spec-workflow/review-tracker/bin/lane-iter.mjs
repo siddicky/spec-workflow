@@ -769,17 +769,19 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (nonRun) return { ok: false, reason: `the command ran no test: ${nonRun}` };
   if (infrastructureFailure(text)) return { ok: false, reason: "the command could not run: its output shows an infrastructure failure, not a failing test" };
   // a Node run is judged from its machine-readable report only (run.report, see nodeReportEnv), never from its console text:
-  // without one nothing is verified, and a report whose only failures are file wrappers (a parse error, a throw at import,
-  // process.exitCode) ran no failing test. A failed test body in the report is the failing test itself, so neither the
-  // console's failure lines nor the named files' presence on disk add anything to it.
+  // without one nothing is verified (whatever reporter the command chose, dot, spec or TAP to stdout, and however it is
+  // wrapped: isNodeRun reads the command and the console widely), and a report whose only failures are file wrappers (a
+  // parse error, a throw at import, process.exitCode) ran no failing test. The named files are checked first, for every run:
+  // a failing body from a fallback command (`node --test missing.test.mjs || node --test other.test.mjs`) is not the
+  // reproduction's own failure.
+  const missing = missingNamedTests(wt, cmd, testGlobs);
+  if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
   if (run.report || isNodeRun(cmd, text)) {
     const nodeFailed = nodeFailedEntries(run.report);
     if (!nodeFailed) return { ok: false, reason: `the command exited ${run.exit} without a machine-readable Node test report, so a failing test body cannot be confirmed` };
     if (nodeFailed.bodies === 0) return { ok: false, reason: `the command exited ${run.exit} without a failing test body` };
     return { ok: true };
   }
-  const missing = missingNamedTests(wt, cmd, testGlobs);
-  if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
   const evidence = failureEvidence(log);
   if (!evidence.complete && !evidence.truncated) return { ok: false, reason: `the command exited ${run.exit} without printing any failure, so a failing test cannot be told from a crash` };
   return { ok: true };

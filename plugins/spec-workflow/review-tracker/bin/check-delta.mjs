@@ -694,11 +694,24 @@ const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|
 // Whether a run is a Node test run: a `node --test` command, or console output that is Node's own report (a wrapper such as
 // `npm test` around `node --test`). Such a run is classified only from the machine-readable report the harness asks Node for
 // (see nodeFailedEntries), never from its console text, which a test's own output can imitate.
-export const isNodeRun = (cmd, text) => isNodeTestRun(String(cmd ?? "")) || isNodeReport(String(text ?? "").replace(ANSI, ""));
+// The test is deliberately wide, because a run judged a Node run is only ever refused credit without the harness's report:
+// besides those two, a command that mentions a node binary and a `--test` flag anywhere (inside a quoted `sh -c` script, a
+// wrapper's argument), and console text that carries any of Node's own test-runner marks, under any reporter (dot, junit,
+// spec, TAP): its ERR_TEST_FAILURE code, the quoted 'test failed' cause, the "✖ failing tests:" or "Failed tests:" section,
+// the spec "ℹ tests N" counter or the junit "<!-- tests N -->" counter.
+const NODE_CMD_BINARY = /(?:^|[\s'"/=(;&|])node(?:js)?(?:\.exe)?(?=$|[\s'";&|)])/;
+const NODE_CMD_TEST_FLAG = /(?:^|[\s'"])--test(?=$|[\s'"=;&|)-])/;
+const NODE_CONSOLE_MARK = /\bERR_TEST_FAILURE\b|^\s*'test failed'\s*$|^✖ failing tests:\s*$|^Failed tests:\s*$|^ℹ (?:tests|pass|fail) \d+\s*$|^\s*<!-- tests \d+ -->\s*$/m;
+export const isNodeRun = (cmd, text) => {
+  const c = String(cmd ?? "");
+  const t = String(text ?? "").replace(ANSI, "");
+  return isNodeTestRun(c) || isNodeReport(t) || (NODE_CMD_BINARY.test(c) && NODE_CMD_TEST_FLAG.test(c)) || NODE_CONSOLE_MARK.test(t);
+};
 // The entries of the machine-readable Node report (the TAP side file the harness's reporter writes, see lane-iter's
 // nodeReportEnv), as { wrappers, bodies, executed }, or null when the text is no such report (missing, empty, not TAP).
 //   - wrappers: failed file-level entries (a parse error, a throw at import, a non-zero process.exitCode). The harness's
-//     reporter types a file-level entry 'file'; Node's own TAP marks a failed one with an `exitCode:` key in its block.
+//     reporter types a file-level entry 'file'. Node's own TAP marks a failed one with an `exitCode:` key in its block but
+//     types it 'test'; a text with such an entry is Node's console TAP, not the harness's report, and gives null.
 //   - bodies: failed real test bodies, at any nesting: failureType 'testCodeFailure', no `exitCode:` key, no SKIP/TODO.
 //   - executed: real test bodies that ran: those failed bodies plus every passing test entry that is no suite, no file
 //     entry and no SKIP/TODO.
@@ -726,7 +739,10 @@ export function nodeFailedEntries(report) {
       i = j;
     }
     const failed = m[2] === "not ok";
-    if (keys.get("type") === "'file'" || keys.has("exitCode")) { if (failed) wrappers++; continue; }
+    // The harness's reporter types every entry that carries a file process's exitCode 'file'; Node's stock TAP reporter
+    // (`--test-reporter=tap` on the console) leaves it 'test'. Such text is the console, not the harness's report.
+    if (keys.has("exitCode") && keys.get("type") !== "'file'") return null;
+    if (keys.get("type") === "'file'") { if (failed) wrappers++; continue; }
     // a directive follows an unescaped "#": the reporter writes a title's own "#" as "\#"
     if (keys.get("type") === "'suite'" || / # (?:SKIP|TODO)\b/i.test(m[3].replace(/\\./g, ""))) continue;
     if (!failed) executed++;

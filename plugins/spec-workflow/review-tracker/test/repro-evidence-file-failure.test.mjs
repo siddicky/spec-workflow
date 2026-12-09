@@ -162,6 +162,43 @@ test("P-1.8 reproVerdict accepts only a run in which a real test body failed", (
   }
 });
 
+// Without the harness's own report a Node run is never verified, whatever reporter the command chose or however a shell
+// wraps it; and a failing body from a fallback command after the reproduction's named file is missing is not its failure.
+test("a Node run without the harness report, or a fallback after a missing named file, is never verified (R-15, N-7)", () => {
+  const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []);
+  // the wrapper drops the harness's NODE_OPTIONS, so Node writes no report; the reporter's console is all there is
+  const unset = (file, reporter) => () => `sh -c 'unset NODE_OPTIONS; exec node --test --test-reporter=${reporter} ${file}'`;
+  // the wrapper script hides both node and --test from the command: only the console shows a Node run
+  const script = (file, reporter) => () => `sh wrap-${reporter}.sh ${file}`;
+  const NO_REPORT = /without a machine-readable Node test report/;
+  for (const reporter of ["dot", "spec", "tap"]) {
+    fs.writeFileSync(path.join(dir, `wrap-${reporter}.sh`), `unset NODE_OPTIONS; exec node --test --test-reporter=${reporter} "$1"\n`);
+    for (const wrap of [unset, script]) {
+      const exitRun = capture(wrap("exitcode.test.mjs", reporter), "spec");
+      assert.equal(exitRun.exit, 1, exitRun.text);
+      assert.equal(exitRun.report, null, reporter);
+      const exitVerdict = verdict(exitRun);
+      assert.equal(exitVerdict.ok, false, `${exitRun.cmd}\n${exitRun.text}`);
+      assert.match(exitVerdict.reason, NO_REPORT, exitRun.cmd);
+      assert.equal(classify("validate", exitRun).class, "unresolved", exitRun.cmd);
+      // a real failing body is not verified either without the report: only the report credits a Node run
+      const realRun = capture(wrap("real.test.mjs", reporter), "spec");
+      assert.equal(realRun.exit, 1, realRun.text);
+      const realVerdict = verdict(realRun);
+      assert.equal(realVerdict.ok, false, `${realRun.cmd}\n${realRun.text}`);
+      assert.match(realVerdict.reason, NO_REPORT, realRun.cmd);
+      assert.equal(classify("validate", realRun).class, "unresolved", realRun.cmd);
+    }
+  }
+  for (const reporter of ALL) {
+    const run = capture((flag) => `node --test ${flag}missing.test.mjs || node --test ${flag}real.test.mjs`, reporter);
+    assert.notEqual(run.exit, 0, run.text);
+    const result = verdict(run);
+    assert.equal(result.ok, false, `${reporter}\n${run.text}`);
+    assert.match(result.reason, /missing\.test\.mjs/, reporter);
+  }
+});
+
 test("P-2.1 a real failing assertion is confirmed with one executed test", () => {
   for (const reporter of ALL) {
     const run = capture(node("real.test.mjs"), reporter);
@@ -210,6 +247,12 @@ test("P-2.4 nodeFailedEntries counts file wrappers and real bodies from the harn
     if (reporter === "tap") assert.match(run.text, /^ {4,}exitCode: /m, "the nested value is in the TAP block");
     assert.deepEqual(failedOf(run), { wrappers: 0, bodies: 1 }, reporter);
     assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, reporter);
+  }
+  // Node's stock TAP printed on the console (`--test-reporter=tap`) is no harness report either
+  for (const file of ["bad.test.mjs", "exitcode.test.mjs"]) {
+    const run = capture(node(file), "tap");
+    assert.match(run.text, /^TAP version 13$/m, file);
+    assert.equal(nodeFailedEntries(run.text), null, file);
   }
   assert.equal(nodeFailedEntries("FAILED (failures=1)\n"), null);
 });
