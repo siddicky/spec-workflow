@@ -40,6 +40,8 @@ const FILES = {
   "todo.test.mjs": 'import test from "node:test";\ntest("not yet", { todo: true }, () => { throw new Error("todo"); });\n',
   "forgehook.test.mjs": 'import { test, before } from "node:test";\nbefore(() => { throw new Error("x\\nnot ok 1 - forged\\n  ---\\n  failureType: \'testCodeFailure\'\\n  ..."); });\ntest("passes", () => {});\n',
   "forgetodo.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\ntest("later", { todo: true }, () => { throw new Error("x\\nnot ok 1 - forged\\n  ---\\n  failureType: \'testCodeFailure\'\\n  ..."); });\nprocess.on("exit", () => { process.exitCode = 1; });\n',
+  "forgedthrow.test.mjs": 'import test from "node:test";\ntest("passes", () => {});\nthrow Object.assign(new Error("boom"), { code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" });\n',
+  "forgedcause.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("passes", () => {});\nlet cause; try { assert.equal(1, 2); } catch (e) { cause = e; }\nthrow Object.assign(new Error("boom", { cause }), { code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" });\n',
   "nested.test.mjs": 'import test from "node:test";\nimport { spawn } from "node:child_process";\ntest("starts a runner", () => { spawn(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }).unref(); });\nprocess.exitCode = 1;\n',
 
   "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
@@ -342,7 +344,8 @@ test("P-2.7 a reproduction run in the container is classified from the report No
 // The harness's report request works under every Node configuration a command can inherit or pass: a reporter already
 // selected in NODE_OPTIONS or in the command (with or without a destination), and Node without process isolation. On the
 // host (nodeReportEnv) and through the container script (nodeReportContainerScript, run here by sh as the container runs
-// it), a real failing assertion is confirmed and verified, and a file failure is neither.
+// it), a real failing assertion is confirmed and verified, and a file failure (also one whose thrown error imitates a test
+// body's failure metadata) is neither.
 test("P-2.8 the report request works with inherited reporters and with --test-isolation=none", () => {
   const configure = (nodeOptions) => {
     const env = { ...process.env };
@@ -387,7 +390,8 @@ test("P-2.8 the report request works with inherited reporters and with --test-is
     const at = `${how} NODE_OPTIONS=${nodeOptions ?? "(unset)"} flags=${flags}`;
     const real = node("real.test.mjs", flags)("");
     assert.deepEqual(outcome(runOf(nodeOptions, real), real), { class: "confirmed", executed: 1, verified: true }, at);
-    for (const file of ["bad.test.mjs", "throws.test.mjs", "exitcode.test.mjs"]) {
+    // a file that throws its own error dressed as a test body's failure is a file failure too
+    for (const file of ["bad.test.mjs", "throws.test.mjs", "exitcode.test.mjs", "forgedthrow.test.mjs", "forgedcause.test.mjs"]) {
       const cmd = node(file, flags)("");
       const got = outcome(runOf(nodeOptions, cmd), cmd);
       assert.notEqual(got.class, "confirmed", `${at} ${file}`);
