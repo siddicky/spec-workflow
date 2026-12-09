@@ -6,7 +6,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
-import { classifyRun, evidenceDigest, reproClaim } from "./repro-evidence.mjs";
+import { classifyRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
 import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
 
 const exec = promisify(execFile);
@@ -1280,17 +1280,22 @@ export function deploymentStore(stateDir) {
     };
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle digest mismatch");
     const timeout = Math.max(1, Math.min(input.timeout_sec ?? ceiling, ceiling));
-    let output, exit = 0, killed = false;
-    try { output = await containerExec(dir, info, service, ["sh", "-c", cmd], timeout); }
+    // the command runs as `sh -c cmd` with Node asked for its machine-readable report (nodeReportContainerScript), read back
+    // by its own exec: a Node run is classified from that report only, never from the command's output
+    const asked = nodeReportContainerScript(cmd, `/tmp/sr-node-report-${crypto.randomUUID()}`);
+    let output, exit = 0, killed = false, report = null;
+    try { output = await containerExec(dir, info, service, ["sh", "-c", asked.script], timeout); }
     catch (err) {
       output = err;
       exit = Number.isInteger(err.code) ? err.code : null;
       killed = !!err.killed || exit === null;
     }
+    try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; } catch {}
+    await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text });
+    const result = classifyRun({ phase, cmd, exit, killed, text, report });
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit);
   };

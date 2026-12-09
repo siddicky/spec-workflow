@@ -3,10 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { assignStudyV2 } from "../bin/study-roster.mjs";
-import { enrollExperiment, exportExperiment, recordObservation } from "../server/experiment.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tracker = path.resolve(here, "..");
@@ -24,13 +22,49 @@ function digestDir(dir) {
   return { files, digest: hash(files.map((file) => `${file}\t${hash(fs.readFileSync(path.join(dir, file)))}\n`).join("")) };
 }
 
+// The runnable source of a comparison row, relative to the tracker: what the rows' server copies are made from and
+// everything the default driver (test/guided-seq.mjs) loads or resolves next to itself.
+export const SOURCE_ROOTS = Object.freeze(["server", "bin", "companions", "test/guided-seq.mjs", "test/guided-core.mjs", "test/impl-seq.mjs",
+  "test/impl-invariants.mjs", "test/diagnostic-fields.mjs", "test/helpers/s08-fs-trace.mjs"]);
+
+// sha256 over one `path<TAB>sha256` line per file under the given roots (symlinks followed, node_modules included),
+// paths relative to `root` with "/" separators, sorted by code unit.
+export function sourceDigest(root, entries = SOURCE_ROOTS) {
+  const lines = [];
+  const walk = (rel) => {
+    const abs = path.join(root, ...rel.split("/"));
+    const stat = fs.statSync(abs);
+    if (stat.isDirectory()) for (const name of fs.readdirSync(abs)) walk(`${rel}/${name}`);
+    else if (stat.isFile()) lines.push(`${rel}\t${hash(fs.readFileSync(abs))}\n`);
+  };
+  for (const entry of entries) {
+    if (!fs.existsSync(path.join(root, ...entry.split("/")))) throw new Error(`tracker source is missing ${entry}`);
+    walk(entry);
+  }
+  return hash(lines.sort().join(""));
+}
+
+function sourceDirty(root) {
+  const status = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=normal", "--", ...SOURCE_ROOTS], { encoding: "utf8" });
+  return status.status === 0 ? status.stdout.length > 0 : null;
+}
+
+// The archive modules, loaded from the given tracker root only when needed: execute loads them from its verified private
+// copy, so nothing from the live tree runs once the source has been checked.
+async function trackerModules(root) {
+  const load = (rel) => import(pathToFileURL(path.join(root, ...rel.split("/"))).href);
+  const [roster, experiment] = await Promise.all([load("bin/study-roster.mjs"), load("server/experiment.mjs")]);
+  return { assignStudyV2: roster.assignStudyV2, enrollExperiment: experiment.enrollExperiment,
+    exportExperiment: experiment.exportExperiment, recordObservation: experiment.recordObservation };
+}
+
 function positive(value, name, fallback) {
   const n = Number(value ?? fallback);
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`invalid ${name}`);
   return n;
 }
 
-function assign(out, opts) {
+async function assign(out, opts) {
   const dir = path.resolve(opts["heldout-dir"] ?? path.join(here, "mutants-heldout"));
   const seeds = String(opts.seeds ?? "").split(",").map((s) => positive(s, "seed"));
   if (new Set(seeds).size !== seeds.length || seeds.some((seed) => seed > Math.floor(Number.MAX_SAFE_INTEGER / 100000)))
@@ -38,8 +72,10 @@ function assign(out, opts) {
   const budget = positive(opts["budget-calls"], "budget-calls");
   const heldout = digestDir(dir);
   if (!heldout.files.length) throw new Error("no held-out mutants");
+  const source_digest = sourceDigest(tracker);
+  const source = { source_digest, server_sha256: sourceDigest(tracker, ["server"]), bin_sha256: sourceDigest(tracker, ["bin"]), source_dirty: sourceDirty(tracker) };
   const frozen = {
-    dir, seeds, budget, heldout, tuning: digestDir(tuning).digest,
+    dir, seeds, budget, heldout, tuning: digestDir(tuning).digest, ...source,
     initial: positive(opts.initial, "initial", 8), rare: positive(opts.rare, "rare", 2),
     seqTimeout: positive(opts["seq-timeout-sec"], "seq-timeout-sec", 60),
     rowTimeout: positive(opts["row-timeout-sec"], "row-timeout-sec", 900),
@@ -57,14 +93,14 @@ function assign(out, opts) {
       primary_metric: "held-out mutants detected", evaluation_protocol: "s08-guided-vs-seeded-eval-v1",
       evaluation_protocol_file: path.join(here, "guided-compare-protocol.md"),
       evaluation_window_days: 21, missing_measurement_policy: "Infrastructure failure, incomplete and not_run count as undetected and are listed separately.",
-      harness_version: `s08-guided-${base_sha.slice(0, 12)}`,
+      harness_version: `s08-guided-${base_sha.slice(0, 12)}-src${source_digest}${source.source_dirty === true ? "-dirty" : ""}`,
       held_out: [{ id: "s08-heldout-mutants", role: "held_out", sha256: heldout.digest },
         { id: "s08-tuning-mutants", role: "tuning", sha256: frozen.tuning }],
       arms: arms.map((arm) => ({ arm_id: `s08-${arm}`, description: arm === "seeded" ? "Fixed seeded sequences." : "Transition-guided tape search.", workflow: {
         models: { generator: "none" }, budgets: { tool_calls: budget, seq_timeout_sec: frozen.seqTimeout }, test_generation: arm,
       } })),
     };
-    const tasks = seeds.flatMap((seed) => ["a", "b"].map((suffix) => ({ task_id: `s08-s${seed}-${suffix}`, block_id: `s${seed}`, base_sha })));
+    const tasks = seeds.flatMap((seed) => ["a", "b"].map((suffix) => ({ task_id: `s08-s${seed}-${suffix}`, block_id: `s${seed}`, base_sha, source_digest, source_dirty: source.source_dirty })));
     if (opts["study-cli"]) {
       const protocolFile = path.join(out, "protocol.json"), tasksFile = path.join(out, "tasks.json");
       write(protocolFile, protocol);
@@ -72,11 +108,11 @@ function assign(out, opts) {
       const child = spawnSync(process.execPath, [opts["study-cli"], "assign", protocolFile, tasksFile, studyDir],
         { env: { ...process.env, REVIEW_TRACKER_STATE_DIR: frozen.stateDir }, encoding: "utf8" });
       if (child.status !== 0) throw new Error(child.stderr?.trim() || child.error?.message || "study assignment failed");
-    } else assignStudyV2(protocol, tasks, studyDir, { stateDir: frozen.stateDir });
+    } else (await trackerModules(tracker)).assignStudyV2(protocol, tasks, studyDir, { stateDir: frozen.stateDir });
     read(path.join(studyDir, "study.json"));
   } catch (error) {
     write(path.join(out, "assignment-error.json"), { reason: error.message });
-    report(out);
+    await report(out, await trackerModules(tracker).catch(() => null));
     throw error;
   }
 }
@@ -101,12 +137,13 @@ function studyAndManifest(out) {
   return { study, file: (id) => path.join(studyDir, `${id}.experiment.json`) };
 }
 
-function report(out) {
+async function report(out, modules) {
   const roster = read(path.join(out, "roster.json"));
   const history = events(out);
   const failure = path.join(out, "assignment-error.json");
   const assigned = !fs.existsSync(failure) && fs.existsSync(path.join(out, "study", "study.json"));
   const archive = assigned ? studyAndManifest(out) : null;
+  const { enrollExperiment, exportExperiment, recordObservation } = archive ? modules ?? await trackerModules(tracker) : {};
   const summary = Object.fromEntries(arms.map((arm) => [arm, { heldout_killed: 0, heldout_survived: 0, clean_false_positives: 0,
     outcomes: Object.create(null), transitions: [], classes: { cover: {}, calls: {} }, spent_calls: 0, shrink_calls: 0, wall_sec: 0 }]));
   const rows = roster.rows.map((row) => {
@@ -144,20 +181,60 @@ function report(out) {
   console.log(`guided-only transitions: ${summary.guided.only_in.length}`);
 }
 
-function copyTracker(dir) {
-  for (const name of ["server", "bin"]) {
-    const source = path.join(tracker, name);
-    const target = path.join(dir, name);
-    fs.cpSync(source, target, { recursive: true, dereference: true, filter: (file) => path.basename(file) !== "node_modules" });
-    const modules = path.join(source, "node_modules");
-    if (fs.existsSync(modules)) fs.symlinkSync(fs.realpathSync(modules), path.join(target, "node_modules"));
-  }
+// A row's server/ and bin/: a complete copy of the private tracker copy execute verified, node_modules at every depth
+// included as real files, so a row reads only verified bytes and nothing it writes reaches another row.
+function copyTracker(root, dir) {
+  for (const name of ["server", "bin"]) fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true, dereference: true });
   return path.join(dir, "server");
+}
+
+// Scores one row from the driver's own evidence. A kill needs exit 1 with a recorded detection; a survivor needs exit 0,
+// no detection, and the whole budget spent. Anything else (a timeout, a zero-call run, a detection-less exit 1) is infra.
+export function rowOutcome({ timedOut, code, data, budget }) {
+  if (timedOut || !data || typeof data !== "object") return "infra_error";
+  const detection = data.detection ?? null;
+  if (code === 1 && detection !== null) return "killed";
+  if (code === 0 && detection === null && Number.isSafeInteger(data.spent_calls) && data.spent_calls >= budget) return "survived";
+  return "infra_error";
+}
+
+function infraReason(code, data, budget) {
+  if (!data || typeof data !== "object") return `driver exit ${code} without result`;
+  if (code === 1) return "driver exit 1 without a recorded detection";
+  if (code === 0 && (data.detection ?? null) !== null) return "driver exit 0 with a recorded detection";
+  if (code === 0) return `driver exit 0 after ${data.spent_calls} of ${budget} budgeted calls`;
+  return `driver exit ${code}`;
+}
+
+// Refuses a roster whose source digest is not the one the archived study was enrolled for, so a row is never credited to a
+// study for other source than it ran: the study's harness_version suffix and every enrolled episode's task_revision, in
+// study.json and in its experiment manifest, must name the roster's digest.
+function checkArchiveSource(roster, { study, file }) {
+  const archived = /-src([0-9a-f]{64})(?:-dirty)?$/.exec(String(study.protocol?.harness_version ?? ""))?.[1];
+  if (!archived) throw new Error("archived study's harness_version names no source digest: re-run assign");
+  if (archived !== roster.source_digest)
+    throw new Error(`roster source digest ${roster.source_digest} differs from the archived study's harness_version source digest ${archived}: re-run assign`);
+  if (!Array.isArray(study.episodes) || !study.episodes.length) throw new Error("archived study has no episodes: re-run assign");
+  for (const episode of study.episodes) {
+    const enrolled = episode.task_revision?.source_digest;
+    if (enrolled !== roster.source_digest)
+      throw new Error(`roster source digest ${roster.source_digest} differs from episode ${episode.episode_id} task_revision source digest ${enrolled ?? "(none)"}: re-run assign`);
+  }
+  // the manifest is what a row's observation is recorded into: it must name the same source
+  for (const episode of study.episodes) {
+    let manifest;
+    try { manifest = read(file(episode.episode_id)); } catch (error) { throw new Error(`episode ${episode.episode_id} manifest is unreadable: ${error.message}`); }
+    if (manifest.task_revision?.source_digest !== roster.source_digest)
+      throw new Error(`roster source digest ${roster.source_digest} differs from episode ${episode.episode_id} manifest task_revision source digest ${manifest.task_revision?.source_digest ?? "(none)"}: re-run assign`);
+    if (manifest.harness_version !== study.protocol.harness_version)
+      throw new Error(`episode ${episode.episode_id} manifest harness_version differs from the archived study's: re-run assign`);
+  }
 }
 
 async function execute(out, opts) {
   const roster = read(path.join(out, "roster.json"));
-  studyAndManifest(out);
+  if (typeof roster.source_digest !== "string" || !/^[0-9a-f]{64}$/.test(roster.source_digest)) throw new Error("roster has no source digest: re-run assign");
+  checkArchiveSource(roster, studyAndManifest(out));
   if (digestDir(roster.dir).digest !== roster.heldout.digest) throw new Error("held-out set changed since assignment");
   if (digestDir(tuning).digest !== roster.tuning) throw new Error("tuning set changed since assignment");
   if (events(out).length || fs.existsSync(path.join(out, "result.json"))) throw new Error("comparison already started; report its recorded outcomes");
@@ -171,15 +248,29 @@ async function execute(out, opts) {
   };
   const handlers = Object.fromEntries(["SIGINT", "SIGTERM"].map((signal) => [signal, () => { interrupt = signal; stop(signal); }]));
   for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+  let source = null;
   try {
+    // One private copy of the assigned source, verified before any row; every row and the default driver run from it.
+    const temporary = path.join(out, "tmp");
+    fs.mkdirSync(temporary, { recursive: true });
+    // the real path: guided-seq.mjs runs its main only when argv[1] equals its own (symlink-resolved) module path
+    source = fs.realpathSync(fs.mkdtempSync(path.join(temporary, "tracker-")));
+    for (const entry of SOURCE_ROOTS) {
+      const from = path.join(tracker, ...entry.split("/"));
+      if (!fs.existsSync(from)) throw new Error(`tracker source is missing ${entry}`);
+      fs.cpSync(from, path.join(source, ...entry.split("/")), { recursive: true, dereference: true });
+    }
+    if (sourceDigest(source) !== roster.source_digest) throw new Error("tracker source changed since assignment");
+    const modules = await trackerModules(source);
+    const driver = opts.driver ? path.resolve(opts.driver) : path.join(source, "test", "guided-seq.mjs");
     for (const row of roster.rows) {
       if (interrupt) break;
       const copy = fs.mkdtempSync(path.join(os.tmpdir(), "s08-row-"));
       const rowDir = path.join(out, "runs", String(row.seed), row.arm, row.mutant);
       fs.mkdirSync(rowDir, { recursive: true });
       try {
-        const clean = copyTracker(path.join(copy, "clean"));
-        const candidate = row.mutant === "clean" ? clean : copyTracker(path.join(copy, "candidate"));
+        const clean = copyTracker(source, path.join(copy, "clean"));
+        const candidate = row.mutant === "clean" ? clean : copyTracker(source, path.join(copy, "candidate"));
         if (row.mutant !== "clean") {
           const m = read(path.join(roster.dir, row.mutant));
           const valid = m.set === "heldout" && /^server\/[a-z0-9_-]+\.mjs$/i.test(m.file)
@@ -191,7 +282,7 @@ async function execute(out, opts) {
           fs.writeFileSync(file, text.replace(m.find, () => m.replace));
         }
         const resultFile = path.join(rowDir, "driver-result.json");
-        const args = [path.resolve(opts.driver ?? path.join(here, "guided-seq.mjs")), "--server", candidate, "--clean-server", clean,
+        const args = [driver, "--server", candidate, "--clean-server", clean,
           "--work", rowDir, "--out", resultFile, "--arm", row.arm, "--seed", String(row.seed * 100000), "--budget-calls", String(roster.budget),
           "--initial", String(roster.initial), "--rare", String(roster.rare), "--seq-timeout-sec", String(roster.seqTimeout)];
         append(out, { type: "start", row_id: row.row_id, commands: [process.execPath, ...args] });
@@ -207,24 +298,29 @@ async function execute(out, opts) {
         let data;
         try { data = read(resultFile); } catch {}
         const validResult = Boolean(data && Number.isSafeInteger(data.spent_calls) && data.spent_calls >= 0);
-        const outcome = !timedOut && validResult && end.code === 1 ? "killed" : !timedOut && validResult && end.code === 0 ? "survived" : "infra_error";
+        const outcome = rowOutcome({ timedOut, code: end.code, data, budget: roster.budget });
         append(out, { type: "end", row_id: row.row_id, outcome, driver_result: validResult ? resultFile : null,
-          reason: timedOut ? "row timed out" : end.error ?? (outcome === "infra_error" ? `driver exit ${end.code}${validResult ? "" : " without result"}` : null) });
+          reason: timedOut ? "row timed out" : end.error ?? (outcome === "infra_error" ? infraReason(end.code, data, roster.budget) : null) });
       } finally { fs.rmSync(copy, { recursive: true, force: true }); }
     }
-    report(out);
+    await report(out, modules);
     return interrupt === "SIGINT" ? 130 : interrupt === "SIGTERM" ? 143 : 0;
   } finally {
+    if (source) {
+      fs.rmSync(source, { recursive: true, force: true });
+      try { fs.rmdirSync(path.dirname(source)); } catch {}
+    }
     fs.unlinkSync(path.join(out, ".execute"));
     for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
   }
 }
 
-function exportStudy(out) {
+async function exportStudy(out) {
   const roster = read(path.join(out, "roster.json"));
   const archive = studyAndManifest(out);
   const target = path.join(out, "exports");
   fs.mkdirSync(target, { recursive: true });
+  const { enrollExperiment, exportExperiment } = await trackerModules(tracker);
   const counts = new Map();
   for (const episode of archive.study.episodes) {
     const enrollment = enrollExperiment(archive.file(episode.episode_id), roster.stateDir, { existingOnly: true });
@@ -237,18 +333,23 @@ function exportStudy(out) {
   if (mismatches.length) throw new Error(`expected one observation for: ${mismatches.map((row) => row.row_id).join(", ")}`);
 }
 
-try {
-  const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver"];
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) });
-  const [command, directory] = positionals;
-  if (!values.out && !directory) throw new Error("give --out <comparison directory>");
-  const out = path.resolve(values.out ?? directory);
-  if (command === "assign" || command === "run") assign(out, values);
-  if (command === "execute" || command === "run") process.exitCode = await execute(out, values);
-  else if (command === "report") report(out);
-  else if (command === "export") exportStudy(out);
-  else if (command !== "assign") throw new Error("expected assign, execute, run, report or export");
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+async function main() {
+  try {
+    const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver"];
+    const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) });
+    const [command, directory] = positionals;
+    if (!values.out && !directory) throw new Error("give --out <comparison directory>");
+    const out = path.resolve(values.out ?? directory);
+    if (command === "assign" || command === "run") await assign(out, values);
+    if (command === "execute" || command === "run") process.exitCode = await execute(out, values);
+    else if (command === "report") await report(out);
+    else if (command === "export") await exportStudy(out);
+    else if (command !== "assign") throw new Error("expected assign, execute, run, report or export");
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
+
+const invoked = process.argv[1] ? (() => { try { return fs.realpathSync(process.argv[1]); } catch { return path.resolve(process.argv[1]); } })() : null;
+if (invoked && invoked === fs.realpathSync(fileURLToPath(import.meta.url))) await main();

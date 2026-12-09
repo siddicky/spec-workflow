@@ -22,8 +22,10 @@ test("P-10.1 a frozen comparison accounts for every row and exports one observat
   fs.writeFileSync(driver, `import fs from "node:fs";
 const args = process.argv;
 const arg = (key) => args[args.indexOf(key) + 1];
-fs.writeFileSync(arg("--out"), JSON.stringify({ spent_calls: 10 }));
-process.exitCode = arg("--server").includes("/candidate/") ? 1 : 0;`);
+const killed = arg("--server").includes("/candidate/");
+const budget = Number(arg("--budget-calls"));
+fs.writeFileSync(arg("--out"), JSON.stringify({ spent_calls: killed ? 3 : budget, detection: killed ? { index: 0, class: "fixture" } : null }));
+process.exitCode = killed ? 1 : 0;`);
   const out = path.join(root, "out");
   const call = (...args) => spawnSync(process.execPath, [cli, ...args, "--out", out], { encoding: "utf8", env: { ...process.env, REVIEW_TRACKER_STATE_DIR: path.join(root, "state") } });
   const assigned = call("assign", "--seeds", "1", "--budget-calls", "10", "--heldout-dir", held);
@@ -67,7 +69,7 @@ test("P-2.3 inter-arm coverage reports only transitions unique to each arm", (t)
   fs.writeFileSync(driver, `import fs from "node:fs";
 const arg = (key) => process.argv[process.argv.indexOf(key) + 1];
 const transitions = arg("--arm") === "seeded" ? {a:1,b:2} : {b:1,c:2};
-fs.writeFileSync(arg("--out"), JSON.stringify({ spent_calls: 10, coverage: { transitions } }));`);
+fs.writeFileSync(arg("--out"), JSON.stringify({ spent_calls: Number(arg("--budget-calls")), detection: null, coverage: { transitions } }));`);
   assert.equal(h.call("execute", "--driver", driver).status, 0);
   assert.deepEqual(h.result().arms.seeded.only_in, ["a"]);
   assert.deepEqual(h.result().arms.guided.only_in, ["c"]);
@@ -144,7 +146,7 @@ test("P-10.2 separated row outcomes reconcile with the frozen roster budget", (t
   const driver = path.join(h.root, "driver.mjs");
   fs.writeFileSync(driver, `import fs from "node:fs";
 const out = process.argv[process.argv.indexOf("--out") + 1];
-fs.writeFileSync(out, JSON.stringify({ spent_calls: 11, shrink_calls: 3, wall_sec: 1 }));`);
+fs.writeFileSync(out, JSON.stringify({ spent_calls: 11, shrink_calls: 3, wall_sec: 1, detection: null }));`);
   assert.equal(h.call("execute", "--driver", driver).status, 0);
   assert.equal(h.result().rows.length, 4);
   for (const arm of ["seeded", "guided"]) {
@@ -173,7 +175,7 @@ test("P-10.3 export refuses when an assigned row's observation is missing", (t) 
 test("P-7.3 planting a known killing tape in either corpus does not affect a fresh comparison", (t) => {
   const h = campaign(t);
   const copied = path.join(h.root, "tracker");
-  for (const name of ["server", "bin", "test"]) {
+  for (const name of ["server", "bin", "companions", "test"]) {
     const from = path.join(here, "..", name), to = path.join(copied, name);
     fs.cpSync(from, to, { recursive: true, filter: (file) => path.basename(file) !== "node_modules" });
   }

@@ -5280,13 +5280,69 @@ export function registerImplTools(tools, H) {
     }
     return rows;
   };
+  // assign_wave_merge: one entry per reproduction a merge row names ({task, id, lane, carried}); carried: its lane merged in
+  // an earlier wave or was superseded, so its reproduction is on every merged head from now on
+  const reproRowsOf = (s, rows) => {
+    const out = [];
+    for (const row of rows) {
+      for (const x of row.repros ?? []) {
+        const [task, id] = x.id.split("/");
+        if (out.some((o) => o.task === task && o.id === id)) continue;
+        const lane = s.lanes.find((l) => l.id === x.lane);
+        out.push({ task, id, lane: x.lane, carried: Boolean(lane && (lane.merged === true || lane.status === "superseded")) });
+      }
+    }
+    return out;
+  };
+  // record_wave_merge: the reproductions the merge must answer for, from run state only (no git ref is read): a carried one
+  // always; one of a lane assigned in this wave unless the result lists the lane's branch under conflicts or errors (a lane
+  // simply missing from merged/already is still required). -> a failing merge check for each required one the result has no
+  // row for, and, in a build that runs reproductions in the container, for each that has a row but no merge-phase receipt.
+  const requiredReproRows = (s, wave, r) => {
+    const unlandedBranches = new Set([...(r.conflicts ?? []), ...(r.errors ?? [])].map((x) => x.branch));
+    // record_wave_merge refuses an assignment without the snapshot (assignedReproRows), so a missing one never reads as none
+    return assignedReproRows(wave).filter((x) => x.carried || !unlandedBranches.has(s.lanes.find((l) => l.id === x.lane)?.branch));
+  };
+  // the reproductions stored at assign_wave_merge; an assignment made before repro_rows existed has no snapshot, and treating
+  // that as "no reproductions required" would credit a merge without the evidence it claims
+  const assignedReproRows = (wave) => {
+    const rows = wave.merge_assigned?.repro_rows;
+    if (!Array.isArray(rows))
+      throw new ToolError(`wave ${wave.n} merge was assigned without a repro_rows snapshot (by a tracker from before it was kept), so the reproductions it must answer for are unknown: run assign_wave_merge again, launch its command, then record_wave_merge`);
+    return rows;
+  };
+  const missingReproChecks = (s, wave, r, resultIds) => {
+    const assigned = wave.merge_assigned;
+    const required = requiredReproRows(s, wave, r);
+    const out = [];
+    for (const x of required) {
+      const key = `${x.task}/${x.id}`;
+      const task = s.tasks.find((t) => t.id === x.task);
+      const rep = (task?.repros ?? []).find((q) => q.id === x.id);
+      const hasRow = resultIds.has(key);
+      const noReceipt = hasRow && s.repro_container?.on && rep?.status === "verified"
+        && !(rep.runs ?? []).some((run) => run.phase === "merge" && run.attempt?.attempt_id === assigned.attempt_id);
+      if (hasRow && !noReceipt) continue;
+      const lane = s.lanes.find((l) => l.id === x.lane);
+      const cmd = rep ? withRepo(multi(s) ? (rep.repo ?? (lane && laneRepo(s, lane))) : null, rep.cmd) : key;
+      out.push({ ac: null, cmd, repro: key, lane: x.lane, repros: [{ id: key, lane: x.lane }], check_kind: "behavioral_test", require_ran: true,
+        exit: 1, acceptance_valid: false, acceptance_reason: `assigned reproduction ${key} has no merge result` });
+      if (rep) {
+        rep.merge = { wave: wave.n, passed: false, at: H.nowIso() };
+        H.pushEvent(s, `repro ${key} FAILED on the merged head (wave ${wave.n}): assigned, but the merge has no result for it`);
+      }
+    }
+    return out;
+  };
   // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
   // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
   const namedRepros = (row) => row.repros ?? (row.repro ? [{ id: row.repro, lane: row.lane }] : []);
-  const reproMergeResults = (s, wave, rows, proof = null) => {
+  // requiredLanes: lanes whose reproductions the merge must answer for (requiredReproRows); a row of one counts even when the
+  // result leaves out the lane's landing entry, so a present row is judged on its own exit rather than dropped as missing
+  const reproMergeResults = (s, wave, rows, proof = null, requiredLanes = new Set()) => {
     const landed = (laneId) => {
       const l = s.lanes.find((x) => x.id === laneId);
-      return Boolean(l && (l.merged === true || l.status === "superseded"));
+      return requiredLanes.has(laneId) || Boolean(l && (l.merged === true || l.status === "superseded"));
     };
     // a row names its reproductions in `repros` ({id, lane}); a plain reproduction row from an older manifest names one in `repro`
     const named = namedRepros;
@@ -6543,6 +6599,8 @@ export function registerImplTools(tools, H) {
       // could satisfy out of order, the cheapest way. Regression checks from gate findings always run.
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
       const obligations = splitVerificationObligations(s, lanes);
+      // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
+      const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
@@ -6561,8 +6619,7 @@ export function registerImplTools(tools, H) {
         checks: {
           verification: s.verification,
           ...(obligations.activated.length ? { activated_verification: obligations.activated } : {}),
-          // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-          merge: (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })(),
+          merge: mergeRows,
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -6584,7 +6641,9 @@ export function registerImplTools(tools, H) {
       const launch_spec = { bin: "wave-merge.mjs", args, out: path.join(dir, "wave-merge.out"), err: path.join(dir, "wave-merge.err") };
       const command = launchCommand(s, launch_spec);
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      // repro_rows: every reproduction a merge row of this manifest names, kept in run state (the worker writes only its
+      // result): record_wave_merge requires a result for each, whatever the result or an edited manifest says
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -6621,7 +6680,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const pre = loadImpl(params.run_id);
@@ -6629,6 +6688,7 @@ export function registerImplTools(tools, H) {
       const initialWave = needWave(pre);
       if (!initialWave.merge_assigned) throw new ToolError("assign_wave_merge first");
       if (initialWave.merge) throw new ToolError(`wave ${initialWave.n} merge is already recorded`);
+      assignedReproRows(initialWave);
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
@@ -6703,7 +6763,9 @@ export function registerImplTools(tools, H) {
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
-      r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof);
+      r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
+      // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
+      r.merge_checks.push(...missingReproChecks(s, wave, r, new Set(r.merge_checks.flatMap(namedRepros).map((x) => x.id))));
       const newTasks = [];
       const conflicts = [];
       for (const c of r.conflicts ?? []) {
@@ -6771,6 +6833,9 @@ export function registerImplTools(tools, H) {
       // failing check" task: the code it checks is not on the merged head yet. Verification and regression
       // checks never wait.
       const lateDeferred = [];
+      // a row that runs a reproduction this merge must answer for is that reproduction's evidence: it fails the merge even
+      // when the plan AC it is tagged onto waits on an unlanded task, or the merge would be credited without it
+      const requiredRepros = new Set(requiredReproRows(s, wave, r).map((x) => `${x.task}/${x.id}`));
       // A workspace run whose merge left a branch out of some repo (a conflict or an error) is not the whole change: a
       // Verification command that newly fails may fail only for that. It waits for the repair, like an AC check whose
       // step has not landed, instead of becoming a fix task for something a lane is already doing.
@@ -6783,6 +6848,7 @@ export function registerImplTools(tools, H) {
           if (waiting.length) return waiting;
         }
         if (c.kind === "verification" || !c.ac || s.merge_checks.some((m) => m.regression_for && m.cmd === c.cmd)) return [];
+        if (c.kind === "merge" && namedRepros(c).some((x) => requiredRepros.has(x.id))) return [];
         // who answers for the check: for an AC's merge check the done tasks that deliver the AC; for a local check
         // the task that holds it while that task is done; if that task was closed since the merge was assigned (or
         // the row names the closed task the check came from), the tasks that hold the check now, fix tasks aside
@@ -6987,19 +7053,33 @@ export function registerImplTools(tools, H) {
   // itself (conflicts, protected files) or the diff cannot be measured. Carried findings do not force a
   // full gate: each needs only its FIXED attestation from a lane other than its reporter, which the gate
   // run's next_action assigns to any gate lane, a sat-out one included. A wave that landed nothing and
-  // has no carried finding never gets here: open_wave_gate records scope "none" (no review) for it.
+  // has no carried finding never gets here: open_wave_gate records scope "none" (no review) for it, except an
+  // adaptive-v1 wave with one of the four escalation reasons (adaptiveEmptyWaveReason), which gets its full gate here.
+  // The adaptive-v1 escalation inputs that come from the wave's affected tasks and its merge: a merge conflict, an
+  // unresolved reproduction, a replan, a protected change. The final-completion and integration-boundary reasons are
+  // the caller's (gateScope adds them; an empty wave takes neither).
+  function adaptiveEscalation(s, wave) {
+    const affected = new Set([...(wave.task_ids ?? []), ...(wave.merge.merged ?? []).map((id) => s.lanes.find((lane) => lane.id === id)?.task_id)]);
+    const tasks = s.tasks.filter((task) => affected.has(task.id));
+    return {
+      conflicts: Boolean(wave.merge.conflicts?.length),
+      unresolvedReproduction: tasks.some((task) => task.repros?.some((rep) => rep.status === "unresolved")),
+      replan: OR.replanAfterOf(s) > 0 && tasks.some((task) =>
+        OR.reviewStatus(s, task, laneDirOf(s)).max_streak >= OR.replanAfterOf(s)),
+      protectedChange: tasks.some((task) => task.protected_edits?.length),
+    };
+  }
+  // The adaptive-v1 reason, if any, that keeps an empty nonfinal wave from the no-review shortcut: only the four
+  // escalation inputs count (final false, and a boundary no wave number is a multiple of).
+  const adaptiveEmptyWaveReason = (s, wave) =>
+    adaptiveReviewReason({ final: false, wave: 1, boundary: Number.POSITIVE_INFINITY, ...adaptiveEscalation(s, wave) });
+
   function gateScope(s, wave) {
     const full = (why) => ({ scope: "full", why, sat_out: [] });
     if (s.review_policy === "adaptive-v1") {
-      const affected = new Set([...(wave.task_ids ?? []), ...(wave.merge.merged ?? []).map((id) => s.lanes.find((lane) => lane.id === id)?.task_id)]);
-      const tasks = s.tasks.filter((task) => affected.has(task.id));
       const reason = adaptiveReviewReason({
         final: !openTasks(s).length, wave: wave.n, boundary: s.review_boundary_interval ?? 2,
-        conflicts: Boolean(wave.merge.conflicts?.length),
-        unresolvedReproduction: tasks.some((task) => task.repros?.some((rep) => rep.status === "unresolved")),
-        replan: OR.replanAfterOf(s) > 0 && tasks.some((task) =>
-          OR.reviewStatus(s, task, laneDirOf(s)).max_streak >= OR.replanAfterOf(s)),
-        protectedChange: tasks.some((task) => task.protected_edits?.length),
+        ...adaptiveEscalation(s, wave),
       });
       if (reason) return full(`adaptive-v1: ${reason}`);
       const lanes = gateRoster(s);
@@ -7130,7 +7210,7 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
+      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested. Under review_policy adaptive-v1, a nonfinal wave that landed nothing still gets a full gate (why \"adaptive-v1: <reason>\") when its affected tasks have a merge conflict, an unresolved reproduction, a replan or a protected change; the integration boundary and final completion do not escalate an empty wave.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -7197,7 +7277,7 @@ export function registerImplTools(tools, H) {
       if (nothingLanded(s, wave) && !((s.review_policy === "reduced" || s.review_policy === "adaptive-v1") && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
-        if (!waiting.length && !pendingDiscoveries(s).length) {
+        if (!waiting.length && !pendingDiscoveries(s).length && !(s.review_policy === "adaptive-v1" && adaptiveEmptyWaveReason(s, wave))) {
           wave.gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
           H.pushEvent(s, `wave ${wave.n} gate: no review (${wave.gate_scope.why})`);
           H.saveRun(s);
