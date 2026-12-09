@@ -34,6 +34,20 @@ jobs:
         # mermaid + jsdom add validation of Mermaid diagrams.
         run: npm install --global openwiki@0.9.0 mermaid@11.16.0 jsdom@29.1.1
 
+      - name: Stream OpenWiki progress to the log
+        # --print buffers every progress line until the run ends, so a long run
+        # shows nothing. Write each event as it arrives instead. Fails if the
+        # pinned 0.9.0 source no longer matches, rather than silently buffering.
+        run: |
+          f="$(npm root --global)/openwiki/dist/cli/runners.js"
+          grep -q 'output.push(event.text);' "$f"
+          grep -q 'output.push(formatRepositoryPrintProgress(event, command.command));' "$f"
+          sed -i \
+            -e 's/output.push(event.text);/process.stdout.write(event.text);/' \
+            -e 's/output.push(formatRepositoryPrintProgress(event, command.command));/process.stdout.write(formatRepositoryPrintProgress(event, command.command));/' \
+            "$f"
+          ! grep -q 'output.push(' "$f"
+
       - name: Run OpenWiki
         id: openwiki
         continue-on-error: true
@@ -45,7 +59,8 @@ jobs:
           OPENAI_COMPATIBLE_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
           OPENWIKI_MODEL_ID: gpt-6.2-sol
           OPENWIKI_REASONING_EFFORT: low
-          OPENWIKI_PAGE_CONCURRENCY: "10"
+          OPENWIKI_PAGE_CONCURRENCY: "8"  # OpenWiki 0.9.0 maximum
+          OPENWIKI_DEBUG: "1"
           OPENWIKI_OPENAI_COMPATIBLE_REASONING_EFFORT_SUPPORTED: "true"
           # LangSmith tracing off.
           LANGCHAIN_TRACING_V2: "false"
