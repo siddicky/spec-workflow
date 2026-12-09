@@ -21,9 +21,10 @@ export const evidenceDigest = (bytes) => createHash("sha256").update(bytes).dige
 //     is the file's own thrown value, so it can imitate a body's metadata; Node places a file entry at line 1, column 1, so
 //     an entry there that Node did not relay from a file's process (no `entryFile`) is a file entry too (a real test
 //     registered at 1:1 under `--test-isolation=none` is then not credited, never wrongly credited). A passing
-//     top-level entry is a test only when Node relayed it from a file's process (`entryFile`); a file that registered no
-//     test passes without it. Without process isolation no entry has `entryFile`, so a passing run there is never credited
-//     (a file that registered no test cannot be told from a test), while a failing test body still is.
+//     top-level entry is a file entry by the same location rule: Node places the entry of a file that registered no test
+//     at 1:1, and a test is located at its own call. `entryFile` alone cannot decide it: Node 22 never sets it, and no
+//     Node sets it without process isolation. A test registered at 1:1 that Node did not relay from a file's process
+//     is then not credited, never wrongly credited.
 //   - Node pairs the n-th --test-reporter with the n-th --test-reporter-destination, NODE_OPTIONS first, then the command's.
 //     The flags appended to NODE_OPTIONS keep every pair well-formed: one stdout destination for each reporter already in
 //     NODE_OPTIONS that has none, then exactly one pair for this report, then one stdout destination for each reporter in
@@ -36,7 +37,7 @@ const args = [...process.execArgv, ...String(process.env.NODE_OPTIONS ?? "").spl
 const runner = args.includes("--test");
 const bodyFailure = (error) => error?.code === "ERR_TEST_FAILURE" && Boolean(error.failureType) && !Object.hasOwn(error, "exitCode");
 const fileLocation = (data) => !data.entryFile && data.line === 1 && data.column === 1;
-const fileEntry = (event) => event.type === "test:fail" ? !bodyFailure(event.data.details?.error) || fileLocation(event.data) : runner && !event.data.entryFile;
+const fileEntry = (event) => event.type === "test:fail" ? !bodyFailure(event.data.details?.error) || fileLocation(event.data) : runner && fileLocation(event.data);
 let owner = false;
 try { fs.closeSync(fs.openSync(${JSON.stringify(lock)}, "wx")); owner = true; } catch {}
 async function* marked(source) {
