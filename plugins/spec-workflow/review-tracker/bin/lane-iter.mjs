@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -769,14 +769,17 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (nonRun) return { ok: false, reason: `the command ran no test: ${nonRun}` };
   if (infrastructureFailure(text)) return { ok: false, reason: "the command could not run: its output shows an infrastructure failure, not a failing test" };
   // a Node run is judged from its machine-readable report only (run.report, see nodeReportEnv), never from its console text:
-  // without one nothing is verified (whatever reporter the command chose, dot, spec or TAP to stdout, and however it is
-  // wrapped: isNodeRun reads the command and the console widely), and a report whose only failures are file wrappers (a
+  // a run with a report is a Node run whatever its console says; one without is a Node run only when its recorded command
+  // names a node test runner (isNodeRun reads the command, never the console, which the code under test and wrappers write),
+  // and then nothing is verified. A report whose only failures are file wrappers (a
   // parse error, a throw at import, process.exitCode) ran no failing test. The named files are checked first, for every run:
   // a failing body from a fallback command (`node --test missing.test.mjs || node --test other.test.mjs`) is not the
   // reproduction's own failure.
   const missing = missingNamedTests(wt, cmd, testGlobs);
   if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
-  if (run.report || isNodeRun(cmd, text)) {
+  const refused = nodeReporterRefusal(text);
+  if (refused) return { ok: false, reason: `the command could not run: ${refused}` };
+  if (run.report || isNodeRun(cmd)) {
     const nodeFailed = nodeFailedEntries(run.report);
     if (!nodeFailed) return { ok: false, reason: `the command exited ${run.exit} without a machine-readable Node test report, so a failing test body cannot be confirmed` };
     if (nodeFailed.bodies === 0) return { ok: false, reason: `the command exited ${run.exit} without a failing test body` };

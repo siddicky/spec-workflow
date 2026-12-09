@@ -691,21 +691,31 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 // Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
 // summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
-// Whether a run is a Node test run: a `node --test` command, or console output that is Node's own report (a wrapper such as
-// `npm test` around `node --test`). Such a run is classified only from the machine-readable report the harness asks Node for
-// (see nodeFailedEntries), never from its console text, which a test's own output can imitate.
-// The test is deliberately wide, because a run judged a Node run is only ever refused credit without the harness's report:
-// besides those two, a command that mentions a node binary and a `--test` flag anywhere (inside a quoted `sh -c` script, a
-// wrapper's argument), and console text that carries any of Node's own test-runner marks, under any reporter (dot, junit,
-// spec, TAP): its ERR_TEST_FAILURE code, the quoted 'test failed' cause, the "✖ failing tests:" or "Failed tests:" section,
-// the spec "ℹ tests N" counter or the junit "<!-- tests N -->" counter.
+// Whether a reproduction run that wrote no harness report must still be refused as a Node run. Whether a run is a Node test
+// run is decided only by the harness's own evidence, never by its console text, which the code under test and any wrapper
+// write and can fake or hide:
+//   - the side report Node's test runner writes whenever it runs, wrappers (`npm test`, `sh -c`, make) included, since they
+//     pass the environment on. The callers (classifyRun, reproVerdict) check it first: a run with a report is a Node run and
+//     is classified from the report alone, whatever its console says.
+//   - the command the attester recorded, read here: a `node --test` command, or one that names a node binary and either a
+//     `--test` flag or a test-file-shaped word (`x.test.mjs`, `x_test.js`, `x.spec.ts`: a test file run directly, which
+//     loads the harness's reporter only late) anywhere, inside a quoted `sh -c` script or a wrapper's argument too. Such a
+//     run without a report is refused.
+// A run whose command names none of these and that wrote no report is no Node run and takes the ordinary path (a wrapper
+// that strips the environment so that Node writes no report is a known refuse-credit gap). Console text is never read here.
 const NODE_CMD_BINARY = /(?:^|[\s'"/=(;&|])node(?:js)?(?:\.exe)?(?=$|[\s'";&|)])/;
 const NODE_CMD_TEST_FLAG = /(?:^|[\s'"])--test(?=$|[\s'"=;&|)-])/;
-const NODE_CONSOLE_MARK = /\bERR_TEST_FAILURE\b|^\s*'test failed'\s*$|^✖ failing tests:\s*$|^Failed tests:\s*$|^ℹ (?:tests|pass|fail) \d+\s*$|^\s*<!-- tests \d+ -->\s*$/m;
-export const isNodeRun = (cmd, text) => {
+const NODE_CMD_TEST_FILE = /[._-](?:test|spec)\.[cm]?[jt]sx?(?=$|[\s'";&|)])/;
+// Node's refusal to start its test runner because the --test-reporter and --test-reporter-destination flags do not pair up:
+// a reporter set inside a wrapper (an `npm test` script's own `--test-reporter=dot`) is invisible to the harness, so the
+// flags it appends to NODE_OPTIONS for its report no longer pair and Node runs no test at all. Read only to refuse credit:
+// a run that prints it is never credited, so output that imitates it only costs that run its own credit.
+const NODE_REPORTER_REFUSAL = /--test-reporter\b[\s\S]{0,4000}?must match the number of specified '--test-reporter-destination'/;
+export const nodeReporterRefusal = (text) => NODE_REPORTER_REFUSAL.test(String(text ?? "").replace(ANSI, ""))
+  ? "Node refused the harness's report flags (a reporter set inside the command has no destination), so no test ran" : null;
+export const isNodeRun = (cmd) => {
   const c = String(cmd ?? "");
-  const t = String(text ?? "").replace(ANSI, "");
-  return isNodeTestRun(c) || isNodeReport(t) || (NODE_CMD_BINARY.test(c) && NODE_CMD_TEST_FLAG.test(c)) || NODE_CONSOLE_MARK.test(t);
+  return isNodeTestRun(c) || (NODE_CMD_BINARY.test(c) && (NODE_CMD_TEST_FLAG.test(c) || NODE_CMD_TEST_FILE.test(c)));
 };
 // The entries of the machine-readable Node report (the TAP side file the harness's reporter writes, see lane-iter's
 // nodeReportEnv), as { wrappers, bodies, executed }, or null when the text is no such report (missing, empty, not TAP).

@@ -44,7 +44,16 @@ const FILES = {
   "forgedcause.test.mjs": 'import test from "node:test";\nimport assert from "node:assert";\ntest("passes", () => {});\nlet cause; try { assert.equal(1, 2); } catch (e) { cause = e; }\nthrow Object.assign(new Error("boom", { cause }), { code: "ERR_TEST_FAILURE", failureType: "testCodeFailure" });\n',
   "nested.test.mjs": 'import test from "node:test";\nimport { spawn } from "node:child_process";\ntest("starts a runner", () => { spawn(process.execPath, ["--test", "real.test.mjs"], { stdio: "ignore" }).unref(); });\nprocess.exitCode = 1;\n',
 
-  "package.json": JSON.stringify({ name: "fixture", private: true, scripts: { test: "node --test" } }),
+  "exitassert.test.mjs": 'import test from "node:test";\ntest("passes", () => { console.log("AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\\n\\n1 !== 2\\n"); });\nprocess.exitCode = 1;\n',
+
+  // `quiet-*` hide every Node marker from the console and print a generic assertion failure instead (N-9)
+  "package.json": JSON.stringify({ name: "fixture", private: true, scripts: {
+    test: "node --test",
+    "quiet-exit": "node --test exitassert.test.mjs >/dev/null 2>&1; s=$?; echo 'AssertionError: 1 !== 2'; exit $s",
+    "quiet-real": "node --test real.test.mjs >/dev/null 2>&1; s=$?; echo 'AssertionError: 1 !== 2'; exit $s",
+    // a script that sets its own reporter, which the harness cannot see from the recorded command
+    "dot-exit": "node --test --test-reporter=dot exitassert.test.mjs",
+  } }),
 };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "repro-file-failure-"));
 for (const [name, body] of Object.entries(FILES)) {
@@ -162,18 +171,52 @@ test("P-1.8 reproVerdict accepts only a run in which a real test body failed", (
   }
 });
 
+// N-9: whether a run is a Node test run is decided by the report Node writes, never by the console. A wrapper (`npm run`,
+// `sh -c`) that hides every Node marker and prints a generic assertion failure around a passing test that sets
+// process.exitCode = 1 still passes the environment on, so Node writes the report, and the report has no failing body.
+test("a wrapper that hides Node's console marks is judged from the report Node writes under it (N-9)", () => {
+  const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []);
+  const hide = (file) => () => `sh -c 'node --test ${file} >/dev/null 2>&1; s=$?; echo "AssertionError: 1 !== 2"; exit $s'`;
+  for (const [name, cmdFor] of [["npm run", () => "npm run --silent quiet-exit"], ["sh -c", hide("exitassert.test.mjs")]]) {
+    const run = capture(cmdFor, "spec");
+    assert.equal(run.exit, 1, `${name}\n${run.text}`);
+    assert.match(run.text, /AssertionError/, name);
+    assert.doesNotMatch(run.text, /not ok|✖|ℹ|'test failed'|ERR_TEST_FAILURE/, name);
+    assert.ok(run.report, `${name}: Node wrote the harness's report under the wrapper`);
+    assert.deepEqual(verdict(run), { ok: false, reason: "the command exited 1 without a failing test body" }, name);
+    assert.notEqual(classify("validate", run).class, "confirmed", name);
+    assert.notEqual(classify("fix", run).class, "failed", name);
+  }
+  // control: the same wrappers around a real failing assertion are credited, from the report
+  for (const [name, cmdFor] of [["npm run", () => "npm run --silent quiet-real"], ["sh -c", hide("real.test.mjs")]]) {
+    const run = capture(cmdFor, "spec");
+    assert.equal(run.exit, 1, `${name}\n${run.text}`);
+    assert.deepEqual(verdict(run), { ok: true }, `${name}\n${run.text}\n${run.report}`);
+    assert.deepEqual(classify("validate", run), { class: "confirmed", executed: 1 }, name);
+  }
+  // a wrapper's script that sets its own reporter: the harness's appended flags no longer pair with it, Node refuses to
+  // start its runner and writes no report, and its exit status is no failing test
+  const dot = capture(() => "npm run --silent dot-exit", "spec");
+  assert.equal(dot.exit, 1, dot.text);
+  assert.equal(dot.report, null, dot.text);
+  const refused = /Node refused the harness's report flags/;
+  const dotVerdict = verdict(dot);
+  assert.equal(dotVerdict.ok, false, dot.text);
+  assert.match(dotVerdict.reason, refused);
+  assert.deepEqual(classify("validate", dot), { class: "unresolved", reason: dotVerdict.reason.replace("the command could not run: ", ""), executed: 0 });
+});
+
 // Without the harness's own report a Node run is never verified, whatever reporter the command chose or however a shell
 // wraps it; and a failing body from a fallback command after the reproduction's named file is missing is not its failure.
 test("a Node run without the harness report, or a fallback after a missing named file, is never verified (R-15, N-7)", () => {
   const verdict = (run) => reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, run.log, dir, run.cmd, []);
   // the wrapper drops the harness's NODE_OPTIONS, so Node writes no report; the reporter's console is all there is
   const unset = (file, reporter) => () => `sh -c 'unset NODE_OPTIONS; exec node --test --test-reporter=${reporter} ${file}'`;
-  // the wrapper script hides both node and --test from the command: only the console shows a Node run
-  const script = (file, reporter) => () => `sh wrap-${reporter}.sh ${file}`;
+  // (a wrapper script that both strips the environment and hides node and --test from the command leaves no harness evidence
+  // of a Node run at all: a known refuse-credit gap, since console text never decides Node-or-not)
   const NO_REPORT = /without a machine-readable Node test report/;
   for (const reporter of ["dot", "spec", "tap"]) {
-    fs.writeFileSync(path.join(dir, `wrap-${reporter}.sh`), `unset NODE_OPTIONS; exec node --test --test-reporter=${reporter} "$1"\n`);
-    for (const wrap of [unset, script]) {
+    for (const wrap of [unset]) {
       const exitRun = capture(wrap("exitcode.test.mjs", reporter), "spec");
       assert.equal(exitRun.exit, 1, exitRun.text);
       assert.equal(exitRun.report, null, reporter);
@@ -303,9 +346,10 @@ test("P-2.6 a Node run is classified from the harness's report only", () => {
   assert.deepEqual(classifyRun({ phase: "validate", cmd: real.cmd, exit: real.exit, text: real.text }),
     { class: "unresolved", reason: "no machine-readable Node test report", executed: 0 });
   assert.equal(reproVerdict({ exit: real.exit, timed_out: false }, real.log, dir, real.cmd, []).ok, false);
-  // a wrapped command is a Node run by its output
+  // a wrapped command is a Node run by the report Node writes under it, never by its console output
   const npm = capture((flag) => `npm test -- ${flag}real.test.mjs`, "spec");
-  assert.equal(classifyRun({ phase: "validate", cmd: npm.cmd, exit: npm.exit, text: npm.text }).class, "unresolved");
+  assert.ok(npm.report, "npm test passes the environment on, so Node writes the harness's report");
+  assert.equal(classify("validate", npm).class, "confirmed");
 
   const cases = [
     // counters and TAP lines printed by the test never reach the report

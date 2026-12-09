@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun } from "../bin/check-delta.mjs";
+import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
 export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
@@ -134,7 +134,8 @@ export function nodeReportContainerScript(cmd, dir) {
 // without that report (not asked for, Node too old, the file missing or empty) is unresolved.
 export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report }) {
   text = String(text ?? "");
-  const node = Boolean(report) || isNodeRun(cmd, text);
+  // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
+  const node = Boolean(report) || isNodeRun(cmd);
   const entries = node ? nodeFailedEntries(report) : null;
   let executed, failed;
   if (node) {
@@ -145,8 +146,10 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report }
     failed = reportedTestFailure(text);
   }
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
+  const refusal = nodeReporterRefusal(text);
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
+    : refusal ? refusal
     : node && !entries ? "no machine-readable Node test report"
     : nonRunReason(text) || (infrastructureFailure(text) || missingModule ? "infrastructure failure" : null) || (!(executed > 0) ? "no executed tests reported" : null);
   if (reason) return { class: "unresolved", reason, executed: executed ?? 0 };
