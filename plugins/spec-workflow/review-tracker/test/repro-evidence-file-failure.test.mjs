@@ -16,7 +16,7 @@ import { tmpRoot, makeRepo, git } from "./helpers/realign.mjs";
 import { installVmapDocker } from "./helpers/verification-map-fixture.mjs";
 import { deploymentStore } from "../server/orbstack.mjs";
 import { approvedRecipe } from "../server/environment.mjs";
-import { evidenceDigest } from "../server/repro-evidence.mjs";
+import { evidenceDigest, nodeReportContainerScript } from "../server/repro-evidence.mjs";
 
 const FILES = {
   "bad.test.mjs": "const = 2;\n",
@@ -337,4 +337,61 @@ test("P-2.7 a reproduction run in the container is classified from the report No
   const execs = dock.calls().filter((call) => call.argv?.[0] === "cat" || call.argv?.[0] === "rm");
   assert.ok(execs.some((call) => call.argv[0] === "cat" && /^\/tmp\/sr-node-report-[0-9a-f-]+\/report\.tap$/.test(call.argv[2])));
   assert.ok(execs.some((call) => call.argv[0] === "rm" && /^\/tmp\/sr-node-report-[0-9a-f-]+$/.test(call.argv[3])));
+});
+
+// The harness's report request works under every Node configuration a command can inherit or pass: a reporter already
+// selected in NODE_OPTIONS or in the command (with or without a destination), and Node without process isolation. On the
+// host (nodeReportEnv) and through the container script (nodeReportContainerScript, run here by sh as the container runs
+// it), a real failing assertion is confirmed and verified, and a file failure is neither.
+test("P-2.8 the report request works with inherited reporters and with --test-isolation=none", () => {
+  const configure = (nodeOptions) => {
+    const env = { ...process.env };
+    for (const name of ["NODE_TEST_CONTEXT", "FORCE_COLOR", "NO_COLOR", "NODE_OPTIONS"]) delete env[name];
+    if (nodeOptions) env.NODE_OPTIONS = nodeOptions;
+    return env;
+  };
+  const host = (nodeOptions, cmd) => {
+    const asked = nodeReportEnv(configure(nodeOptions), cmd);
+    const res = spawnSync("sh", ["-c", `${cmd} 2>&1`], { cwd: dir, env: asked.env, encoding: "utf8" });
+    return { exit: res.status, text: res.stdout, report: asked.collect() };
+  };
+  const container = (nodeOptions, cmd) => {
+    const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), "repro-container-script-"));
+    try {
+      const asked = nodeReportContainerScript(`${cmd} 2>&1`, path.join(reportDir, "report"));
+      const res = spawnSync("sh", ["-c", asked.script], { cwd: dir, env: configure(nodeOptions), encoding: "utf8" });
+      let report = null;
+      try { report = fs.readFileSync(asked.report, "utf8") || null; } catch {}
+      return { exit: res.status, text: res.stdout, report };
+    } finally { fs.rmSync(reportDir, { recursive: true, force: true }); }
+  };
+  const outcome = (run, cmd) => {
+    const log = path.join(dir, `p28-${randomUUID()}.log`);
+    fs.writeFileSync(log, run.text);
+    const { class: cls, executed } = classifyRun({ phase: "validate", cmd, exit: run.exit, text: run.text, report: run.report });
+    return { class: cls, executed, verified: reproVerdict({ exit: run.exit, timed_out: false, report: run.report }, log, dir, cmd, []).ok };
+  };
+  const configs = [
+    [undefined, ""],
+    ["--test-reporter=tap", ""],
+    ["--test-reporter=tap --test-reporter=dot", ""],
+    ["--test-reporter=tap --test-reporter-destination=stderr", ""],
+    [undefined, "--test-reporter=tap "],
+    ["--test-reporter=dot", "--test-reporter=tap "],
+    [undefined, "--test-reporter=tap --test-reporter-destination=stderr "],
+    ["--test-isolation=none", ""],
+    [undefined, "--test-isolation=none "],
+    ["--test-reporter=tap", "--test-isolation=none "],
+  ];
+  for (const [nodeOptions, flags] of configs) for (const [how, runOf] of [["host", host], ["container", container]]) {
+    const at = `${how} NODE_OPTIONS=${nodeOptions ?? "(unset)"} flags=${flags}`;
+    const real = node("real.test.mjs", flags)("");
+    assert.deepEqual(outcome(runOf(nodeOptions, real), real), { class: "confirmed", executed: 1, verified: true }, at);
+    for (const file of ["bad.test.mjs", "throws.test.mjs", "exitcode.test.mjs"]) {
+      const cmd = node(file, flags)("");
+      const got = outcome(runOf(nodeOptions, cmd), cmd);
+      assert.notEqual(got.class, "confirmed", `${at} ${file}`);
+      assert.equal(got.verified, false, `${at} ${file}`);
+    }
+  }
 });

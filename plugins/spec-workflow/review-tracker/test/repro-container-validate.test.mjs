@@ -8,6 +8,9 @@ import { commandClaim } from "../server/orbstack.mjs";
 import { overlayFor, resolveReproContainer } from "../server/repro-container.mjs";
 
 const tap = (pass) => `TAP version 13\n${pass ? "ok" : "not ok"} 1 - fixture\n1..1\n# tests 1\n# pass ${pass ? 1 : 0}\n# fail ${pass ? 0 : 1}\n`;
+// What the harness's report request makes Node write for the faked run (nodeReportContainerScript): the fake docker's rule
+// writes it where the run asked for it, as Node's own run would.
+const report = (pass) => `TAP version 13\n# Subtest: fixture\n${pass ? "ok" : "not ok"} 1 - fixture\n  ---\n  duration_ms: 0.5\n  type: 'test'\n${pass ? "" : "  failureType: 'testCodeFailure'\n  error: 'Expected values to be strictly equal'\n  code: 'ERR_ASSERTION'\n"}  ...\n1..1\n# tests 1\n# pass ${pass ? 1 : 0}\n# fail ${pass ? 0 : 1}\n`;
 const marker = 'import fs from "node:fs"; fs.writeFileSync(process.env.HOME + "/repro-marker", "unexpected");\n';
 const statuses = (h) => h.reps().map((r) => r.status);
 
@@ -25,7 +28,7 @@ test("P-4.1 a reproduction is confirmed before the next assignment can carry it"
 
 test("P-4.2 a refuted reproduction does not execute its code on the host", async (t) => {
   const h = await reproBuild(t);
-  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", stdout: tap(true) }] });
+  h.dock.setControl({ exec: [{ when: "node --test --test-reporter=tap tests/R-1.test.mjs", stdout: tap(true), report: report(true) }] });
   await h.attest(block("R-1", { code: marker + reproCode(2) }));
   assert.deepEqual(statuses(h), ["rejected"]);
   await h.d.iterate(h.build, "T-1", "echo '// follow-up' >> src/f.mjs");
@@ -70,8 +73,8 @@ test("P-4.6 the reproduction orchestration uses the approved store for subproces
 test("P-8.1 a single attestation records confirmed, refuted and unresolved separately", async (t) => {
   const h = await reproBuild(t);
   h.dock.setControl({ exec: [
-    { when: "node --test --test-reporter=tap tests/R-2.test.mjs", stdout: tap(true) },
-    { when: "node --test --test-reporter=tap tests/R-3.test.mjs", stdout: "TAP version 13\n1..0\n# tests 0\n" },
+    { when: "node --test --test-reporter=tap tests/R-2.test.mjs", stdout: tap(true), report: report(true) },
+    { when: "node --test --test-reporter=tap tests/R-3.test.mjs", stdout: "TAP version 13\n1..0\n# tests 0\n", report: "TAP version 13\n1..0\n# tests 0\n" },
   ] });
   await h.attest(block("R-1") + block("R-2") + block("R-3"));
   assert.deepEqual(statuses(h), ["verified", "rejected", "unresolved"]);

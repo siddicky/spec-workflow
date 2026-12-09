@@ -340,9 +340,9 @@ const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 export function nodeReportEnv(env, cmd) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
-  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join);
-  for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const original = env.NODE_OPTIONS;
+  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original);
+  for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
   const collect = () => {
     let text = null;

@@ -13,28 +13,32 @@ export const evidenceDigest = (bytes) => createHash("sha256").update(bytes).dige
 // (appended to; the attester's command is never rewritten) so the Node test runner also writes TAP to a private file. On the
 // host that is lane-iter's nodeReportEnv; in a container, nodeReportContainerScript below, run by the deployment store.
 //   - The reporter is Node's own TAP reporter over the event stream, with two changes: a test's stdout and stderr are dropped
-//     (a test cannot print an entry into the report), and a file-level entry (the one Node adds for a test file's process:
-//     a parse error, a throw at import, a non-zero process.exitCode, a file that registered no test) is typed 'file'. Under
-//     process isolation Node relays every real test of a file from the file's process, with `entryFile` set; the file-level
-//     entry lacks it. Without process isolation (`--test-isolation=none`) a file cannot be told from a test, so every
-//     top-level entry is typed 'file' and the run is never credited.
-//   - Node pairs each --test-reporter with a --test-reporter-destination, NODE_OPTIONS first. With no reporter in the command,
-//     the default (spec) reporter stays on stdout; with one reporter and no destination in the command, it gets stdout as
-//     Node would have given it. Anything else Node refuses, and the run, with no report, is never credited.
-//   - Only the first runner owns the file: the preload takes NODE_OPTIONS back to what it was inside a test runner and its
-//     test files, so a test that starts another runner does not inherit it, and a reporter that is not first writes nothing
-//     (the file then reads as no report).
+//     (a test cannot print an entry into the report), and a file-level entry (the one Node adds for a test file: a parse
+//     error, a throw at import, a non-zero process.exitCode, a file that registered no test) is typed 'file'. Which top-level
+//     entry is a file is read from Node's own failure metadata, the same way under every isolation mode: a test body's
+//     failure is always Node's ERR_TEST_FAILURE with a failureType and no exitCode; a file failure is either that error
+//     with the file process's exitCode (process isolation) or the file's raw error (`--test-isolation=none`). A passing
+//     top-level entry is a test only when Node relayed it from a file's process (`entryFile`); a file that registered no
+//     test passes without it. Without process isolation no entry has `entryFile`, so a passing run there is never credited
+//     (a file that registered no test cannot be told from a test), while a failing test body still is.
+//   - Node pairs the n-th --test-reporter with the n-th --test-reporter-destination, NODE_OPTIONS first, then the command's.
+//     The flags appended to NODE_OPTIONS keep every pair well-formed: one stdout destination for each reporter already in
+//     NODE_OPTIONS that has none, then exactly one pair for this report, then one stdout destination for each reporter in
+//     the command that has none, and the default (spec, stdout) only when no reporter or destination is given anywhere.
+//     A reporter Node cannot see from here (one set inside a wrapper script) can still make Node refuse the run; the run,
+//     with no report, is then never credited.
 const NODE_REPORTER_SOURCE = (lock) => `import fs from "node:fs";
 import { tap } from "node:test/reporters";
 const args = [...process.execArgv, ...String(process.env.NODE_OPTIONS ?? "").split(/\\s+/)];
 const runner = args.includes("--test");
-const shared = args.some((a, i) => /^--(?:experimental-)?test-isolation=none$/.test(a) || (/^--(?:experimental-)?test-isolation$/.test(a) && args[i + 1] === "none"));
+const bodyFailure = (error) => error?.code === "ERR_TEST_FAILURE" && Boolean(error.failureType) && !Object.hasOwn(error, "exitCode");
+const fileEntry = (event) => event.type === "test:fail" ? !bodyFailure(event.data.details?.error) : runner && !event.data.entryFile;
 let owner = false;
 try { fs.closeSync(fs.openSync(${JSON.stringify(lock)}, "wx")); owner = true; } catch {}
 async function* marked(source) {
   for await (const event of source) {
     if (event.type === "test:stdout" || event.type === "test:stderr") continue;
-    if ((event.type === "test:pass" || event.type === "test:fail") && runner && event.data?.nesting === 0 && (shared || !event.data.entryFile))
+    if ((event.type === "test:pass" || event.type === "test:fail") && event.data?.nesting === 0 && fileEntry(event))
       yield { ...event, data: { ...event.data, details: { ...event.data.details, type: "file" } } };
     else yield event;
   }
@@ -50,9 +54,9 @@ if (restore !== undefined && (process.execArgv.includes("--test") || process.env
   delete process.env.SR_NODE_REPORT_RESTORE;
 }
 `;
-// How many --test-reporter and --test-reporter-destination flags the command itself passes.
-function reporterFlags(cmd) {
-  const words = String(cmd ?? "").match(/[^\s"';&|()]+|"[^"]*"|'[^']*'/g) ?? [];
+// How many --test-reporter and --test-reporter-destination flags a command line or a NODE_OPTIONS value passes.
+export function reporterFlags(text) {
+  const words = String(text ?? "").match(/[^\s"';&|()]+|"[^"]*"|'[^']*'/g) ?? [];
   let reporters = 0, destinations = 0;
   for (const raw of words) {
     const w = raw.replace(/^['"]|['"]$/g, "");
@@ -61,18 +65,27 @@ function reporterFlags(cmd) {
   }
   return { reporters, destinations };
 }
+const STDOUT = "--test-reporter-destination=stdout";
+const DEFAULT_PAIR = ["--test-reporter=spec", STDOUT];
+// The flags appended after NODE_OPTIONS `inherited` (counts from reporterFlags) for a command `cmd` (counts too), around
+// this report's own pair `own`: see the pairing rule above.
+export function reporterBlock(own, inherited, cmd) {
+  const fill = (c) => Array(Math.max(0, c.reporters - c.destinations)).fill(STDOUT);
+  const none = inherited.reporters + inherited.destinations + cmd.reporters + cmd.destinations === 0;
+  return [...fill(inherited), ...own, ...fill(cmd), ...(none ? DEFAULT_PAIR : [])];
+}
 // The files and NODE_OPTIONS flags that ask Node for the report in directory `dir` (absolute, private to this run). `url` turns
-// a path into a file URL and `join` joins paths, both for the system the command runs on. -> { report, files: [{ path, source }], flags }
-export function nodeReportFlags(dir, cmd, url, join) {
+// a path into a file URL and `join` joins paths, both for the system the command runs on. `inherited` is the NODE_OPTIONS the
+// command will inherit (undefined when unset). -> { report, files: [{ path, source }], own, flags }; `flags` is the whole
+// value to append to `inherited`, `own` only the preload and this report's reporter pair.
+export function nodeReportFlags(dir, cmd, url, join, inherited) {
   const report = join(dir, "report.tap");
   const reporter = join(dir, "reporter.mjs");
   const preload = join(dir, "preload.mjs");
   const q = (v) => JSON.stringify(v); // NODE_OPTIONS reads a double-quoted value as one argument
-  const { reporters, destinations } = reporterFlags(cmd);
-  const flags = [`--import ${q(url(preload))}`, `--test-reporter=${q(url(reporter))}`, `--test-reporter-destination=${q(report)}`];
-  if (reporters === 0 && destinations === 0) flags.push("--test-reporter=spec", "--test-reporter-destination=stdout");
-  else if (reporters === 1 && destinations === 0) flags.push("--test-reporter-destination=stdout");
-  return { report, flags: flags.join(" "), files: [
+  const own = [`--import ${q(url(preload))}`, `--test-reporter=${q(url(reporter))}`, `--test-reporter-destination=${q(report)}`];
+  const flags = reporterBlock(own, reporterFlags(inherited), reporterFlags(cmd));
+  return { report, own, flags: flags.join(" "), files: [
     { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner")) },
     { path: preload, source: NODE_PRELOAD_SOURCE },
   ] };
@@ -80,15 +93,32 @@ export function nodeReportFlags(dir, cmd, url, join) {
 const shQuote = (v) => "'" + String(v).replaceAll("'", "'\\''") + "'";
 // A POSIX sh script that runs `cmd` as `sh -c cmd` would, inside a container, with the report requested into `dir` (a fresh
 // absolute POSIX path in the container). Its exit status is the command's. The caller reads `report` afterwards with its own
-// exec, never from the command's output, and removes `dir`. The preload's restore value is computed in the container, whose
-// NODE_OPTIONS the host cannot see: "" when it is unset, "=<value>" when it is set. -> { script, report, dir }
+// exec, never from the command's output, and removes `dir`. The container's NODE_OPTIONS is not visible from the host, so
+// the script counts its reporters and destinations at run time and builds the same block reporterBlock does; the preload's
+// restore value is computed there too: "" when it is unset, "=<value>" when it is set. -> { script, report, dir }
 export function nodeReportContainerScript(cmd, dir) {
   const plan = nodeReportFlags(dir, cmd, (p) => "file://" + encodeURI(p), (a, b) => a.replace(/\/+$/, "") + "/" + b);
+  const c = reporterFlags(cmd);
+  const cmdFill = Array(Math.max(0, c.reporters - c.destinations)).fill(STDOUT).join(" ");
   const lines = ["umask 077", `mkdir -p -- ${shQuote(dir)} || exit 126`];
   for (const file of plan.files) lines.push(`printf '%s' ${shQuote(file.source)} > ${shQuote(file.path)} || exit 126`);
   lines.push(
+    "sr_r=0 sr_d=0",
+    "set -f",
+    'for sr_w in ${NODE_OPTIONS-}; do',
+    '  case $sr_w in --test-reporter-destination|--test-reporter-destination=*) sr_d=$((sr_d + 1)) ;; --test-reporter|--test-reporter=*) sr_r=$((sr_r + 1)) ;; esac',
+    "done",
+    "set +f",
+    'sr_block=""',
+    `while [ "$sr_d" -lt "$sr_r" ]; do sr_block="$sr_block ${STDOUT}"; sr_d=$((sr_d + 1)); done`,
+    `sr_block="$sr_block "${shQuote(plan.own.join(" "))}`,
+  );
+  if (cmdFill) lines.push(`sr_block="$sr_block ${cmdFill}"`);
+  if (c.reporters + c.destinations === 0) lines.push(`if [ "$sr_r" -eq 0 ] && [ "$sr_d" -eq 0 ]; then sr_block="$sr_block ${DEFAULT_PAIR.join(" ")}"; fi`);
+  lines.push(
     'SR_NODE_REPORT_RESTORE="${NODE_OPTIONS+=$NODE_OPTIONS}"',
-    'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }"' + shQuote(plan.flags),
+    'NODE_OPTIONS="${NODE_OPTIONS:-}${sr_block}"',
+    'NODE_OPTIONS="${NODE_OPTIONS# }"',
     "export SR_NODE_REPORT_RESTORE NODE_OPTIONS",
     `exec sh -c ${shQuote(cmd)}`,
   );
