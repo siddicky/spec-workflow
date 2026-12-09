@@ -4098,7 +4098,8 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
         }
       }
-      if (existing) H.requireTrackerFormat(existing, trackerFile);
+      // only an open run is read as state: a closed tracker of any format (a run from an older plugin) is just archived below
+      if (existing?.status === "open") H.requireTrackerFormat(existing, trackerFile);
       if (existing?.status === "open") {
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
@@ -4152,7 +4153,8 @@ export function registerImplTools(tools, H) {
       const slug = slugOf(planPath);
       const refs = remoteRefs(repo);
       return H.withIndexLock(() => {
-        const current = fs.existsSync(trackerFile) ? H.requireTrackerFormat(JSON.parse(fs.readFileSync(trackerFile, "utf8")), trackerFile) : null;
+        const onDisk = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
+        const current = onDisk?.status === "open" ? H.requireTrackerFormat(onDisk, trackerFile) : onDisk;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
           throw new ToolError("implementation tracker changed during creation; rerun preflight");
         checkBuild(cfg, parsed, repos);
