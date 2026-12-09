@@ -218,3 +218,56 @@ test("P-25.2 spec-flow lists spec-environment and only offers it; spec-ralph kee
   assert.match(ralph, /never runs `check-environment\.mjs --approve`/);
   assert.match(ralph, /\/spec-environment/);
 });
+
+// Service status: the plan-stage skill researches a service's status before it asks, asks with the findings,
+// offers to message people when the operator is not sure, and leaves the decision with the operator.
+function serviceStatusSection(text) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => /^### Service status\b/.test(l));
+  assert.ok(start >= 0, "the plan-stage skill has a Service status section");
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) if (/^##+ /.test(lines[i])) { end = i; break; }
+  return lines.slice(start, end).join("\n");
+}
+
+function checkServiceStatus(text) {
+  const body = serviceStatusSection(text);
+  const sentences = sentencesOf(body);
+  const research = body.indexOf("Research first");
+  const ask = body.indexOf("Ask the operator");
+  assert.ok(research >= 0 && ask > research, "research comes before the question");
+  assert.match(body, /before any question/i, "research runs before any question");
+  for (const source of [/production/i, /meeting notes/i, /\bchat\b/i, /pull requests/i, /other repos/i])
+    assert.match(body.slice(research, ask), source, `research names ${source}`);
+  assert.match(body.slice(research, ask), /never a write/i, "production is read-only");
+  assert.match(body.slice(ask), /with the findings in the question/i, "the question carries the findings");
+  for (const option of ["In service", "Retired, calls kept", "Retired, calls removed", "Not sure"])
+    assert.ok(body.includes(`**${option}**`), `the question offers ${option}`);
+  const message = sentences.filter((s) => /\bmessage\b/i.test(s) && /\bapproves?\b/i.test(s));
+  assert.ok(message.length > 0, "a message to a colleague goes only after the operator approves it");
+  for (const s of message) assert.match(s, /\bonly after the operator approves\b/i, `the message waits for approval: ${s}`);
+  const authority = sentences.filter((s) => /operator's answer/i.test(s) && /authority/i.test(s));
+  assert.ok(authority.length > 0, "the operator's answer is the authority");
+  assert.match(body, /also against the research/i, "the answer stands against the research");
+  assert.match(body, /never write one yourself/i, "the author never writes the answer");
+  const gate = sentences.filter((s) => /paid lane/i.test(s) && /\brow\b/i.test(s));
+  assert.ok(gate.length > 0, "one sentence ties paid lanes to the rows");
+  for (const s of gate) assert.match(s, /\bno paid lane runs while\b/i, `paid lanes wait for the rows: ${s}`);
+  assert.match(body, /A retired service never drops an AC/, "a retired service never drops an AC");
+}
+
+test("the plan-stage skill settles a service's status by research, then a question with the findings, with the operator's answer as the authority", () => {
+  checkServiceStatus(read("spec-ralplan"));
+});
+
+test("the service status pins reject the reversed rule", () => {
+  const text = read("spec-ralplan");
+  const swap = (from, to) => {
+    assert.ok(text.includes(from), `fixture text present: ${from}`);
+    return text.replace(from, to);
+  };
+  assert.throws(() => checkServiceStatus(swap("1. **Research first, read-only, before any question.**", "1. **Research first, read-only, after the question.**")));
+  assert.throws(() => checkServiceStatus(swap("Each message goes only after the operator approves it", "Each message goes out, and the operator approves it later")));
+  assert.throws(() => checkServiceStatus(swap("no paid lane runs while a service", "a paid lane may run while a service")));
+  assert.throws(() => checkServiceStatus(swap("4. **The operator's answer is the authority.**", "4. **The research is the authority over the operator's answer.**").replace("also against the research", "unless the research disagrees")));
+});

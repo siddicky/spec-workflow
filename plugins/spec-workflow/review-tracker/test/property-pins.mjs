@@ -1339,6 +1339,10 @@ try {
     const run = tools.create_run.run({ name: "lens", base_dir: repo, lanes: [lane, discover], require_skeleton: true });
     const verify = run.lanes.codex.prompt_skeleton;
     assert.match(verify, /4\. Grounding: read the spec's `## Project state`\./);
+    assert.match(verify, /5\. Service status: read the plan's `## Service status`\./);
+    assert.match(verify, /a service with no row, a row with no operator answer/, "a missing row or answer is a finding");
+    assert.match(verify, /The operator's recorded answer settles the status/, "the reviewer does not overrule the operator");
+    assert.equal(run.lanes["claude-blind"].prompt_skeleton.includes("5. Service status:"), false, "the blind discover lane is not given the service status item");
     for (const s of ["Property pins (a pin marked", "the bounds (Normal.cfg)", "the broken configuration (Broken.cfg)", "A property pin needs no example test of its own"])
       assert.equal(verify.includes(s), false, s);
     assert.equal(run.lanes["claude-blind"].prompt_skeleton.includes("Property pins (a pin marked"), false, "the blind discover lane is not given the property checklist");
