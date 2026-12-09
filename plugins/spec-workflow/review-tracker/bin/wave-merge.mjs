@@ -31,7 +31,8 @@ import {
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, COMPARATOR_VERSION } from "./check-delta.mjs";
 
-const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
+const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
+const DEFAULT_CHECK_CONCURRENCY = 4;
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
@@ -39,6 +40,46 @@ export { failureSignatures };
 
 // The key a command's run is shared under: a check with bound property files is compared with them before it runs.
 const runKey = (c) => (c.property?.files?.length ? `${c.cmd}\0${JSON.stringify(c.property.files)}` : c.cmd);
+
+// How many Verification commands run at once: --check-concurrency, else SPEC_RALPH_CHECK_CONCURRENCY, else 4. 1 is the
+// sequential path (one command at a time, in manifest order).
+function checkConcurrency(flags) {
+  const raw = flags["check-concurrency"] ?? process.env.SPEC_RALPH_CHECK_CONCURRENCY;
+  if (raw === undefined || raw === "") return DEFAULT_CHECK_CONCURRENCY;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) throw new InfraError(`--check-concurrency needs a whole number of at least 1 (got ${JSON.stringify(raw)})`);
+  return n;
+}
+
+// fn(item, index) over `items` with at most `limit` in flight; results land at their item's index, so the order is the
+// list's whatever finishes first. With limit 1 the next item starts only once the last has finished (today's loop). The
+// first throw stops new items from starting and is rethrown once every item already running has settled: the caller's
+// process exits on a throw, and a check still running then would be left behind.
+export async function runPooled(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  let failure = null;
+  const worker = async () => {
+    while (!failure) {
+      const i = next++;
+      if (i >= items.length) return;
+      try { results[i] = await fn(items[i], i); } catch (error) { failure ??= { error }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw failure.error;
+  return results;
+}
+
+// One check list: each entry's command runs once however many entries name it (`ran`: key -> the run's promise, shared by
+// every list of the merge), and `settle` turns its row into the entry's result. The promise goes into `ran` before anything
+// is awaited, so an entry that names a command already running waits for that run instead of starting a second one. The
+// run's log is the first entry's: <prefix>-<its position>.log.
+const runChecks = (list, prefix, limit, ran, outDir, { launch, settle }) => runPooled(list, limit, async (c, k) => {
+  const key = runKey(c);
+  if (!ran.has(key)) ran.set(key, launch(c, path.join(outDir, `${prefix}-${k + 1}.log`)));
+  return settle(c, await ran.get(key));
+});
 
 function secretList(value, what) {
   if (value === undefined) return [];
@@ -300,17 +341,14 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   }
   const merged = evidenceAt(heads, "merged");
   const ran = new Map();
-  const runAll = async (list, prefix) => {
-    const results = [];
-    for (const [k, c] of list.entries()) {
-      // a property check (bound model files to compare first) is its own entry: the same command without them is not it
-      const key = runKey(c);
-      if (!ran.has(key)) ran.set(key, await runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push({ ...applyDelta(c, checkResult(c, ran.get(key), { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
-    }
-    return results;
-  };
-  const verification = (await runAll(manifest.verification, "vcheck"))
+  const concurrency = checkConcurrency(flags);
+  // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
+  const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
+    // a property check (bound model files to compare first) is its own entry: the same command without them is not it
+    launch: (c, log) => runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
+    settle: (c, row) => ({ ...applyDelta(c, checkResult(c, row, { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null }),
+  });
+  const verification = (await runAll(manifest.verification, "vcheck", concurrency))
     .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged(c.cmd).paths));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
@@ -450,18 +488,14 @@ async function waveMerge(flags, outDir, partial) {
   }
 
   const merged = changedEvidence(path.join(outDir, "changed-files", "merged.txt"), wt, manifest.changedFrom || base_sha, head_sha);
-  const ran = new Map(); // cmd -> result: a command shared by several entries runs once
-  const runAll = async (list, prefix) => {
-    const results = [];
-    for (const [k, c] of list.entries()) {
-      const key = runKey(c);
-      if (!ran.has(key))
-        ran.set(key, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push(applyDelta(c, checkResult(c, ran.get(key), { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })));
-    }
-    return results;
-  };
-  const verification = (await runAll(manifest.verification, "vcheck"))
+  const ran = new Map(); // key -> the run's promise: a command shared by several entries runs once
+  const concurrency = checkConcurrency(flags);
+  // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
+  const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
+    launch: (c, log) => runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
+    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })),
+  });
+  const verification = (await runAll(manifest.verification, "vcheck", concurrency))
     .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged.paths));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");

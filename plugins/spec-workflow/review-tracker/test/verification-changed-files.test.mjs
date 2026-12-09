@@ -36,9 +36,13 @@ const P131_LIST = "scripts/x/check.sh\nsrc/a.ts\n";
 
 // A host script that records, per run, its label, its working directory and the file $SPEC_RALPH_CHANGED_FILES names
 // (or UNSET), into its own numbered file under $CAPTURE_DIR.
+// Verification commands of one merge run side by side (wave-merge --check-concurrency), so the numbering is taken under a lock:
+// two captures that count the directory at the same moment would write the same file.
 const CAPTURE = `#!/bin/sh
+until mkdir "$CAPTURE_DIR/.lock" 2>/dev/null; do sleep 0.01; done
 n=$(ls "$CAPTURE_DIR" | wc -l | tr -d ' ')
 { echo "$1"; pwd -P; if [ -n "$SPEC_RALPH_CHANGED_FILES" ]; then cat "$SPEC_RALPH_CHANGED_FILES"; else echo UNSET; fi; } > "$CAPTURE_DIR/$n.txt"
+rmdir "$CAPTURE_DIR/.lock"
 `;
 function captureDir(name) {
   const dir = path.join(root, `capture-${name}`);
