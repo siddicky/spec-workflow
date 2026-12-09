@@ -67,9 +67,9 @@ const { result, exit } = plan[key];
 fs.writeFileSync(arg("--out"), JSON.stringify(result));
 process.exitCode = exit;`;
 
-// Runs assign (budget 5, one seed, one held-out mutant) and execute through the CLI. `plan` maps each of the four rows
+// Runs assign (budget 5 unless given, one seed, one held-out mutant) and execute through the CLI. `plan` maps each of the four rows
 // (`seeded|guided` x `candidate|clean`) to the result the driver writes and its exit code.
-function comparison(t, plan) {
+function comparison(t, plan, budget = 5) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "s08-scoring-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const held = path.join(root, "held"), out = path.join(root, "out");
@@ -81,9 +81,9 @@ function comparison(t, plan) {
   fs.writeFileSync(planFile, JSON.stringify(plan));
   const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: path.join(root, "state"), SCORING_PLAN: planFile };
   const call = (...args) => spawnSync(process.execPath, [cli, ...args, "--out", out], { encoding: "utf8", env, timeout: 30000 });
-  const assigned = call("assign", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", held);
+  const assigned = call("assign", "--seeds", "1", "--budget-calls", String(budget), "--heldout-dir", held);
   assert.equal(assigned.status, 0, assigned.stderr);
-  assert.equal(read(path.join(out, "roster.json")).budget, 5);
+  assert.equal(read(path.join(out, "roster.json")).budget, budget);
   const ran = call("execute", "--driver", driver);
   assert.equal(ran.status, 0, ran.stderr);
   const rows = read(path.join(out, "result.json")).rows;
@@ -143,4 +143,19 @@ test("P-7.8 through execute: a survivor one call over budget is recorded survive
     "guided/clean": { result: { spent_calls: 6, detection: null }, exit: 0 },
   });
   for (const key of Object.keys(rows)) assertRecorded(rows, key, "survived");
+});
+
+test("through execute: scoring follows the roster budget, so the same detection-free call count survives at one budget and is an infra error at another", (t) => {
+  const fiveCalls = { result: { spent_calls: 5, detection: null }, exit: 0 };
+  const plan = { "seeded/candidate": fiveCalls, "seeded/clean": fiveCalls, "guided/candidate": fiveCalls, "guided/clean": fiveCalls };
+  for (const [budget, outcome] of [[3, "survived"], [7, "infra_error"]]) {
+    const rows = comparison(t, plan, budget);
+    for (const key of Object.keys(rows)) {
+      assertRecorded(rows, key, outcome);
+      assert.equal(rows[key].budget, String(budget), key);
+      const commands = rows[key].row.commands;
+      assert.equal(commands[commands.indexOf("--budget-calls") + 1], String(budget), key);
+      if (outcome === "infra_error") assert.match(rows[key].row.reason, new RegExp(`5 of ${budget} budgeted calls`), key);
+    }
+  }
 });
