@@ -13,16 +13,25 @@ const stageDefaults = {
   "deep-dive": {},
 };
 
+// A build's model for a provider: an env value that is exactly "" means the companion CLI's own default (null, so the
+// executor launch carries no --model); unset or whitespace-only means the fallback.
+function buildModel(env, key, fallback) {
+  return env[key] === "" ? null : env[key]?.trim() || fallback;
+}
+
 export function modelDefaults(env = process.env) {
-  return Object.fromEntries(Object.entries(providers).map(([provider, [key, fallback]]) => [provider, env[key]?.trim() || fallback]));
+  return Object.fromEntries(Object.entries(providers).map(([provider, [key, fallback]]) => [provider, buildModel(env, key, fallback)]));
 }
 
 export function resolveModelConfig(stage, provider, overrides = {}, env = process.env) {
   if (!Object.hasOwn(providers, provider)) throw new Error(`unknown provider ${provider}`);
   if (!Object.hasOwn(stageDefaults, stage)) throw new Error(`unknown model stage ${stage}`);
   const [key, fallback] = providers[provider];
-  const model = overrides.model ?? (env[key]?.trim() || stageDefaults[stage][provider] || fallback);
-  if (typeof model !== "string" || !/^[a-z0-9_.:/-]{1,100}$/i.test(model))
+  // only the build stage may resolve to null (the CLI default); the other stages feed create_run lanes, which need an id
+  const model = overrides.model ?? (stage === "build"
+    ? buildModel(env, key, stageDefaults[stage][provider] || fallback)
+    : env[key]?.trim() || stageDefaults[stage][provider] || fallback);
+  if (!(stage === "build" && model === null) && (typeof model !== "string" || !/^[a-z0-9_.:/-]{1,100}$/i.test(model)))
     throw new Error(`invalid ${provider} model id`);
   const effort = overrides.effort ?? (stage === "build" ? null : "high");
   if (effort !== null && effortError(provider, effort)) throw new Error(effortError(provider, effort));
