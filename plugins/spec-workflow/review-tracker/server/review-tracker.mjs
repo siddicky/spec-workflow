@@ -1085,6 +1085,23 @@ function skeletonFor(state, role, lens, lane) {
   return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n) });
 }
 
+// Every skeleton handed out is also written to <base_dir>/review-run/<run_id>/c<N>/skeletons/<lane>.md, so the caller
+// copies the file into the lane's prompt instead of re-typing several KB from a tool result (a mistyped sentinel or
+// placeholder is refused at assign_task). The file is the skeleton only: the prompt file stays the caller's.
+function skeletonFile(baseDir, runId, cycle, lane, text) {
+  const file = path.join(baseDir, "review-run", runId, `c${cycle}`, "skeletons", `${laneSlug(lane)}.md`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  return file;
+}
+function skeletonEntry(state, lane, text) {
+  return { prompt_skeleton: text, prompt_skeleton_file: skeletonFile(state.base_dir, state.run_id, state.cycle, lane, text) };
+}
+function skeletonsEntry(state, skeletons) {
+  const files = Object.fromEntries(Object.entries(skeletons).map(([n, t]) => [n, skeletonFile(state.base_dir, state.run_id, state.cycle, n, t)]));
+  return { prompt_skeletons: skeletons, prompt_skeleton_files: files };
+}
+
 // Snapshot copies live at <base_dir>/review-run/snapshots/<sha256>.md, shared by every run on that base_dir
 // (content-addressed, so a restarted run can diff against an earlier run's copy).
 const SHA256_RE = /^[0-9a-f]{64}$/i;
@@ -1375,7 +1392,7 @@ tools.create_run = {
         },
       },
       runtime: Orb.runtimeProperty,
-      runtime_repo: { type: "string", description: "repo root for a local review baseline when base_dir is outside Git" },
+      runtime_repo: { type: "string", description: "repo root for a local review baseline when base_dir is outside Git; with workspace, the one repo a single-repo plan (no `## Repos`) is reviewed in, instead of every repo of the workspace" },
       base_dir: { type: "string", description: "project dir holding review-run/ (pass explicitly; ~ expanded)" },
       workspace: {
         type: "string",
@@ -1553,7 +1570,16 @@ tools.create_run = {
         if (wsRoot) {
           const all = WS.workspaceRepos(wsRoot);
           const plan = params.artifact_path && fs.readFileSync(params.artifact_path, "utf8");
-          const aliases = (plan && planRepos(plan)?.aliases) || Object.keys(all);
+          let aliases = plan && planRepos(plan)?.aliases;
+          // a single-repo plan in a workspace has no `## Repos`: runtime_repo names its repo, so the baseline is that
+          // repo alone rather than every repo of the workspace (one of which may hold an untracked nested repo)
+          if (!aliases && params.runtime_repo !== undefined) {
+            const top = fs.realpathSync(Orb.gitRepo(params.runtime_repo));
+            const alias = Object.keys(all).find((a) => fs.realpathSync(all[a]) === top);
+            if (!alias) throw new Error(`runtime_repo ${params.runtime_repo} is not a repo of the workspace ${wsRoot}`);
+            aliases = [alias];
+          }
+          aliases ||= Object.keys(all);
           repos = aliases.map((alias) => {
             if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
             return { alias, dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
@@ -1757,7 +1783,10 @@ tools.create_run = {
               ...(l.model ? { model: l.model } : {}),
               ...(l.effort ? { effort: l.effort } : {}),
               prompt_guidance: STANCE_GUIDANCE[l.role],
-              prompt_skeleton: reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n }),
+              ...(() => {
+                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n });
+                return { prompt_skeleton: text, prompt_skeleton_file: skeletonFile(baseDir, runId, 1, n, text) };
+              })(),
             },
           ]),
         ),
@@ -2539,7 +2568,7 @@ tools.assign_task = {
       cycle: state.cycle,
       role: lane.role,
       prompt_guidance: STANCE_GUIDANCE[lane.role],
-      prompt_skeleton: skeletonFor(state, lane.role, lane.lens, params.lane),
+      ...skeletonEntry(state, params.lane, skeletonFor(state, lane.role, lane.lens, params.lane)),
       ...(diff && lane.role === "discover" ? { plan_diff_cmd: diff.cmd } : {}),
       ...(lane.effort ? { effort: lane.effort } : {}),
       ...(state.current_variant && state.variants[state.current_variant]?.evidence_tier
@@ -3097,7 +3126,7 @@ tools.record_result = {
               to: failedOver,
               role: lane.role,
               lens: lane.lens,
-              prompt_skeleton: skeletonFor(state, lane.role, lane.lens, failedOver),
+              ...skeletonEntry(state, failedOver, skeletonFor(state, lane.role, lane.lens, failedOver)),
               next: `assign_task lane=${failedOver}`,
             },
           }
@@ -3287,7 +3316,7 @@ tools.next_cycle = {
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff: { from: cycleDiff(state).from, to: cycleDiff(state).to }, plan_diff_cmd: cycleDiff(state).cmd } : {}),
       // this cycle's skeletons: a diff-scoped cycle's discover skeleton carries the scope section with the diff command filled
-      prompt_skeletons: cycleSkeletons(state),
+      ...skeletonsEntry(state, cycleSkeletons(state)),
       ledger_text: ledgerText(state),
       warnings,
       note: `write fresh prompts from prompt_skeletons: leave {{LEDGER}} for the tracker on modeled ralplan verify lanes with required skeletons; legacy verify lanes fill it from ledger_text. Keep discover lanes BLIND${
@@ -3660,7 +3689,7 @@ tools.gate_status = {
     // the cycle's review lanes are not out yet: they review this revision, so their diff command moved with it
     if (retargeted) {
       g.plan_diff_cmd = retargeted.cmd;
-      g.prompt_skeletons = cycleSkeletons(state); // the discover skeleton carries the new diff command
+      Object.assign(g, skeletonsEntry(state, cycleSkeletons(state))); // the discover skeleton carries the new diff command
     }
     return g;
   },
@@ -4270,7 +4299,7 @@ tools.add_lane = {
       lens,
       cycle: state.cycle,
       prompt_guidance: STANCE_GUIDANCE[role],
-      prompt_skeleton: skeletonFor(state, role, lens, lane),
+      ...skeletonEntry(state, lane, skeletonFor(state, role, lens, lane)),
       note: "write its prompt file from prompt_skeleton, then assign_task",
     };
   },
