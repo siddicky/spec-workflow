@@ -722,6 +722,53 @@ export function recordCredit(stateDir, repo, { execution_id, expect } = {}) {
 
 // ---- inventory
 
+// A source path git reads as a plain path: no pathspec magic, no glob, no `.` or `..`, no empty or blank-edged segment.
+const PLAIN_SOURCE = (source) => source.split("/").every((seg) => /^(?!\.\.?$)[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*$/.test(seg));
+
+// Which of `groups` ({rev, sources}[]) changed between its revision and HEAD, as `git diff --name-only <rev> HEAD -- <sources>`
+// answers it (stale: nonzero status or any output) for each group's own sources -> boolean[] in the groups' order.
+// Groups with the same revision share one `diff --name-only --no-renames -z <rev> HEAD -- <every group's sources>`. Its answer
+// settles a group when the diff is empty (each group's own diff is a subset of it) and, with a non-empty diff, a group of plain
+// paths when a changed file is at or under one of them. Every other case (a failing diff, a glob or magic path, a changed file
+// that is a directory prefix of a source: a gitlink) is asked by the group's own query, unchanged.
+// --no-renames: with the pathspec limited to the union, a rename between two features' paths would show only its new name.
+function staleGroups(root, groups) {
+  const own = (g) => {
+    const diff = git(root, ["diff", "--name-only", g.rev, "HEAD", "--", ...g.sources]);
+    return diff.status !== 0 || Boolean(diff.stdout.trim());
+  };
+  const result = new Array(groups.length);
+  const byRev = new Map();
+  groups.forEach((g, i) => {
+    if (!byRev.has(g.rev)) byRev.set(g.rev, []);
+    byRev.get(g.rev).push(i);
+  });
+  for (const [rev, indexes] of byRev) {
+    if (indexes.length < 2) {
+      for (const i of indexes) result[i] = own(groups[i]);
+      continue;
+    }
+    const union = [...new Set(indexes.flatMap((i) => groups[i].sources))];
+    const r = spawnSync("git", ["-C", root, "diff", "--name-only", "--no-renames", "-z", rev, "HEAD", "--", ...union], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 256 * 1024 * 1024 });
+    let changed = null;
+    if (r.status === 0 && !r.error) {
+      try {
+        changed = new TextDecoder("utf-8", { fatal: true }).decode(r.stdout).split("\0").filter((f) => f !== "");
+      } catch {
+        changed = null;
+      }
+    }
+    for (const i of indexes) {
+      const g = groups[i];
+      if (changed === null) result[i] = own(g);
+      else if (!changed.length) result[i] = false;
+      else if (!g.sources.every(PLAIN_SOURCE) || g.sources.some((src) => changed.some((f) => src.startsWith(f + "/")))) result[i] = own(g);
+      else result[i] = changed.some((f) => g.sources.some((src) => f === src || f.startsWith(src + "/")));
+    }
+  }
+  return result;
+}
+
 // one row per feature: {id, feature_sha256, covers, source_paths, status}; status: credited | stale | draft
 export function featureStatus(stateDir, repo) {
   const loaded = loadMap(repo);
@@ -731,18 +778,20 @@ export function featureStatus(stateDir, repo) {
   } catch {
     credit = { features: {} };
   }
-  return loaded.features.map(({ id, sha256: hash, entry }) => {
+  const rows = loaded.features.map(({ id, sha256: hash, entry }) => {
     const credited = credit.features[id];
     let status = "draft";
+    let pending = null;
     if (credited && credited.feature_sha256 === hash) {
       status = "credited";
       const sources = Array.isArray(entry.source_paths) ? entry.source_paths.filter(nonEmptyString) : [];
-      if (sources.length) {
-        const diff = git(loaded.root, ["diff", "--name-only", credited.revision, "HEAD", "--", ...sources]);
-        // an unknown credited revision cannot be compared: stale, never silently credited
-        if (diff.status !== 0 || diff.stdout.trim()) status = "stale";
-      }
+      if (sources.length) pending = { rev: credited.revision, sources };
     }
-    return { id, feature_sha256: hash, covers: entry.covers, source_paths: entry.source_paths, status };
+    return { row: { id, feature_sha256: hash, covers: entry.covers, source_paths: entry.source_paths, status }, pending };
   });
+  // an unknown credited revision cannot be compared: stale, never silently credited
+  const checks = rows.filter((r) => r.pending);
+  const stale = staleGroups(loaded.root, checks.map((r) => r.pending));
+  checks.forEach((r, i) => { if (stale[i]) r.row.status = "stale"; });
+  return rows.map((r) => r.row);
 }
