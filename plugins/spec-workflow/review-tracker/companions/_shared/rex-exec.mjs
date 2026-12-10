@@ -7,6 +7,7 @@
 // SIGINT/SIGTERM are ignored here so a stopped session can still print how to resume it; SIGHUP (block closed) ends both.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { PROC_TAG_ENV, writeTagFile } from "./process-tree.mjs";
 
 const specFile = process.argv[2];
 let spec;
@@ -25,11 +26,12 @@ function writeAtomic(file, text) {
   } catch {}
 }
 
+const tag = spec.env?.[PROC_TAG_ENV] ?? null;
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => {});
 const child = spawn(spec.cmd, spec.args, { cwd: spec.cwd, env: spec.env, stdio: "inherit" });
 child.on("error", (e) => {
   process.stderr.write(`rex-exec: ${spec.cmd}: ${e.message}\n`);
-  writeAtomic(spec.exitfile, JSON.stringify({ code: 127, signal: null, error: e.message }));
+  writeAtomic(spec.exitfile, JSON.stringify({ code: 127, signal: null, error: e.message, ...(tag ? { tag } : {}) }));
   process.exit(127);
 });
 if (child.pid) {
@@ -37,10 +39,14 @@ if (child.pid) {
   const pgid = ps("pgid", process.pid) || String(process.pid);
   const rec = `${child.pid} ${pgid} ${ps("lstart", child.pid)}\n`;
   writeAtomic(spec.pidfile, rec);
-  if (spec.env?.SPEC_RALPH_CHILD_PIDFILE) writeAtomic(spec.env.SPEC_RALPH_CHILD_PIDFILE, rec);
+  if (tag) writeTagFile(spec.pidfile, tag);
+  if (spec.env?.SPEC_RALPH_CHILD_PIDFILE) {
+    writeAtomic(spec.env.SPEC_RALPH_CHILD_PIDFILE, rec);
+    if (tag) writeTagFile(spec.env.SPEC_RALPH_CHILD_PIDFILE, tag);
+  }
 }
 child.on("exit", (code, signal) => {
-  writeAtomic(spec.exitfile, JSON.stringify({ code, signal }));
+  writeAtomic(spec.exitfile, JSON.stringify({ code, signal, ...(tag ? { tag } : {}) }));
   if (spec.resume_hint) process.stdout.write(`\r\n[spec-workflow] session ended (${signal ?? `exit ${code}`}). Resume it with: ${spec.resume_hint}\r\n`);
   process.exit(code ?? 1);
 });

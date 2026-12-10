@@ -4,6 +4,7 @@
 // a test can build the command the dispatcher would run without running it.
 import fs from "node:fs";
 import { spawn } from "node:child_process";
+import { PROC_TAG_ENV, newProcTag, stopTree } from "../companions/_shared/process-tree.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const trim = (s, n = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -126,28 +127,23 @@ export function buildPrompt(ctx) {
 
 // ---------------------------------------------------------------------------------------------------------------- the process
 
-const groupAlive = (pid) => {
-  try { process.kill(-pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
-};
-
-// SIGTERM to the process group, then SIGKILL when something is still alive after graceMs
-export async function stopGroup(pid, graceMs = 10_000) {
-  try { process.kill(-pid, "SIGTERM"); } catch {}
-  const t0 = Date.now();
-  while (groupAlive(pid) && Date.now() - t0 < graceMs) await sleep(100);
-  if (groupAlive(pid)) { try { process.kill(-pid, "SIGKILL"); } catch {} await sleep(100); }
+// SIGTERM to the process group, its descendants, and tagged orphans; SIGKILL survivors after graceMs
+export async function stopGroup(pid, graceMs = 10_000, { tag = null } = {}) {
+  await stopTree({ pid, pgid: pid, tag, graceMs });
 }
 
-// Runs `command` with /bin/sh in its own process group: stdin is the prompt file, stdout and stderr go to the log file. A timeout (or
-// stop()) kills the whole group. Resolves {exit, signal, timed_out, stopped, duration_ms, pid, error?}; never rejects.
+// Runs `command` with /bin/sh in its own process group: stdin is the prompt file, stdout and stderr go to the log file. A timeout,
+// stop(), or normal exit kills the whole group and any escaped descendants/orphans. Resolves {exit, signal, timed_out, stopped, duration_ms, pid, error?}; never rejects.
 export function runSession({ command, cwd, env, promptFile, logFile, timeoutMs, graceMs = 10_000 }) {
   const t0 = Date.now();
   const handle = { pid: null, killNow: () => {}, stop: async () => {}, done: null };
   const inFd = fs.openSync(promptFile, "r");
   const logFd = fs.openSync(logFile, "a");
+  const tag = newProcTag();
+  const childEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
   let child;
   try {
-    child = spawn("/bin/sh", ["-c", command], { cwd, env, detached: true, stdio: [inFd, logFd, logFd] });
+    child = spawn("/bin/sh", ["-c", command], { cwd, env: childEnv, detached: true, stdio: [inFd, logFd, logFd] });
   } catch (e) {
     fs.closeSync(inFd); fs.closeSync(logFd);
     handle.done = Promise.resolve({ exit: null, signal: null, timed_out: false, stopped: false, duration_ms: 0, pid: null, error: e.message });
@@ -158,14 +154,15 @@ export function runSession({ command, cwd, env, promptFile, logFile, timeoutMs, 
   let timedOut = false;
   let stopped = false;
   let kill = null;
-  const killOnce = (why) => { if (!kill) { if (why === "timeout") timedOut = true; else stopped = true; kill = stopGroup(child.pid, graceMs); } return kill; };
+  const killOnce = (why) => { if (!kill) { if (why === "timeout") timedOut = true; else stopped = true; kill = stopGroup(child.pid, graceMs, { tag }); } return kill; };
   handle.stop = () => killOnce("stop");
-  handle.killNow = () => { try { process.kill(-child.pid, "SIGKILL"); } catch {} };
+  handle.killNow = () => { void stopTree({ pid: child.pid, pgid: child.pid, tag, sigkillOnly: true }); };
   const timer = setTimeout(() => killOnce("timeout"), timeoutMs);
   handle.done = new Promise((resolve) => {
     const end = async (exit, signal, error) => {
       clearTimeout(timer);
       if (kill) await kill; // the group is gone before the dispatcher goes on
+      else if (child.pid) await stopTree({ pid: null, pgid: child.pid, tag, graceMs });
       resolve({ exit, signal, timed_out: timedOut, stopped, duration_ms: Date.now() - t0, pid: child.pid, ...(error ? { error } : {}) });
     };
     child.on("error", (e) => end(null, null, e.message));

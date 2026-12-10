@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { readTagFile, stopTreeSync } from "../companions/_shared/process-tree.mjs";
 
 const CACHE_MS = 60000;
 let cache = null;
@@ -77,7 +78,17 @@ export function rexField(outputFile) {
   return r ? { rex: r } : {};
 }
 
-// Close every tab the run opened (unless REVIEW_TRACKER_REX_KEEP=1). Returns the window ids closed.
+function readBlockPid(file) {
+  if (!file) return null;
+  try {
+    const [pid, pgid] = fs.readFileSync(file, "utf8").trim().split(/\s+/).map(Number);
+    return pid > 0 ? { pid, pgid: pgid > 0 ? pgid : pid } : null;
+  } catch { return null; }
+}
+
+// Close every tab the run opened (unless REVIEW_TRACKER_REX_KEEP=1). Reaps each block's process tree and
+// tagged orphans before closing the window so setsid/setpgid tool subprocesses cannot outlive the run.
+// Returns the window ids closed.
 export function closeRunTabs(tabsRoot) {
   if (process.env.REVIEW_TRACKER_REX_KEEP === "1" || !tabsRoot) return [];
   let dirs = [];
@@ -86,6 +97,11 @@ export function closeRunTabs(tabsRoot) {
   for (const d of dirs) {
     try {
       const tab = JSON.parse(fs.readFileSync(path.join(tabsRoot, d.name, "tab.json"), "utf8"));
+      for (const b of Array.isArray(tab.blocks) ? tab.blocks : []) {
+        const rec = readBlockPid(b?.pidfile);
+        const tag = b?.tag || readTagFile(b?.pidfile);
+        if (rec || tag) stopTreeSync({ pid: rec?.pid ?? null, pgid: rec?.pgid ?? null, tag, graceMs: 500 });
+      }
       if (tab.window_id && rex(["window", "close", tab.window_id])) closed.push(tab.window_id);
     } catch {}
   }

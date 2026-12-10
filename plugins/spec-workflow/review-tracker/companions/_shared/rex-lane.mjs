@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, stopTree, reapTaggedOrphans } from "./process-tree.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REX_EXEC = path.join(HERE, "rex-exec.mjs");
@@ -98,7 +99,7 @@ function windowAlive(ctx, id) {
 
 // Place the block: the run's first lane opens the tab (a new window, focus kept where it is); later lanes split it into
 // two columns stacked alternately; a lane key already in the tab (a retry, the next cycle) replaces its old pane.
-async function placeBlock(ctx, { label, cwd, command, specFile }) {
+async function placeBlock(ctx, { label, cwd, command, specFile, pidfile, tag, prior }) {
   const { meta } = ctx;
   return withLock(meta.tab_dir, async () => {
     const tabFile = path.join(meta.tab_dir, "tab.json");
@@ -133,10 +134,17 @@ async function placeBlock(ctx, { label, cwd, command, specFile }) {
     // the block exists: nothing below may fail the launch (bookkeeping is best-effort)
     try {
       if (!tab.window_id && meta.tab) rex(ctx.env, ["window", "rename", windowId, meta.tab, "-s", ctx.session]);
+      const nextEntry = { key: meta.lane_key, block_id: blockId, pidfile, tag };
       if (prev) {
+        const samePidfile = prev.pidfile && prev.pidfile === pidfile;
+        const prevPid = samePidfile ? prior?.pid : (prev.pidfile ? readPid(prev.pidfile) : null);
+        const prevTag = prev.tag || (samePidfile ? prior?.tag : (prev.pidfile ? readTagFile(prev.pidfile) : null));
+        if (prevPid || prevTag) {
+          await stopTree({ pid: prevPid?.pid ?? null, pgid: prevPid?.pgid ?? null, tag: prevTag, graceMs: KILL_GRACE_MS });
+        }
         rex(ctx.env, ["block", "close", prev.block_id, "-s", ctx.session]);
-        tab.blocks = tab.blocks.map((b) => (b === prev ? { key: meta.lane_key, block_id: blockId } : b));
-      } else tab.blocks.push({ key: meta.lane_key, block_id: blockId });
+        tab.blocks = tab.blocks.map((b) => (b === prev ? nextEntry : b));
+      } else tab.blocks.push(nextEntry);
       tab.window_id = windowId;
       writeAtomic(tabFile, JSON.stringify(tab, null, 2) + "\n");
     } catch (e) {
@@ -195,21 +203,12 @@ function readPid(file) {
   } catch { return null; }
 }
 
-// Stop the session's whole process group. Liveness is the group's, not the recorded pid's: a member that outlives
-// the CLI (or clauth) and ignores SIGTERM still gets SIGKILL after the grace period.
-async function killSession(pidFile) {
+// Stop the session's whole process group, escaped setsid/setpgid descendants, and tagged orphans.
+async function killSession(pidFile, tag = null) {
   const rec = readPid(pidFile);
-  if (!rec) return;
-  const sig = (s) => { try { process.kill(-rec.pgid, s); } catch { try { process.kill(rec.pid, s); } catch {} } };
-  const alive = () => {
-    for (const target of [-rec.pgid, rec.pid]) {
-      try { process.kill(target, 0); return true; } catch (e) { if (e.code === "EPERM") return true; }
-    }
-    return false;
-  };
-  sig("SIGTERM");
-  for (const end = Date.now() + KILL_GRACE_MS; alive() && Date.now() < end; ) await sleep(100);
-  if (alive()) sig("SIGKILL");
+  const resolvedTag = tag || readTagFile(pidFile);
+  if (!rec && !resolvedTag) return;
+  await stopTree({ pid: rec?.pid ?? null, pgid: rec?.pgid ?? null, tag: resolvedTag, graceMs: KILL_GRACE_MS });
 }
 
 // runInRex: start {cmd, args} as a live session in a block and wait for its first turn to end.
@@ -231,14 +230,22 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
   const w = { ...files, startedAt: Date.now(), cwd };
   const specFile = path.join(work, "spec.json");
   const label = meta.label || `${cli} lane`;
+  const tag = newProcTag();
+  const blockEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
+  const prior = { pid: readPid(files.pidfile), tag: readTagFile(files.pidfile) };
+  // If this work_dir still has a live process from a previous attempt, stop it before clearing exitfile/pidfile
+  // so its exit handler cannot overwrite the new attempt's exitfile.
+  if (prior.pid || prior.tag) {
+    await stopTree({ pid: prior.pid?.pid ?? null, pgid: prior.pid?.pgid ?? null, tag: prior.tag, graceMs: KILL_GRACE_MS });
+  }
   let placed;
   try {
     // the hook's log is emptied, not removed: the CLI's argv already names it
-    for (const f of [files.pidfile, files.exitfile]) fs.rmSync(f, { force: true });
+    for (const f of [files.pidfile, tagFileFor(files.pidfile), files.exitfile]) if (f) fs.rmSync(f, { force: true });
     fs.mkdirSync(work, { recursive: true });
     fs.writeFileSync(files.events, "");
-    writeAtomic(specFile, JSON.stringify({ cmd, args, env, cwd, pidfile: w.pidfile, exitfile: w.exitfile, resume_hint: resumeHint }));
-    placed = await placeBlock(ctx, { label, cwd, specFile, command: [process.execPath, REX_EXEC, specFile] });
+    writeAtomic(specFile, JSON.stringify({ cmd, args, env: blockEnv, cwd, pidfile: w.pidfile, exitfile: w.exitfile, resume_hint: resumeHint }));
+    placed = await placeBlock(ctx, { label, cwd, specFile, pidfile: w.pidfile, tag, prior, command: [process.execPath, REX_EXEC, specFile] });
   } catch (e) {
     if (e instanceof RexLaunchUncertain) throw e;
     fs.rmSync(specFile, { force: true });
@@ -262,17 +269,18 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
       n += 1;
       const ans = pick(readEvents(w.events), w);
       if (ans) { result.answer = ans; break; }
-      if (stopping) { result.failure = `stopped by ${stopping}`; result.exit = { code: null, signal: stopping }; await killSession(w.pidfile); break; }
+      if (stopping) { result.failure = `stopped by ${stopping}`; result.exit = { code: null, signal: stopping }; await killSession(w.pidfile, tag); break; }
       const ex = readJson(w.exitfile);
-      if (ex) {
+      if (ex && (!ex.tag || ex.tag === tag)) {
         // a last hook write can land just after the exit
         const late = pick(readEvents(w.events), w);
         if (late) { result.answer = late; break; }
         result.exit = ex;
         result.failure = `the ${cli} session exited (${ex.signal ?? `code ${ex.code}`}) before it answered`;
+        await killSession(w.pidfile, tag);
         break;
       }
-      if (Date.now() > deadline) { result.timedOut = true; await killSession(w.pidfile); break; }
+      if (Date.now() > deadline) { result.timedOut = true; await killSession(w.pidfile, tag); break; }
       if (Date.now() - w.startedAt < 60000 && n % 2 === 0) answerTrust(ctx, placed.blockId, cli, cwd, trust);
       if (n % 4 === 0) {
         const st = programState(ctx, placed.blockId);
@@ -288,7 +296,7 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
         if (idleTimeoutSec > 0 && Date.now() - lastActive > idleTimeoutSec * 1000) {
           process.stderr.write(`${cli}-companion: rex: no activity for ${idleTimeoutSec}s — stopping the session\n`);
           result.timedOut = true;
-          await killSession(w.pidfile);
+          await killSession(w.pidfile, tag);
           break;
         }
       }
@@ -299,7 +307,7 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
           const late = pick(readEvents(w.events), w);
           if (late) { result.answer = late; break; }
           result.failure = `the lane's Rex block ${placed.blockId} was closed before the ${cli} session answered`;
-          await killSession(w.pidfile);
+          await killSession(w.pidfile, tag);
           break;
         }
       }
@@ -310,6 +318,11 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
   }
   if (result.answer?.sessionId) sidecar({ cli_session_id: result.answer.sessionId });
   sidecar({ finished_at: new Date().toISOString(), outcome: result.answer ? "answered" : result.timedOut ? "timed_out" : "failed" });
-  if (result.answer && !keepAlive) await killSession(w.pidfile);
+  if (result.answer && !keepAlive) await killSession(w.pidfile, tag);
+  else if (result.answer && keepAlive) {
+    // Keep the live CLI (and its child MCP servers) running, but reap any detached PPID=1 tool orphans left by the turn.
+    const rec = readPid(w.pidfile);
+    await reapTaggedOrphans(tag, { keepPid: rec?.pid ?? null, keepPgid: rec?.pgid ?? null });
+  }
   return result;
 }

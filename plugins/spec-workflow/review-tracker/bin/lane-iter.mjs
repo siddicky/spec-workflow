@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -245,29 +246,12 @@ export async function takePidfile(file) {
 
 // ---- process groups
 
-const active = new Set(); // pgids of the detached children started by this process
+const active = new Map(); // pgid -> { pid, pgid, tag } for detached children started by this process
 let stopping = false;
 
-function groupAlive(pgid) {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
-
-function signalGroup(pgid, sig) {
-  try {
-    process.kill(-pgid, sig);
-  } catch {}
-}
-
-// TERM the group, KILL whatever is left of it after the grace period.
-export async function stopGroup(pgid) {
-  signalGroup(pgid, "SIGTERM");
-  for (const end = Date.now() + KILL_GRACE_MS; groupAlive(pgid) && Date.now() < end; ) await sleep(100);
-  if (groupAlive(pgid)) signalGroup(pgid, "SIGKILL");
+// TERM the group, any setsid/setpgid descendants, and any tagged orphans; KILL survivors after grace.
+export async function stopGroup(pgid, { pid = null, tag = null, graceMs = KILL_GRACE_MS } = {}) {
+  await stopTree({ pid, pgid, tag, graceMs });
 }
 
 // The recorded process, or what is left of its group after it exited: a group outlives its leader while any member
@@ -283,44 +267,62 @@ function pidGone(pid) {
 
 export async function stopRecorded(file) {
   const rec = readRecord(file);
-  if (isLive(rec) || (rec && pidGone(rec.pid) && groupAlive(rec.pgid))) await stopGroup(rec.pgid);
+  const tag = readTagFile(file);
+  const live = isLive(rec);
+  const ownGroup = live || Boolean(rec && pidGone(rec.pid) && groupAlive(rec.pgid));
+  if (!live && !ownGroup && !tag) return;
+  await stopTree({
+    pid: live ? rec.pid : null,
+    pgid: ownGroup ? rec.pgid : null,
+    tag,
+    graceMs: KILL_GRACE_MS,
+  });
 }
 
-// Runs cmd as the leader of its own process group (detached), so a timeout or a signal takes down
-// everything it started. Resolves { exit, timed_out }: exit 124 on timeout, 128+n if killed by signal n.
+// Runs cmd as the leader of its own process group (detached), so a timeout, a signal, or a normal exit
+// takes down everything it started (including descendants that moved into their own process group).
+// Resolves { exit, timed_out }: exit 124 on timeout, 128+n if killed by signal n.
 export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeoutSec }) {
   const outFd = fs.openSync(stdout, "w");
   const errFd = stderr === stdout ? outFd : fs.openSync(stderr, "w");
+  const tag = newProcTag();
+  const childEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
   let child;
   try {
-    child = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", outFd, errFd] });
+    child = spawn(cmd, args, { cwd, env: childEnv, detached: true, stdio: ["ignore", outFd, errFd] });
   } finally {
     fs.closeSync(outFd);
     if (errFd !== outFd) fs.closeSync(errFd);
   }
   const pgid = child.pid;
-  if (pgid) active.add(pgid);
+  const entry = pgid ? { pid: child.pid, pgid, tag } : null;
+  if (entry) active.set(pgid, entry);
   return new Promise((resolve, reject) => {
     let timedOut = false;
-    let killTimer = null;
+    let stopPromise = null;
     const timer = setTimeout(() => {
       timedOut = true;
-      signalGroup(pgid, "SIGTERM");
-      killTimer = setTimeout(() => signalGroup(pgid, "SIGKILL"), KILL_GRACE_MS);
+      stopPromise = stopTree({ pid: child.pid, pgid, tag, graceMs: KILL_GRACE_MS });
     }, Math.min(timeoutSec * 1000, MAX_TIMER_MS));
     const settle = () => {
       clearTimeout(timer);
-      clearTimeout(killTimer);
-      active.delete(pgid);
+      if (pgid) active.delete(pgid);
     };
     // once a signal handler owns shutdown, never let the run resume past this await
     child.on("error", (e) => {
       settle();
       if (!stopping) reject(new InfraError(`${cmd}: ${e.message}`));
     });
-    child.on("exit", (code, signal) => {
+    child.on("exit", async (code, signal) => {
       settle();
-      if (timedOut && groupAlive(pgid)) signalGroup(pgid, "SIGKILL"); // members that ignored TERM
+      try {
+        if (stopPromise) {
+          await stopPromise;
+        } else if (!stopping && pgid) {
+          // Reap any leftover group members or setsid/tagged orphans even when the leader exited normally.
+          await stopTree({ pid: null, pgid, tag, graceMs: KILL_GRACE_MS });
+        }
+      } catch {}
       if (!stopping)
         resolve({ exit: timedOut ? 124 : code ?? 128 + os.constants.signals[signal], timed_out: timedOut });
     });
@@ -388,7 +390,7 @@ function stopOnSignals(release, extraStop) {
       if (stopping) return;
       stopping = true;
       try {
-        await Promise.all([...[...active].map(stopGroup), extraStop()]);
+        await Promise.all([...[...active.values()].map((e) => stopGroup(e.pgid, e)), extraStop()]);
       } finally {
         release();
         process.exit(128 + os.constants.signals[sig]);
@@ -1271,6 +1273,7 @@ async function laneIter(flags, outDir, partial) {
   // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset
   await stopRecorded(childPidfile);
   fs.rmSync(childPidfile, { force: true });
+  fs.rmSync(tagFileFor(childPidfile), { force: true });
 
   const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
   const base_sha = (partial.base_sha = headSha(wt));
