@@ -74,6 +74,7 @@ test("after the merge: one fingerprint and one environment receipt per distinct 
   const once = await measure("completeBlockers", status);
   assert.equal(once.count, 1, "the blockers are computed once for the board and its hints");
   const fp = await measure("fingerprint", status);
+  assert.equal(fp.count, 1, "the receipts of the merge target are read once");
   const env = await measure("environmentReceipt", status);
   const b = await status();
   const { ready_time: _a, ...boardA } = env.value;
@@ -95,6 +96,7 @@ test("a pending obligation's refusal shares the receipt set of the call, and the
     assert.equal(o.disposition, "pending", JSON.stringify(o));
     const line = board.value.completion_blockers.find((b) => /Verification obligation .*pending/.test(b));
     assert.match(line, /OrbStack evidence required for .* on merge:/);
+    assert.equal(board.count, 1, "the board, the hints and the blockers share one fingerprint");
     // the close asks outside any call scope: it names the same first blocker
     const refusal = await refused(D.call("close_impl_run", { run_id: run.run_id, outcome: "complete", reason: "fixture" }));
     assert.ok(refusal.includes(board.value.completion_blockers[0]), refusal);

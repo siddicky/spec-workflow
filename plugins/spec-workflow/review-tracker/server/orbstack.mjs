@@ -20,6 +20,8 @@ import {
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+// Test seam: how often the costly reads below ran (a test reads the delta around one call).
+export const perf = { fingerprint: 0 };
 function write(file, value) {
   const temp = file + "." + crypto.randomUUID();
   const bytes = JSON.stringify(value, null, 2) + "\n";
@@ -611,6 +613,7 @@ const deploymentTimeout = 600;
 const maxOutput = 512 * 1024;
 
 export function fingerprint(target) {
+  perf.fingerprint++;
   const current = snapshot(target.repos);
   if (target.baseline && JSON.stringify(current) !== JSON.stringify(target.baseline)) throw new Error("review baseline changed; restore the source snapshot or restart the review");
   if (target.heads && JSON.stringify(current.heads) !== JSON.stringify(target.heads)) throw new Error("worktree HEAD does not match the tracker result");

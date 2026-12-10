@@ -1921,7 +1921,7 @@ export function registerImplTools(tools, H) {
   const mergeRoot = (s) => sr(s, "worktrees", "_merge");
   const mergeWt = (s, id = SOLO) => (multi(s) ? path.join(mergeRoot(s), repoOf(s, id).rel) : mergeRoot(s));
   // Per-call memo of values that cannot change while one read-only call (impl_status, nextHints) runs: the completion
-  // blockers. It lives
+  // blockers, the receipt set of a target. It lives
   // only for the synchronous call that opened it, never across MCP calls, and keys on the run object itself.
   let callScope = null;
   const withCallScope = (fn) => {
@@ -1932,7 +1932,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map() }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -1998,10 +1998,20 @@ export function registerImplTools(tools, H) {
     return { hash: now.environment_sha256, environment: now };
   };
 
-  const runtimeReceiptSet = (s, target, claims) => {
+  // What the receipts of a target say, whatever claims are asked about: the fingerprint of the target (a read of every
+  // tracked file), the receipts that match it and the newest qualifying one per claim.
+  const receiptBase = (s, target) => {
+    const memo = scopeFor(s);
+    const key = memo ? JSON.stringify(target) : null;
+    const hit = key !== null ? memo.receipts.get(key) : undefined;
+    if (hit?.error) throw new ToolError(hit.error);
+    if (hit) return hit;
     let source;
     try { source = Orb.fingerprint(target); }
-    catch (err) { throw new ToolError(`OrbStack evidence: ${err.message}`); }
+    catch (err) {
+      if (key !== null) memo.receipts.set(key, { error: `OrbStack evidence: ${err.message}` });
+      throw new ToolError(`OrbStack evidence: ${err.message}`);
+    }
     const all = H.runtimeStore.receipts(s.run_id, target, source);
     // a new-rules build counts only a receipt from a deployment started from the recipe that is approved now and was
     // approved when the build was created
@@ -2015,6 +2025,12 @@ export function registerImplTools(tools, H) {
     qualifying = qualifying.filter((item) => Orb.manualReceiptMatches(s.runtime?.manual_checks?.[item.claim] ?? s.finding_check_replacements?.[item.claim]?.definition, item));
     const latest = new Map();
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
+    const base = { source, all, qualifying, environmentProblem, latest };
+    if (key !== null) memo.receipts.set(key, base);
+    return base;
+  };
+  const runtimeReceiptSet = (s, target, claims) => {
+    const { source, all, qualifying, environmentProblem, latest } = receiptBase(s, target);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
     const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim) && !qualifying.some((item) => item.claim === claim)) : [];
     return { source, missing, foreign, environmentProblem, latest, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
