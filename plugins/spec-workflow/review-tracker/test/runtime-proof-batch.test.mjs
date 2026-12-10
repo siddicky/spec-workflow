@@ -340,7 +340,7 @@ test("autoRuntimeClaims runs independent services concurrently and record_wave_m
   const root = tmpRoot("rt-async-merge-");
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const runId = "i-33333333-2222-4333-8444-555555555555";
-  const repoDir = makeRepo(root, "repo");
+  const repoDir = makeRepo(root, "repo", { stateDir: path.join(root, "state") });
   const outDir = path.join(repoDir, ".spec-ralph", "runs", "33333333");
   const mergeWt = path.join(repoDir, ".spec-ralph", "worktrees", "_merge");
   fs.mkdirSync(outDir, { recursive: true });
