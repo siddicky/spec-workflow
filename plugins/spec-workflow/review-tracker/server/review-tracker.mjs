@@ -1251,12 +1251,17 @@ function reviewDeploymentTarget(state) {
   return { ...state.runtime_baseline, key };
 }
 
-function planObligation(state, id) {
+// `memo` (optional, one per call) holds the plan's pin ids so a loop over defects reads and parses the plan once.
+function planObligation(state, id, memo) {
   if (state.gate_for || !state.artifact_path || !/^P-\d+\.\d+$/.test(id ?? "")) return false;
+  if (memo?.pins !== undefined) return memo.pins !== null && memo.pins.has(id);
   try {
     const text = fs.readFileSync(state.artifact_path, "utf8");
-    return crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state) && planRuntimePins(text).some((pin) => pin.id === id);
-  } catch { return false; }
+    const ok = crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state);
+    const pins = ok ? planRuntimePins(text) : null;
+    if (memo) memo.pins = pins ? new Set(pins.map((pin) => pin.id)) : null;
+    return ok && pins.some((pin) => pin.id === id);
+  } catch { if (memo) memo.pins = null; return false; }
 }
 
 // The review target and its source fingerprint (hashes every file). gate_status passes one memo for the whole call.
@@ -1345,6 +1350,7 @@ function reviewRuntimeStatus(state, defects) {
     if (memo.error) throw memo.error;
     return memo.value;
   };
+  const planMemo = {};
   return defects.map((d) => {
     const f = d.root;
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
@@ -1353,7 +1359,7 @@ function reviewRuntimeStatus(state, defects) {
     // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
     if (d.disposition === "ADOPTED" && d.accepted_by_operator)
       return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
-    if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
+    if (f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
       if (!d.must_fix && runtimeStore.evidence(state.run_id, f.runtime_disposition)?.outcome === "verified") return result("verified", f.runtime_disposition);
