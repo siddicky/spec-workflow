@@ -1803,7 +1803,7 @@ function laneMcpConfig(servers, vars) {
 // ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
 
 // Test seam: how often the costly lookups below ran (a test reads the delta around one call).
-export const perfCounters = { completeBlockers: 0, lstart: 0 };
+export const perfCounters = { completeBlockers: 0, lstart: 0, environmentReceipt: 0 };
 
 function lstartOf(pid) {
   perfCounters.lstart++;
@@ -1922,7 +1922,7 @@ export function registerImplTools(tools, H) {
   const mergeRoot = (s) => sr(s, "worktrees", "_merge");
   const mergeWt = (s, id = SOLO) => (multi(s) ? path.join(mergeRoot(s), repoOf(s, id).rel) : mergeRoot(s));
   // Per-call memo of values that cannot change while one read-only call (impl_status, nextHints) runs: the completion
-  // blockers, the receipt set of a target, the processes of a lane. It lives
+  // blockers, the receipt set of a target, the environment receipt of a check row, the processes of a lane. It lives
   // only for the synchronous call that opened it, never across MCP calls, and keys on the run object itself.
   let callScope = null;
   const withCallScope = (fn) => {
@@ -1933,7 +1933,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map() }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map() }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -4511,6 +4511,16 @@ export function registerImplTools(tools, H) {
     if (!w) return "the latest wave has no recorded merge and gate";
     return null;
   };
+  // environmentReceipt of a check row, once per (cwd, path_env, setup commands) within a call: rows of one merge share them
+  const environmentReceiptOnce = (s, cwd, setup) => {
+    const memo = scopeFor(s);
+    const key = memo ? JSON.stringify([cwd, s.path_env, setup]) : null;
+    if (key !== null && memo.env.has(key)) return memo.env.get(key);
+    perfCounters.environmentReceipt++;
+    const value = environmentReceipt(cwd, s.path_env, setup);
+    if (key !== null) memo.env.set(key, value);
+    return value;
+  };
   const mainCompleteBlockers = (s) => {
     const w = curWave(s);
     const open = openTasks(s);
@@ -4520,7 +4530,7 @@ export function registerImplTools(tools, H) {
     if (w.merge.check_contract_version === 1 && w.merge.head_sha !== currentRevision) out.push("verification receipt is stale: integration revision changed; retry_wave_verification");
     for (const c of [...(w.merge.verification ?? []), ...(w.merge.merge_checks ?? []), ...(w.merge.local_checks ?? [])]) {
       const env = envOf(s, c);
-      if (env && environmentReceipt && env.fingerprint !== environmentReceipt(c.cwd, s.path_env, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
+      if (env && environmentReceipt && env.fingerprint !== environmentReceiptOnce(s, c.cwd, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
     out.push(...obligationBlockers(s));
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
