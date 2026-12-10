@@ -1146,6 +1146,12 @@ function gitWithPathspecFile(wt, args, pathspecs, { env, ok = [0] } = {}) {
 
 const pathKey = (p) => p.toString("hex");
 
+// The index entries that can sit under a node_modules directory. Both callers only ask for the nearest node_modules
+// directory of a path, and a path has one exactly when the glob matches it, so entries elsewhere are never listed.
+function listIndexNodeModules(wt) {
+  return gitPathList(wt, ["ls-files", "-z", "--cached", "--", ":(glob)**/node_modules/**"]);
+}
+
 /**
  * The node_modules directories the repo vendors: the distinct nearest node_modules directories of the files HEAD
  * tracks. Read from HEAD, not the index, so a file the executor staged does not make its own directory count.
@@ -1165,8 +1171,8 @@ export function vendoredNodeModulesDirs(wt) {
  * staged it. The worktree is left as it is.
  * @returns {Buffer[]} the raw paths unstaged
  */
-export function unstageUnvendoredNodeModules(wt, vendored = vendoredNodeModulesDirs(wt)) {
-  const listed = gitPathList(wt, ["ls-files", "-z", "--cached"]);
+export function unstageUnvendoredNodeModules(wt, vendored = vendoredNodeModulesDirs(wt), list = () => listIndexNodeModules(wt)) {
+  const listed = list();
   if (listed.status !== 0) throw new InfraError(`git ls-files -z --cached exited ${listed.status}: ${listed.err}`);
   const keep = new Set(vendored.map(pathKey));
   const drop = new Map();
@@ -1183,9 +1189,9 @@ export function unstageUnvendoredNodeModules(wt, vendored = vendoredNodeModulesD
  * The directories that still have an index entry or a worktree path; git rejects a pathspec that matches neither.
  * @returns {Buffer[]}
  */
-function presentInIndexOrWorktree(wt, dirs) {
+function presentInIndexOrWorktree(wt, dirs, list = () => listIndexNodeModules(wt)) {
   if (dirs.length === 0) return [];
-  const listed = gitPathList(wt, ["ls-files", "-z", "--cached"]);
+  const listed = list();
   if (listed.status !== 0) throw new InfraError(`git ls-files -z --cached exited ${listed.status}: ${listed.err}`);
   const indexed = new Set();
   for (const f of listed.paths) {
@@ -1207,14 +1213,18 @@ export function commitWork(wt, branch, iter, secrets = []) {
   const secretExcludes = unignored.map((f) => `:(exclude,literal)${f}`);
   git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES, ...secretExcludes]);
   const vendored = vendoredNodeModulesDirs(wt);
-  const stageable = presentInIndexOrWorktree(wt, vendored);
+  // one index listing serves both reads unless the vendored add below changes the index in between
+  let indexed = null;
+  const list = () => (indexed ??= listIndexNodeModules(wt));
+  const stageable = presentInIndexOrWorktree(wt, vendored, list);
   if (stageable.length > 0) {
+    indexed = null;
     // git stages the rest of a vendored directory .gitignore also covers, then exits 1 naming the ignored paths
     const r = gitWithPathspecFile(wt, ["add", "-A"],
       [...stageable.map((dir) => Buffer.concat([Buffer.from(":(literal)"), dir])), ...secretExcludes], { ok: [0, 1] });
     if (r.status === 1 && !r.err.startsWith(IGNORED_PATHS_NOTICE)) throw new InfraError(`git add -A exited 1: ${r.err || r.out}`);
   }
-  unstageUnvendoredNodeModules(wt, vendored);
+  unstageUnvendoredNodeModules(wt, vendored, list);
   if (!mergeInProgress(wt) && gitOk(wt, ["diff", "--cached", "--quiet"])) return false; // only excluded caches changed
   git(wt, [...AS_SPEC_RALPH, "commit", "--no-verify", "-m", `spec-ralph ${branch} iter ${iter}`]);
   return true;
