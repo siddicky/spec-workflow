@@ -90,8 +90,8 @@ export const gitArgv = (cwd, args) => {
   return ["-C", cwd, ...args];
 };
 export const gitSpawnOptions = () => ({ env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-export function gitExact(args, { cwd, okExits = [], failOpen = false } = {}) {
-  return gitOutcome(cp.spawnSync("git", gitArgv(cwd, args), gitSpawnOptions()), { cwd, args, okExits, failOpen });
+export function gitExact(args, { cwd, okExits = [], failOpen = false, input } = {}) {
+  return gitOutcome(cp.spawnSync("git", gitArgv(cwd, args), input === undefined ? gitSpawnOptions() : { ...gitSpawnOptions(), input }), { cwd, args, okExits, failOpen });
 }
 // the result of spawnSync("git", gitArgv(cwd, args)) -> its exact stdout bytes, a GitAbsent for a status in okExits, or a throw
 export function gitOutcome(r, { cwd, args, okExits = [], failOpen = false }) {
@@ -275,23 +275,63 @@ function resolvedForm(root, p) {
   }
 }
 
-function secretProblems(root, entry, composeText, refs) {
-  if (!nonEmptyString(entry)) return [`secret_files entry ${JSON.stringify(entry)} is not a non-empty string`];
-  if (path.isAbsolute(entry) || path.win32.isAbsolute(entry)) return [`secret_files entry ${entry} is absolute; use a path relative to the repo`];
+// the checks of one secret_files entry that need no git: -> { problems } (the entry is settled) or { rel } (git is asked next)
+function secretPrecheck(root, entry) {
+  if (!nonEmptyString(entry)) return { problems: [`secret_files entry ${JSON.stringify(entry)} is not a non-empty string`] };
+  if (path.isAbsolute(entry) || path.win32.isAbsolute(entry)) return { problems: [`secret_files entry ${entry} is absolute; use a path relative to the repo`] };
   const norm = normalizeRelPath(entry, "secret_files entry");
   const rel = norm.value;
-  if (norm.problem || rel === "." || rel === ".." || rel.startsWith("../")) return [`secret_files entry ${entry} leaves the repo`];
+  if (norm.problem || rel === "." || rel === ".." || rel.startsWith("../")) return { problems: [`secret_files entry ${entry} leaves the repo`] };
   const abs = path.join(root, rel);
   try {
     const target = fs.realpathSync(abs);
     const top = fs.realpathSync(root);
-    if (target !== top && !target.startsWith(top + path.sep)) return [`secret_files entry ${entry} leaves the repo (it resolves outside it)`];
+    if (target !== top && !target.startsWith(top + path.sep)) return { problems: [`secret_files entry ${entry} leaves the repo (it resolves outside it)`] };
   } catch {
     // a missing file is checked by the preflight, not here
   }
+  return { rel };
+}
+
+// Which of `rels` git ignores, in one `check-ignore --stdin -z -v -n` instead of one `check-ignore -q` each. -> Map rel -> true when
+// ignored (a match by a non-negated pattern: what `-q` exits 0 for; a path a `!` pattern re-includes or no pattern matches is not).
+// Any status but 0 or 1, and any answer that does not line up with the question, gives an empty Map: the caller then asks one
+// path at a time, so a git failure is thrown by the same query at the same entry as before.
+function ignoredBatch(root, rels) {
+  const unique = [...new Set(rels)];
+  const none = new Map();
+  if (unique.length < 2 || unique.some((rel) => /[\0\n]/.test(rel))) return none;
+  let out;
+  try {
+    out = gitExact(["check-ignore", "-z", "-v", "-n", "--stdin"], { cwd: root, okExits: [1], input: unique.join("\0") + "\0" });
+  } catch {
+    return none;
+  }
+  // exit 1: git found no path ignored (it prints nothing the helper keeps)
+  if (isGitAbsent(out)) return new Map(unique.map((rel) => [rel, false]));
+  let fields;
+  try {
+    fields = new TextDecoder("utf-8", { fatal: true }).decode(out).split("\0");
+  } catch {
+    return none;
+  }
+  if (fields.pop() !== "" || fields.length !== unique.length * 4) return none;
+  const ignored = new Map();
+  for (const [i, rel] of unique.entries()) {
+    const [source, , pattern, pathname] = fields.slice(i * 4, i * 4 + 4);
+    if (pathname !== rel) return none;
+    ignored.set(rel, source !== "" && !pattern.startsWith("!"));
+  }
+  return ignored;
+}
+
+function secretProblems(root, entry, composeText, refs, pre = secretPrecheck(root, entry), ignored = new Map()) {
+  if (pre.problems) return pre.problems;
+  const rel = pre.rel;
   const problems = [];
   // `check-ignore -q` exits 1 when the path is not ignored, as git documents; any other failure throws GitFailed
-  if (isGitAbsent(gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] }))) problems.push(`secret_files entry ${entry} is not ignored by git`);
+  const notIgnored = ignored.has(rel) ? !ignored.get(rel) : isGitAbsent(gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] }));
+  if (notIgnored) problems.push(`secret_files entry ${entry} is not ignored by git`);
   if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => sameFile(root, s, rel))) {
     problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
   }
@@ -365,7 +405,15 @@ function validate(root, recipe) {
     else {
       const composeText = composeStrings(recipe.compose);
       const refs = composeRefs(recipe.compose);
-      for (const entry of recipe.secret_files) problems.push(...secretProblems(root, entry, composeText, refs));
+      let pres = null;
+      let ignored = new Map();
+      try {
+        pres = recipe.secret_files.map((entry) => secretPrecheck(root, entry));
+        ignored = ignoredBatch(root, pres.filter((p) => p.rel !== undefined).map((p) => p.rel));
+      } catch {
+        pres = null;
+      }
+      recipe.secret_files.forEach((entry, i) => problems.push(...(pres ? secretProblems(root, entry, composeText, refs, pres[i], ignored) : secretProblems(root, entry, composeText, refs))));
     }
   }
   return problems;
