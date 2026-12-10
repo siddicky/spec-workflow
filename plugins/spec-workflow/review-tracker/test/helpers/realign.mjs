@@ -38,6 +38,8 @@ export const recipeFor = (overrides = {}) => ({
 // Write a repo's recipe and, when asked, approve it the way the operator's command does (through the step-1 module).
 export function installRecipe(repo, stateDir, { recipe = recipeFor(), approve = true } = {}) {
   write(path.join(repo, RECIPE_DIR, RECIPE_FILE), recipe);
+  // an approval with no state dir would be written under the literal path "undefined/" in the current directory
+  if (approve && !stateDir) throw new Error("installRecipe: approving a recipe needs a stateDir");
   if (approve) recordApproval(stateDir, repo);
 }
 
