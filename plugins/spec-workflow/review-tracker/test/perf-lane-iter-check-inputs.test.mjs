@@ -22,7 +22,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(wt, "a.test.ts"), "a\n");
   fs.writeFileSync(path.join(wt, "dir/q.js"), "q\n");
   fs.symlinkSync("nowhere", path.join(wt, "ln"));
-  const git = (...args) => execFileSync(real, ["-C", wt, ...args], { encoding: "utf8" }).trim();
+  const git = (...args) => execFileSync("git", ["-C", wt, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.email", "f@localhost");
   git("config", "user.name", "F");
