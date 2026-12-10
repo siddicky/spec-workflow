@@ -569,6 +569,18 @@ export function hasShellPipeline(cmd) {
 
 // The program a simple command runs: its first operand that is no VAR=value assignment.
 const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
+// Lint, format and type-check tools: they report findings, never run tests.
+export const STATIC_TOOLS = new Set(["pint", "phpstan", "psalm", "phpcs", "phpcbf", "php-cs-fixer", "rector", "eslint", "prettier",
+  "tsc", "vue-tsc", "stylelint", "biome", "oxlint", "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "rubocop",
+  "gofmt", "golangci-lint", "staticcheck", "shellcheck", "hadolint", "markdownlint", "yamllint", "actionlint"]);
+// Words that only hand their arguments on to the program that does the work.
+const PASS_THROUGH = new Set(["php", "node", "npx", "bunx", "python", "python3", "ruby", "bundle", "exec", "env", "uv", "poetry", "run"]);
+// A wrapper script the parser cannot read (its path is a variable) runs `operands`: true when they name a static tool
+// (past any pass-through word and option) and no test runner. RUNNER_WORD is tested on the whole command before this.
+const wrapsStaticTool = (operands) => {
+  const tool = operands.find(({ value }) => !value.startsWith("-") && !/^\w+=/.test(value) && !PASS_THROUGH.has(path.basename(value)));
+  return Boolean(tool && !tool.expanded && STATIC_TOOLS.has(path.basename(tool.value)));
+};
 // Infer a test check without running a wrapper or trusting its exit status.
 function mayRunTests(cmd, depth = 0) {
   if (depth >= 8) return true;
@@ -583,8 +595,11 @@ function mayRunTests(cmd, depth = 0) {
     if (!/^(?:ba|da|z|k)?sh$/.test(program)) return false;
     const flag = command.operands.findIndex(({ value }) => /^-[A-Za-z]*c[A-Za-z]*$/.test(value));
     if (flag === -1) {
-      const script = command.operands.slice(1).find(({ value }) => !value.startsWith("-"));
-      return !script || script.expanded || testScript.test(path.basename(script.value));
+      const at = command.operands.findIndex(({ value }, i) => i > 0 && !value.startsWith("-"));
+      const script = at === -1 ? undefined : command.operands[at];
+      if (!script) return true;
+      if (script.expanded) return !wrapsStaticTool(command.operands.slice(at + 1));
+      return testScript.test(path.basename(script.value));
     }
     const script = command.operands[flag + 1];
     return !script || script.expanded || mayRunTests(script.value, depth + 1);

@@ -1247,7 +1247,10 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const o = verificationObligation({ bullet: b, spans, after, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
     // every active obligation is runnable: whether its program runs is the approved environment's call, never the parser's
     // (P-17.2, review F-016); a deferred one joins when its producer lands, a blocked one never does
-    verificationObligations.push(o); if (o.state === "active") verification.push({ cmd: o.cmd });
+    // a check-kind tag before the command, as in the AC trace table (`- [static_assertion] \`npx tsc --noEmit\``)
+    const kind = /\[(static_assertion|behavioral_test|regression_check)\]/.exec(source.split("`")[0])?.[1];
+    if (kind) o.check_kind = kind;
+    verificationObligations.push(o); if (o.state === "active") verification.push({ cmd: o.cmd, ...(kind ? { check_kind: kind } : {}) });
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
@@ -8994,7 +8997,7 @@ export function splitVerificationObligations(s, lanes = []) {
     if (o.state !== "deferred") continue;
     const open = o.waiting_on.filter((id) => !taskLanded(s, id));
     const landing = open.map((id) => landingLanes(s, id, lanes));
-    if (landing.every((ids) => ids.length)) activated.push({ claim: o.claim, cmd: o.cmd, strategy: "absolute", named_paths: o.named_paths ?? [], waiting_on: o.waiting_on, lanes: uniqArr(landing.flat()) });
+    if (landing.every((ids) => ids.length)) activated.push({ claim: o.claim, cmd: o.cmd, ...(o.check_kind ? { check_kind: o.check_kind } : {}), strategy: "absolute", named_paths: o.named_paths ?? [], waiting_on: o.waiting_on, lanes: uniqArr(landing.flat()) });
     else deferred.push({ claim: o.claim, cmd: o.cmd, waiting_on: o.waiting_on });
   }
   return { activated, deferred };
