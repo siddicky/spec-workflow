@@ -45,6 +45,25 @@ if (rest[0] === "inspect") {
   const withId = rest.includes("--format") && String(rest[rest.indexOf("--format") + 1]).includes(".Id");
   done(0, (ids.length ? ids : [rest[rest.length - 1]]).map((id) => `${withId ? `${id} ` : ""}sha256:image-of-${id}\n`).join(""));
 }
+// images: control.images is the list of local image tags (default none). `image inspect <tag>` exits 1 when absent, `image ls` lists
+// them as "<tag>\t<created>", `rmi <tag>` forgets one (control.rmi_fail makes it fail); `up` with --build records them as built.
+const imagesFile = path.join(here, "images.json");
+const imageList = () => { try { return JSON.parse(fs.readFileSync(imagesFile, "utf8")); } catch { return control.images ?? []; } };
+if (rest[0] === "image" && rest[1] === "inspect") {
+  const tag = rest[rest.length - 1];
+  record({ sub: "image inspect", tag });
+  done(imageList().includes(tag) ? 0 : 1, imageList().includes(tag) ? "sha256:image\n" : "", imageList().includes(tag) ? "" : "Error: No such image\n");
+}
+if (rest[0] === "image" && rest[1] === "ls") {
+  record({ sub: "image ls" });
+  done(0, imageList().map((tag) => `${tag}\t2026-01-01 00:00:00 +0000 UTC\n`).join(""));
+}
+if (rest[0] === "rmi") {
+  record({ sub: "rmi", tag: rest[1] });
+  if (control.rmi_fail) done(1, "", "Error: image is being used\n");
+  fs.writeFileSync(imagesFile, JSON.stringify(imageList().filter((t) => t !== rest[1])));
+  done(0, `Untagged: ${rest[1]}\n`);
+}
 if (rest[0] !== "compose") {
   record({ sub: rest[0] ?? "" });
   done(1, "", `fake docker: unsupported command ${rest[0]}\n`);
@@ -102,6 +121,12 @@ if (sub === "exec") {
 if (sub === "up") {
   record({ sub, mounts: bindMounts() });
   failing(sub);
+  if (after.includes("--build")) {
+    let generated = {};
+    try { generated = JSON.parse(fs.readFileSync(composeFile, "utf8")); } catch {}
+    const built = Object.values(generated.services ?? {}).filter((svc) => svc.build && svc.image).map((svc) => svc.image);
+    fs.writeFileSync(imagesFile, JSON.stringify([...new Set([...imageList(), ...built])]));
+  }
   done(0);
 }
 record({ sub });
