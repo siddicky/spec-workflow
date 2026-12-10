@@ -613,17 +613,32 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
     });
     return selectedDirs;
   };
+  // The listed files by their last path segment, in listing order: a file ends with `/${rel}` or equals it only when its
+  // last segment is the last segment of rel, so a lookup scans that bucket instead of the whole listing.
+  let byLastSegment = null;
+  const sharingLastSegment = (rel) => {
+    if (byLastSegment === null) {
+      byLastSegment = new Map();
+      for (const file of listedFiles) {
+        const last = file.slice(file.lastIndexOf("/") + 1);
+        const bucket = byLastSegment.get(last);
+        if (bucket) bucket.push(file);
+        else byLastSegment.set(last, [file]);
+      }
+    }
+    return byLastSegment.get(rel.slice(rel.lastIndexOf("/") + 1)) ?? [];
+  };
   const inSelected = (rel) => resolveSelected().some((roots) => roots.length
     ? roots.some((root) => exists(path.join(root, rel)))
     // Unresolved selectors may refer to a project outside the known package layout.
-    : listedFiles.some((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
+    : sharingLastSegment(rel).some((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
   // A wrapper script may run the runner from a subdirectory of its own (`scripts/run.sh src/a.test.ts` that cds into
   // app/): when the command names no directory, a token that is absent at the root but is the tail of exactly one
   // file in the repo counts as present. A command that names its directory (`cd app && ...`) is judged there only.
   const uniqueTail = (rel) => {
     if (dirs.length) return false;
     if (selectedDirs === null) resolveSelected();
-    const hits = listedFiles.filter((file) => file.endsWith(`/${rel}`) && exists(file));
+    const hits = sharingLastSegment(rel).filter((file) => file.endsWith(`/${rel}`) && exists(file));
     return hits.length === 1;
   };
   const missing = [];
