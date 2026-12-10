@@ -8,7 +8,9 @@ import { deploymentStore } from "../server/orbstack.mjs";
 import {
   JSON_BEGIN,
   JSON_END,
+  buildVitestRunnerArgv,
   parseDecomposableCheck,
+  synthesizeCheckArgv,
   verifyVitestJsonReport,
 } from "../server/runtime-proof-batch.mjs";
 import { registerImplTools } from "../server/impl.mjs";
@@ -110,7 +112,7 @@ test("parseDecomposableCheck recognizes Encore/Vitest, Console, PHP chains and s
   }), null);
 });
 
-test("verifyVitestJsonReport enforces non-empty per-file pass and rejects 0-test or missing files", () => {
+test("verifyVitestJsonReport enforces non-empty per-file pass, rejects 0-test or missing files, and fails if any unexpected extra file ran", () => {
   const report = {
     testResults: [
       { name: "/app/legacy/a.test.ts", status: "passed", startTime: 100, endTime: 145, assertionResults: [{ status: "passed" }] },
@@ -129,6 +131,39 @@ test("verifyVitestJsonReport enforces non-empty per-file pass and rejects 0-test
   assert.match(v.failed.get("legacy/empty.test.ts"), /0 tests/);
   assert.match(v.failed.get("legacy/bad.test.ts"), /1 of 1 test\(s\) failed/);
   assert.deepEqual(v.missing, ["legacy/missing.test.ts"]);
+  assert.deepEqual(v.unexpected, []);
+
+  // Any unrequested file in testResults fails the whole batch even if all requested files passed
+  const extraReport = {
+    testResults: [
+      { name: "/app/legacy/a.test.ts", status: "passed", startTime: 100, endTime: 120, assertionResults: [{ status: "passed" }] },
+      { name: "/app/compliance/restriction-holds.test.ts", status: "passed", startTime: 120, endTime: 150, assertionResults: [{ status: "passed" }] },
+    ],
+  };
+  const vx = verifyVitestJsonReport(extraReport, "/app", ["legacy/a.test.ts"]);
+  assert.equal(vx.passed.size, 0, "no file credited when an unexpected file ran");
+  assert.deepEqual(vx.unexpected, ["/app/compliance/restriction-holds.test.ts"]);
+  assert.match(vx.failed.get("legacy/a.test.ts"), /unexpected test file\(s\) ran outside requested set.*restriction-holds/);
+});
+
+test("encore-vitest argv passes positional file filters without `--` so Vitest never runs the full suite", () => {
+  const synth = synthesizeCheckArgv({
+    runner: "encore-vitest",
+    cwd: "/app",
+    files: ["legacy/a.test.ts", "compliance/b.test.ts"],
+    expected: "AC-1 passed",
+  });
+  assert.ok(synth[2].includes("CI=true encore test 'legacy/a.test.ts' 'compliance/b.test.ts'"));
+  assert.equal(synth[2].includes("encore test -- "), false, "must never pass `--` to encore test");
+
+  const batchArgv = buildVitestRunnerArgv({
+    kind: "encore-vitest",
+    cwd: "/app",
+    files: ["legacy/a.test.ts", "compliance/b.test.ts"],
+    batched: true,
+  });
+  assert.ok(batchArgv[2].includes("CI=true encore test 'legacy/a.test.ts' 'compliance/b.test.ts' --reporter=json"));
+  assert.equal(batchArgv[2].includes("encore test -- "), false, "batched encore test must omit `--`");
 });
 
 test("file-level proof batch runs distinct Encore files once in one batched invocation and caches deployment snapshots", async (t) => {
@@ -141,7 +176,7 @@ test("file-level proof batch runs distinct Encore files once in one batched invo
   const state = path.join(root, "state");
   const dock = installFakeDocker(root, {
     exec: [{
-      when: "encore test -- 'legacy/a.test.ts' 'legacy/b.test.ts' 'compliance/c.test.ts'",
+      when: "encore test 'legacy/a.test.ts' 'legacy/b.test.ts' 'compliance/c.test.ts'",
       stdout: vitestReport([
         { name: "/app/legacy/a.test.ts", ms: 40, assertions: [{ status: "passed" }, { status: "passed" }] },
         { name: "/app/legacy/b.test.ts", ms: 30, assertions: [{ status: "passed" }] },
@@ -214,8 +249,8 @@ test("batched Encore run falls back to solo when multi-file args match no files,
   const dock = installFakeDocker(root, {
     exec: [
       {
-        // Simulate multi-file `encore test -- a b` matching no files
-        when: "encore test -- 'legacy/good.test.ts' 'legacy/zero.test.ts'",
+        // Simulate multi-file `encore test a b` matching no files
+        when: "encore test 'legacy/good.test.ts' 'legacy/zero.test.ts'",
         stdout: vitestReport([]),
         exit: 1,
       },
@@ -253,6 +288,49 @@ test("batched Encore run falls back to solo when multi-file args match no files,
     assert.equal(r3.outcome, "verified");
     assert.equal(r3.reused_from, r1.evidence_id);
     assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 3, "1 failed batch + 2 solo, reused by P-2.3");
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});
+
+test("batched Encore run fails fast and blocks claims without solo retries if an unrequested file runs", async (t) => {
+  const root = tmpRoot("rt-file-unexpected-");
+  const pathBefore = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, {
+    exec: [{
+      when: "encore test 'legacy/a.test.ts' 'legacy/b.test.ts'",
+      stdout: vitestReport([
+        { name: "/app/legacy/a.test.ts", assertions: [{ status: "passed" }] },
+        { name: "/app/legacy/b.test.ts", assertions: [{ status: "passed" }] },
+        { name: "/app/compliance/restriction-holds.test.ts", assertions: [{ status: "passed" }] },
+      ]),
+    }],
+  });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-44444444-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const batch = new Map();
+    const defs = [
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-3.1", runner: "encore-vitest", cwd: "/app", files: ["legacy/a.test.ts"], expected: "P-3.1 passed", observation: "a", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-3.2", runner: "encore-vitest", cwd: "/app", files: ["legacy/b.test.ts"], expected: "P-3.2 passed", observation: "b", lifecycle: true },
+    ];
+    const stats = await store.prewarmFileBatch(run, { deployment_id: dep.deployment_id, service: "web", checks: defs }, batch);
+    assert.equal(stats.batched, 1);
+    assert.equal(stats.solo, 0, "must not fall back to N solo runs when runner ignores file filters");
+
+    const r1 = await store.check(run, defs[0], 600, batch);
+    const r2 = await store.check(run, defs[1], 600, batch);
+    assert.equal(r1.outcome, "blocked");
+    assert.equal(r2.outcome, "blocked");
+    assert.match(r1.reason, /unexpected test file\(s\) ran outside requested set.*restriction-holds/);
+    assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 1);
   } finally {
     await store.stop(run, dep.deployment_id);
   }

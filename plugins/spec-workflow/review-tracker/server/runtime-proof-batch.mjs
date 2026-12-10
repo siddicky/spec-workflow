@@ -55,7 +55,7 @@ export function synthesizeCheckArgv(def) {
   const cwd = def.cwd || (def.runner === "php-assert" ? "/repo" : "/app");
   const expected = def.expected || "passed";
   if (def.runner === "encore-vitest") {
-    return ["sh", "-c", `cd ${shq(cwd)} && CI=true encore test -- ${def.files.map(shq).join(" ")} && echo ${shq(expected)}`];
+    return ["sh", "-c", `cd ${shq(cwd)} && CI=true encore test ${def.files.map(shq).join(" ")} && echo ${shq(expected)}`];
   }
   if (def.runner === "vitest") {
     const cmd = def.prefix
@@ -207,20 +207,33 @@ export function extractVitestJson(stdout) {
 }
 
 // Strictly verify per-file outcomes from a Vitest JSON report.
-// Every requested file must match a normalized path in report.testResults, have >0 assertions, >0 passed,
-// 0 failed, and suite status "passed".
+// Exactly the requested files must appear in report.testResults (no missing files and no unexpected extra files),
+// and each requested file must have >0 assertions, >0 passed, 0 failed, and suite status "passed".
 export function verifyVitestJsonReport(report, baseDir, requestedFiles) {
   const passed = new Map();
   const failed = new Map();
   const missing = [];
+  const unexpected = [];
   if (!report || typeof report !== "object" || !Array.isArray(report.testResults)) {
-    return { passed, failed, missing: [...requestedFiles] };
+    return { passed, failed, missing: [...requestedFiles], unexpected };
   }
   const norm = (p) => path.posix.normalize(path.posix.isAbsolute(p) ? p : path.posix.join(baseDir, p));
+  const wantedSet = new Set(requestedFiles.map(norm));
   const byPath = new Map();
   for (const entry of report.testResults) {
     if (!entry || typeof entry.name !== "string") continue;
-    byPath.set(norm(entry.name), entry);
+    const normalized = norm(entry.name);
+    if (!wantedSet.has(normalized)) {
+      unexpected.push(normalized);
+      continue;
+    }
+    byPath.set(normalized, entry);
+  }
+  if (unexpected.length > 0) {
+    const preview = unexpected.slice(0, 5).join(", ") + (unexpected.length > 5 ? ` (+${unexpected.length - 5} more)` : "");
+    const reason = `unexpected test file(s) ran outside requested set: ${preview}`;
+    for (const file of requestedFiles) failed.set(file, `${file}: ${reason}`);
+    return { passed, failed, missing, unexpected };
   }
   for (const file of requestedFiles) {
     const wanted = norm(file);
@@ -246,32 +259,34 @@ export function verifyVitestJsonReport(report, baseDir, requestedFiles) {
       passed.set(file, { passedCount, totalCount, durationMs });
     }
   }
-  return { passed, failed, missing };
+  return { passed, failed, missing, unexpected };
 }
 
 // Build container argv to run a Vitest/Encore batch (or single file) and print its JSON report cleanly.
-export function buildVitestRunnerArgv({ kind, cwd, prefix = null, files, batched = false }) {
+export function buildVitestRunnerArgv({ kind, cwd, prefix = null, files }) {
   const id = crypto.randomBytes(6).toString("hex");
   const report = `/tmp/sr-vt-${id}.json`;
   const log = `/tmp/sr-vt-${id}.log`;
   const quotedFiles = files.map(shq).join(" ");
   let runCmd;
   if (kind === "encore-vitest") {
-    // Use `--` separator when batching multiple files so Encore forwards all file paths to vitest run;
-    // single-file solo runs preserve the proven `CI=true encore test <file> ...` invocation.
-    runCmd = batched && files.length > 1
-      ? `CI=true encore test -- ${quotedFiles} --reporter=json --outputFile=${report}`
-      : `CI=true encore test ${quotedFiles} --reporter=json --outputFile=${report}`;
+    // Pass files directly as positional filters WITHOUT `--`: `encore test` invokes `npm test -- <args>`,
+    // so adding `--` here produces `vitest run -- <files>` which makes Vitest ignore all file filters
+    // and run the entire repository test suite.
+    runCmd = `CI=true encore test ${quotedFiles} --reporter=json --outputFile=${report}`;
   } else if (prefix) {
     runCmd = `npm --prefix ${shq(prefix)} test -- ${quotedFiles} --reporter=json --outputFile=${report}`;
   } else {
     runCmd = `npx vitest run ${quotedFiles} --reporter=json --outputFile=${report}`;
   }
+  // Compact the JSON report before printing so large multi-file batches stay well under the 512 KB exec buffer
+  // while keeping every testResults[i].name (so unexpected files are always detected) and per-assertion statuses.
+  const emitReport = `node -e 'const r=require(process.argv[1]);process.stdout.write(JSON.stringify({numTotalTests:r.numTotalTests,numPassedTests:r.numPassedTests,numFailedTests:r.numFailedTests,testResults:(r.testResults||[]).map(t=>({name:t.name,status:t.status,startTime:t.startTime,endTime:t.endTime,assertionResults:(t.assertionResults||[]).map(a=>({status:a.status}))}))}))' ${report} 2>/dev/null || cat ${report}`;
   const script = [
     `cd ${shq(cwd)}`,
     `rm -f ${report} ${log}`,
     `${runCmd} >${log} 2>&1; rc=$?`,
-    `if [ -s ${report} ]; then printf '\\n${JSON_BEGIN}\\n'; cat ${report}; printf '\\n${JSON_END}\\n'; else cat ${log}; fi`,
+    `if [ -s ${report} ]; then printf '\\n${JSON_BEGIN}\\n'; ${emitReport}; printf '\\n${JSON_END}\\n'; else cat ${log}; fi`,
     `rm -f ${report} ${log}`,
     `exit $rc`,
   ].join("; ");
@@ -370,28 +385,43 @@ export async function prewarmServiceSteps({
       stats.batched++;
       const report = extractVitestJson(run.stdout);
       const verified = verifyVitestJsonReport(report, baseDir, files);
-      const nextRemaining = [];
-      for (const item of remaining) {
-        const hit = verified.passed.get(item.step.file);
-        if (hit && run.exitCode === 0) {
+      if (verified.unexpected.length > 0) {
+        // Fail fast: the runner ignored file filters and executed unrequested files; do not fall back to N solo runs.
+        for (const item of remaining) {
           batch.fileResults.set(item.key, {
-            ok: true,
+            ok: false,
             evidenceId: batchId,
-            exitCode: 0,
-            passedCount: hit.passedCount,
-            totalCount: hit.totalCount,
-            durationMs: hit.durationMs,
+            exitCode: run.exitCode ?? 1,
+            reason: verified.failed.get(item.step.file) ?? `${item.step.file}: unexpected test files ran`,
             wallMs: run.durationMs,
             batched: true,
-            batchSize: files.length,
           });
-        } else {
-          // Any missing file, failed file, or non-zero batch exit falls back to solo verification
-          // so we get clean per-file proof and never silently accept an incomplete batch.
-          nextRemaining.push(item);
         }
+        remaining = [];
+      } else {
+        const nextRemaining = [];
+        for (const item of remaining) {
+          const hit = verified.passed.get(item.step.file);
+          if (hit && run.exitCode === 0) {
+            batch.fileResults.set(item.key, {
+              ok: true,
+              evidenceId: batchId,
+              exitCode: 0,
+              passedCount: hit.passedCount,
+              totalCount: hit.totalCount,
+              durationMs: hit.durationMs,
+              wallMs: run.durationMs,
+              batched: true,
+              batchSize: files.length,
+            });
+          } else {
+            // Any missing file, failed file, or non-zero batch exit falls back to solo verification
+            // so we get clean per-file proof and never silently accept an incomplete batch.
+            nextRemaining.push(item);
+          }
+        }
+        remaining = nextRemaining;
       }
-      remaining = nextRemaining;
     }
 
     // Solo run for any single-file group or batch fallback files (strictly serial for Encore)
