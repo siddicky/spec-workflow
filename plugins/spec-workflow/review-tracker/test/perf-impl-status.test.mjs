@@ -157,3 +157,33 @@ test("a deferred known issue is read with git show once per merged revision and 
   mutate((x) => { x.proposal_gate = gate; delete x.deferred_known_issues; });
 });
 
+test("the receipt store parses a receipt once until its file changes", () => {
+  const store = Orb.deploymentStore(path.join(root, "store-state"));
+  const runId = "r-0123abcd-0123-0123-0123-0123456789ab";
+  const dir = path.join(root, "store-state", "orbstack", runId);
+  const id = (n) => `E-${String(n).repeat(32)}`;
+  const target = { key: "merge:1:-" };
+  const source = { heads: { ".": "a".repeat(40) } };
+  const put = (n, extra = {}) => write(path.join(dir, `${id(n)}.json`), { evidence_id: id(n), target: target.key, source, claim: `C-${n}`, finished_at: "2026-01-01T00:00:00.000Z", ...extra });
+  put(1); put(2); put(3, { source: { heads: { ".": "b".repeat(40) } } });
+  const parses = () => Orb.perf.receiptParses;
+  const before = parses();
+  assert.deepEqual(store.receipts(runId, target, source).map((r) => r.claim).sort(), ["C-1", "C-2"], "the source filter holds");
+  assert.equal(parses() - before, 3);
+  assert.equal(store.receipts(runId, target, source).length, 2);
+  assert.equal(store.receipts(runId).length, 3);
+  assert.equal(parses() - before, 3, "nothing is parsed again");
+  // rewritten the way the module writes (a temp file renamed over it), with the same size
+  const file = path.join(dir, `${id(1)}.json`);
+  const bytes = fs.readFileSync(file, "utf8").replace("C-1", "C-9");
+  fs.writeFileSync(`${file}.tmp`, bytes);
+  fs.renameSync(`${file}.tmp`, file);
+  assert.deepEqual(store.receipts(runId, target, source).map((r) => r.claim).sort(), ["C-2", "C-9"]);
+  assert.equal(parses() - before, 4, "only the rewritten receipt is parsed again");
+  // rewritten in place, same size, mtime put back: the change time still moves
+  const stat = fs.statSync(file);
+  fs.writeFileSync(file, bytes.replace("C-9", "C-8"));
+  fs.utimesSync(file, stat.atime, stat.mtime);
+  assert.deepEqual(store.receipts(runId, target, source).map((r) => r.claim).sort(), ["C-2", "C-8"]);
+  assert.equal(parses() - before, 5);
+});
