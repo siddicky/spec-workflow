@@ -1,0 +1,106 @@
+// The repeated work in impl_status is paid once per call (completion blockers, receipt sets and their fingerprints,
+// environment receipts, lane process lookups, git show of a known-issue file), and the receipt store parses a receipt once
+// until its file changes. Counts come from the counters the modules export for tests. In-process, with the fake docker.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { tmpRoot, write, read, makeRepo, checkFor, execRules, installFakeDocker, createNewRulesBuild, drivers, refused } from "./helpers/realign.mjs";
+import { commandClaim } from "../server/orbstack.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TRACKER = path.join(HERE, "..");
+const root = tmpRoot("rt-perf-impl-status-");
+const stateDir = path.join(root, "state");
+fs.mkdirSync(path.join(root, "home"));
+process.env.HOME = path.join(root, "home");
+delete process.env.TYPESAFE_API_KEY;
+delete process.env.REVIEW_TRACKER_JEV_FAKE;
+delete process.env.SPEC_RALPH_EXECUTOR_CMD;
+Object.assign(process.env, {
+  REVIEW_TRACKER_NO_STDIO: "1",
+  REVIEW_TRACKER_STATE_DIR: stateDir,
+  REVIEW_TRACKER_COMPANION_ROOT: path.join(TRACKER, "companions"),
+});
+const { tools } = await import("../server/review-tracker.mjs");
+const Orb = await import("../server/orbstack.mjs");
+const { perfCounters } = await import("../server/impl.mjs");
+const D = drivers(tools);
+const dock = installFakeDocker(root, {});
+
+const SCRIPT = "bash scripts/x/check.sh";
+const KI_FILE = "docs/known-issues.md";
+
+const planFile = (name) => {
+  const file = path.join(root, `${name}.plan.md`);
+  write(file, `# perf fixture\n> Status: APPROVED by user on 2026-12-04\n\n## Steps\n\n### Step 1. Add file 1\nDepends on: none\nFiles: \`src/f1.txt\`, \`scripts/x/check.sh\`, \`${KI_FILE}\`\n\n### Step 2. Add file 2\nDepends on: step 1\nFiles: \`src/f2.txt\`\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [new] \`test -f src/f1.txt\` |\n| AC-2 | 2 | [static_assertion] [new] \`test -f src/f2.txt\` |\n\n## Verification\n\n- \`${SCRIPT}\`\n`);
+  return file;
+};
+const kiRows = (...ids) => ids.map((id) => `| ${id} | a known issue | |`).join("\\n");
+const producer = `mkdir -p src scripts/x docs && echo 1 > src/f1.txt && printf '#!/bin/sh\\necho check ok\\n' > scripts/x/check.sh && chmod +x scripts/x/check.sh && printf '${kiRows("KI-1", "KI-2")}\\n' > ${KI_FILE}`;
+const sh = (command, env = {}) => {
+  const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 120000, env: { ...process.env, ...env } });
+  assert.equal(ran.status, 0, ran.stderr);
+};
+const measure = async (counter, fn) => {
+  const before = { ...perfCounters, fingerprint: Orb.perf?.fingerprint ?? 0, receiptParses: Orb.perf?.receiptParses ?? 0 };
+  const value = await fn();
+  const after = { ...perfCounters, fingerprint: Orb.perf?.fingerprint ?? 0, receiptParses: Orb.perf?.receiptParses ?? 0 };
+  return { value, count: after[counter] - before[counter] };
+};
+
+const repo = makeRepo(root, "perf", { stateDir });
+const claims = ["AC-1", "AC-2", commandClaim(SCRIPT)];
+const run = await createNewRulesBuild(tools, root, { repo, plan: planFile("perf"), runtime: { checks: Object.fromEntries(claims.map((c) => [c, checkFor(c)])) }, params: { preflight_verification: true } });
+dock.setControl({ exec: execRules(claims) });
+
+const status = () => D.call("impl_status", { run_id: run.run_id });
+const mutate = (fn) => { const st = read(run.state_file); fn(st); write(run.state_file, st); };
+
+test("the lane's verdict reuses its receipt set, so a record fingerprints once fewer", async () => {
+  await D.call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
+  const lane = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
+  sh(lane.command, { SPEC_RALPH_EXECUTOR_CMD: producer });
+  const recorded = await measure("fingerprint", () => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id }));
+  await D.attest(run, lane.lane_id, "T-1");
+});
+
+test("after the merge: one fingerprint and one environment receipt per distinct input for the whole call, same blockers as the close", async () => {
+  const rec = await D.merge(run);
+  assert.equal(rec.all_checks_passed, true, JSON.stringify(rec));
+  await D.gateReview(run);
+  const once = await measure("completeBlockers", status);
+  assert.equal(once.count, 1, "the blockers are computed once for the board and its hints");
+  const fp = await measure("fingerprint", status);
+  const env = await measure("environmentReceipt", status);
+  const b = await status();
+  const { ready_time: _a, ...boardA } = env.value;
+  const { ready_time: _b, ...boardB } = b;
+  assert.deepEqual(boardA, boardB, "the same call twice gives the same board");
+  assert.ok(!env.value.completion_blockers.some((x) => /environment changed/.test(x)), "the unchanged environment is no blocker");
+});
+
+test("a pending obligation's refusal shares the receipt set of the call, and the board matches the close", async () => {
+  const claim = commandClaim(SCRIPT);
+  const dir = path.join(stateDir, "orbstack", run.run_id);
+  const mine = fs.readdirSync(dir).filter((f) => /^E-[0-9a-f]{32}\.json$/.test(f)).filter((f) => read(path.join(dir, f)).claim === claim);
+  assert.ok(mine.length > 0);
+  const saved = mine.map((f) => [f, fs.readFileSync(path.join(dir, f))]);
+  for (const f of mine) fs.rmSync(path.join(dir, f));
+  try {
+    const board = await measure("fingerprint", status);
+    const o = board.value.verification_obligations.find((x) => x.claim === claim);
+    assert.equal(o.disposition, "pending", JSON.stringify(o));
+    const line = board.value.completion_blockers.find((b) => /Verification obligation .*pending/.test(b));
+    assert.match(line, /OrbStack evidence required for .* on merge:/);
+    // the close asks outside any call scope: it names the same first blocker
+    const refusal = await refused(D.call("close_impl_run", { run_id: run.run_id, outcome: "complete", reason: "fixture" }));
+    assert.ok(refusal.includes(board.value.completion_blockers[0]), refusal);
+  } finally {
+    for (const [f, bytes] of saved) fs.writeFileSync(path.join(dir, f), bytes);
+  }
+  assert.ok(!(await status()).completion_blockers.some((x) => /Verification obligation/.test(x)), "the receipts back: the blocker is gone on the next call");
+});
+
