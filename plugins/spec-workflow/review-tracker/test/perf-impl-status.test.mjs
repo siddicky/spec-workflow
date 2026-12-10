@@ -141,3 +141,19 @@ test("a running lane's processes are looked up once per call, and agree across t
   fs.renameSync(`${result}.aside`, result);
 });
 
+test("a deferred known issue is read with git show once per merged revision and file", async () => {
+  // a run under a proposal gate never asks about its known issues: lift the gate for the question
+  const gate = read(run.state_file).proposal_gate;
+  mutate((x) => { delete x.proposal_gate; });
+  mutate((x) => { x.deferred_known_issues = [1, 2, 3].map((n) => ({ finding_id: `F-${n}`, known_issue_id: `KI-${n}`, file: KI_FILE })); });
+  const first = await measure("knownIssueShow", async () => { const a = await status(); return a; });
+  const blockers = first.value.completion_blockers.filter((b) => /deferred as/.test(b));
+  assert.equal(blockers.length, 1);
+  assert.match(blockers[0], /F-3 is deferred as KI-3, but docs\/known-issues\.md has no matching row/);
+  assert.ok(first.count <= 1, `${first.count} git show calls for three entries of one file`);
+  const again = await measure("knownIssueShow", status);
+  assert.equal(again.count, 0, "a later call reads the same revision from the cache");
+  assert.deepEqual(again.value.completion_blockers, first.value.completion_blockers);
+  mutate((x) => { x.proposal_gate = gate; delete x.deferred_known_issues; });
+});
+
