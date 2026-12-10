@@ -72,11 +72,23 @@ test("after the merge: one fingerprint and one environment receipt per distinct 
   const rec = await D.merge(run);
   assert.equal(rec.all_checks_passed, true, JSON.stringify(rec));
   await D.gateReview(run);
+  // several check rows of one merge share their cwd and setup commands: a row stored like the first, three more times
+  mutate((x) => {
+    const m = x.waves.at(-1).merge;
+    const row = [...(m.verification ?? []), ...(m.merge_checks ?? []), ...(m.local_checks ?? [])].find((c) => c.environment || c.environment_ref);
+    assert.ok(row, "the merge stored a check row with an environment");
+    m.local_checks = [...(m.local_checks ?? []), ...[1, 2, 3].map(() => ({ ...row }))];
+  });
+  const m = read(run.state_file).waves.at(-1).merge;
+  const rows = [...(m.verification ?? []), ...(m.merge_checks ?? []), ...(m.local_checks ?? [])].filter((c) => c.environment || c.environment_ref);
+  const distinct = new Set(rows.map((c) => c.cwd)).size;
+  assert.ok(rows.length >= 4 && distinct === 1, `${rows.length} rows, ${distinct} cwd`);
   const once = await measure("completeBlockers", status);
   assert.equal(once.count, 1, "the blockers are computed once for the board and its hints");
   const fp = await measure("fingerprint", status);
   assert.equal(fp.count, 1, "the receipts of the merge target are read once");
   const env = await measure("environmentReceipt", status);
+  assert.equal(env.count, distinct, "one environment receipt per distinct cwd, not one per row");
   const b = await status();
   const { ready_time: _a, ...boardA } = env.value;
   const { ready_time: _b, ...boardB } = b;
