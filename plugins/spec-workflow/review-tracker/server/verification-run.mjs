@@ -18,7 +18,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { approvedRecipe } from "./environment.mjs";
-import { deploymentStore } from "./orbstack.mjs";
+import { deploymentStore, setupProduced } from "./orbstack.mjs";
 import {
   loadMap, readCredit, readCleanup, writeExecution, recordCredit, evidenceDir, executionPath, PHASE_NAMES,
 } from "./verification-map.mjs";
@@ -144,6 +144,12 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
           const ok = r.status === 0 && !r.error;
           launch.push({ name: `setup:${index + 1}`, outcome: ok ? "verified" : "failed", exit_code: Number.isInteger(r.status) ? r.status : null, timed_out: timedOut });
           if (!ok) { launchOk = false; break; }
+        }
+        // this worktree is fresh (made above, secret files placed, nothing else), so the setup above is the clean run: its output
+        // is what the deployment's snapshot copies, and the deployment must not run setup a second time
+        const setupCmds = approved.recipe.setup_cmds ?? [];
+        if (launchOk) {
+          try { launchRepo.clean_setup_output = setupCmds.length ? setupProduced(worktree, approved.secret_files ?? []) : []; } catch { launchRepo.clean_setup_output = undefined; }
         }
       }
     }
