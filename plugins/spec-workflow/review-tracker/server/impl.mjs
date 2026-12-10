@@ -1802,6 +1802,9 @@ function laneMcpConfig(servers, vars) {
 
 // ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
 
+// Test seam: how often the costly lookups below ran (a test reads the delta around one call).
+export const perfCounters = { completeBlockers: 0 };
+
 function lstartOf(pid) {
   const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   return r.status === 0 ? r.stdout.trim() : "";
@@ -1917,6 +1920,21 @@ export function registerImplTools(tools, H) {
   // gate lane started at worktrees/_merge sees every repo's merged head side by side, at the same relative paths.
   const mergeRoot = (s) => sr(s, "worktrees", "_merge");
   const mergeWt = (s, id = SOLO) => (multi(s) ? path.join(mergeRoot(s), repoOf(s, id).rel) : mergeRoot(s));
+  // Per-call memo of values that cannot change while one read-only call (impl_status, nextHints) runs: the completion
+  // blockers. It lives
+  // only for the synchronous call that opened it, never across MCP calls, and keys on the run object itself.
+  let callScope = null;
+  const withCallScope = (fn) => {
+    if (callScope) return fn();
+    callScope = { runs: new Map() };
+    try { return fn(); } finally { callScope = null; }
+  };
+  const scopeFor = (s) => {
+    if (!callScope) return null;
+    let memo = callScope.runs.get(s);
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null }));
+    return memo;
+  };
   const implRuntimeTarget = (s, laneId, expected) => {
     const lane = laneId ? laneOf(s, laneId) : null;
     const wave = lane ? s.waves.find((w) => w.n === lane.wave) : needWave(s);
@@ -4448,10 +4466,16 @@ export function registerImplTools(tools, H) {
     }
     return `Verification obligation ${o.claim} (\`${o.cmd}\`) is ${o.disposition}${reason ? `: ${reason}` : ""}`;
   });
+  // Inside one read-only call (impl_status, nextHints) the blockers are computed once: close_impl_run and the hints ask
+  // the same question about the same unchanged run, and each ask costs a fingerprint and a receipt read per target.
   const completeBlockers = (s) => {
+    const memo = scopeFor(s);
+    if (memo?.blockers) return [...memo.blockers];
+    perfCounters.completeBlockers++;
     const early = earlyCompleteBlocker(s);
-    if (early) return [early, ...obligationBlockers(s)];
-    return mainCompleteBlockers(s);
+    const out = early ? [early, ...obligationBlockers(s)] : mainCompleteBlockers(s);
+    if (memo) memo.blockers = out;
+    return [...out];
   };
   const earlyCompleteBlocker = (s) => {
     const w = curWave(s);
@@ -7857,7 +7881,8 @@ export function registerImplTools(tools, H) {
   // What to call next. While the run is open every state names at least one call the server accepts as written
   // (the exact route_wave arguments included): close_impl_run and route_wave decide with the same functions
   // (completeBlockers, emptyWave, routeCall), so a hint cannot offer what they refuse.
-  function nextHints(s) {
+  function nextHints(s) { return withCallScope(() => nextHintsOf(s)); }
+  function nextHintsOf(s) {
     const w = curWave(s);
     const out = [];
     if (s.status !== "open") return [];
@@ -8117,7 +8142,9 @@ export function registerImplTools(tools, H) {
     description:
       "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), completion_blockers (every reason close_impl_run outcome=complete would refuse now, in order: its refusal names the first; [] once the run is closed), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
-    run(params) {
+    run(params) { return withCallScope(() => implStatus(params)); },
+  };
+  function implStatus(params) {
       const s = loadImpl(params.run_id);
       const open = s.status === "open";
       // the replan signal (tasks with enough reviews in a row that found defects) and what the dispatcher may do next
@@ -8238,8 +8265,7 @@ export function registerImplTools(tools, H) {
         // waits for a running worker has no entry
         next_actions: open ? OR.nextActions(s.run_id, next, { replanTasks: new Set(replan.map((r) => r.task)), paused: Boolean(s.pause) }) : [],
       };
-    },
-  };
+  }
 
   // ---------- pause and unattended authorization ----------
 
