@@ -1,0 +1,129 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { tmpRoot, write } from "./helpers/realign.mjs";
+import { NO_TEST_RUN_HOOK, NO_TEST_RUN_HOOK_NODE, blockedReason } from "../companions/_shared/no-test-run.mjs";
+
+const SH = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "companions", "_shared", "no-test-run.sh");
+const root = tmpRoot("rt-no-test-prefilter-");
+write(path.join(root, "a.test.mjs"), "");
+write(path.join(root, "test-b.mjs"), "");
+write(path.join(root, "plain.mjs"), "");
+fs.mkdirSync(path.join(root, "dir"));
+
+const event = (command, extra = {}) => JSON.stringify({ tool_name: "Bash", cwd: root, tool_input: { command }, ...extra });
+const hook = (cmd, input) => {
+  const r = spawnSync("/bin/sh", ["-c", cmd], { input, encoding: "utf8" });
+  return { status: r.status, stderr: r.stderr, stdout: r.stdout };
+};
+// the same event through the old path (always Node) and the new one (prefilter first)
+const both = (input) => [hook(NO_TEST_RUN_HOOK_NODE, input), hook(NO_TEST_RUN_HOOK, input)];
+
+const CORPUS = [
+  // refused
+  "node-tests.sh --all", "./scripts/node-tests.sh --all", "bash /x/y/node-tests.sh --all 2>&1 | tail", "cd dir && node-tests.sh --all",
+  "node --test", "node --test dir", "node --test 'test/*.test.mjs'", "node --test missing.test.mjs", "node --test plain.mjs",
+  "cd dir && node --test", "node --test --test-name-pattern x", "/usr/local/bin/node --test", "env FOO=1 node --test",
+  "(cd dir; node --test)", "echo hi; node --test", "true || node --test", "echo $(node --test)", "echo `node --test`",
+  "node  --test\n", "x\nnode --test", "node --test a.test.mjs b-missing.test.mjs",
+  "node-te\"sts.sh\" --a'l'l", "no\"de\" --te\"st\"", "n'o'de --test", "\"node\" '--test'",
+  // allowed
+  "node --test a.test.mjs", "node --test test-b.mjs 2>&1", "node --test --test-concurrency=4 a.test.mjs", "node-tests.sh", "node-tests.sh --default",
+  "node-tests.sh --regression", "ls -la", "git status", "echo node --test", "npm test", "pnpm test", "yarn test", "npx vitest", "pytest -x", "go test ./...", "cargo test",
+  "make test", "bun test", "jest", "mocha", "NODE --TEST", "NODE-TESTS.SH --ALL", "node\\\n --test", "node \\\n--test", "echo $(ls)", "env FOO=1 npm test",
+  "node script.mjs --tests", "node --tes", "node --te st", "node-tests .sh --all", "node-tests.sh --al", "",
+];
+
+test("the prefiltered hook decides exactly as the always-Node hook on a corpus of commands", () => {
+  let denied = 0;
+  for (const command of CORPUS) {
+    const [old, now] = both(event(command));
+    assert.deepEqual(now, old, `command ${JSON.stringify(command)}`);
+    if (old.status === 2) denied++;
+  }
+  assert.ok(denied >= 15, `only ${denied} refusals in the corpus`);
+});
+
+test("the prefiltered hook matches the Node hook on odd events: other tools, bad JSON, escapes, empty input", () => {
+  const raw = event("node --test");
+  const inputs = [
+    "", "\n", "{}", "not json", raw.slice(0, 20), event("node --test", { tool_name: "Read" }).replace('"Bash"', '"Read"'),
+    // \u escapes spell the command without showing it
+    raw.replace("node", "\\u006eode"), raw.replace("--test", "\\u002d\\u002dtest"), raw.replace("--test", "--\\u0074est"),
+    event("node-tests.sh --all").replace("node-tests.sh", "node-tests\\u002esh"), event("node-tests.sh --all").replace("--all", "\\u002d-all"),
+    raw.replace("/", "\\/"), event("node-tests.sh --all").replace(/\//g, "\\/"), raw.replace("node", "NODE"),
+    // key order, extra fields, whitespace around JSON
+    `  ${raw}\n\n`, JSON.stringify({ cwd: root, tool_input: { command: "node --test" }, tool_name: "Bash" }), JSON.stringify({ tool_name: "Bash", tool_input: { command: "node --test", description: "x" } }),
+    JSON.stringify({ tool_name: "Bash", tool_input: { command: ["node --test"] } }), JSON.stringify({ tool_name: "Bash", tool_input: {} }),
+    JSON.stringify({ tool_name: "Bash", tool_input: { command: "node --test" }, cwd: path.join(root, "dir") }),
+    event("echo " + "x".repeat(200000) + "; node --test"), event("a".repeat(300000)),
+  ];
+  for (const input of inputs) {
+    const [old, now] = both(input);
+    assert.deepEqual(now, old, `input ${JSON.stringify(input.slice(0, 120))}`);
+  }
+});
+
+test("an event holding none of the words the Node script reacts to never starts Node", () => {
+  const fake = path.join(root, "fakenode");
+  const log = path.join(root, "fakenode.log");
+  write(fake, `#!/bin/sh\necho started >> ${log}\ncat >/dev/null\n`);
+  fs.chmodSync(fake, 0o755);
+  const calls = (input) => {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync("/bin/sh", [SH, fake, "unused.mjs"], { input, encoding: "utf8" });
+    assert.equal(r.status, 0);
+    return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").length : 0;
+  };
+  for (const c of ["ls -la", "git status", "npm test", "pytest", "go test ./...", "make test", "node app.mjs", "node-tests.sh --default", "echo --all"])
+    assert.equal(calls(event(c)), 0, c);
+  for (const c of ["node --test", "node-tests.sh --all", "NODE --TEST", "no\"de\" --te\"st\""]) assert.equal(calls(event(c)), 1, c);
+  assert.equal(calls(event("ls").replace("ls", "\\u006cs")), 1, "any \\u escape goes to Node");
+});
+
+// Property: whenever the Node script could refuse a command, the prefilter hands the event to Node. Random commands are built
+// from the words it reacts to, joined by separators, with quotes, backslashes and case changes inserted inside the words.
+test("the prefilter hands every command blockedReason refuses to Node (randomised)", () => {
+  const fake = path.join(root, "fakenode2");
+  const log = path.join(root, "fakenode2.log");
+  write(fake, `#!/bin/sh\necho started >> ${log}\ncat >/dev/null\n`);
+  fs.chmodSync(fake, 0o755);
+  let seed = 12345;
+  const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+  const pick = (a) => a[rnd(a.length)];
+  const WORDS = ["node", "/usr/bin/node", "--test", "--all", "node-tests.sh", "./node-tests.sh", "a.test.mjs", "dir", "plain.mjs", "test-b.mjs", "npm", "test", "vitest", "2>&1", ">", "out", "x", "env", "FOO=1", "cd", "-"];
+  const SEPS = [" ", " ", " ", " && ", " ; ", " | ", " || ", "\n", " $(", " `", ") ", " \\\n"];
+  const mangle = (w) => {
+    let out = w;
+    if (rnd(5) === 0) { const i = rnd(out.length); out = out.slice(0, i) + pick(["'", '"', "`", "\\"]) + out.slice(i); }
+    if (rnd(6) === 0) out = pick(["'", '"']) + out + (rnd(2) ? pick(["'", '"']) : "");
+    if (rnd(8) === 0) out = out.toUpperCase();
+    return out;
+  };
+  let refused = 0;
+  for (let n = 0; n < 1500; n++) {
+    let command = "";
+    // half of the commands are built around a refusing pair, the rest are random words
+    const seedWords = rnd(2) ? pick([["node", "--test"], ["/usr/bin/node", "--test"], ["node-tests.sh", "--all"], ["./node-tests.sh", "--all"]]) : [];
+    const len = 1 + rnd(5);
+    const ws = [...Array.from({ length: len }, () => pick(WORDS))];
+    if (seedWords.length) { ws.splice(rnd(ws.length + 1), 0, seedWords[0]); ws.splice(ws.indexOf(seedWords[0]) + 1 + rnd(2), 0, seedWords[1]); }
+    for (let i = 0; i < ws.length; i++) command += (i ? pick(SEPS) : "") + mangle(ws[i]);
+    const why = blockedReason(command, root);
+    if (!why) continue;
+    refused++;
+    fs.rmSync(log, { force: true });
+    spawnSync("/bin/sh", [SH, fake, "unused.mjs"], { input: event(command), encoding: "utf8" });
+    assert.ok(fs.existsSync(log), `refused (${why}) but never reached Node: ${JSON.stringify(command)}`);
+  }
+  assert.ok(refused >= 40, `only ${refused} refused commands generated`);
+});
+
+test("the hook command runs the prefilter first, then the Node script; the Node-only command stays available", () => {
+  assert.match(NO_TEST_RUN_HOOK, /no-test-run\.sh/);
+  assert.match(NO_TEST_RUN_HOOK, /no-test-run\.mjs/);
+  assert.ok(!/no-test-run\.sh/.test(NO_TEST_RUN_HOOK_NODE));
+});

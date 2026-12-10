@@ -10,7 +10,12 @@ import { fileURLToPath } from "node:url";
 
 const shq = (s) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
 // the command the lane launcher puts in the executor's --settings
-export const NO_TEST_RUN_HOOK = `${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))}`;
+// Behind a POSIX sh prefilter (no-test-run.sh) that starts Node only for an event it could block; the bare Node command
+// is used if the prefilter file is missing.
+const SELF = fileURLToPath(import.meta.url);
+const PREFILTER = path.join(path.dirname(SELF), "no-test-run.sh");
+export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
+export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
 const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-reporter-destination", "--test-shard", "--experimental-test-coverage"]);
