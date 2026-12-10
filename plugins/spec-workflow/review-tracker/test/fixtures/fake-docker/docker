@@ -42,7 +42,8 @@ if (rest[0] === "inspect") {
   const ids = rest.slice(1).filter((a, k, all) => !a.startsWith("-") && all[k - 1] !== "--format");
   record({ sub: "inspect", ids });
   failing("inspect");
-  done(0, (ids.length ? ids : [rest[rest.length - 1]]).map((id) => `sha256:image-of-${id}\n`).join(""));
+  const withId = rest.includes("--format") && String(rest[rest.indexOf("--format") + 1]).includes(".Id");
+  done(0, (ids.length ? ids : [rest[rest.length - 1]]).map((id) => `${withId ? `${id} ` : ""}sha256:image-of-${id}\n`).join(""));
 }
 if (rest[0] !== "compose") {
   record({ sub: rest[0] ?? "" });

@@ -105,12 +105,18 @@ test("the cache keeps only the most recently used entries once they are past the
   assert.ok(entries().length <= 4, `old entries evicted (${entries().length} left)`);
 });
 
-test("a corrupt cache entry is dropped and setup runs again", async (t) => {
+test("a corrupt cache entry is dropped, what it wrote is removed, and setup runs again", async (t) => {
   const f = fixture(t, "soc-corrupt-");
   await f.deploy("d1");
   const [entry] = fs.readdirSync(f.cache).filter((n) => /^[0-9a-f]{64}$/.test(n));
-  fs.rmSync(path.join(f.cache, entry, "tree", "node_modules/.bin/tool"));
+  // two files: one missing, so the other (copied first) must not survive as cache-provenance output beside the fresh run
+  write(path.join(f.cache, entry, "tree", "node_modules/zz-stale"), "stale\n");
+  const manifestFile = path.join(f.cache, entry, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+  manifest.names.push("node_modules/zz-stale", "node_modules/zz-gone"); manifest.sizes["node_modules/zz-stale"] = 6;
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
   const d2 = await f.deploy("d2");
+  assert.equal(fs.existsSync(path.join(d2, "node_modules/zz-stale")), false, "what the bad entry wrote is removed");
   assert.equal(runs(f.counter), 2);
   assert.equal(fs.readFileSync(path.join(d2, "node_modules/.bin/tool"), "utf8"), "tool\n");
 });
