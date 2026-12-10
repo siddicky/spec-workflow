@@ -287,6 +287,8 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
   const errFd = stderr === stdout ? outFd : fs.openSync(stderr, "w");
   const tag = newProcTag();
   const childEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
+  // tagged processes are no older than this run, so the orphan scan reads only younger processes' environments
+  const startedAt = Date.now();
   let child;
   try {
     child = spawn(cmd, args, { cwd, env: childEnv, detached: true, stdio: ["ignore", outFd, errFd] });
@@ -302,7 +304,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
     let stopPromise = null;
     const timer = setTimeout(() => {
       timedOut = true;
-      stopPromise = stopTree({ pid: child.pid, pgid, tag, graceMs: KILL_GRACE_MS });
+      stopPromise = stopTree({ pid: child.pid, pgid, tag, graceMs: KILL_GRACE_MS, startedAt });
     }, Math.min(timeoutSec * 1000, MAX_TIMER_MS));
     const settle = () => {
       clearTimeout(timer);
@@ -320,7 +322,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
           await stopPromise;
         } else if (!stopping && pgid) {
           // Reap any leftover group members or setsid/tagged orphans even when the leader exited normally.
-          await stopTree({ pid: null, pgid, tag, graceMs: KILL_GRACE_MS });
+          await stopTree({ pid: null, pgid, tag, graceMs: KILL_GRACE_MS, startedAt });
         }
       } catch {}
       if (!stopping)

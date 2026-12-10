@@ -33,18 +33,26 @@ function readRegistry(file) {
   return { version: 1, ports: {} };
 }
 
-function holds(entry, now, trackerFormat) {
+function holds(entry, now, trackerFormat, trackerCache = null) {
   const young = now - Date.parse(entry.at ?? 0) < GRACE_MS;
-  let t;
-  try {
-    t = JSON.parse(fs.readFileSync(entry.tracker, "utf8"));
-  } catch {
-    return young;
+  let cached;
+  if (trackerCache && trackerCache.has(entry.tracker)) {
+    cached = trackerCache.get(entry.tracker);
+  } else {
+    try {
+      const t = JSON.parse(fs.readFileSync(entry.tracker, "utf8"));
+      cached = { tracker: t, lanesById: new Map((t?.lanes ?? []).map((l) => [l.id, l])) };
+    } catch {
+      cached = null;
+    }
+    trackerCache?.set(entry.tracker, cached);
   }
+  if (!cached) return young;
+  const { tracker: t, lanesById } = cached;
   // a tracker another state format wrote is not read: its lanes are unknown, so only the grace window holds the port
   if (trackerFormat !== undefined && t?.tracker_format !== trackerFormat) return young;
   if (t.status !== "open") return false;
-  const lane = (t.lanes ?? []).find((l) => l.id === entry.lane_id);
+  const lane = lanesById.get(entry.lane_id);
   return lane ? LANE_HOLDS.has(lane.status) : young;
 }
 
@@ -82,7 +90,8 @@ export function reservePort(stateDir, { run_id, lane_id, tracker, trackerFormat 
   return withFileLock(`${file}.lock`, () => {
     const reg = readRegistry(file);
     const now = Date.now();
-    for (const [port, e] of Object.entries(reg.ports)) if (!holds(e, now, trackerFormat)) delete reg.ports[port];
+    const trackerCache = new Map();
+    for (const [port, e] of Object.entries(reg.ports)) if (!holds(e, now, trackerFormat, trackerCache)) delete reg.ports[port];
     let port = null;
     for (let p = PORT_BASE + PORT_STEP; port === null && p <= PORT_MAX; ) {
       const batch = [];

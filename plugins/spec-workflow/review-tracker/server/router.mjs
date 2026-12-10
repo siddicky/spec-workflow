@@ -42,8 +42,10 @@ const errText = (e) => String(e?.message ?? e).slice(0, 300);
 
 // ---------- the menu (IC-3) ----------
 
+let cachedDefaultMenu = null;
 export function defaultMenu() {
-  return JSON.parse(fs.readFileSync(MENU_PATH, "utf8"));
+  if (cachedDefaultMenu === null) cachedDefaultMenu = JSON.parse(fs.readFileSync(MENU_PATH, "utf8"));
+  return structuredClone(cachedDefaultMenu);
 }
 
 // {ok: true, menu} with a normalized copy (claude, codex, executor_vendor; entries {tier, model, effort} in tier order), or

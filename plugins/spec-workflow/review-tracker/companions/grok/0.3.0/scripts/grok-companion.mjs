@@ -3,7 +3,7 @@
 // Wraps headless `grok --single` for code reviews and delegated tasks.
 // A successful run's stdout is always Grok's final answer, verbatim.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

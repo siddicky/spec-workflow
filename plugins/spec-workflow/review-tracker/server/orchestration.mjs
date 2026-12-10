@@ -41,15 +41,27 @@ const cap = (text, n = SUMMARY_CAP) => {
 };
 export const capSummary = (text) => cap(text) || null;
 const ATTEST_LINE_RE =/^ATTEST\s+T-\d+:\s*(?:FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–-]+\s*(.*))?$/i;
+const SUMMARY_CACHE_MAX = 512;
+const summaryCache = new Map();
 // The verdict line of an attester's output file, else its first characters; null when the file cannot be read.
 function summaryFromFile(file) {
   if (typeof file !== "string" || !file) return null;
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    summaryCache.delete(file);
+    return null;
+  }
+  const cached = summaryCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.summary;
   let text;
   try {
     const fd = fs.openSync(file, "r");
     try {
-      const buf = Buffer.alloc(FILE_READ_CAP);
-      text = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, FILE_READ_CAP, 0));
+      const len = Math.min(st.size, FILE_READ_CAP);
+      const buf = Buffer.alloc(len);
+      text = buf.toString("utf8", 0, len > 0 ? fs.readSync(fd, buf, 0, len, 0) : 0);
     } finally {
       fs.closeSync(fd);
     }
@@ -61,8 +73,10 @@ function summaryFromFile(file) {
     const m = raw.trim().match(ATTEST_LINE_RE);
     if (m) hit = m[1] ?? "";
   }
-  const s = cap(hit || text);
-  return s || null;
+  const s = cap(hit || text) || null;
+  if (summaryCache.size >= SUMMARY_CACHE_MAX) summaryCache.delete(summaryCache.keys().next().value);
+  summaryCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, summary: s });
+  return s;
 }
 
 // Every recorded attestation of one lane, oldest first, from its history. A record written before this existed holds
@@ -97,10 +111,22 @@ function laneAttests(lane, laneDir) {
   return out;
 }
 
+// Pre-index lanes by task_id so callers inspecting every task avoid O(T * L) scans.
+export function lanesByTask(s) {
+  const byTask = new Map();
+  for (const l of Array.isArray(s?.lanes) ? s.lanes : []) {
+    if (!l?.task_id) continue;
+    let list = byTask.get(l.task_id);
+    if (!list) { list = []; byTask.set(l.task_id, list); }
+    list.push(l);
+  }
+  return byTask;
+}
+
 // Every recorded attestation of a task across its lanes, oldest first; the streak of reviews that found defects; the
 // longest streak the task ever had; and the findings of the current streak (since the last FIXED), oldest first.
-export function reviewStatus(s, task, laneDir) {
-  const lanes = (Array.isArray(s?.lanes) ? s.lanes : []).filter((l) => l?.task_id === task?.id);
+export function reviewStatus(s, task, laneDir, taskLanes = null) {
+  const lanes = taskLanes ? (taskLanes.get(task?.id) ?? []) : (Array.isArray(s?.lanes) ? s.lanes : []).filter((l) => l?.task_id === task?.id);
   const records = lanes.flatMap((l) => laneAttests(l, laneDir));
   const laneNo = (id) => Number(String(id).replace(/\D/g, "")) || 0;
   records.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : laneNo(a.lane) - laneNo(b.lane)));
@@ -111,6 +137,14 @@ export function reviewStatus(s, task, laneDir) {
     else max = Math.max(max, ++cur);
   }
   return { records, streak: cur, max_streak: max, since: cur ? records.slice(records.length - cur) : [] };
+}
+
+// Compute reviewStatus once per task using a single pass over s.lanes (shared by replanAll and reviewBoard).
+export function reviewStatusMap(s, laneDir) {
+  const byTask = lanesByTask(s);
+  const out = new Map();
+  for (const t of s?.tasks ?? []) out.set(t.id, reviewStatus(s, t, laneDir, byTask));
+  return out;
 }
 
 export const findingId = (f) => `${f.lane}#${f.iter ?? "?"}`;
@@ -131,14 +165,26 @@ function shown(since, limit = REPLAN_LIST_CAP) {
 const openTask = (t) => t && t.status !== "done" && t.status !== "skipped";
 
 // The replan entry of one task, or null: the run has the signal on, the task is open and its streak reached the setting.
-export function replanFor(s, task, laneDir) {
+export function replanFor(s, task, laneDir, status = null) {
   const after = replanAfterOf(s);
   if (!after || !openTask(task)) return null;
-  const st = reviewStatus(s, task, laneDir);
+  const st = status ?? reviewStatus(s, task, laneDir);
   if (st.streak < after) return null;
   return { task: task.id, streak: st.streak, findings: shown(st.since), instruction: REPLAN_INSTRUCTION };
 }
-export const replanAll = (s, laneDir) => (s.tasks ?? []).map((t) => replanFor(s, t, laneDir)).filter(Boolean);
+export function replanAll(s, laneDir, statusMap = null) {
+  const after = replanAfterOf(s);
+  if (!after) return [];
+  const byTask = statusMap ? null : lanesByTask(s);
+  const out = [];
+  for (const t of s.tasks ?? []) {
+    if (!openTask(t)) continue;
+    const st = statusMap ? statusMap.get(t.id) : reviewStatus(s, t, laneDir, byTask);
+    const entry = replanFor(s, t, laneDir, st);
+    if (entry) out.push(entry);
+  }
+  return out;
+}
 
 // What an event says when a task's streak reaches (or passes) the setting
 export const replanEvent = (task, st) =>
@@ -204,9 +250,10 @@ const PRIOR_STATUS = { FIXED: "fixed", "STILL-BROKEN": "still_broken", "NOT-CHEC
 // Per open task with a streak: which earlier findings still stand. A later review's PRIOR line decides (the latest
 // one wins); a finding no later review spoke to is "no_answer", and the newest finding is "latest" (nothing has reviewed
 // a repair of it yet). A fresh finding in another area shows as "latest" while the older ones read "fixed".
-export function reviewBoard(s, task, laneDir) {
-  if (!replanAfterOf(s)) return null; // the signal is off: nothing of it is shown
-  const st = reviewStatus(s, task, laneDir);
+export function reviewBoard(s, task, laneDir, status = null) {
+  const after = replanAfterOf(s);
+  if (!after) return null; // the signal is off: nothing of it is shown
+  const st = status ?? reviewStatus(s, task, laneDir);
   if (!st.streak) return null;
   const recs = st.records;
   const findings = st.since.slice(-REPLAN_LIST_CAP).map((f) => {
@@ -221,7 +268,6 @@ export function reviewBoard(s, task, laneDir) {
     }
     return { id: findingId(f), lane: f.lane, iter: f.iter, verdict: f.verdict, status };
   });
-  const after = replanAfterOf(s);
   return {
     streak: st.streak,
     max_streak: st.max_streak,
@@ -237,9 +283,10 @@ export function reviewStreaksSection(s, laneDir) {
   const after = replanAfterOf(s);
   const out = ["## Review streaks", ""];
   if (!after) return [...out, "The replan signal was off for this run (replan_after 0)."];
+  const byTask = lanesByTask(s);
   const rows = [];
   for (const t of s.tasks ?? []) {
-    const st = reviewStatus(s, t, laneDir);
+    const st = reviewStatus(s, t, laneDir, byTask);
     if (st.max_streak < after) continue;
     const last = st.records.at(-1);
     const fixed = t.status === "done" || last?.verdict === "FIXED";
@@ -279,6 +326,7 @@ export const IMPL_TOOLS = [
   "assign_wave_merge", "retry_wave_verification", "record_wave_merge", "open_wave_gate", "record_wave_gate", "reset_lane",
   "resolve_task", "resolve_remote_hold", "close_impl_run", "retry_experiment_capture", "pause_impl_run", "unpause_impl_run", "set_unattended",
 ];
+const IMPL_TOOL_RES = IMPL_TOOLS.map((name) => [name, new RegExp(`(?<![a-z_])${name}(?![a-z_])`)]);
 // Steps that need no judgement: the orchestrator only issues the call (and launches the command it returns).
 export const MECHANICAL_TOOLS = new Set(["assign_lane_iteration", "record_lane_iteration", "assign_lane_attest", "record_lane_attest", "route_wave", "assign_wave_merge", "record_wave_merge"]);
 
@@ -361,8 +409,8 @@ export function nextActions(runId, hints, { replanTasks = new Set(), paused = fa
     if (typeof hint !== "string" || /^wait for L-\d+/.test(hint)) continue;
     let tool = null;
     let at = Infinity;
-    for (const name of IMPL_TOOLS) {
-      const i = hint.search(new RegExp(`(?<![a-z_])${name}(?![a-z_])`));
+    for (const [name, re] of IMPL_TOOL_RES) {
+      const i = hint.search(re);
       if (i >= 0 && i < at) {
         tool = name;
         at = i;

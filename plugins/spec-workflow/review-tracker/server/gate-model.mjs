@@ -223,8 +223,15 @@ function treeOf(findings) {
 
 // Follow merged_into to the surviving finding. Every ledger operation that targets a finding resolves here first.
 export function liveRoot(findings, id) {
-  const { byId, chains } = treeOf(findings);
-  return byId.has(id) ? chains.get(id).at(-1) : null;
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  let x = byId.get(id);
+  if (!x) return null;
+  const seen = new Set([x.id]);
+  while (x.merged_into && byId.has(x.merged_into) && !seen.has(x.merged_into)) {
+    x = byId.get(x.merged_into);
+    seen.add(x.id);
+  }
+  return x;
 }
 
 // The latest adjudication that speaks for a report made at `seq` on chain[0]: on that finding, or on an ancestor it
@@ -372,8 +379,15 @@ export function defectViews(state) {
 }
 
 export function defectOf(state, id) {
-  const root = liveRoot(state.findings ?? [], id);
-  return root ? defectViews(state).find((d) => d.root === root) : null;
+  const findings = state.findings ?? [];
+  const { byId, chains } = treeOf(findings);
+  if (!byId.has(id)) return null;
+  const root = chains.get(id).at(-1);
+  const members = [];
+  for (const f of findings) {
+    if (chains.get(f.id).at(-1) === root) members.push(f);
+  }
+  return buildDefect(state, root, members, chains, reviewsOf(state));
 }
 
 // Only adopted findings without a required obligation are eligible for discretionary work.
@@ -433,12 +447,12 @@ export function capCounter(state) {
     : { n: state.cycle, label: `cycle ${state.cycle}` };
 }
 
-export function gateHolds(state) {
+export function gateHolds(state, precomputedViews = null) {
   const cycle = state.cycle;
   const unreconciled = reviewIssues(state);
   const gated = gatedSnapshotOf(state);
   const inScope = (d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant;
-  const defects = defectViews(state).filter(inScope);
+  const defects = (precomputedViews ?? defectViews(state)).filter(inScope);
   const mustFix = defects.filter((d) => d.must_fix);
   const unadjudicated = mustFix.filter((d) => d.disposition === null);
   const adopted = mustFix.filter((d) => d.disposition === "ADOPTED");

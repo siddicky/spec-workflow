@@ -128,8 +128,8 @@ export function buildPrompt(ctx) {
 // ---------------------------------------------------------------------------------------------------------------- the process
 
 // SIGTERM to the process group, its descendants, and tagged orphans; SIGKILL survivors after graceMs
-export async function stopGroup(pid, graceMs = 10_000, { tag = null } = {}) {
-  await stopTree({ pid, pgid: pid, tag, graceMs });
+export async function stopGroup(pid, graceMs = 10_000, { tag = null, startedAt = null } = {}) {
+  await stopTree({ pid, pgid: pid, tag, graceMs, startedAt });
 }
 
 // Runs `command` with /bin/sh in its own process group: stdin is the prompt file, stdout and stderr go to the log file. A timeout,
@@ -154,15 +154,15 @@ export function runSession({ command, cwd, env, promptFile, logFile, timeoutMs, 
   let timedOut = false;
   let stopped = false;
   let kill = null;
-  const killOnce = (why) => { if (!kill) { if (why === "timeout") timedOut = true; else stopped = true; kill = stopGroup(child.pid, graceMs, { tag }); } return kill; };
+  const killOnce = (why) => { if (!kill) { if (why === "timeout") timedOut = true; else stopped = true; kill = stopGroup(child.pid, graceMs, { tag, startedAt: t0 }); } return kill; };
   handle.stop = () => killOnce("stop");
-  handle.killNow = () => { void stopTree({ pid: child.pid, pgid: child.pid, tag, sigkillOnly: true }); };
+  handle.killNow = () => { void stopTree({ pid: child.pid, pgid: child.pid, tag, sigkillOnly: true, startedAt: t0 }); };
   const timer = setTimeout(() => killOnce("timeout"), timeoutMs);
   handle.done = new Promise((resolve) => {
     const end = async (exit, signal, error) => {
       clearTimeout(timer);
       if (kill) await kill; // the group is gone before the dispatcher goes on
-      else if (child.pid) await stopTree({ pid: null, pgid: child.pid, tag, graceMs });
+      else if (child.pid) await stopTree({ pid: null, pgid: child.pid, tag, graceMs, startedAt: t0 });
       resolve({ exit, signal, timed_out: timedOut, stopped, duration_ms: Date.now() - t0, pid: child.pid, ...(error ? { error } : {}) });
     };
     child.on("error", (e) => end(null, null, e.message));

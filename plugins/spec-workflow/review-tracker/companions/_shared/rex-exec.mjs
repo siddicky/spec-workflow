@@ -35,9 +35,11 @@ child.on("error", (e) => {
   process.exit(127);
 });
 if (child.pid) {
-  const ps = (field, pid) => (spawnSync("ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout || "").trim();
-  const pgid = ps("pgid", process.pid) || String(process.pid);
-  const rec = `${child.pid} ${pgid} ${ps("lstart", child.pid)}\n`;
+  const out = (spawnSync("ps", ["-o", "pgid=,lstart=", "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout || "").trim();
+  const m = /^(\d+)(?:\s+(.*))?$/.exec(out);
+  const pgid = m ? m[1] : String(process.pid);
+  const lstart = m ? (m[2] || "").trim() : "";
+  const rec = `${child.pid} ${pgid} ${lstart}\n`;
   writeAtomic(spec.pidfile, rec);
   if (tag) writeTagFile(spec.pidfile, tag);
   if (spec.env?.SPEC_RALPH_CHILD_PIDFILE) {

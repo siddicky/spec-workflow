@@ -75,6 +75,11 @@ export function workspaceRepos(root) {
   const marker = readMarker(root);
   const out = {};
   const rootReal = real(root);
+  const gitTopCache = new Map();
+  const topOf = (dir) => {
+    if (!gitTopCache.has(dir)) gitTopCache.set(dir, gitTop(dir));
+    return gitTopCache.get(dir);
+  };
   let entries = [];
   try {
     entries = fs.readdirSync(rootReal, { withFileTypes: true });
@@ -83,7 +88,7 @@ export function workspaceRepos(root) {
     if (!e.isDirectory() || e.name.startsWith(".") || !ALIAS_RE.test(e.name)) continue;
     const dir = path.join(rootReal, e.name);
     if (!fs.existsSync(path.join(dir, ".git"))) continue;
-    const top = gitTop(dir);
+    const top = topOf(dir);
     if (top && real(top) === dir) out[e.name] = dir;
   }
   for (const [alias, rel] of Object.entries(marker.repos)) {
@@ -91,7 +96,7 @@ export function workspaceRepos(root) {
     if (typeof rel !== "string" || !rel.trim()) throw new WorkspaceError(`${MARKER}: repos.${alias} must be a path relative to the workspace`);
     const dir = real(path.resolve(rootReal, rel));
     if (dir !== rootReal && !dir.startsWith(rootReal + path.sep)) throw new WorkspaceError(`${MARKER}: repos.${alias} (${rel}) is outside the workspace`);
-    const top = gitTop(dir);
+    const top = topOf(dir);
     if (!top || real(top) !== dir) throw new WorkspaceError(`${MARKER}: repos.${alias} (${rel}) is not the root of a git repository`);
     out[alias] = dir;
   }

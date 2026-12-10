@@ -16,9 +16,25 @@ const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.3.0/scripts/muse-companion.mjs", "../companions/grok/0.3.0/scripts/grok-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs", "../bin/study-canonical.mjs", "../bin/study-roster.mjs", "../bin/study-candidate.mjs", "../bin/study-packet.mjs", "../bin/study-analyze.mjs"];
 // Tests may copy only the server. Missing files are explicit rather than hashing an incomplete tree as complete.
-const sourceHashes = Object.fromEntries(sources.map((file) => [file, fs.existsSync(path.join(moduleDir, file)) ? hash(fs.readFileSync(path.join(moduleDir, file))) : null]));
+let cachedSourceHashes = null;
+function getSourceHashes() {
+  if (cachedSourceHashes === null) {
+    cachedSourceHashes = Object.fromEntries(sources.map((file) => [file, fs.existsSync(path.join(moduleDir, file)) ? hash(fs.readFileSync(path.join(moduleDir, file))) : null]));
+  }
+  return cachedSourceHashes;
+}
 
 function exclusive(file, content) {
+  const isBlob = path.basename(path.dirname(file)) === "blobs" && /^[0-9a-f]{64}$/.test(path.basename(file));
+  if (isBlob && fs.existsSync(file)) {
+    try {
+      const buf = Buffer.isBuffer(content) ? content : Buffer.from(content);
+      const st = fs.statSync(file);
+      if (st.isFile() && st.size === buf.length && fs.readFileSync(file).equals(buf)) return;
+    } catch {
+      // fall through to normal exclusive write/repair/error path
+    }
+  }
   const dir = path.dirname(file);
   let tmp, fd;
   try {
@@ -185,7 +201,7 @@ export function captureExperiment(state, receipt = null) {
       }
     }
   }
-  const record = { schema_version: 1, captured_at: receipt?.captured_at ?? new Date().toISOString(), runtime: { capture_schema: 2, review_contract: state.review_contract_version ?? 0, protocol: "2024-11-05", server: state.server_version ?? null, node: process.version, platform: process.platform, arch: process.arch, source_hashes: sourceHashes }, state,
+  const record = { schema_version: 1, captured_at: receipt?.captured_at ?? new Date().toISOString(), runtime: { capture_schema: 2, review_contract: state.review_contract_version ?? 0, protocol: "2024-11-05", server: state.server_version ?? null, node: process.version, platform: process.platform, arch: process.arch, source_hashes: getSourceHashes() }, state,
     artifacts: evidence, code, evidence_capture_ms: performance.now() - started };
   const content = json(record);
   // Same revision can legitimately be captured more than once at creation; never overwrite evidence.

@@ -3,7 +3,7 @@
 // Wraps headless `muse exec` for code reviews and delegated tasks.
 // A successful run's stdout is always Muse's final answer, verbatim.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -214,6 +214,7 @@ async function runMuseRex(ctx, { prompt, model, effort, readOnly, sessionId, res
     keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
     resumeHint: `cd ${rexShq(cwd)} && muse resume ${resume && sessionId ? sessionId : "--last"}`,
     cliSessionId: resume ? sessionId : null,
+    trustHandled: true,
   });
   // the TUI names its own session: keep it so --resume-last follows this run
   if (r.answer?.sessionId) { try { sessions.write(repoKey(), r.answer.sessionId, { subcommand: "task", at: new Date().toISOString(), cwd }); } catch {} }

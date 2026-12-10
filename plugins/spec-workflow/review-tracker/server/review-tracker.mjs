@@ -89,7 +89,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import crypto from "node:crypto";
+import crypto from "node:crypto"; import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
@@ -269,7 +269,7 @@ function loadIndex() {
 }
 
 function writeIndex(index) {
-  atomicWrite(INDEX_PATH, JSON.stringify(index, null, 2) + "\n");
+  atomicWrite(INDEX_PATH, JSON.stringify(index, null, 2) + "\n"); cacheIndex(index);
 }
 
 // All index mutations (and create_run's archive/create sequence) run under a
@@ -416,10 +416,10 @@ function loadRun(runId, { kind = "review" } = {}) {
     throw new ToolError(`run ${runId} is ${actual === "implement" ? "an implementation run (use the spec-ralph tools: impl_status, route_wave, ...)" : "a review run"}, not a ${kind} run`);
   if (kind === "implement") {
     state.events ??= [];
-    state.revision ??= 0;
+    state.revision ??= 0; rememberCapture(state);
     return state;
   }
-  return migrateState(state);
+  const migrated = migrateState(state); rememberCapture(migrated); return migrated;
 }
 
 function spillEvents(reviewDir, runId, overflow) {
@@ -473,19 +473,19 @@ function saveRunLocked(state) {
     ...(state.close_reason ? { close_reason: state.close_reason.slice(0, 300) } : {}),
     ...(state.status === "closed" ? { empty: runWasEmpty(state) } : {}),
   };
-  withIndexLock(() => {
+  if (!indexEntryMatches(state.run_id, entry)) withIndexLock(() => {
     const index = loadIndex();
-    index[state.run_id] = entry;
-    writeIndex(index);
+    if (!isDeepStrictEqual(index[state.run_id], entry)) { index[state.run_id] = entry; writeIndex(index); }
   });
+  // unchanged index entry skips lock + fsync
   EXP.prepareCapture(state);
   atomicWrite(state.tracker_file, JSON.stringify(state, null, 2) + "\n");
-  finishCapture(state);
+  finishCapture(state); rememberCapture(state);
 }
 
 function finishCapture(state) {
   if (!state.experiment) return;
-  EXP.drainCapture(state);
+  EXP.drainCapture(state); rememberCapture(state);
   // Synchronous capture has no interleaving tracker mutations in this process.
   try { atomicWrite(state.tracker_file, JSON.stringify(state, null, 2) + "\n"); }
   catch (e) { logErr(`capture receipt persistence failed; durable pending queue will retry: ${e.message}`); }
@@ -508,6 +508,43 @@ function pushEvent(state, what) {
 // The format of the state a tracker saves (it sits here, not by SERVER_VERSION, because tests cite the line numbers of the
 // functions above): a run's saved state is read only by the format that wrote it. Raise this number only when saved state changes incompatibly (requireTrackerFormat refuses the rest).
 const TRACKER_FORMAT = 1;
+
+const captureStatusByRun = new Map();
+function rememberCapture(state) {
+  if (!state?.run_id) return;
+  if (state.capture_status) {
+    if (captureStatusByRun.size >= 1000 && !captureStatusByRun.has(state.run_id)) {
+      captureStatusByRun.delete(captureStatusByRun.keys().next().value);
+    }
+    captureStatusByRun.set(state.run_id, state.capture_status);
+  } else {
+    captureStatusByRun.delete(state.run_id);
+  }
+}
+
+let indexStatCache = null;
+function cacheIndex(index) {
+  try {
+    const st = fs.statSync(INDEX_PATH);
+    indexStatCache = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, index: structuredClone(index) };
+  } catch {
+    indexStatCache = null;
+  }
+}
+function indexEntryMatches(runId, entry) {
+  try {
+    const st = fs.statSync(INDEX_PATH);
+    if (indexStatCache && indexStatCache.mtimeMs === st.mtimeMs && indexStatCache.size === st.size && indexStatCache.ino === st.ino) {
+      return Object.hasOwn(indexStatCache.index, runId) && isDeepStrictEqual(indexStatCache.index[runId], entry);
+    }
+    const index = readIndexRaw();
+    indexStatCache = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, index };
+    return Object.hasOwn(index, runId) && isDeepStrictEqual(index[runId], entry);
+  } catch {
+    indexStatCache = null;
+    return false;
+  }
+}
 
 // Refuse a tracker another state format wrote, before anything is read from it or changed in it. Nothing is migrated or guessed.
 function requireTrackerFormat(state, trackerPath) {
@@ -639,7 +676,7 @@ function consensusOf(state, f) {
 // ADOPTED ones fixed AND attested FIXED by a lane that did not author the fix;
 // declared verdicts are a calibration signal, never the gate input.
 
-function computeGate(state) {
+function computeGate(state, precomputedViews = null) {
   const cycle = state.cycle;
   const rule = state.gate_rule ?? "verdict";
   const out = {
@@ -752,7 +789,8 @@ function computeGate(state) {
   // the defect view (gate-model.mjs), never over a raw finding: a defect's severity, scope and state come from every
   // report of it, whatever path the report took (original, duplicate_of, link_duplicate, carry). Campaign mode: the
   // view holds only the variant under review.
-  const h = G.gateHolds(state);
+  const allViews = precomputedViews ?? G.defectViews(state);
+  const h = G.gateHolds(state, allViews);
   out.unreconciled_reviews = h.unreconciled;
   out.deferred_review_risks = Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? []).flatMap((r) => (r.review_reconciliation?.findings ?? []).filter((f) => r.review_reconciliation.resolutions?.[f.local_id]?.disposition === "deferred").map((f) => ({ lane, cycle: r.cycle, ...f, resolution: r.review_reconciliation.resolutions[f.local_id] }))));
   if (out.deferred_review_risks.length) out.warnings.push(`retained deferred review risk: ${out.deferred_review_risks.map((r) => `${r.lane}/${r.local_id}: ${r.description}`).join("; ")}`);
@@ -891,7 +929,7 @@ function computeGate(state) {
     );
 
   if (state.runtime) {
-    out.runtime_claims = reviewRuntimeStatus(state, G.defectViews(state));
+    out.runtime_claims = reviewRuntimeStatus(state, allViews);
     const blocked = out.runtime_claims.filter((item) => !item.build_obligation && ["pending", "blocked"].includes(item.status));
     if (blocked.length) out.reasons.push(`OrbStack evidence pending for ${blocked.map((item) => item.claim).join(", ")}`);
   }
@@ -3972,6 +4010,7 @@ tools.status = {
     const board = Object.fromEntries(
       Object.entries(state.lanes).map(([name, l]) => {
         const r = latestCycleResult(l, state.cycle);
+        const rex = (l.task && REX.readRexSidecar(l.task.output_file)) || r?.rex;
         return [
           name,
           {
@@ -3985,7 +4024,7 @@ tools.status = {
             must_fix: r?.must_fix ?? null,
             dead: r?.dead ?? false,
             // the lane's live session in Rex: the running task's block, else the latest result's
-            ...((l.task && REX.readRexSidecar(l.task.output_file)) || r?.rex ? { rex: (l.task && REX.readRexSidecar(l.task.output_file)) || r.rex } : {}),
+            ...(rex ? { rex } : {}),
           },
         ];
       }),
@@ -4003,17 +4042,27 @@ tools.status = {
       if (n) openBySeverity[sev] = n;
     }
     const allAtts = live.flatMap((f) => f.attestations.filter((a) => !a.superseded && a.evidence));
+    let attestationsChecked = 0;
+    let attestationsFailing = 0;
+    for (const a of allAtts) {
+      const v = jev.evidenceVerdict(a);
+      if (v !== null) {
+        attestationsChecked += 1;
+        if (v === false) attestationsFailing += 1;
+      }
+    }
+    const findingById = new Map(state.findings.map((f) => [f.id, f]));
     const pairs = Object.values(state.jev_pairs);
     const jevSummary = {
       attestations_with_evidence: allAtts.length,
-      attestations_checked: allAtts.filter((a) => jev.evidenceVerdict(a) !== null).length,
-      attestations_failing_check: allAtts.filter((a) => jev.evidenceVerdict(a) === false).length,
+      attestations_checked: attestationsChecked,
+      attestations_failing_check: attestationsFailing,
       pairs_checked: pairs.length,
       open_duplicate_suggestions: pairs.filter(
         (p) =>
           jev.dedupLevel(p.result) === 2 &&
-          !state.findings.find((f) => f.id === p.a)?.merged_into &&
-          !state.findings.find((f) => f.id === p.b)?.merged_into,
+          !findingById.get(p.a)?.merged_into &&
+          !findingById.get(p.b)?.merged_into,
       ).length,
     };
     const consensus = { corroborated: 0, contested: 0, refuted: 0, uncorroborated: 0 };
@@ -4024,7 +4073,8 @@ tools.status = {
       else if (c.refuted_by.length) consensus.refuted += 1;
       else consensus.uncorroborated += 1;
     }
-    const g = computeGate(state);
+    const g = computeGate(state, views);
+    const diff = cycleDiff(state);
     return {
       run_id: state.run_id,
       name: state.name,
@@ -4089,7 +4139,7 @@ tools.status = {
       ...(state.routing ? { routing: { ...routingView(state), ...(Array.isArray(state.routing.decisions) && state.routing.decisions.length ? { summary: routingSummary(state.routing.decisions) } : {}) } } : {}),
       convergence: state.convergence,
       confirmation_scope: state.confirmation_scope,
-      ...(cycleDiff(state) ? { plan_diff_cmd: cycleDiff(state).cmd } : {}),
+      ...(diff ? { plan_diff_cmd: diff.cmd } : {}),
       ...(g.runtime_claims ? { runtime_claims: g.runtime_claims } : {}),
       gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}), ...(g.operator_accepted_fixes?.length ? { operator_accepted_fixes: g.operator_accepted_fixes } : {}) },
     };
@@ -5903,7 +5953,8 @@ async function handleMessage(msg) {
       }
       const runId = out?.run_id ?? msg.params?.arguments?.run_id;
       if (out && typeof out === "object" && !Array.isArray(out) && runId) {
-        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state?.tracker_format === TRACKER_FORMAT && state.capture_status) out.capture = state.capture_status; } catch {}
+        const capture = captureStatusByRun.get(runId);
+        if (capture) out.capture = capture;
       }
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {
