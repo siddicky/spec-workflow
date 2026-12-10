@@ -3,13 +3,7 @@
 // merge and each task will execute, and which pins the wave gate is shown as required coverage. Usage: node preview_plan.mjs <plan.md> [repo]
 import fs from "node:fs";
 import path from "node:path";
-import { execSync, spawnSync } from "node:child_process";
-// spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
-import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
-import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
-import { engineeringProfiles } from "../../../review-tracker/server/verification-tier.mjs";
-import { planningProfile } from "../../../review-tracker/server/planning-profile.mjs";
-import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
+import { spawn, spawnSync } from "node:child_process";
 
 // A plan with "## Repos" changes several repos of a workspace: the second argument is then the workspace root
 // (default: the nearest .spec-workspace.json above the plan); otherwise it is the repo (default: the plan's git toplevel).
@@ -17,6 +11,29 @@ const args = process.argv.slice(2);
 const contested = args.includes("--contested");
 const [plan, rootArg] = args.filter((arg) => arg !== "--contested");
 if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace] [--contested]"); process.exit(2); }
+// The login shell's PATH, which the plan's commands are resolved against. It costs a login shell start, so it runs in the
+// background while the modules load and the repo is found, and is awaited just before the parser needs it.
+const loginPath = (() => {
+  const child = spawn("zsh", ["-lc", 'printf %s "$PATH"'], { stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.end();
+  // its standard error is passed on only once the shell has been waited for, so a run that exits early prints none of it
+  process.on("exit", () => { try { child.kill(); } catch {} });
+  const chunks = [];
+  const errChunks = [];
+  child.stdout.on("data", (c) => chunks.push(c));
+  child.stderr.on("data", (c) => errChunks.push(c));
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code, signal) => (errChunks.length && process.stderr.write(Buffer.concat(errChunks)), code === 0 ? resolve(Buffer.concat(chunks).toString()) : reject(new Error(`Command failed: zsh -lc 'printf %s "$PATH"' (${signal ?? `exit ${code}`})`))));
+  });
+})();
+loginPath.catch(() => {});
+// spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
+const { parsePlan, planRepos, previewBase, STEP_CLIP } = await import("../../../review-tracker/server/impl.mjs");
+const { findWorkspace, workspaceRepos } = await import("../../../review-tracker/server/workspace.mjs");
+const { engineeringProfiles } = await import("../../../review-tracker/server/verification-tier.mjs");
+const { planningProfile } = await import("../../../review-tracker/server/planning-profile.mjs");
+const { jevAvailability } = await import("../../../review-tracker/server/jev.mjs");
 const text = fs.readFileSync(plan, "utf8");
 const multi = planRepos(text) !== null;
 let repo = null;
@@ -32,8 +49,7 @@ else {
   if (top.status !== 0 || !top.stdout.trim()) { console.error(`${plan} is not inside a git repository; pass the repo as the second argument`); process.exit(2); }
   repo = path.resolve(top.stdout.trim());
 }
-// the login shell's PATH, which the plan's commands are resolved against; read once the plan's repo is known
-const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
+const pathEnv = await loginPath;
 {
   // PD-12: "Builds on:" paths are checked in the base commit of each repo: the tip of the recipe's base_branch when the repo
   // has a readable recipe, else the checked-out commit. Which commit was checked is printed.
