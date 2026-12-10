@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import os from "node:os";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
@@ -43,7 +43,45 @@ export function gitRepo(dir) {
 // preflight); without it the run uses the tracker's own PATH. The setup output is copied, never hashed: it is the
 // recipe's product, and a cache written into it must not change the fingerprint receipts are matched by. A recipe with no `setup_cmds` adds nothing, and no path the
 // recipe lists in `secret_files` ever enters the snapshot (secrets reach a service only as Compose secrets).
-export function snapshot(repos, destination, { setupOutput = false, pathEnv } = {}) {
+export function snapshot(repos, destination, options = {}) { return driveSync(snapshotSteps(repos, destination, options)); }
+// The same snapshot for a caller that awaits it: setup commands run as child processes the event loop is not blocked by, and the
+// long copies yield to it between batches of files. `setupCacheDir` (a deployment's content-addressed setup output cache) and
+// `recipeSha` (the approved recipe's digest) switch the setup output cache on.
+export function snapshotAsync(repos, destination, options = {}) { return driveAsync(snapshotSteps(repos, destination, options)); }
+
+// A snapshot or setup step is a generator: it yields `null` where the caller may let other work run, and `{ run }` to have a
+// shell command run (the driver answers with { status, error }). driveSync is the blocking driver, driveAsync the awaiting one.
+const spawnShellSync = ({ cmd, cwd, env }) => {
+  const r = spawnSync("/bin/sh", ["-c", cmd], { cwd, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
+  return { status: r.status, error: r.error };
+};
+const spawnShellAsync = ({ cmd, cwd, env }) => new Promise((resolve) => {
+  let child;
+  try { child = spawn("/bin/sh", ["-c", cmd], { cwd, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" }); }
+  catch (error) { resolve({ status: null, error }); return; }
+  let settled = false;
+  const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
+  child.on("error", (error) => settle({ status: null, error }));
+  child.on("close", (status, signal) => settle({ status, error: signal ? new Error(`killed by ${signal}`) : undefined }));
+});
+function driveSync(gen) {
+  let step = gen.next();
+  while (!step.done) step = gen.next(step.value?.run ? spawnShellSync(step.value.run) : undefined);
+  return step.value;
+}
+async function driveAsync(gen) {
+  let step = gen.next();
+  try {
+    while (!step.done) {
+      const answer = step.value?.run ? await spawnShellAsync(step.value.run) : await new Promise((resolve) => setImmediate(resolve));
+      step = gen.next(answer);
+    }
+  } catch (err) { gen.return?.(); throw err; }
+  return step.value;
+}
+const TICK_EVERY = 400;
+
+function* snapshotSteps(repos, destination, { setupOutput = false, pathEnv, setupCacheDir, recipeSha } = {}) {
   const heads = {}, contents = {};
   for (const { dir, rel = ".", exclude = [], clean_setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
@@ -51,14 +89,20 @@ export function snapshot(repos, destination, { setupOutput = false, pathEnv } = 
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
     const hash = crypto.createHash("sha256");
     const written = [];
+    const parentOk = new Set(), madeDirs = new Set();
+    let counted = 0;
     for (const name of files) {
+      if (++counted % TICK_EVERY === 0) yield null;
       if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
       const from = path.resolve(dir, name);
       if (exclude.includes(from)) continue;
       if (!inside(dir, from)) throw new Error("invalid path in Git snapshot");
       const st = fs.lstatSync(from, { throwIfNoEntry: false });
       if (!st) continue;
-      if (!inside(realDir, fs.realpathSync(path.dirname(from)))) throw new Error(`snapshot parent leaves its repo: ${name}`);
+      if (!parentOk.has(path.dirname(from))) {
+        if (!inside(realDir, fs.realpathSync(path.dirname(from)))) throw new Error(`snapshot parent leaves its repo: ${name}`);
+        parentOk.add(path.dirname(from));
+      }
       if (st.isDirectory()) throw new Error(`snapshot requires checked-in files at ${name}; submodules need an explicit workspace repo`);
       let bytes, mode;
       if (st.isSymbolicLink()) {
@@ -73,23 +117,25 @@ export function snapshot(repos, destination, { setupOutput = false, pathEnv } = 
       hash.update(JSON.stringify([name, mode, digest(bytes)]));
       if (destination) {
         const to = path.resolve(destination, rel, name);
-        fs.mkdirSync(path.dirname(to), { recursive: true });
+        if (!madeDirs.has(path.dirname(to))) { fs.mkdirSync(path.dirname(to), { recursive: true }); madeDirs.add(path.dirname(to)); }
         if (mode === "link") fs.symlinkSync(bytes.toString(), to);
         else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
         written.push(name);
       }
     }
+    const contentHash = hash.digest("hex");
     if (destination && setupOutput) {
       // `clean_setup_output`: what setupProduced listed in `dir` itself right after setup, when `dir` is a tree the caller
       // made fresh for this deployment (preflight's temporary worktree: secrets placed, then setup, nothing else), so it is
       // the clean run already; every other deployment runs setup in a scratch tree here
-      if (Array.isArray(clean_setup_output)) copyProduced(dir, path.resolve(destination, rel), clean_setup_output);
+      if (Array.isArray(clean_setup_output)) yield* copyProducedSteps(dir, path.resolve(destination, rel), clean_setup_output);
       else {
         const given = typeof setupOutput === "object" ? setupOutput[rel] : undefined;
-        copySetupOutput(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir), pathEnv);
+        const cache = setupCacheDir && recipeSha ? { dir: setupCacheDir, recipeSha, head: heads[rel], contentHash } : null;
+        yield* copySetupOutputSteps(dir, path.resolve(destination, rel), written, given ?? recipeSetup(dir), pathEnv, cache);
       }
     }
-    contents[rel] = hash.digest("hex");
+    contents[rel] = contentHash;
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
 }
@@ -136,7 +182,8 @@ export function setupProduced(tree, secretFiles = []) {
 // path the snapshot already holds (its bytes are the hashed bytes), one that is no longer a file or symlink, and a symlink
 // whose target, absolute or relative, leaves `from`; a kept link is written relative, so it resolves wherever the tree is
 // mounted. A failure to copy one entry is skipped.
-function copyProduced(from, to, names) {
+// Returns { errors }: how many entries failed to copy (skipped, as always); a caller that stores the result checks it is 0.
+function* copyProducedSteps(from, to, names) {
   const root = fs.realpathSync(from);
   const realTo = fs.realpathSync(to);
   const nested = new Map();
@@ -149,12 +196,18 @@ function copyProduced(from, to, names) {
     }
     return false;
   };
+  // per directory, not per file: whether its real path stays inside the tree (source side) and whether it exists inside `to`
+  const sourceDirs = new Map(), madeDirs = new Set();
+  let errors = 0, counted = 0;
   for (const name of [...new Set(names)].sort()) {
+    if (++counted % TICK_EVERY === 0) yield null;
     if (name.split("/").some((part) => SKIPPED_PARTS.includes(part)) || inNestedRepo(name)) continue;
     const src = path.join(root, name), dest = path.join(to, name);
     if (!inside(root, src) || !inside(to, dest) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
     try {
-      if (!inside(root, fs.realpathSync(path.dirname(src)))) continue;
+      const srcDir = path.dirname(src);
+      if (!sourceDirs.has(srcDir)) sourceDirs.set(srcDir, inside(root, fs.realpathSync(srcDir)));
+      if (!sourceDirs.get(srcDir)) continue;
       const st = fs.lstatSync(src);
       let link = null;
       if (st.isSymbolicLink()) {
@@ -164,15 +217,21 @@ function copyProduced(from, to, names) {
         if (!inside(root, target)) continue;
         link = path.relative(path.dirname(src), target) || ".";
       } else if (!st.isFile()) continue;
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      if (!inside(realTo, fs.realpathSync(path.dirname(dest)))) continue;
+      const destDir = path.dirname(dest);
+      if (!madeDirs.has(destDir)) {
+        fs.mkdirSync(destDir, { recursive: true });
+        if (!inside(realTo, fs.realpathSync(destDir))) continue;
+        madeDirs.add(destDir);
+      }
       if (link !== null) fs.symlinkSync(link, dest);
       else {
-        fs.copyFileSync(src, dest);
+        // an APFS clone where the volume supports it, an ordinary copy otherwise (the flag falls back by itself)
+        fs.copyFileSync(src, dest, fs.constants.COPYFILE_FICLONE);
         fs.chmodSync(dest, st.mode & 0o777);
       }
-    } catch { /* left out */ }
+    } catch { errors++; /* left out */ }
   }
+  return { errors };
 }
 
 // Add to `to` the setup output of one clean run of `setup.setup_cmds` (the only source of a deployment's setup output; the
@@ -187,10 +246,90 @@ function copyProduced(from, to, names) {
 // target, absolute or relative, leaves the scratch tree; a kept link is written relative, so it resolves wherever the tree
 // is mounted. A recipe with no `setup_cmds` copies nothing and runs nothing. A failing setup command stops the rest and is
 // not thrown (the deployment's checks then report what is missing); its output is discarded, since it may print a secret.
-function copySetupOutput(dir, to, written, setup, pathEnv) {
+// ---- the setup output cache: <stateDir>/setup-cache/<key>/{manifest.json, tree/}
+// An entry is the setup output of one successful clean run, keyed by everything that run could depend on: the approved recipe's
+// digest, its setup commands and secret files (names and contents), the PATH setup ran with, the platform and Node version, the
+// repo's HEAD and the digest of every snapshot file (so every lockfile, and any source a setup command builds from, is covered).
+// A key is withheld, and nothing is cached or reused, when the recipe digest is unknown, the repo has no lockfile (nothing pins
+// what a package manager would fetch), or a secret file cannot be read as a file inside the repo.
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "composer.lock", "Gemfile.lock",
+  "poetry.lock", "Pipfile.lock", "uv.lock", "go.sum", "Cargo.lock", "pdm.lock", "mix.lock", "pubspec.lock"]);
+const SETUP_CACHE_KEEP = 3;
+const SETUP_CACHE_GRACE_MS = 15 * 60 * 1000; // an entry used this recently is never evicted: a deployment may be copying from it
+
+function setupCacheKey(dir, written, setup, pathEnv, cache) {
+  if (!cache?.dir || !cache.recipeSha || !cache.head || !cache.contentHash) return null;
+  const lockfiles = written.filter((name) => LOCKFILES.has(path.posix.basename(name)));
+  if (!lockfiles.length) return null;
+  const realDir = fs.realpathSync(dir);
+  const secrets = [];
+  for (const name of (setup.secret_files ?? []).map((x) => String(x).replace(/\/+$/, "")).sort()) {
+    try {
+      const real = fs.realpathSync(path.join(dir, name));
+      if (!inside(realDir, real) || !fs.statSync(real).isFile()) return null;
+      secrets.push([name, digest(fs.readFileSync(real))]);
+    } catch { return null; }
+  }
+  return digest(JSON.stringify(["setup-cache-1", cache.recipeSha, setup.setup_cmds, secrets, typeof pathEnv === "string" && pathEnv ? pathEnv : (process.env.PATH ?? ""),
+    process.platform, process.arch, process.version, cache.head, cache.contentHash, lockfiles]));
+}
+
+// The cached names copied into `to`; false when there is no usable entry (a corrupt or incomplete one is removed).
+function* useSetupCache(entry, to) {
+  const manifestFile = path.join(entry, "manifest.json");
+  let names;
+  try { names = json(manifestFile).names; } catch { return false; }
+  if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) return false;
+  try { fs.utimesSync(manifestFile, new Date(), new Date()); } catch { /* recency only */ }
+  const { errors } = yield* copyProducedSteps(path.join(entry, "tree"), to, names);
+  if (errors || names.some((name) => !fs.lstatSync(path.join(to, name), { throwIfNoEntry: false }))) {
+    fs.rmSync(entry, { recursive: true, force: true });
+    return false;
+  }
+  return true;
+}
+
+// Store the clean run's output (`names`, listed in `scratch`) as the entry for `key`; best effort, never fatal, and nothing is kept
+// unless every entry copied.
+function* storeSetupCache(cacheDir, key, scratch, names) {
+  const entry = path.join(cacheDir, key);
+  const staging = path.join(cacheDir, `${key}.tmp-${crypto.randomUUID()}`);
+  try {
+    fs.mkdirSync(path.join(staging, "tree"), { recursive: true, mode: 0o700 });
+    const { errors } = yield* copyProducedSteps(scratch, path.join(staging, "tree"), names);
+    if (errors) throw new Error("incomplete");
+    const kept = [...new Set(names)].filter((name) => fs.lstatSync(path.join(staging, "tree", name), { throwIfNoEntry: false }));
+    write(path.join(staging, "manifest.json"), { version: 1, names: kept });
+    if (fs.existsSync(entry)) throw new Error("exists");
+    fs.renameSync(staging, entry);
+  } catch { /* not cached */ }
+  finally { fs.rmSync(staging, { recursive: true, force: true }); }
+  // LRU: keep the most recently used entries; one used within the grace period stays, whatever the count
+  try {
+    const now = Date.now();
+    const entries = fs.readdirSync(cacheDir).filter((n) => /^[0-9a-f]{64}$/.test(n)).map((n) => {
+      let at = 0;
+      try { at = fs.statSync(path.join(cacheDir, n, "manifest.json")).mtimeMs; } catch { /* no manifest: oldest */ }
+      return { n, at };
+    }).sort((x, y) => y.at - x.at);
+    for (const { n, at } of entries.slice(SETUP_CACHE_KEEP)) if (now - at > SETUP_CACHE_GRACE_MS) fs.rmSync(path.join(cacheDir, n), { recursive: true, force: true });
+    for (const n of fs.readdirSync(cacheDir)) {
+      if (!/\.tmp-/.test(n)) continue;
+      try { if (now - fs.statSync(path.join(cacheDir, n)).mtimeMs > 60 * 60 * 1000) fs.rmSync(path.join(cacheDir, n), { recursive: true, force: true }); } catch { /* gone */ }
+    }
+  } catch { /* left for the next run */ }
+}
+
+function* copySetupOutputSteps(dir, to, written, setup, pathEnv, cache) {
   const cmds = (setup?.setup_cmds ?? []).filter((cmd) => typeof cmd === "string");
   if (!cmds.length) return;
   const secrets = setup.secret_files ?? [];
+  let key = null;
+  try { key = setupCacheKey(dir, written, { setup_cmds: cmds, secret_files: secrets }, pathEnv, cache); } catch { key = null; }
+  if (key) {
+    try { fs.mkdirSync(cache.dir, { recursive: true, mode: 0o700 }); } catch { key = null; }
+    if (key && fs.existsSync(path.join(cache.dir, key)) && (yield* useSetupCache(path.join(cache.dir, key), to))) return;
+  }
   const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-setup-output-")));
   const scratch = path.join(parent, `tree-${crypto.randomUUID()}`);
   // Without Git (or if adding the worktree fails) setup runs in a plain directory.
@@ -224,14 +363,19 @@ function copySetupOutput(dir, to, written, setup, pathEnv) {
       } catch { /* absent: setup runs without it, as in preflight */ }
     }
     const before = worktree ? null : listTree(scratch);
+    let allOk = true;
     for (const cmd of cmds) {
-      const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: scratch, env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
-      if (r.error || r.status !== 0) break;
+      const r = yield { run: { cmd, cwd: scratch, env } };
+      if (r.error || r.status !== 0) { allOk = false; break; }
     }
-    if (worktree) copyProduced(scratch, to, setupProduced(scratch, secrets));
-    else {
+    if (worktree) {
+      const names = setupProduced(scratch, secrets);
+      yield* copyProducedSteps(scratch, to, names);
+      // only a clean, fully successful run in a Git worktree is worth keeping
+      if (key && allOk) yield* storeSetupCache(cache.dir, key, scratch, names);
+    } else {
       const kinds = listTree(scratch);
-      copyProduced(scratch, to, [...kinds.keys()].filter((name) => !before.has(name) && !secretPath(secrets, name) && !SKIPPED_PARTS.some((part) => name.split("/").includes(part))));
+      yield* copyProducedSteps(scratch, to, [...kinds.keys()].filter((name) => !before.has(name) && !secretPath(secrets, name) && !SKIPPED_PARTS.some((part) => name.split("/").includes(part))));
     }
   } finally {
     let removed = !worktree;
@@ -809,7 +953,8 @@ export function deploymentStore(stateDir) {
     let phase = "snapshot";
     try {
       // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
-      info.source = snapshot(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false, pathEnv: approved?.path_env });
+      info.source = await snapshotAsync(target.repos, root, { setupOutput: approved ? (approved.setup ?? true) : false, pathEnv: approved?.path_env,
+        ...(approved ? { setupCacheDir: path.join(stateDir, "setup-cache"), recipeSha: approved.environment_sha256 } : {}) });
       if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
       if (overlay.length) {
         phase = "install reproduction oracle";
