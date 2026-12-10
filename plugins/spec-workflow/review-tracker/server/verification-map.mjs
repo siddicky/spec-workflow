@@ -312,8 +312,31 @@ export function validateShape(map) {
   return problems;
 }
 
+const isTracked = (root, rel) => git(root, ["ls-files", "--error-unmatch", "--", rel]).status === 0 && git(root, ["cat-file", "-e", `HEAD:${rel}`]).status === 0;
+
+// isTracked for every one of `rels` in two spawns instead of two per path -> Map rel -> boolean. Only a plain path (letters,
+// digits, `_ . - /` and a blank inside; no pathspec magic, no line break) is asked here, and only a "blob" or "tree" answer of
+// `cat-file --batch-check` and a clean `ls-files --error-unmatch` of all of them at once are taken: whatever else (a gitlink,
+// a path the index lacks, any other status) is asked one path at a time as before.
+function trackedBatch(root, rels) {
+  const out = new Map();
+  const plain = [...new Set(rels)].filter((rel) => rel.split("/").every((seg) => /^(?!\.\.?$)[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*$/.test(seg)));
+  if (plain.length) {
+    const inIndex = git(root, ["ls-files", "--error-unmatch", "--", ...plain]).status === 0;
+    const cat = inIndex ? spawnSync("git", ["-C", root, "cat-file", "--batch-check"], { input: plain.map((rel) => `HEAD:${rel}\n`).join(""), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) : null;
+    const lines = cat && cat.status === 0 && !cat.error ? cat.stdout.split("\n") : null;
+    if (lines) lines.pop();
+    if (lines && lines.length === plain.length) {
+      plain.forEach((rel, i) => {
+        if (/^[0-9a-f]{40,64} (?:blob|tree) \d+$/.test(lines[i])) out.set(rel, true);
+      });
+    }
+  }
+  return out;
+}
+
 // the file checks of one feature
-function featureFileProblems(root, entry, recipe, index) {
+function featureFileProblems(root, entry, recipe, index, trackedOf = new Map()) {
   const id = typeof entry.id === "string" ? entry.id : `#${index}`;
   const problems = [];
   const mapDir = path.join(root, MAP_DIR);
@@ -360,7 +383,7 @@ function featureFileProblems(root, entry, recipe, index) {
         if (!duplicate) problems.push(`${where}: file is missing`);
       }
     }
-    const tracked = git(root, ["ls-files", "--error-unmatch", "--", rel]).status === 0 && git(root, ["cat-file", "-e", `HEAD:${rel}`]).status === 0;
+    const tracked = trackedOf.has(rel) ? trackedOf.get(rel) : isTracked(root, rel);
     if (!tracked && !duplicate) problems.push(`${where}: file is not tracked at HEAD`);
     if (bytes !== null && typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
   }
@@ -373,20 +396,35 @@ function featureFileProblems(root, entry, recipe, index) {
 }
 
 // Every problem of a map, schema and files; never stops at the first. -> [problem]
-export function validateMap(root, map) {
+// `loadedRecipe`: the result of loadRecipe(root) when the caller has it already; it is read from disk otherwise.
+export function validateMap(root, map, loadedRecipe = null) {
   const problems = validateShape(map);
   if (!isObject(map) || !Array.isArray(map.features)) return problems;
   let recipe = null;
   try {
-    const loaded = loadRecipe(root);
+    const loaded = loadedRecipe ?? loadRecipe(root);
     if (loaded.exists && !loaded.problems.length && Array.isArray(loaded.recipe?.services)) recipe = loaded.recipe;
   } catch {
     recipe = null;
   }
+  // one batched answer for the helper files git is asked about; a path it does not settle is asked on its own later
+  let trackedOf = new Map();
+  try {
+    const helperRels = [];
+    for (const entry of map.features) {
+      for (const helper of isObject(entry) && Array.isArray(entry.helpers) ? entry.helpers : []) {
+        const rel = isObject(helper) && nonEmptyString(helper.path) ? relPath(helper.path) : null;
+        if (rel !== null && inside(path.resolve(root), path.resolve(root, rel))) helperRels.push(rel);
+      }
+    }
+    trackedOf = trackedBatch(root, helperRels);
+  } catch {
+    trackedOf = new Map();
+  }
   map.features.forEach((entry, i) => {
     if (!isObject(entry)) return;
     try {
-      problems.push(...featureFileProblems(root, entry, recipe, i));
+      problems.push(...featureFileProblems(root, entry, recipe, i, trackedOf));
     } catch (e) {
       problems.push(`feature ${typeof entry.id === "string" ? entry.id : `#${i}`}: the file checks failed: ${safeString(e?.message)}`);
     }
@@ -440,7 +478,7 @@ export function loadMap(repo) {
   } catch (e) {
     return { path: file, root, exists: true, map: null, sha256: hash, problems: [`the verification map is not valid JSON: ${e.message}`], recipe, features: [] };
   }
-  const problems = validateMap(root, map);
+  const problems = validateMap(root, map, loadedRecipe);
   // schema v1 is single-repo: a workspace root has no recipe of its own and is refused
   if (fs.existsSync(path.join(root, ".spec-workspace.json"))) problems.unshift("verification maps are single-repo in schema v1");
   const features = isObject(map) && Array.isArray(map.features)
