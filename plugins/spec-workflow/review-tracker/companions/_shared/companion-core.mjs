@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { idleHeartbeat } from "./idle-heartbeat.mjs";
+import { PROC_TAG_ENV, writeTagFile, stopTree } from "./process-tree.mjs";
 
 export const TIMEOUT_EXIT = 124;
 export const KILL_GRACE_MS = 5000;
@@ -106,40 +107,33 @@ export function writeChildPidfile(child) {
   try {
     const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
     fs.writeFileSync(file, `${child.pid} ${child.pid} ${(ps.stdout || "").trim()}\n`);
+    if (process.env[PROC_TAG_ENV]) writeTagFile(file, process.env[PROC_TAG_ENV]);
   } catch {
     // best-effort: the supervisor falls back to the companion's own group
   }
 }
 
-// Supervise a child spawned with `detached: true` (it leads its own process group). Timeout, idle timeout and an
-// external SIGINT/SIGTERM/SIGHUP of the companion all stop the whole group: SIGTERM, then SIGKILL after the grace;
-// once the direct child is gone, surviving group members are reaped. Resolves {code, signal, stdout, stderr, timedOut}.
+// Supervise a child spawned with `detached: true` (it leads its own process group). Timeout, idle timeout, an
+// external SIGINT/SIGTERM/SIGHUP, or normal exit all reap the whole group, escaped setsid/setpgid descendants,
+// and tagged orphans. Resolves {code, signal, stdout, stderr, timedOut}.
 export function superviseChild(child, { timeoutSec, idleSec = 0, label, onStdout, onClose, graceMs = KILL_GRACE_MS }) {
   return new Promise((resolve, reject) => {
     writeChildPidfile(child);
+    const tag = process.env[PROC_TAG_ENV] || null;
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    let killTimer = null;
-    let shutdownStarted = false;
-    const killGroup = (sig) => {
-      try {
-        process.kill(-child.pid, sig);
-      } catch {
-        try { child.kill(sig); } catch {}
-      }
-    };
+    let stopPromise = null;
+    let pipeReapTimer = null;
     const stop = (isTimeout) => {
       if (isTimeout) timedOut = true;
-      shutdownStarted = true;
-      killGroup("SIGTERM");
-      if (killTimer) clearTimeout(killTimer);
-      killTimer = setTimeout(() => {
-        killGroup("SIGKILL");
-        // a grandchild that inherited the pipes would otherwise hold 'close' open
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-      }, graceMs);
+      if (!stopPromise) {
+        stopPromise = stopTree({ pid: child.pid, pgid: child.pid, tag, graceMs }).finally(() => {
+          // a grandchild that inherited the pipes would otherwise hold 'close' open
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        });
+      }
     };
     const timer = setTimeout(() => stop(true), timeoutSec * 1000);
     const idle = idleHeartbeat(idleSec, label, () => stop(true));
@@ -152,7 +146,7 @@ export function superviseChild(child, { timeoutSec, idleSec = 0, label, onStdout
     const clear = () => {
       clearTimeout(timer);
       idle.clear();
-      if (killTimer) clearTimeout(killTimer);
+      if (pipeReapTimer) clearTimeout(pipeReapTimer);
       for (const [sig, h] of handlers) process.removeListener(sig, h);
     };
     child.stdout.setEncoding("utf8");
@@ -171,9 +165,18 @@ export function superviseChild(child, { timeoutSec, idleSec = 0, label, onStdout
       onClose?.();
       reject(err);
     });
-    child.on("close", (code, signal) => {
+    // If the direct child exits normally while a descendant still holds stdout/stderr open, reap it so 'close' fires.
+    child.on("exit", () => {
+      if (!stopPromise && !pipeReapTimer) {
+        pipeReapTimer = setTimeout(() => stop(false), 500);
+      }
+    });
+    child.on("close", async (code, signal) => {
       clear();
-      if (shutdownStarted) killGroup("SIGKILL");
+      try {
+        if (stopPromise) await stopPromise;
+        else if (child.pid) await stopTree({ pid: null, pgid: child.pid, tag, graceMs });
+      } catch {}
       onClose?.();
       resolve({ code, signal, stdout, stderr, timedOut });
     });
