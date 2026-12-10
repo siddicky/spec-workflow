@@ -1803,7 +1803,7 @@ function laneMcpConfig(servers, vars) {
 // ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
 
 // Test seam: how often the costly lookups below ran (a test reads the delta around one call).
-export const perfCounters = { completeBlockers: 0, lstart: 0, environmentReceipt: 0 };
+export const perfCounters = { completeBlockers: 0, lstart: 0, environmentReceipt: 0, knownIssueShow: 0 };
 
 function lstartOf(pid) {
   perfCounters.lstart++;
@@ -4468,10 +4468,25 @@ export function registerImplTools(tools, H) {
   // both ask here, so the hint offers `complete` exactly when the close accepts it. A change the latest recorded
   // merge did not run with refuses it whatever else is open; so does any open task (its work, checks or findings
   // are still owed: route it, or resolve_task it).
+  // `git show <sha>:<file>` of a full commit sha is content-addressed: its text never changes, so a success is kept
+  // (bounded, per repo path). A failure is not kept: the commit may arrive later. The git test seam is never cached.
+  const showCache = new Map();
+  const SHOW_CACHE_MAX = 256;
+  const showAtHead = (repo, head, file) => {
+    const key = !H.git && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(head) ? `${repo}\0${head}:${file}` : null;
+    if (key !== null && showCache.has(key)) return showCache.get(key);
+    perfCounters.knownIssueShow++;
+    const text = git(repo, ["show", `${head}:${file}`], { allowFail: true });
+    if (key !== null && text !== null && text !== undefined) {
+      if (showCache.size >= SHOW_CACHE_MAX) showCache.delete(showCache.keys().next().value);
+      showCache.set(key, text);
+    }
+    return text;
+  };
   function knownIssueBlockers(s, wave) {
     return (s.deferred_known_issues ?? []).flatMap((entry) => {
       const head = mergedHead(s, wave, entry.repo);
-      const text = head && git(repoPath(s, entry.repo), ["show", `${head}:${entry.file}`], { allowFail: true });
+      const text = head && showAtHead(repoPath(s, entry.repo), head, entry.file);
       return knownIssuePresent(text, entry.known_issue_id) ? [] : [
         `${entry.finding_id} is deferred as ${entry.known_issue_id}, but ${entry.file} has no matching row on the merged revision`,
       ];
