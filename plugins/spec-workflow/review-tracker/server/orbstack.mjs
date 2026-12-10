@@ -392,6 +392,80 @@ function* copySetupOutputSteps(dir, to, written, setup, pathEnv, cache) {
   }
 }
 
+// ---- content-addressed images
+// A service that builds gets the tag `specwf-img:<16 hex>` (set on the model written to compose.json only, never on the recipe the
+// digest covers), where the 16 hex are the head of a sha256 over everything that decides the built image: the service name, its whole
+// resolved `build` object (args, target, dockerfile or dockerfile_inline, ...) with the snapshot's location removed, EVERY file under
+// the context as it is on disk when the deployment starts (relative path, mode, size and content digest, or link text; .dockerignore is
+// not applied, so the key can only be more specific than Docker's own context), the Dockerfile's bytes when it sits outside the
+// context, the contents of every build secret, and the platform. The compose project name is not part of it: containers, networks and
+// volumes stay project-scoped; only the built image is shared. A service this cannot cover completely (unreadable context, unknown
+// build secret, pull_policy set, an oversized context) gets no tag and is built under its project name as before.
+export const IMAGE_REPO = "specwf-img";
+const IMAGE_MAX_FILES = 400000;
+
+function fileDigest(file) {
+  const h = crypto.createHash("sha256");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) h.update(buf.subarray(0, n));
+  } finally { fs.closeSync(fd); }
+  return h.digest("hex");
+}
+
+function* contextDigestSteps(context) {
+  const h = crypto.createHash("sha256");
+  let count = 0;
+  function* walk(abs, rel) {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (++count > IMAGE_MAX_FILES) throw new Error("build context too large to hash");
+      if (count % TICK_EVERY === 0) yield null;
+      const full = path.join(abs, entry.name), name = rel ? `${rel}/${entry.name}` : entry.name;
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) h.update(JSON.stringify(["l", name, fs.readlinkSync(full)]));
+      else if (st.isDirectory()) { h.update(JSON.stringify(["d", name, st.mode & 0o7777])); yield* walk(full, name); }
+      else if (st.isFile()) h.update(JSON.stringify(["f", name, st.mode & 0o7777, st.size, fileDigest(full)]));
+      else throw new Error(`unsupported file in build context: ${name}`);
+    }
+  }
+  yield* walk(context, "");
+  return h.digest("hex");
+}
+
+// Sets `image` on each build service of `model` (the model that will be written to compose.json) it can cover; -> { svc: tag }
+function* planImagesSteps(model, root) {
+  const tags = {};
+  const roots = [...new Set([root, fs.realpathSync(root)])];
+  const scrub = (value) => roots.reduce((text, r) => text.split(r).join("<snapshot>"), JSON.stringify(value));
+  for (const [name, service] of Object.entries(model.services ?? {})) {
+    const build = service.build;
+    if (!build) continue;
+    try {
+      if (typeof build !== "object" || typeof build.context !== "string" || service.pull_policy || service.image) continue;
+      const context = fs.realpathSync(path.resolve(root, build.context));
+      if (!roots.some((r) => inside(fs.realpathSync(r), context))) continue;
+      let dockerfile = null;
+      if (build.dockerfile_inline === undefined) {
+        const file = path.resolve(context, build.dockerfile ?? "Dockerfile");
+        if (!inside(context, file)) dockerfile = digest(fs.readFileSync(file));
+      }
+      const secrets = [];
+      for (const entry of build.secrets ?? []) {
+        const source = typeof entry === "string" ? entry : entry?.source;
+        const file = model.secrets?.[source]?.file;
+        if (typeof file !== "string") throw new Error("build secret without a file");
+        secrets.push([source, digest(fs.readFileSync(file))]);
+      }
+      const contents = yield* contextDigestSteps(context);
+      const key = digest(JSON.stringify(["specwf-img-1", name, scrub(build), contents, dockerfile, secrets, service.platform ?? null]));
+      tags[name] = `${IMAGE_REPO}:${key.slice(0, 16)}`;
+    } catch { /* uncovered: no tag, built under the project's name */ }
+  }
+  for (const [name, tag] of Object.entries(tags)) model.services[name].image = tag;
+  return tags;
+}
+
 // Where a container reads the changed-file list of its revision pair; every exec names it in SPEC_RALPH_CHANGED_FILES.
 export const CHANGED_FILES_TARGET = "/spec-ralph/changed-files.txt";
 export { gitAbsent, GIT_ABSENT_REASON };
@@ -902,6 +976,26 @@ export function deploymentStore(stateDir) {
     return rows.map(({ ID, Service, State, Health, Publishers }) => ({ id: ID, service: Service, state: State, health: Health, ports: Publishers }));
   };
   const healthy = (row) => row.state === "running" && (!row.health || row.health === "healthy");
+  // Recency of the shared images, in <stateDir>/image-lru.json ({tag: ms}); Docker itself keeps no last-used time. The bound: the
+  // IMAGE_KEEP most recently used tags stay, as does any tag used within IMAGE_GRACE_MS (another deployment may be about to start
+  // from it). The rest are removed with a plain `docker rmi` (never forced: Docker refuses while any container uses the image).
+  const IMAGE_KEEP = 6, IMAGE_GRACE_MS = 15 * 60 * 1000;
+  const lruFile = path.join(stateDir, "image-lru.json");
+  const readLru = () => { try { const v = json(lruFile); return v && typeof v === "object" ? v : {}; } catch { return {}; } };
+  const touchImages = (tags) => { try { const v = readLru(); const now = Date.now(); for (const t of tags) v[t] = now; fs.mkdirSync(stateDir, { recursive: true }); write(lruFile, v); } catch { /* recency only */ } };
+  const collectImages = async (cwd) => {
+    try {
+      const { stdout } = await docker(["image", "ls", "--filter", `reference=${IMAGE_REPO}:*`, "--format", "{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}"], cwd, 20);
+      const lru = readLru(), now = Date.now();
+      const known = stdout.split("\n").map((l) => l.split("\t")).filter(([tag]) => tag?.startsWith(`${IMAGE_REPO}:`) && !tag.endsWith(":<none>"))
+        .map(([tag, created]) => ({ tag, at: lru[tag] ?? (Number.isFinite(Date.parse(created)) ? Date.parse(created) : now) })).sort((a, b) => b.at - a.at);
+      for (const { tag, at } of known.slice(IMAGE_KEEP)) {
+        if (now - at < IMAGE_GRACE_MS) continue;
+        try { await docker(["rmi", tag], cwd, 60); delete lru[tag]; } catch { /* in use, or gone */ }
+      }
+      write(lruFile, lru);
+    } catch { /* the bound is best effort */ }
+  };
   const stop = async (run, id, duringStart = false) => {
     const dir = location(run, id);
     const info = metadata(dir);
@@ -916,7 +1010,11 @@ export function deploymentStore(stateDir) {
       if (alive) throw new Error("deployment is still starting; retry cleanup when startup finishes");
     }
     if (fs.existsSync(path.join(dir, "compose.json"))) {
-      await compose(dir, info, ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "2"], stopTimeout)
+      // `--rmi local` removes only images that carry no custom tag. A deployment whose build services all carry a shared
+      // specwf-img tag has none; one started before content-addressed images, or with an uncovered service, still does.
+      let untagged = true;
+      try { untagged = Object.values(json(path.join(dir, "compose.json")).services ?? {}).some((svc) => svc.build && !String(svc.image ?? "").startsWith(`${IMAGE_REPO}:`)); } catch { /* unreadable: clean up as before */ }
+      await compose(dir, info, ["down", "--volumes", "--remove-orphans", ...(untagged ? ["--rmi", "local"] : []), "--timeout", "2"], stopTimeout)
         .catch((err) => { throw dockerError(`unable to clean up OrbStack deployment ${id}; retry stop_deployment`, err, composeModel(dir)); });
     }
     // Saved before the delete: a retried stop must never run Compose without its project directory.
@@ -998,6 +1096,8 @@ export function deploymentStore(stateDir) {
       const projectDir = recipe !== undefined ? root : path.dirname(file);
       const { model, normalized } = await resolveComposeModel({ root, file, projectDir, project: info.project, listed: approved?.services ?? [] });
       const mounted = mountChangedFiles(model, dir, changed_files, approved?.service_repos);
+      // shared, content-addressed images for the services that build (only the compose.json model carries the tags)
+      const imageTags = await driveAsync(planImagesSteps(mounted.model, root));
       fs.writeFileSync(path.join(dir, "compose.json"), JSON.stringify(mounted.model) + "\n", { mode: 0o600 });
       info.recipe_digest = digest(normalized);
       const { dependencyChangesOf } = await import("../bin/lane-iter.mjs");
@@ -1005,8 +1105,25 @@ export function deploymentStore(stateDir) {
       info.status = "starting";
       save(dir, info);
       phase = "start and wait for services";
-      await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
-        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir)); });
+      // `--build` only when some service that builds has no image yet under its tag; an image-only recipe never builds
+      const imageExists = (tag) => docker(["image", "inspect", "--format", "{{.Id}}", tag], root, 20).then(() => true, () => false);
+      const present = new Set();
+      for (const tag of new Set(Object.values(imageTags))) if (await imageExists(tag)) present.add(tag);
+      const mustBuild = () => Object.entries(mounted.model.services ?? {}).some(([name, svc]) => svc.build && !(imageTags[name] && present.has(imageTags[name])));
+      const up = (build) => compose(dir, info, ["up", ...(build ? ["--build"] : []), "--wait", "--wait-timeout", "120"], deploymentTimeout);
+      const building = mustBuild();
+      try { await up(building); }
+      catch (err) {
+        // an image that was there at the check and is gone now (another tracker's cleanup) is rebuilt once
+        let gone = false;
+        if (!building) for (const tag of present) if (!(await imageExists(tag))) gone = true;
+        if (!gone) throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir));
+        await up(true).catch((again) => { throw dockerError("Compose up failed or readiness timed out", again, withSecretFiles(model, projectDir)); });
+      }
+      if (Object.keys(imageTags).length) {
+        touchImages(Object.values(imageTags));
+        if (building) await collectImages(root);
+      }
       if (approved) {
         // every listed service must be running and healthy now, not only at the moment `up` returned
         const rows = await services(dir, info);
