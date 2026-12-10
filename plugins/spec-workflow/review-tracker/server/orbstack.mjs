@@ -253,7 +253,7 @@ function* copyProducedSteps(from, to, names) {
 // A key is withheld, and nothing is cached or reused, when the recipe digest is unknown, the repo has no lockfile (nothing pins
 // what a package manager would fetch), or a secret file cannot be read as a file inside the repo.
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock", "composer.lock", "Gemfile.lock",
-  "poetry.lock", "Pipfile.lock", "uv.lock", "go.sum", "Cargo.lock", "pdm.lock", "mix.lock", "pubspec.lock"]);
+  "poetry.lock", "Pipfile.lock", "uv.lock", "go.sum", "pdm.lock", "mix.lock", "pubspec.lock"]);
 const SETUP_CACHE_KEEP = 3;
 const SETUP_CACHE_GRACE_MS = 15 * 60 * 1000; // an entry used this recently is never evicted: a deployment may be copying from it
 
@@ -274,19 +274,24 @@ function setupCacheKey(dir, written, setup, pathEnv, cache) {
     process.platform, process.arch, process.version, cache.head, cache.contentHash, lockfiles]));
 }
 
-// The cached names copied into `to`; false when there is no usable entry (a corrupt or incomplete one is removed).
+// The cached names copied into `to`; false when there is no usable entry (a corrupt or incomplete one is removed, and what it
+// already wrote into `to` is removed too, so the fresh run that follows starts from the snapshot's own files only).
 function* useSetupCache(entry, to) {
   const manifestFile = path.join(entry, "manifest.json");
-  let names;
-  try { names = json(manifestFile).names; } catch { return false; }
-  if (!Array.isArray(names) || !names.every((n) => typeof n === "string")) return false;
+  let names, sizes;
+  try { ({ names, sizes } = json(manifestFile)); } catch { return false; }
+  if (!Array.isArray(names) || !names.every((n) => typeof n === "string") || !sizes || typeof sizes !== "object") return false;
   try { fs.utimesSync(manifestFile, new Date(), new Date()); } catch { /* recency only */ }
+  const held = new Set(names.filter((name) => fs.lstatSync(path.join(to, name), { throwIfNoEntry: false })));
   const { errors } = yield* copyProducedSteps(path.join(entry, "tree"), to, names);
-  if (errors || names.some((name) => !fs.lstatSync(path.join(to, name), { throwIfNoEntry: false }))) {
-    fs.rmSync(entry, { recursive: true, force: true });
-    return false;
-  }
-  return true;
+  const sound = !errors && names.every((name) => {
+    const st = fs.lstatSync(path.join(to, name), { throwIfNoEntry: false });
+    return st && (!st.isFile() || sizes[name] === st.size);
+  });
+  if (sound) return true;
+  for (const name of names) if (!held.has(name)) fs.rmSync(path.join(to, name), { recursive: true, force: true });
+  fs.rmSync(entry, { recursive: true, force: true });
+  return false;
 }
 
 // Store the clean run's output (`names`, listed in `scratch`) as the entry for `key`; best effort, never fatal, and nothing is kept
@@ -299,7 +304,9 @@ function* storeSetupCache(cacheDir, key, scratch, names) {
     const { errors } = yield* copyProducedSteps(scratch, path.join(staging, "tree"), names);
     if (errors) throw new Error("incomplete");
     const kept = [...new Set(names)].filter((name) => fs.lstatSync(path.join(staging, "tree", name), { throwIfNoEntry: false }));
-    write(path.join(staging, "manifest.json"), { version: 1, names: kept });
+    const sizes = {};
+    for (const name of kept) { const st = fs.lstatSync(path.join(staging, "tree", name)); if (st.isFile()) sizes[name] = st.size; }
+    write(path.join(staging, "manifest.json"), { version: 1, names: kept, sizes });
     if (fs.existsSync(entry)) throw new Error("exists");
     fs.renameSync(staging, entry);
   } catch { /* not cached */ }
@@ -1221,18 +1228,20 @@ export function deploymentStore(stateDir) {
       comparator_version: COMPARATOR_VERSION, dependency_changes: dependencyChanges ?? [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
   };
-  // The images of the live containers, read with ONE `docker inspect` (arguments in row order, one line per container in the same order).
-  // Any other answer shape (a missing line, a stub that prints one line) falls back to one inspect per container.
+  // The images of the live containers, read with ONE `docker inspect` printing `<container id> <image id>` per line, matched to rows by id.
   const imagesOf = async (dir, live) => {
     const cwd = path.join(dir, "source");
-    let lines = null;
+    let found = null;
     if (live.length > 1) {
-      const { stdout } = await docker(["inspect", "--format", "{{.Image}}", ...live.map((row) => row.id)], cwd, 20);
-      const got = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-      if (got.length === live.length) lines = got;
+      // `<container id> <image id>` per line, matched to each row by id (never by position); any row not matched exactly once
+      // falls back to one inspect per container
+      const { stdout } = await docker(["inspect", "--format", "{{.Id}} {{.Image}}", ...live.map((row) => row.id)], cwd, 20);
+      const pairs = stdout.split("\n").map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2 && p[0] && p[1]);
+      const matched = live.map((row) => pairs.filter(([id]) => id === row.id || id.startsWith(row.id) || row.id.startsWith(id)));
+      if (matched.every((m) => m.length === 1) && new Set(matched.map((m) => m[0][0])).size === live.length) found = matched.map((m) => m[0][1]);
     }
-    if (!lines) lines = await Promise.all(live.map(async (row) => (await docker(["inspect", "--format", "{{.Image}}", row.id], cwd, 20)).stdout.trim()));
-    return Object.fromEntries(live.map((row, i) => [row.id, { service: row.service, image: lines[i] }]));
+    if (!found) found = await Promise.all(live.map(async (row) => (await docker(["inspect", "--format", "{{.Image}}", row.id], cwd, 20)).stdout.trim()));
+    return Object.fromEntries(live.map((row, i) => [row.id, { service: row.service, image: found[i] }]));
   };
   // One snapshot per deployment at a time: concurrent callers share the promise already in flight (in the batch when there is one,
   // else in `snapshotsInFlight`, dropped when it settles so a later call reads the containers again). A failure is never kept.

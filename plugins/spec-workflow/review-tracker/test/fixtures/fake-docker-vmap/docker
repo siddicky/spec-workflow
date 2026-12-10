@@ -129,7 +129,7 @@ if (rest[0] !== "compose") {
     for (const id of ids.length ? ids : [rest[rest.length - 1]]) {
       const c = reg.containers.find((x) => x.id === id);
       if (!c) done(entry, 1, out, `Error: No such object: ${id}\n`);
-      out += key ? `${(c.labels ?? {})[key[1]] ?? ""}\n` : `${c.image}\n`;
+      out += key ? `${(c.labels ?? {})[key[1]] ?? ""}\n` : `${format.includes(".Id") ? `${c.id} ` : ""}${c.image}\n`;
     }
     done(entry, 0, out);
   }
