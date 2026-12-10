@@ -78,19 +78,28 @@ function parseArgs(argv) {
   return out;
 }
 
-// the last candidate execution of a feature: {execution_id, status, classification, ...}, or null
-function lastExecution(stateDir, repo, featureId) {
+// Every candidate execution of a state directory, by feature: Map feature id -> its latest record (a control run, a record that
+// is not JSON and a record of another feature never count; the later started_at wins, the first read wins a tie), or null when
+// the executions directory cannot be listed. One scan serves every feature of a status call.
+function executionIndex(stateDir, repo) {
   const dir = path.join(mapStateDir(stateDir, repo), "executions");
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return null; }
-  let last = null;
+  const latest = new Map();
   for (const name of names) {
     const m = /^(i-[0-9a-f-]{36})\.json$/.exec(name);
     if (!m) continue;
     const record = readExecution(stateDir, repo, m[1]);
-    if (!record || record.feature_id !== featureId || record.control_of !== null) continue;
-    if (!last || String(record.started_at) > String(last.started_at)) last = record;
+    if (!record || typeof record.feature_id !== "string" || record.control_of !== null) continue;
+    const last = latest.get(record.feature_id);
+    if (!last || String(record.started_at) > String(last.started_at)) latest.set(record.feature_id, record);
   }
+  return latest;
+}
+
+// the last candidate execution of a feature: {execution_id, status, classification, ...}, or null
+function lastExecution(stateDir, repo, featureId, index = executionIndex(stateDir, repo)) {
+  const last = index?.get(featureId);
   if (!last) return null;
   const cleanup = readCleanup(stateDir, repo, last.execution_id);
   return {
@@ -174,11 +183,12 @@ export async function verifyMap({ argv, stdout, stderr, env }) {
       const approved = approvedRecipe(stateDir, repo);
       let credit = { features: {} };
       try { credit = readCredit(stateDir, repo); } catch { credit = { features: {} }; }
+      const executions = executionIndex(stateDir, repo);
       const features = featureStatus(stateDir, repo).map((row) => {
         const credited = credit.features[row.id];
         return {
           ...row,
-          last_execution: lastExecution(stateDir, repo, row.id),
+          last_execution: lastExecution(stateDir, repo, row.id, executions),
           // the approved recipe now is not the one the feature was credited under
           environment_changed_since_credit: Boolean(credited && credited.environment_sha256 !== (approved.approved ? approved.sha256 : null)),
         };
