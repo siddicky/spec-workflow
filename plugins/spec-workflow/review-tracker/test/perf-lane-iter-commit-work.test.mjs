@@ -18,7 +18,7 @@ function setup(t) {
   fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const wt = path.join(root, "wt");
   fs.mkdirSync(wt);
-  const git = (...args) => execFileSync(real, ["-C", wt, ...args], { encoding: "utf8" }).trim();
+  const git = (...args) => execFileSync("git", ["-C", wt, ...args], { encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.email", "f@localhost");
   git("config", "user.name", "F");

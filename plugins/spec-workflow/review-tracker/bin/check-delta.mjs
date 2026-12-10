@@ -459,14 +459,95 @@ export function infrastructureFailure(text) {
 
 const TOOLCHAIN_CACHE_MAX = 64;
 const toolchainCache = new Map();
-export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommands = []) {
-  const fingerprints = {};
+// What a receipt reads that can change between two calls: the worktree's dependency files (by name, and the tracked
+// ones from `git ls-files`), their install receipts, the tools on PATH and the setup commands. A repeat call with
+// the same inputs returns the earlier receipt; a call after any of them changed (a check that ran `npm ci`, a
+// `git add` of a lockfile) reads everything again. File inputs are compared by size, mtime, ctime and inode, all to
+// the nanosecond; the tracked list by the stat of the index file it was listed from. Without a readable index
+// (or with GIT_DIR, GIT_INDEX_FILE or GIT_WORK_TREE set) nothing is remembered.
+// (the loop header below is pinned verbatim by test/no-rust-dependency.test.mjs)
+function rootFingerprintNames() {
+  const names = [];
   for (const name of ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", ".tool-versions", ".node-version", "package.json"]) {
+    names.push(name);
+  }
+  return names;
+}
+const ROOT_FINGERPRINT_NAMES = rootFingerprintNames();
+// (the metadata probe line below is pinned verbatim by test/no-rust-dependency.test.mjs)
+const RECEIPT_TOOLS = (() => {
+  const tools = [["node", ["--version"]], ["npm", ["--version"]], ["python3", ["--version"]], ["go", ["version"]], ["rustc", ["--version"]]];
+  return tools;
+})();
+const toolIdentities = (pathEnv) => RECEIPT_TOOLS.map(([tool]) => {
+  for (const dir of String(pathEnv ?? "").split(path.delimiter)) {
+    try { const file = fs.realpathSync(path.join(dir, tool)); const stat = fs.statSync(file); return [tool, file, stat.size, stat.mtimeMs]; } catch {}
+  }
+  return [tool, null];
+});
+const RECEIPT_MEMO_MAX = 64;
+const receiptMemo = new Map();
+const trackedMemo = new Map();
+const indexPathMemo = new Map();
+export const receiptStats = { computed: 0, reused: 0, listed: 0 };
+const statSig = (file) => {
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}:${st.dev}`;
+  } catch { return "-"; }
+};
+function indexSignature(cwd) {
+  if (process.env.GIT_DIR || process.env.GIT_INDEX_FILE || process.env.GIT_WORK_TREE) return null;
+  let file = indexPathMemo.get(cwd);
+  if (file === undefined) {
+    const r = spawnSync("git", ["rev-parse", "--git-path", "index"], { cwd, encoding: "utf8", timeout: 5000 });
+    file = r.status === 0 && r.stdout.trim() ? path.resolve(cwd, r.stdout.trim()) : null;
+    if (indexPathMemo.size >= RECEIPT_MEMO_MAX) indexPathMemo.delete(indexPathMemo.keys().next().value);
+    indexPathMemo.set(cwd, file);
+  }
+  if (!file) return null;
+  const sig = statSig(file);
+  return sig === "-" ? null : sig;
+}
+function trackedFiles(cwd) {
+  const index = indexSignature(cwd);
+  const known = index && trackedMemo.get(cwd);
+  if (known && known.index === index) return known.tracked;
+  receiptStats.listed++;
+  const tracked = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
+  if (index && tracked.status === 0) {
+    if (trackedMemo.size >= RECEIPT_MEMO_MAX) trackedMemo.delete(trackedMemo.keys().next().value);
+    trackedMemo.set(cwd, { index, tracked });
+  }
+  return tracked;
+}
+export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommands = []) {
+  const tracked = trackedFiles(cwd);
+  const dependencyFiles = (tracked.status === 0 ? tracked.stdout.split("\0") : []).filter((f) => /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|requirements\.txt)$/.test(f));
+  let memoKey = null;
+  if (tracked.status === 0) {
+    const watched = [...ROOT_FINGERPRINT_NAMES, ...dependencyFiles.slice(0, 512).flatMap((f) => (path.basename(f) === "package.json" ? [f, path.join(path.dirname(f), "node_modules/.package-lock.json")] : [f]))];
+    memoKey = JSON.stringify([cwd, pathEnv, setupCommands, toolIdentities(pathEnv), dependencyFiles.length, watched.map((f) => [f, statSig(path.join(cwd, f))])]);
+    const known = receiptMemo.get(memoKey);
+    if (known) {
+      receiptStats.reused++;
+      return structuredClone(known);
+    }
+  }
+  const value = computeEnvironmentReceipt(cwd, pathEnv, setupCommands, tracked, dependencyFiles);
+  if (memoKey) {
+    if (receiptMemo.size >= RECEIPT_MEMO_MAX) receiptMemo.delete(receiptMemo.keys().next().value);
+    receiptMemo.set(memoKey, structuredClone(value));
+  }
+  return value;
+}
+function computeEnvironmentReceipt(cwd, pathEnv, setupCommands, tracked, dependencyFiles) {
+  receiptStats.computed++;
+  const fingerprints = {};
+  for (const name of ROOT_FINGERPRINT_NAMES) {
     try { fingerprints[name] = crypto.createHash("sha256").update(fs.readFileSync(path.join(cwd, name))).digest("hex"); } catch {}
   }
   // Include tracked dependency manifests in nested projects and the installation receipts beside them.
-  const tracked = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
-  const dependencyFiles = (tracked.status === 0 ? tracked.stdout.split("\0") : []).filter((f) => /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|requirements\.txt)$/.test(f));
   for (const file of dependencyFiles.slice(0, 512)) {
     try { fingerprints[file] = crypto.createHash("sha256").update(fs.readFileSync(path.join(cwd, file))).digest("hex"); } catch { fingerprints[file] = null; }
     if (path.basename(file) === "package.json") {
@@ -475,13 +556,8 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
     }
   }
   fingerprints.traversal_complete = tracked.status === 0 && dependencyFiles.length <= 512;
-  const tools = [["node", ["--version"]], ["npm", ["--version"]], ["python3", ["--version"]], ["go", ["version"]], ["rustc", ["--version"]]];
-  const identities = tools.map(([tool]) => {
-    for (const dir of String(pathEnv ?? "").split(path.delimiter)) {
-      try { const file = fs.realpathSync(path.join(dir, tool)); const stat = fs.statSync(file); return [tool, file, stat.size, stat.mtimeMs]; } catch {}
-    }
-    return [tool, null];
-  });
+  const tools = RECEIPT_TOOLS;
+  const identities = toolIdentities(pathEnv);
   const key = JSON.stringify([pathEnv, identities]);
   let toolchain = toolchainCache.get(key);
   if (!toolchain) {

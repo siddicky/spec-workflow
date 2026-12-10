@@ -28,7 +28,7 @@ function fixture(t) {
   put("tools/one/dup.test.ts");
   put("tools/two/dup.test.ts");
   put("apps/proj/c.test.ts");
-  execFileSync(real, ["-C", wt, "init", "-q"]);
+  execFileSync("git", ["-C", wt, "init", "-q"]);
   return { wt, bin, log };
 }
 
