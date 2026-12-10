@@ -38,9 +38,11 @@ const failing = (sub) => {
 
 let rest = args[0] === "--context" ? args.slice(2) : args;
 if (rest[0] === "inspect") {
-  record({ sub: "inspect" });
+  // one line per container id, in argument order, as `docker inspect --format {{.Image}} a b c` prints them
+  const ids = rest.slice(1).filter((a, k, all) => !a.startsWith("-") && all[k - 1] !== "--format");
+  record({ sub: "inspect", ids });
   failing("inspect");
-  done(0, `sha256:image-of-${rest[rest.length - 1]}\n`);
+  done(0, (ids.length ? ids : [rest[rest.length - 1]]).map((id) => `sha256:image-of-${id}\n`).join(""));
 }
 if (rest[0] !== "compose") {
   record({ sub: rest[0] ?? "" });

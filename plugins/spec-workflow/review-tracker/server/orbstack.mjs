@@ -765,7 +765,7 @@ export function deploymentStore(stateDir) {
       if (alive) throw new Error("deployment is still starting; retry cleanup when startup finishes");
     }
     if (fs.existsSync(path.join(dir, "compose.json"))) {
-      await compose(dir, info, ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "10"], stopTimeout)
+      await compose(dir, info, ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "2"], stopTimeout)
         .catch((err) => { throw dockerError(`unable to clean up OrbStack deployment ${id}; retry stop_deployment`, err, composeModel(dir)); });
     }
     // Saved before the delete: a retried stop must never run Compose without its project directory.
@@ -1076,19 +1076,37 @@ export function deploymentStore(stateDir) {
       comparator_version: COMPARATOR_VERSION, dependency_changes: dependencyChanges ?? [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
   };
+  // The images of the live containers, read with ONE `docker inspect` (arguments in row order, one line per container in the same order).
+  // Any other answer shape (a missing line, a stub that prints one line) falls back to one inspect per container.
+  const imagesOf = async (dir, live) => {
+    const cwd = path.join(dir, "source");
+    let lines = null;
+    if (live.length > 1) {
+      const { stdout } = await docker(["inspect", "--format", "{{.Image}}", ...live.map((row) => row.id)], cwd, 20);
+      const got = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+      if (got.length === live.length) lines = got;
+    }
+    if (!lines) lines = await Promise.all(live.map(async (row) => (await docker(["inspect", "--format", "{{.Image}}", row.id], cwd, 20)).stdout.trim()));
+    return Object.fromEntries(live.map((row, i) => [row.id, { service: row.service, image: lines[i] }]));
+  };
+  // One snapshot per deployment at a time: concurrent callers share the promise already in flight (in the batch when there is one,
+  // else in `snapshotsInFlight`, dropped when it settles so a later call reads the containers again). A failure is never kept.
+  const snapshotsInFlight = new Map();
   const snapshotServices = async (dir, info, service, batch) => {
     const snapKey = `snap:${info.deployment_id}`;
-    let snap = batch?.snapshots?.get(snapKey) ?? null;
-    if (!snap) {
-      const rows = await services(dir, info);
-      const live = rows.filter(healthy);
-      const images = Object.fromEntries(await Promise.all(live.map(async (row) => {
-        const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
-        return [row.id, { service: row.service, image: stdout.trim() }];
-      })));
-      snap = { rows, live, images };
-      if (batch) (batch.snapshots ??= new Map()).set(snapKey, snap);
+    const table = batch ? (batch.snapshots ??= new Map()) : snapshotsInFlight;
+    let pending = table.get(snapKey);
+    if (!pending) {
+      pending = (async () => {
+        const rows = await services(dir, info);
+        const live = rows.filter(healthy);
+        return { rows, live, images: await imagesOf(dir, live) };
+      })();
+      table.set(snapKey, pending);
+      pending.then(() => { if (!batch && table.get(snapKey) === pending) table.delete(snapKey); },
+        () => { if (table.get(snapKey) === pending) table.delete(snapKey); });
     }
+    const snap = await pending;
     const selected = snap.rows.filter((row) => row.service === service && healthy(row));
     if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
     return snap;
