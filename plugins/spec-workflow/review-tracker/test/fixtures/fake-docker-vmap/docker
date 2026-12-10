@@ -122,12 +122,16 @@ if (rest[0] !== "compose") {
   if (sub === "inspect") {
     failing(entry, "inspect", undefined);
     const format = rest[rest.indexOf("--format") + 1] ?? "";
-    const id = rest[rest.length - 1];
-    const c = reg.containers.find((x) => x.id === id);
-    if (!c) done(entry, 1, "", `Error: No such object: ${id}\n`);
+    // ids: every argument after --format <fmt> (docker inspect takes several; one output line per id, in order)
+    const ids = rest.slice(rest.indexOf("--format") + 2).filter((a) => !a.startsWith("-"));
     const key = /index \.Config\.Labels "([^"]+)"/.exec(format);
-    if (key) done(entry, 0, `${(c.labels ?? {})[key[1]] ?? ""}\n`);
-    done(entry, 0, `${c.image}\n`);
+    let out = "";
+    for (const id of ids.length ? ids : [rest[rest.length - 1]]) {
+      const c = reg.containers.find((x) => x.id === id);
+      if (!c) done(entry, 1, out, `Error: No such object: ${id}\n`);
+      out += key ? `${(c.labels ?? {})[key[1]] ?? ""}\n` : `${c.image}\n`;
+    }
+    done(entry, 0, out);
   }
   done(entry, 1, "", `fake docker: unsupported command ${sub}\n`);
 }
