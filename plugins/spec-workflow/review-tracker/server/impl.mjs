@@ -1803,9 +1803,10 @@ function laneMcpConfig(servers, vars) {
 // ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
 
 // Test seam: how often the costly lookups below ran (a test reads the delta around one call).
-export const perfCounters = { completeBlockers: 0 };
+export const perfCounters = { completeBlockers: 0, lstart: 0 };
 
 function lstartOf(pid) {
+  perfCounters.lstart++;
   const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   return r.status === 0 ? r.stdout.trim() : "";
 }
@@ -1921,12 +1922,12 @@ export function registerImplTools(tools, H) {
   const mergeRoot = (s) => sr(s, "worktrees", "_merge");
   const mergeWt = (s, id = SOLO) => (multi(s) ? path.join(mergeRoot(s), repoOf(s, id).rel) : mergeRoot(s));
   // Per-call memo of values that cannot change while one read-only call (impl_status, nextHints) runs: the completion
-  // blockers, the receipt set of a target. It lives
+  // blockers, the receipt set of a target, the processes of a lane. It lives
   // only for the synchronous call that opened it, never across MCP calls, and keys on the run object itself.
   let callScope = null;
   const withCallScope = (fn) => {
     if (callScope) return fn();
-    callScope = { runs: new Map() };
+    callScope = { runs: new Map(), procs: new Map() };
     try { return fn(); } finally { callScope = null; }
   };
   const scopeFor = (s) => {
@@ -7869,7 +7870,14 @@ export function registerImplTools(tools, H) {
 
   // ---------- status / reset / close ----------
 
-  const laneProcs = (l) => ({ lane_iter: recAlive(readRec(l.pid_file ?? "")), executor: recAlive(readRec(l.child_pid_file ?? "")) });
+  // the processes of a lane, asked once per lane within a call (each ask is up to two `ps` runs)
+  const laneProcs = (l) => {
+    const seen = callScope?.procs.get(l);
+    if (seen) return { ...seen };
+    const procs = { lane_iter: recAlive(readRec(l.pid_file ?? "")), executor: recAlive(readRec(l.child_pid_file ?? "")) };
+    callScope?.procs.set(l, procs);
+    return { ...procs };
+  };
   const resultExists = (l) => {
     try {
       return fs.statSync(path.join(l.out_dir, "result.json")).isFile();
