@@ -33,9 +33,9 @@ function workingTreeStatus(die) {
 }
 
 export function defaultBase() {
+  const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
   for (const cand of ["origin/main", "origin/master", "main", "master"]) {
     const v = git(["rev-parse", "--verify", "--quiet", `${cand}`]);
-    const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
     if (v.ok && v.stdout && !(head.ok && head.stdout === v.stdout)) return cand;
   }
   return null;
@@ -54,22 +54,23 @@ export function resolveReviewTarget(opts, die) {
   if (!inside.ok) die(inside.stderr ? `git failed: ${inside.stderr}` : "not a git repository — review scopes require git");
   if (inside.stdout !== "true") die("not a git repository — review scopes require git");
   const scope = opts.scope || "auto";
-  const dirty = workingTreeStatus(die).length > 0;
-  if (scope === "working-tree") {
-    if (!dirty) die("working tree is clean — nothing to review");
-    return { kind: "working-tree" };
-  }
   if (scope === "branch") {
     const base = opts.base || defaultBase();
     if (!base) die("no base ref for branch review — pass --base <ref>");
     validateBase(base, die);
     return { kind: "branch", base };
   }
+  if (scope === "working-tree") {
+    const dirty = workingTreeStatus(die).length > 0;
+    if (!dirty) die("working tree is clean — nothing to review");
+    return { kind: "working-tree" };
+  }
   // auto: an explicit --base means the branch diff even when the working tree is dirty
   if (opts.base) {
     validateBase(opts.base, die);
     return { kind: "branch", base: opts.base };
   }
+  const dirty = workingTreeStatus(die).length > 0;
   if (dirty) return { kind: "working-tree" };
   const base = defaultBase();
   if (!base) die("nothing to review: working tree is clean and no base ref was found (pass --base <ref>)");

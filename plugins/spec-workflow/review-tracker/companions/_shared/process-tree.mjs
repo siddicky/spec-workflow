@@ -62,9 +62,19 @@ export function groupAlive(pgid) {
   }
 }
 
-// Parse `ps -axo pid=,ppid=,pgid=` -> [{ pid, ppid, pgid }]. Degrades to [] if ps is unavailable.
+// Parse `ps -axo pid=,ppid=,pgid=,uid=,etime=` -> [{ pid, ppid, pgid, uid, etimeSec }]. Degrades to [] if ps is unavailable.
+function parseEtimeSec(raw) {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(raw);
+  if (!m) return null;
+  const days = m[1] ? Number(m[1]) : 0;
+  const hours = m[2] ? Number(m[2]) : 0;
+  const mins = Number(m[3]);
+  const secs = Number(m[4]);
+  return ((days * 24 + hours) * 60 + mins) * 60 + secs;
+}
+
 export function listProcesses() {
-  const r = spawnSync("ps", ["-axo", "pid=,ppid=,pgid="], {
+  const r = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,uid=,etime="], {
     encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, LC_ALL: "C" },
@@ -72,22 +82,49 @@ export function listProcesses() {
   if (r.status !== 0 || r.error || !r.stdout) return [];
   const out = [];
   for (const line of r.stdout.split("\n")) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
-    if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]) });
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    if (m) {
+      out.push({
+        pid: Number(m[1]),
+        ppid: Number(m[2]),
+        pgid: Number(m[3]),
+        uid: Number(m[4]),
+        etimeSec: parseEtimeSec(m[5]),
+      });
+    }
+  }
+  return out;
+}
+
+// Select PIDs from `procs` whose environment is worth reading for the tag: owned by the current user when non-root, not
+// protected or already targeted, and (when startedAt is known) no older than the session that could have spawned them.
+export function candidateTaggedPids(procs, { excludePids = null, protPids = null, maxAgeSec = null } = {}) {
+  if (!Array.isArray(procs) || !procs.length) return [];
+  const myUid = typeof process.getuid === "function" ? process.getuid() : null;
+  const out = [];
+  for (const p of procs) {
+    if (!p || p.pid <= 1) continue;
+    if (protPids?.has(p.pid) || excludePids?.has(p.pid)) continue;
+    if (myUid !== null && myUid > 0 && p.uid !== undefined && p.uid !== myUid) continue;
+    if (maxAgeSec !== null && p.etimeSec != null && p.etimeSec > maxAgeSec) continue;
+    out.push(p.pid);
   }
   return out;
 }
 
 // Find PIDs whose environment contains SPEC_RALPH_PG_TAG=<tag>.
-// On Linux reads /proc/<pid>/environ; on macOS/BSD parses `ps axxeww` (works for all non-SIP user binaries).
-export function findTaggedPids(tag) {
+// On Linux reads /proc/<pid>/environ; on macOS/BSD parses `ps eww -p <candidates>` when `procs` is supplied (skipping
+// `ps eww` completely when 0 candidates qualify) or `ps axxeww` when called standalone without `procs`.
+export function findTaggedPids(tag, opts = null) {
   if (typeof tag !== "string" || !TAG_RE.test(tag)) return [];
   const needle = `${PROC_TAG_ENV}=${tag}`;
+  const hasProcs = opts && Array.isArray(opts.procs);
+  const candidates = hasProcs ? candidateTaggedPids(opts.procs, opts) : null;
+  if (candidates && candidates.length === 0) return [];
   if (process.platform === "linux") {
     const pids = [];
-    let entries;
-    try { entries = fs.readdirSync("/proc"); } catch { return []; }
-    for (const name of entries) {
+    const list = candidates ? candidates.map(String) : (() => { try { return fs.readdirSync("/proc"); } catch { return []; } })();
+    for (const name of list) {
       if (!/^\d+$/.test(name)) continue;
       const pid = Number(name);
       if (pid <= 1) continue;
@@ -98,23 +135,38 @@ export function findTaggedPids(tag) {
     }
     return pids;
   }
+  const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matchRe = new RegExp(`(?:^|\\s)${esc}(?:\\s|$)`);
+  const parsePsOut = (stdout, pids) => {
+    for (const line of stdout.split("\n")) {
+      if (!line.includes(needle) || !matchRe.test(line)) continue;
+      const m = /^\s*(\d+)\s+/.exec(line);
+      if (m) {
+        const pid = Number(m[1]);
+        if (pid > 1) pids.push(pid);
+      }
+    }
+  };
+  const pids = [];
+  if (candidates) {
+    const CHUNK = 200;
+    for (let i = 0; i < candidates.length; i += CHUNK) {
+      const r = spawnSync("ps", ["eww", "-p", candidates.slice(i, i + CHUNK).join(",")], {
+        encoding: "utf8",
+        maxBuffer: 32 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: "C" },
+      });
+      if (r.status === 0 && !r.error && r.stdout) parsePsOut(r.stdout, pids);
+    }
+    return pids;
+  }
   const r = spawnSync("ps", ["axxeww"], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, LC_ALL: "C" },
   });
   if (r.status !== 0 || r.error || !r.stdout) return [];
-  const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const matchRe = new RegExp(`(?:^|\\s)${esc}(?:\\s|$)`);
-  const pids = [];
-  for (const line of r.stdout.split("\n")) {
-    if (!line.includes(needle) || !matchRe.test(line)) continue;
-    const m = /^\s*(\d+)\s+/.exec(line);
-    if (m) {
-      const pid = Number(m[1]);
-      if (pid > 1) pids.push(pid);
-    }
-  }
+  parsePsOut(r.stdout, pids);
   return pids;
 }
 
@@ -171,10 +223,11 @@ function selfProtected(byPid) {
 }
 
 // Compute the exact PIDs and PGIDs to signal, excluding our own ancestor chain and PGIDs.
-export function collectTargets({ pid = null, pgid = null, tag = null, orphanOnly = false, keepPid = null, keepPgid = null } = {}) {
+export function collectTargets({ pid = null, pgid = null, tag = null, orphanOnly = false, keepPid = null, keepPgid = null, startedAt = null } = {}) {
   const procs = listProcesses();
   const { byPid, childrenOf, byPgid } = buildIndex(procs);
   const { pids: protPids, pgids: protPgids } = selfProtected(byPid);
+  const maxAgeSec = Number.isFinite(startedAt) ? Math.max(0, Math.ceil((Date.now() - startedAt) / 1000)) + 15 : null;
 
   if (orphanOnly) {
     if (!tag) return { pids: [], pgids: [] };
@@ -190,7 +243,7 @@ export function collectTargets({ pid = null, pgid = null, tag = null, orphanOnly
       const info = byPid.get(k);
       if (info?.pgid > 1) protPgids.add(info.pgid);
     }
-    const tagged = findTaggedPids(tag).filter((p) => !protPids.has(p));
+    const tagged = findTaggedPids(tag, { procs, protPids, protPgids, maxAgeSec }).filter((p) => !protPids.has(p));
     if (!tagged.length) return { pids: [], pgids: [] };
     const targetPids = expandDescendants(tagged, childrenOf);
     const targetPgids = new Set();
@@ -212,10 +265,14 @@ export function collectTargets({ pid = null, pgid = null, tag = null, orphanOnly
   if (Number.isInteger(pgid) && pgid > 1) {
     for (const m of byPgid.get(pgid) ?? []) seeds.push(m);
   }
+  let targetPids = expandDescendants(seeds, childrenOf);
   if (tag) {
-    for (const t of findTaggedPids(tag)) seeds.push(t);
+    const tagged = findTaggedPids(tag, { procs, excludePids: targetPids, protPids, protPgids, maxAgeSec });
+    if (tagged.length) {
+      for (const t of tagged) seeds.push(t);
+      targetPids = expandDescendants(seeds, childrenOf);
+    }
   }
-  const targetPids = expandDescendants(seeds, childrenOf);
   const targetPgids = new Set();
   if (Number.isInteger(pgid) && pgid > 1 && !protPgids.has(pgid)) targetPgids.add(pgid);
   for (const p of targetPids) {
@@ -252,14 +309,16 @@ function anyAlive({ pids, pgids }) {
 }
 
 // Stop the process group, all descendants (including setsid/setpgid tool shells), and any tagged orphans.
-export async function stopTree({ pid = null, pgid = null, tag = null, graceMs = 5000, sigkillOnly = false } = {}) {
-  const initial = collectTargets({ pid, pgid, tag });
+export async function stopTree({ pid = null, pgid = null, tag = null, graceMs = 5000, sigkillOnly = false, startedAt = null } = {}) {
+  const initial = collectTargets({ pid, pgid, tag, startedAt });
   if (!anyAlive(initial)) return;
-  if (!sigkillOnly) {
-    signalTargets(initial, "SIGTERM");
-    for (const end = Date.now() + graceMs; anyAlive(initial) && Date.now() < end; ) await sleep(100);
+  if (sigkillOnly) {
+    signalTargets(initial, "SIGKILL");
+    return;
   }
-  const remaining = collectTargets({ pid, pgid, tag });
+  signalTargets(initial, "SIGTERM");
+  for (const end = Date.now() + graceMs; anyAlive(initial) && Date.now() < end; ) await sleep(100);
+  const remaining = collectTargets({ pid, pgid, tag, startedAt });
   const merged = {
     pids: [...new Set([...initial.pids, ...remaining.pids])],
     pgids: [...new Set([...initial.pgids, ...remaining.pgids])],

@@ -41,7 +41,22 @@ const VOLATILE = [
   [/:\d+(?::\d+)?\b/g, ":<n>"],
 ];
 const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|✕|\bE\s{2,}/i;
+const TS_COMPILER_RE = /^(.*?)\(\d+,\d+\): (?:error|warning) (TS\d+): (.*)$/;
+const MAX_LOG_READ_BYTES = 8 * 1024 * 1024;
 const SIGNATURE_CAP = 200;
+
+const stripAnsi = (s) => (s.includes("\x1b") ? s.replace(ANSI, "") : s);
+function startsWithBrace(s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) continue;
+    return c === 0x7b;
+  }
+  return false;
+}
+const normClean = (clean) => VOLATILE.reduce((acc, [re, sub]) => acc.replace(re, sub), clean).trim();
+const norm = (l) => normClean(stripAnsi(l));
+
 export function failureSignatures(logFile) {
   return failureSignatureList(logFile).sigs;
 }
@@ -52,13 +67,10 @@ export function failureSignatureList(logFile) {
   return capList(signaturesOf(logFile));
 }
 const capList = ({ sigs, recognized }) => ({ sigs: sigs.slice(0, SIGNATURE_CAP), capped: sigs.length >= SIGNATURE_CAP, recognized });
-function allFailureSignatures(logFile) {
-  return signaturesOf(logFile).sigs;
-}
 function signaturesOf(logFile) {
   let text = "";
   try {
-    if (fs.statSync(logFile).size > 8 * 1024 * 1024) return { sigs: [], recognized: false };
+    if (fs.statSync(logFile).size > MAX_LOG_READ_BYTES) return { sigs: [], recognized: false };
     text = fs.readFileSync(logFile, "utf8");
   } catch {
     return { sigs: [], recognized: false };
@@ -66,20 +78,12 @@ function signaturesOf(logFile) {
   return signaturesOfText(text);
 }
 function signaturesOfText(text) {
-  const norm = (l) => VOLATILE.reduce((acc, [re, sub]) => acc.replace(re, sub), l.replace(ANSI, "")).trim();
-  const lines = text.split("\n").map(norm).filter(Boolean);
   const structured = [];
   let report = null;
-  try {
-    report = JSON.parse(text);
-    for (const suite of report.testResults ?? []) for (const test of suite.assertionResults ?? []) if (test.status === "failed") structured.push(`test:${test.fullName ?? test.title}:${norm((test.failureMessages ?? []).join(" "))}`);
-  } catch {}
-  for (const line of text.split("\n")) {
-    const compiler = line.replace(ANSI, "").match(/^(.*?)\(\d+,\d+\): (?:error|warning) (TS\d+): (.*)$/);
-    if (compiler) structured.push(`compiler:${compiler[1]}:${compiler[2]}:${norm(compiler[3])}`);
+  if (startsWithBrace(text)) {
     try {
-      const event = JSON.parse(line);
-      if (event.reason === "compiler-message" && event.message?.level === "error") structured.push(`compiler:${event.message.spans?.find((s) => s.is_primary)?.file_name ?? "unknown"}:${event.message.code?.code ?? "error"}:${norm(event.message.message)}`);
+      report = JSON.parse(text);
+      for (const suite of report.testResults ?? []) for (const test of suite.assertionResults ?? []) if (test.status === "failed") structured.push(`test:${test.fullName ?? test.title}:${norm((test.failureMessages ?? []).join(" "))}`);
     } catch {}
   }
   // Plain failure lines count next to structured ones: a run that prints one compiler diagnostic and new test
@@ -87,15 +91,39 @@ function signaturesOfText(text) {
   // whole-text JSON report) are not counted twice.
   // only a recognised whole-text report (jest/vitest testResults) stands in for its own lines
   const wholeReport = Array.isArray(report?.testResults);
-  const covered = (raw) => {
-    const l = raw.replace(ANSI, "");
-    if (/^(.*?)\(\d+,\d+\): (?:error|warning) (TS\d+): /.test(l)) return true;
-    try { return JSON.parse(l)?.reason === "compiler-message"; } catch { return false; }
-  };
-  const failing = wholeReport ? [] : text.split("\n").filter((l) => !covered(l)).map(norm).filter((l) => l && FAILURE_LINE.test(l));
+  const rawLines = text.split("\n");
+  const failing = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i];
+    if (!raw) continue;
+    const clean = stripAnsi(raw);
+    let covered = false;
+    const compiler = TS_COMPILER_RE.exec(clean);
+    if (compiler) {
+      structured.push(`compiler:${compiler[1]}:${compiler[2]}:${normClean(compiler[3])}`);
+      covered = true;
+    } else if (startsWithBrace(clean)) {
+      try {
+        const event = JSON.parse(clean);
+        if (event?.reason === "compiler-message") {
+          covered = true;
+          if (event.message?.level === "error") structured.push(`compiler:${event.message.spans?.find((s) => s.is_primary)?.file_name ?? "unknown"}:${event.message.code?.code ?? "error"}:${norm(event.message.message)}`);
+        }
+      } catch {}
+    }
+    if (!wholeReport && !covered && FAILURE_LINE.test(clean)) {
+      const n = normClean(clean);
+      if (n && FAILURE_LINE.test(n)) failing.push(n);
+    }
+  }
   if (structured.length) return { sigs: [...structured, ...failing].sort(), recognized: true };
   if (failing.length) return { sigs: failing.sort(), recognized: true };
-  return { sigs: lines.slice(-20).sort(), recognized: false };
+  const fallback = [];
+  for (let i = rawLines.length - 1; i >= 0 && fallback.length < 20; i--) {
+    const n = norm(rawLines[i]);
+    if (n) fallback.push(n);
+  }
+  return { sigs: fallback.sort(), recognized: false };
 }
 
 // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
@@ -109,10 +137,11 @@ function signaturesOfText(text) {
 // delta check and is not credited (checkPassed false) gets `delta_incomplete: true` and `delta_reason` naming the cap
 // or the cut. No branch of the core can skip it.
 export function applyDelta(check, row) {
-  const result = applyDeltaCore(check, row);
+  const obsBox = { obs: undefined };
+  const result = applyDeltaCore(check, row, obsBox);
   const isDelta = Array.isArray(check.baseline_sigs) || (check.delta_of !== undefined && check.delta_of !== null);
   if (!isDelta || checkPassed(result)) return result;
-  const incomplete = incompleteness(baselineFactsOf(check), candidateFactsOf(row));
+  const incomplete = incompleteness(baselineFactsOf(check), candidateFactsOf(row, obsBox.obs));
   return incomplete ? { ...result, delta_incomplete: true, delta_reason: incomplete } : result;
 }
 // A baseline of 200 signatures can only be a capped list.
@@ -121,8 +150,8 @@ function baselineFactsOf(check) {
   return { capped: check.baseline_capped === true || (sigs?.length ?? 0) >= SIGNATURE_CAP, truncated: check.baseline_complete === false };
 }
 // The candidate's facts, read with the same logObservation the core judges by; a run without a log has none.
-function candidateFactsOf(row) {
-  const obs = row.log ? logObservation(row.log, { exit: row.exit }) : null;
+function candidateFactsOf(row, cachedObs = undefined) {
+  const obs = cachedObs !== undefined ? cachedObs : row.log ? logObservation(row.log, { exit: row.exit }) : null;
   return { capped: obs?.capped ?? false, truncated: obs?.truncated ?? false };
 }
 // Every return of applyDeltaCore (the table test has a case per return):
@@ -131,7 +160,7 @@ function candidateFactsOf(row) {
 //   A3 timed out, or no failure signature in the log
 //   A4 judgeDelta refused
 //   A5 judged: delta_ok and new_sigs
-function applyDeltaCore(check, row) {
+function applyDeltaCore(check, row, obsBox = null) {
   const { baseline_sigs: baseline, ...rest } = check;
   if (!Array.isArray(baseline)) return { ...rest, ...row };
   const base = { ...rest, ...row, baseline_count: baseline.length };
@@ -140,7 +169,9 @@ function applyDeltaCore(check, row) {
   // A baseline row of an older tracker carries its full fingerprint and no kind; a newer one carries the fingerprint
   // without dependency files and kind "toolchain". Compare like with like.
   const environment = check.baseline_environment ? (check.baseline_environment_kind === "toolchain" ? row.environment?.toolchain_fingerprint : row.environment?.fingerprint) ?? null : null;
-  const obs = row.log ? logObservation(row.log, { exit: row.exit, environment, traversalCut }) : null;
+  const rawObs = row.log ? logObservation(row.log, { exit: row.exit, environment }) : null;
+  if (obsBox) obsBox.obs = rawObs;
+  const obs = rawObs && traversalCut ? { ...rawObs, truncated: true } : rawObs;
   if (row.timed_out || !obs?.sigs.length) return base;
   const judged = judgeDelta(
     { sigs: baseline, ...baselineFactsOf(check), environment: check.baseline_environment || null, comparator: check.baseline_comparator },
@@ -155,7 +186,7 @@ function applyDeltaCore(check, row) {
 // never compared with a candidate under this one.
 export const COMPARATOR_VERSION = 1;
 
-const DIFF_MARKER = /(?:output|diagnostics?).*(?:truncated|omitted)|maxBuffer/i;
+const DIFF_MARKER = /(?:output|diagnostics?)[^\n]{0,200}?(?:truncated|omitted)|maxBuffer/i;
 // One record per run of a Verification command, host or container. `output` is the whole text (stdout and stderr) the
 // run printed; `stderr` is stderr alone, used for the infrastructure check of an exit-0 run. Pure: text in, record out.
 //   -> {exit, killed, sigs, capped, truncated, recognized, infrastructure_failure, non_run, environment, comparator}
@@ -380,17 +411,26 @@ export function signatureDelta(baseline, current) {
   return current.filter((sig) => { const n = remaining.get(sig) ?? 0; if (n) { remaining.set(sig, n - 1); return false; } return true; });
 }
 
-export function failureEvidence(log) {
-  let text;
-  try { const stat = fs.statSync(log); if (stat.size > 8 * 1024 * 1024) return { complete: false, truncated: true, sigs: [] }; text = fs.readFileSync(log, "utf8"); }
-  catch { return { complete: false, truncated: false, sigs: [] }; }
-  const lines = text.split("\n").filter((l) => l.trim());
-  const failing = lines.filter((l) => FAILURE_LINE.test(l.replace(ANSI, "")));
+export function failureEvidence(log, preReadText = undefined) {
+  let text = preReadText;
+  if (text === undefined) {
+    try { const stat = fs.statSync(log); if (stat.size > MAX_LOG_READ_BYTES) return { complete: false, truncated: true, sigs: [] }; text = fs.readFileSync(log, "utf8"); }
+    catch { return { complete: false, truncated: false, sigs: [] }; }
+  } else if (Buffer.byteLength(text) > MAX_LOG_READ_BYTES) {
+    return { complete: false, truncated: true, sigs: [] };
+  }
+  let failingCount = 0;
+  for (const raw of text.split("\n")) {
+    if (!raw.trim()) continue;
+    if (FAILURE_LINE.test(stripAnsi(raw))) failingCount++;
+  }
   let structuredFailures = 0;
-  try { const report = JSON.parse(text); structuredFailures = Math.max(report.numFailedTests ?? 0, (report.testResults ?? []).reduce((n, suite) => n + (suite.assertionResults ?? []).filter((t) => t.status === "failed").length, 0)); } catch {}
-  const all = allFailureSignatures(log);
-  const truncated = structuredFailures > 200 || failing.length > 200 || all.length > 200 || /(?:output|diagnostics?).*(?:truncated|omitted)|maxBuffer/i.test(text);
-  return { complete: !truncated && failing.length > 0, truncated, infrastructure_failure: infrastructureFailure(text), sigs: all.slice(0, 200) };
+  if (startsWithBrace(text)) {
+    try { const report = JSON.parse(text); structuredFailures = Math.max(report.numFailedTests ?? 0, (report.testResults ?? []).reduce((n, suite) => n + (suite.assertionResults ?? []).filter((t) => t.status === "failed").length, 0)); } catch {}
+  }
+  const all = signaturesOfText(text).sigs;
+  const truncated = structuredFailures > 200 || failingCount > 200 || all.length > 200 || DIFF_MARKER.test(text);
+  return { complete: !truncated && failingCount > 0, truncated, infrastructure_failure: infrastructureFailure(text), sigs: all.slice(0, 200) };
 }
 
 // Git absence, read from what Git itself printed and never from the exit status alone: a pipeline or `|| true` can hide
@@ -417,6 +457,7 @@ export function infrastructureFailure(text) {
   return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text);
 }
 
+const TOOLCHAIN_CACHE_MAX = 64;
 const toolchainCache = new Map();
 export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommands = []) {
   const fingerprints = {};
@@ -445,10 +486,13 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
   let toolchain = toolchainCache.get(key);
   if (!toolchain) {
     toolchain = {};
-    for (const [tool, args] of tools) {
+    for (let i = 0; i < tools.length; i++) {
+      const [tool, args] = tools[i];
+      if (identities[i][1] === null) { toolchain[tool] = null; continue; }
       const r = spawnSync(tool, args, { cwd, env: { ...process.env, PATH: pathEnv }, encoding: "utf8", timeout: 5000 });
       toolchain[tool] = r.status === 0 ? r.stdout.trim() : null;
     }
+    if (toolchainCache.size >= TOOLCHAIN_CACHE_MAX) toolchainCache.delete(toolchainCache.keys().next().value);
     toolchainCache.set(key, toolchain);
   }
   const value = { toolchain, executables: identities, dependencies: fingerprints, path_env: pathEnv, setup_commands: setupCommands };
@@ -474,12 +518,13 @@ export const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep"
 // them can be mistaken for an operand of a `node --test` command, however the command spells them.
 // The package's synchronous entry is loaded once, here, when this module loads: `checkResult` stays synchronous and reads no
 // file to parse. It is looked up beside this file first (server/node_modules, where the tracker keeps its dependencies).
-const shellSyntax = (() => {
+const shellSyntaxModule = (() => {
   for (const from of [new URL("../server/package.json", import.meta.url), import.meta.url]) {
     try { return createRequire(from)("sh-syntax/sync"); } catch {}
   }
   return null; // not installed: every command is then unparsed (see shellCommands)
 })();
+const getShellSyntax = () => shellSyntaxModule;
 // The text of a word after quote removal, and whether it holds an unquoted expansion (`$x`, `$(..)`, backticks, `$((..))`,
 // `<(..)`, an extended glob): the shell may split such a word into several or expand it to anything, so what it names is unknown.
 function shellWord(word, raw) {
@@ -516,6 +561,7 @@ function shellCommands(cmd) {
   const src = String(cmd ?? "");
   try {
     if (shellInputOverBudget(src)) return Object.assign([], { unparsed: true, limited: true });
+    const shellSyntax = getShellSyntax();
     if (!shellSyntax) throw new Error("no shell parser");
     const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
     const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
@@ -540,7 +586,9 @@ function shellCommands(cmd) {
 const SUBSTITUTION_NODES = new Set(["CmdSubst", "ProcSubst", "ParamExp", "ArithmExp"]);
 export function firstSimpleCommand(cmd) {
   const src = String(cmd ?? "");
-  if (!shellSyntax || shellInputOverBudget(src)) return null;
+  if (shellInputOverBudget(src)) return null;
+  const shellSyntax = getShellSyntax();
+  if (!shellSyntax) return null;
   let tree;
   try { tree = shellSyntax.parse(src); } catch { return null; }
   let first = null;
@@ -840,10 +888,18 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 export function reportedTestFailure(output) {
   // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
   // "✔ P-4.3 failed startup ..." does not report 3 failures. A count must not continue a version-like token either.
-  const text = String(output ?? "").replace(ANSI, "").split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
+  const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
   const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
   if (failedSummary.test(text)) return true;
-  for (const line of [text, ...text.split("\n")]) {
+  if (!text.includes("{")) return false;
+  if (startsWithBrace(text)) {
+    try {
+      const report = JSON.parse(text);
+      if (report?.numFailedTests > 0 || report?.stats?.unexpected > 0 || report?.summary?.failed > 0 || (report?.Action === "fail" && report?.Package)) return true;
+    } catch {}
+  }
+  for (const line of text.split("\n")) {
+    if (!startsWithBrace(line)) continue;
     try {
       const report = JSON.parse(line);
       if (report?.numFailedTests > 0 || report?.stats?.unexpected > 0 || report?.summary?.failed > 0 || (report?.Action === "fail" && report?.Package)) return true;
@@ -853,22 +909,28 @@ export function reportedTestFailure(output) {
 }
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null, output } = {}) {
-  let text = ""; try { text = (output ?? fs.readFileSync(row.log, "utf8")).replace(ANSI, ""); } catch {}
+  let text = "";
+  try { text = stripAnsi(String(output ?? fs.readFileSync(row.log, "utf8"))); } catch {}
   const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
-  const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
+  let cachedNonRun = undefined;
+  const getNonRun = () => (cachedNonRun !== undefined ? cachedNonRun : (cachedNonRun = nonRunReason(text)));
+  const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || getNonRun() !== null ? "behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
   // Behavioral checks and reproductions need bodies executed on this invocation.
   const strict = testKind || check.require_ran === true;
   let selected = null, executed = null, adapter = null;
   // JSON runner reports are preferable to prose when a command emits them.
-  try {
-    const report = JSON.parse(text);
-    if (Number.isInteger(report.numTotalTests)) { adapter = "jest-vitest-json"; selected = report.numTotalTests; executed = (report.numPassedTests ?? 0) + (report.numFailedTests ?? 0); }
-    else if (report.stats && Number.isInteger(report.stats.expected)) { adapter = "playwright-json"; executed = report.stats.expected + (report.stats.unexpected ?? 0) + (report.stats.flaky ?? 0); selected = executed + (report.stats.skipped ?? 0); }
-  } catch {}
+  if (startsWithBrace(text)) {
+    try {
+      const report = JSON.parse(text);
+      if (Number.isInteger(report.numTotalTests)) { adapter = "jest-vitest-json"; selected = report.numTotalTests; executed = (report.numPassedTests ?? 0) + (report.numFailedTests ?? 0); }
+      else if (report.stats && Number.isInteger(report.stats.expected)) { adapter = "playwright-json"; executed = report.stats.expected + (report.stats.unexpected ?? 0) + (report.stats.flaky ?? 0); selected = executed + (report.stats.skipped ?? 0); }
+    } catch {}
+  }
   if (executed === null) {
-    const events = text.trim().split("\n").flatMap((line) => { try { const event = JSON.parse(line); return event && typeof event === "object" && !Array.isArray(event) ? [event] : []; } catch { return []; } });
+    // only a line that starts with "{" can parse to an event object: the guard skips throwing JSON.parse on every other line
+    const events = !text.includes("{") ? [] : text.trim().split("\n").flatMap((line) => { if (!startsWithBrace(line)) return []; try { const event = JSON.parse(line); return event && typeof event === "object" && !Array.isArray(event) ? [event] : []; } catch { return []; } });
     // go test -json replays a cached package's events: its output says "(cached)"
     const cachedPkgs = new Set(!strict ? [] : events.filter((e) => e.Action === "output" && /\(cached\)/.test(e.Output ?? "")).map((e) => e.Package));
     const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action) && !cachedPkgs.has(e.Package));

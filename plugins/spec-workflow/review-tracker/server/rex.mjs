@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { readTagFile, stopTreeSync } from "../companions/_shared/process-tree.mjs";
+import { readTagFile, collectTargets, pidAlive, groupAlive } from "../companions/_shared/process-tree.mjs";
 
 const CACHE_MS = 60000;
 let cache = null;
@@ -86,24 +86,65 @@ function readBlockPid(file) {
   } catch { return null; }
 }
 
-// Close every tab the run opened (unless REVIEW_TRACKER_REX_KEEP=1). Reaps each block's process tree and
-// tagged orphans before closing the window so setsid/setpgid tool subprocesses cannot outlive the run.
+function signalAll(pids, pgids, sig) {
+  for (const g of pgids) { try { process.kill(-g, sig); } catch {} }
+  for (const p of pids) { try { process.kill(p, sig); } catch {} }
+}
+
+function anyLive(pids, pgids) {
+  for (const g of pgids) if (groupAlive(g)) return true;
+  for (const p of pids) if (pidAlive(p)) return true;
+  return false;
+}
+
+// Close every tab the run opened (unless REVIEW_TRACKER_REX_KEEP=1). Batches process-tree reaping across
+// all tabs/blocks (SIGTERM all live trees, wait once up to 500ms if any survive, then SIGKILL survivors)
+// before closing the windows so setsid/setpgid tool subprocesses cannot outlive the run without serial sleeps.
 // Returns the window ids closed.
 export function closeRunTabs(tabsRoot) {
   if (process.env.REVIEW_TRACKER_REX_KEEP === "1" || !tabsRoot) return [];
   let dirs = [];
   try { dirs = fs.readdirSync(tabsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return []; }
-  const closed = [];
+  const windowIds = [];
+  const specs = [];
   for (const d of dirs) {
     try {
       const tab = JSON.parse(fs.readFileSync(path.join(tabsRoot, d.name, "tab.json"), "utf8"));
       for (const b of Array.isArray(tab.blocks) ? tab.blocks : []) {
         const rec = readBlockPid(b?.pidfile);
         const tag = b?.tag || readTagFile(b?.pidfile);
-        if (rec || tag) stopTreeSync({ pid: rec?.pid ?? null, pgid: rec?.pgid ?? null, tag, graceMs: 500 });
+        if (rec || tag) specs.push({ pid: rec?.pid ?? null, pgid: rec?.pgid ?? null, tag });
       }
-      if (tab.window_id && rex(["window", "close", tab.window_id])) closed.push(tab.window_id);
+      if (tab.window_id) windowIds.push(tab.window_id);
     } catch {}
+  }
+
+  if (specs.length) {
+    const allPids = new Set();
+    const allPgids = new Set();
+    for (const spec of specs) {
+      const t = collectTargets(spec);
+      for (const p of t.pids) allPids.add(p);
+      for (const g of t.pgids) allPgids.add(g);
+    }
+    if (anyLive(allPids, allPgids)) {
+      signalAll(allPids, allPgids, "SIGTERM");
+      const sab = new Int32Array(new SharedArrayBuffer(4));
+      for (const end = Date.now() + 500; anyLive(allPids, allPgids) && Date.now() < end; ) {
+        try { Atomics.wait(sab, 0, 0, Math.min(50, Math.max(1, end - Date.now()))); } catch { break; }
+      }
+      for (const spec of specs) {
+        const rem = collectTargets(spec);
+        for (const p of rem.pids) allPids.add(p);
+        for (const g of rem.pgids) allPgids.add(g);
+      }
+      if (anyLive(allPids, allPgids)) signalAll(allPids, allPgids, "SIGKILL");
+    }
+  }
+
+  const closed = [];
+  for (const wid of windowIds) {
+    if (rex(["window", "close", wid])) closed.push(wid);
   }
   return closed;
 }

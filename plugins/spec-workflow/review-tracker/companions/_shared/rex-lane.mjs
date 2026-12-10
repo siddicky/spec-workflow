@@ -99,9 +99,9 @@ function windowAlive(ctx, id) {
 
 // Place the block: the run's first lane opens the tab (a new window, focus kept where it is); later lanes split it into
 // two columns stacked alternately; a lane key already in the tab (a retry, the next cycle) replaces its old pane.
-async function placeBlock(ctx, { label, cwd, command, specFile, pidfile, tag, prior }) {
+async function placeBlock(ctx, { label, cwd, command, specFile, pidfile, tag, prior, priorStopped = false }) {
   const { meta } = ctx;
-  return withLock(meta.tab_dir, async () => {
+  const outcome = await withLock(meta.tab_dir, async () => {
     const tabFile = path.join(meta.tab_dir, "tab.json");
     let tab = readJson(tabFile);
     if (!tab || !windowAlive(ctx, tab.window_id)) tab = { window_id: null, label: meta.tab, blocks: [] };
@@ -109,40 +109,39 @@ async function placeBlock(ctx, { label, cwd, command, specFile, pidfile, tag, pr
     const common = ["-s", ctx.session, "--focus=false", "--json", "--keep-open", "--shell=none", "--label", label, "-c", cwd, "--", ...command];
     let res, windowId = tab.window_id;
     const prev = tab.blocks.find((b) => b.key === meta.lane_key);
-    // A failed rex run/split may still have started the block (a reply lost to a timeout). The trampoline deletes
-    // spec.json as it starts, so: spec.json gone = the session is running somewhere, never fall back to headless
-    // (that would put two writers in one worktree); still there = nothing started, remove it so a late start
-    // cannot run, and fall back.
-    const failed = async (what, r) => {
-      await sleep(2000);
-      if (!fs.existsSync(specFile)) throw new RexLaunchUncertain(`${what} reported failure (${r.err || r.out || "no reply"}) but the lane's session started; its block is unknown`);
-      fs.rmSync(specFile, { force: true });
-      throw new RexUnavailable(`${what} failed: ${r.err || r.out}`);
-    };
     if (!windowId) {
       res = rex(ctx.env, ["run", ...common]);
-      if (!res.ok || !res.json?.window_id || !res.json?.block_ids?.[0]) await failed("rex run", res);
+      if (!res.ok || !res.json?.window_id || !res.json?.block_ids?.[0]) return { failed: { what: "rex run", res } };
       windowId = res.json.window_id;
     } else {
       const k = tab.blocks.length;
       const anchor = prev ? prev.block_id : k === 1 ? tab.blocks[0].block_id : tab.blocks[k - 2].block_id;
       const dir = prev || k === 1 ? "right" : "below";
       res = rex(ctx.env, ["split", "-b", anchor, "--split", dir, ...common]);
-      if (!res.ok || !res.json?.block_ids?.[0]) await failed("rex split", res);
+      if (!res.ok || !res.json?.block_ids?.[0]) return { failed: { what: "rex split", res } };
     }
     const blockId = res.json.block_ids[0];
+    const renameTab = !tab.window_id && meta.tab ? meta.tab : null;
+    let prevCleanup = null;
     // the block exists: nothing below may fail the launch (bookkeeping is best-effort)
     try {
-      if (!tab.window_id && meta.tab) rex(ctx.env, ["window", "rename", windowId, meta.tab, "-s", ctx.session]);
       const nextEntry = { key: meta.lane_key, block_id: blockId, pidfile, tag };
       if (prev) {
-        const samePidfile = prev.pidfile && prev.pidfile === pidfile;
+        const samePidfile = Boolean(prev.pidfile && prev.pidfile === pidfile);
         const prevPid = samePidfile ? prior?.pid : (prev.pidfile ? readPid(prev.pidfile) : null);
         const prevTag = prev.tag || (samePidfile ? prior?.tag : (prev.pidfile ? readTagFile(prev.pidfile) : null));
-        if (prevPid || prevTag) {
-          await stopTree({ pid: prevPid?.pid ?? null, pgid: prevPid?.pgid ?? null, tag: prevTag, graceMs: KILL_GRACE_MS });
-        }
-        rex(ctx.env, ["block", "close", prev.block_id, "-s", ctx.session]);
+        // If samePidfile was already stopped before placeBlock, only stop again if tab.json recorded a distinct tag
+        const needStop = samePidfile && priorStopped
+          ? Boolean(prevTag && prevTag !== prior?.tag)
+          : Boolean(prevPid || prevTag);
+        prevCleanup = {
+          blockId: prev.block_id,
+          stopArgs: needStop
+            ? (samePidfile && priorStopped
+                ? { pid: null, pgid: null, tag: prevTag }
+                : { pid: prevPid?.pid ?? null, pgid: prevPid?.pgid ?? null, tag: prevTag })
+            : null,
+        };
         tab.blocks = tab.blocks.map((b) => (b === prev ? nextEntry : b));
       } else tab.blocks.push(nextEntry);
       tab.window_id = windowId;
@@ -150,8 +149,34 @@ async function placeBlock(ctx, { label, cwd, command, specFile, pidfile, tag, pr
     } catch (e) {
       process.stderr.write(`rex-lane: tab bookkeeping failed (${e.message}); the lane runs on\n`);
     }
-    return { windowId, blockId };
+    return { windowId, blockId, renameTab, prevCleanup };
   });
+
+  // A failed rex run/split may still have started the block (a reply lost to a timeout). The trampoline deletes
+  // spec.json as it starts, so: spec.json gone = the session is running somewhere, never fall back to headless
+  // (that would put two writers in one worktree); still there = nothing started, remove it so a late start
+  // cannot run, and fall back. Done outside withLock so sibling lanes are not stalled for 2s.
+  if (outcome.failed) {
+    const { what, res: r } = outcome.failed;
+    await sleep(2000);
+    if (!fs.existsSync(specFile)) throw new RexLaunchUncertain(`${what} reported failure (${r.err || r.out || "no reply"}) but the lane's session started; its block is unknown`);
+    fs.rmSync(specFile, { force: true });
+    throw new RexUnavailable(`${what} failed: ${r.err || r.out}`);
+  }
+
+  // Best-effort post-placement cleanup and window rename outside the tab lock.
+  try {
+    if (outcome.renameTab) rex(ctx.env, ["window", "rename", outcome.windowId, outcome.renameTab, "-s", ctx.session]);
+    if (outcome.prevCleanup) {
+      if (outcome.prevCleanup.stopArgs) {
+        await stopTree({ ...outcome.prevCleanup.stopArgs, graceMs: KILL_GRACE_MS });
+      }
+      rex(ctx.env, ["block", "close", outcome.prevCleanup.blockId, "-s", ctx.session]);
+    }
+  } catch (e) {
+    process.stderr.write(`rex-lane: tab bookkeeping failed (${e.message}); the lane runs on\n`);
+  }
+  return { windowId: outcome.windowId, blockId: outcome.blockId };
 }
 
 // Each CLI's first-run "trust this folder?" dialog, as it reads on screen, and the keys that accept it.
@@ -168,32 +193,78 @@ const compact = (s) => String(s).replace(/\s+/g, "");
 // Accept the trust dialog once, for the lane's own folder only: the dialog on screen must name exactly the lane's cwd
 // (the path immediately followed by the dialog's next words). After one answer the dialog stays in the scrollback,
 // so it is never answered again.
-function answerTrust(ctx, blockId, cli, cwd, state) {
+function answerTrust(ctx, blockId, cli, state) {
   const t = TRUST_PROMPTS[cli];
-  if (!t || state.answered >= 1) return;
+  if (!t || state.skip || state.answered >= 1) return;
   const cap = rex(ctx.env, ["capture", "-b", blockId, "-s", ctx.session, "--trim"], { timeoutMs: 5000 });
   if (!cap.ok) return;
   const visible = cap.out.split("\n").slice(-SCREEN_LINES).join("\n");
   if (!t.re.test(visible)) return;
   const screen = compact(visible);
-  let real = cwd;
-  try { real = fs.realpathSync(cwd); } catch {}
   const tail = compact(t.after);
-  if (!screen.includes(compact(cwd) + tail) && !screen.includes(compact(real) + tail)) return;
+  if (!screen.includes(state.compactCwd + tail) && !screen.includes(state.compactRealCwd + tail)) return;
   rex(ctx.env, ["send-key", "-b", blockId, "-s", ctx.session, ...t.keys]);
   state.answered += 1;
-  process.stderr.write(`${cli}-companion: rex: accepted the ${cli} trust prompt for ${real}\n`);
+  process.stderr.write(`${cli}-companion: rex: accepted the ${cli} trust prompt for ${state.realCwd}\n`);
 }
 
 function programState(ctx, blockId) {
   const r = rex(ctx.env, ["block", "call", "-b", blockId, "-s", ctx.session, "program_status"], { timeoutMs: 5000 });
-  return r.json?.records?.[0]?.state ?? null;
+  return { state: r.json?.records?.[0]?.state ?? null, ok: r.ok, gone: r.gone };
 }
 
-function readEvents(file) {
-  try {
-    return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l).payload]; } catch { return []; } });
-  } catch { return []; }
+// Incremental byte-offset reader for turn-end.ndjson: avoids re-reading and re-parsing the whole file every 500ms.
+export function createEventReader(file) {
+  let offset = 0;
+  const events = [];
+  return function readEvents() {
+    let st;
+    try { st = fs.statSync(file); } catch { return events; }
+    if (st.size < offset) {
+      offset = 0;
+      events.length = 0;
+    }
+    if (st.size === offset) return events;
+    const len = st.size - offset;
+    const buf = Buffer.allocUnsafe(len);
+    let fd;
+    let bytesRead = 0;
+    try {
+      fd = fs.openSync(file, "r");
+      while (bytesRead < len) {
+        const n = fs.readSync(fd, buf, bytesRead, len - bytesRead, offset + bytesRead);
+        if (n <= 0) break;
+        bytesRead += n;
+      }
+    } catch {
+      return events;
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+    }
+    if (bytesRead === 0) return events;
+    const slice = buf.subarray(0, bytesRead);
+    const lastNl = slice.lastIndexOf(0x0a);
+    let consumed = 0;
+    if (lastNl >= 0) {
+      consumed = lastNl + 1;
+      const text = slice.subarray(0, lastNl).toString("utf8");
+      for (const l of text.split("\n")) {
+        if (!l) continue;
+        try { events.push(JSON.parse(l).payload); } catch {}
+      }
+    }
+    if (consumed < bytesRead) {
+      const tail = slice.subarray(consumed).toString("utf8");
+      try {
+        events.push(JSON.parse(tail).payload);
+        consumed = bytesRead;
+      } catch {
+        // Incomplete line mid-append; leave offset before tail so the next poll retries cleanly.
+      }
+    }
+    offset += consumed;
+    return events;
+  };
 }
 
 function readPid(file) {
@@ -223,7 +294,7 @@ export function laneFiles(meta) {
   return { work, events: path.join(work, "turn-end.ndjson"), pidfile: path.join(work, "child.pid"), exitfile: path.join(work, "exit.json") };
 }
 
-export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idleTimeoutSec = 0, pick, fallback, keepAlive = true, resumeHint = null, cliSessionId = null }) {
+export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idleTimeoutSec = 0, pick, fallback, keepAlive = true, resumeHint = null, cliSessionId = null, trustHandled = false }) {
   const { meta } = ctx;
   const files = laneFiles(meta);
   const work = files.work;
@@ -235,7 +306,8 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
   const prior = { pid: readPid(files.pidfile), tag: readTagFile(files.pidfile) };
   // If this work_dir still has a live process from a previous attempt, stop it before clearing exitfile/pidfile
   // so its exit handler cannot overwrite the new attempt's exitfile.
-  if (prior.pid || prior.tag) {
+  const priorStopped = Boolean(prior.pid || prior.tag);
+  if (priorStopped) {
     await stopTree({ pid: prior.pid?.pid ?? null, pgid: prior.pid?.pgid ?? null, tag: prior.tag, graceMs: KILL_GRACE_MS });
   }
   let placed;
@@ -245,7 +317,7 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
     fs.mkdirSync(work, { recursive: true });
     fs.writeFileSync(files.events, "");
     writeAtomic(specFile, JSON.stringify({ cmd, args, env: blockEnv, cwd, pidfile: w.pidfile, exitfile: w.exitfile, resume_hint: resumeHint }));
-    placed = await placeBlock(ctx, { label, cwd, specFile, pidfile: w.pidfile, tag, prior, command: [process.execPath, REX_EXEC, specFile] });
+    placed = await placeBlock(ctx, { label, cwd, specFile, pidfile: w.pidfile, tag, prior, priorStopped, command: [process.execPath, REX_EXEC, specFile] });
   } catch (e) {
     if (e instanceof RexLaunchUncertain) throw e;
     fs.rmSync(specFile, { force: true });
@@ -260,20 +332,29 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
   const onSig = (s) => { stopping = s; };
   const sigs = ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const s of sigs) process.on(s, onSig);
-  const trust = { answered: 0 };
+  let realCwd = cwd;
+  try { realCwd = fs.realpathSync(cwd); } catch {}
+  const trust = {
+    answered: 0,
+    skip: Boolean(trustHandled),
+    realCwd,
+    compactCwd: compact(cwd),
+    compactRealCwd: compact(realCwd),
+  };
+  const readEvents = createEventReader(w.events);
   const deadline = w.startedAt + timeoutSec * 1000;
   let lastActive = Date.now(), lastBlockCheck = 0, doneSince = null, warnedBlocked = false, n = 0;
   const result = { answer: null, timedOut: false, failure: null, exit: null, rex: info };
   try {
     for (;;) {
       n += 1;
-      const ans = pick(readEvents(w.events), w);
+      const ans = pick(readEvents(), w);
       if (ans) { result.answer = ans; break; }
       if (stopping) { result.failure = `stopped by ${stopping}`; result.exit = { code: null, signal: stopping }; await killSession(w.pidfile, tag); break; }
       const ex = readJson(w.exitfile);
       if (ex && (!ex.tag || ex.tag === tag)) {
         // a last hook write can land just after the exit
-        const late = pick(readEvents(w.events), w);
+        const late = pick(readEvents(), w);
         if (late) { result.answer = late; break; }
         result.exit = ex;
         result.failure = `the ${cli} session exited (${ex.signal ?? `code ${ex.code}`}) before it answered`;
@@ -281,10 +362,24 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
         break;
       }
       if (Date.now() > deadline) { result.timedOut = true; await killSession(w.pidfile, tag); break; }
-      if (Date.now() - w.startedAt < 60000 && n % 2 === 0) answerTrust(ctx, placed.blockId, cli, cwd, trust);
+      if (!trust.skip && trust.answered < 1 && Date.now() - w.startedAt < 60000 && n % 2 === 0) answerTrust(ctx, placed.blockId, cli, trust);
       if (n % 4 === 0) {
-        const st = programState(ctx, placed.blockId);
-        if (st === "working") { lastActive = Date.now(); doneSince = null; }
+        const ps = programState(ctx, placed.blockId);
+        const st = ps.state;
+        if (ps.gone) {
+          lastBlockCheck = Date.now();
+          if (await sleep(1000), blockGone(ctx, placed.blockId)) {
+            const late = pick(readEvents(), w);
+            if (late) { result.answer = late; break; }
+            result.failure = `the lane's Rex block ${placed.blockId} was closed before the ${cli} session answered`;
+            await killSession(w.pidfile, tag);
+            break;
+          }
+        } else if (ps.ok && st !== null) {
+          // program_status returned a live state for this block, so no redundant blockGone CLI is needed
+          lastBlockCheck = Date.now();
+        }
+        if (st === "working") { lastActive = Date.now(); doneSince = null; trust.skip = true; }
         if (st === "blocked" && !warnedBlocked) { warnedBlocked = true; process.stderr.write(`${cli}-companion: rex: block ${placed.blockId} reports the session is waiting for input\n`); }
         if ((st === "done" || st === "idle") && fallback) {
           doneSince ??= Date.now();
@@ -304,7 +399,7 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
         lastBlockCheck = Date.now();
         // twice in a row, a second apart: one confirmed answer can still race the pane's creation
         if (blockGone(ctx, placed.blockId) && (await sleep(1000), blockGone(ctx, placed.blockId))) {
-          const late = pick(readEvents(w.events), w);
+          const late = pick(readEvents(), w);
           if (late) { result.answer = late; break; }
           result.failure = `the lane's Rex block ${placed.blockId} was closed before the ${cli} session answered`;
           await killSession(w.pidfile, tag);

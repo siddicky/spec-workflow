@@ -35,11 +35,11 @@ export function readOnlySandbox(cwd, label, stateDirs = []) {
     return null;
   }
   const paths = new Set();
-  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
-  if (top.status === 0 && top.stdout.trim()) {
-    paths.add(real(top.stdout.trim()));
-    const common = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd, encoding: "utf8" });
-    if (common.status === 0 && common.stdout.trim()) paths.add(real(path.resolve(cwd, common.stdout.trim())));
+  const gitInfo = spawnSync("git", ["rev-parse", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8" });
+  if (gitInfo.status === 0 && gitInfo.stdout.trim()) {
+    const lines = gitInfo.stdout.trim().split(/\r?\n/);
+    if (lines[0]) paths.add(real(lines[0]));
+    if (lines[1]) paths.add(real(path.resolve(cwd, lines[1])));
   } else {
     paths.add(real(cwd));
   }

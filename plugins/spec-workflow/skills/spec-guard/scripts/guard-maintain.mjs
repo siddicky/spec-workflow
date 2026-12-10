@@ -167,27 +167,39 @@ export function readCoverage(modelDir) {
     if (err?.code === "ENOENT") return { absent: true };
     return { reason: `Coverage.json cannot be read: ${err?.code ?? err?.message ?? err}` };
   }
+  const numberSources = new WeakMap();
   let coverage;
-  try { coverage = JSON.parse(text); } catch { return { reason: "Coverage.json is not valid JSON" }; }
+  try {
+    coverage = JSON.parse(text, function (key, value, context) {
+      if (typeof value === "number" && context && typeof context.source === "string") {
+        let map = numberSources.get(this);
+        if (!map) { map = new Map(); numberSources.set(this, map); }
+        map.set(key, context.source);
+      }
+      return value;
+    });
+  } catch { return { reason: "Coverage.json is not valid JSON" }; }
   const checked = checkCoverage(coverage);
   if (checked.reason) return checked;
-  const inexact = inexactInteger(JSON.parse(text, (key, value, context) => (typeof value === "number" ? context.source : value)));
+  const inexact = inexactInteger(coverage, numberSources);
   return inexact ? { reason: inexact } : checked;
 }
 
-// The integer fields of an already validated Coverage.json, read as their source text (every number of `src` is the text it
-// was written as): each must be a plain decimal integer that a JavaScript number holds exactly, so `1.0`, `1e0` or an
+// The integer fields of an already validated Coverage.json, read via the source tokens captured during the single
+// JSON.parse pass: each must be a plain decimal integer that a JavaScript number holds exactly, so `1.0`, `1e0` or an
 // integer above 2^53 (which JSON.parse would round) is refused with the reason the same field gets for any other bad value.
 // Returns that reason, or null. Floats elsewhere (replay.timeout_sec, unknown keys) are not integers and stay as written.
 const exactInt = (s) => typeof s === "string" && /^(0|[1-9][0-9]*)$/.test(s) && BigInt(s) <= BigInt(Number.MAX_SAFE_INTEGER);
-function inexactInteger(src) {
-  if (src.schema_version !== "1") return "Coverage.json schema_version must be 1";
-  for (const [i, it] of src.items.entries()) {
-    if (!it.lines.every(exactInt) || (it.head_lines !== undefined && !it.head_lines.every(exactInt))) {
+function inexactInteger(coverage, numberSources) {
+  const srcOf = (obj, key) => numberSources.get(obj)?.get(String(key));
+  if (srcOf(coverage, "schema_version") !== "1") return "Coverage.json schema_version must be 1";
+  for (const [i, it] of coverage.items.entries()) {
+    if (!it.lines.every((_, idx) => exactInt(srcOf(it.lines, idx)))
+      || (it.head_lines !== undefined && !it.head_lines.every((_, idx) => exactInt(srcOf(it.head_lines, idx))))) {
       return `Coverage.json item ${i} is incomplete`;
     }
   }
-  if (src.replay?.reproduces_exit !== undefined && !exactInt(src.replay.reproduces_exit)) return "Coverage.json replay is incomplete";
+  if (coverage.replay?.reproduces_exit !== undefined && !exactInt(srcOf(coverage.replay, "reproduces_exit"))) return "Coverage.json replay is incomplete";
   return null;
 }
 
@@ -239,14 +251,15 @@ function renamesBetween(repo, from, to) {
 
 const gitFailure = (r) => (r.error ? r.error.code ?? r.error.message : (r.stderr?.toString().trim() || `exit ${r.status}`));
 
-// Two readers of a whole tree, as { files: [{path, lines}] } in ls-tree order, or { reason }; both skip .claude/specs/ and both
-// fail closed when the tree or a blob cannot be read, they never drop files silently.
+// Two streaming readers of a whole tree, invoking onFile(path, bodyBuffer) in ls-tree order without retaining every
+// file's decoded lines[] in RAM simultaneously. Both skip .claude/specs/ and both fail closed when the tree or any blob
+// cannot be read (every chunk is validated, never dropping files silently).
 // - WRITER_SCAN: the writer scan, text files under 1 MiB (KI-2).
 // - MOVE_SCAN: the move scan, every file showFile reads (a regular file, mode 100644 or 100755), whole, whatever its size or
 //   content, so the drift of a covered item depends only on its content and location, never on which reader ran.
 const WRITER_SCAN = { maxBytes: MAX_SCAN_BYTES, skipBinary: true, regularOnly: false };
 const MOVE_SCAN = { maxBytes: Infinity, skipBinary: false, regularOnly: true };
-function scanFiles(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRITER_SCAN) {
+function listTreeBlobs(repo, rev, alias) {
   const fail = (r) => ({ reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${gitFailure(r)}` });
   const ls = git(repo, ["ls-tree", "-r", "-l", "-z", "--full-tree", rev]);
   if (ls.status !== 0 || ls.error) return fail(ls);
@@ -257,10 +270,21 @@ function scanFiles(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRI
     const [mode, type, oid, size] = rec.slice(0, tab).split(/\s+/);
     const file = rec.slice(tab + 1);
     if (type !== "blob" || mode === "120000" || file.startsWith(SPECS_PREFIX)) continue;
-    if (regularOnly && mode !== "100644" && mode !== "100755") continue;
     if (!/^\d+$/.test(size)) return { reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${file} is missing from the object store` };
-    if (Number(size) >= maxBytes) continue;
-    blobs.push({ path: file, oid, size: Number(size) });
+    blobs.push({ path: file, mode, oid, size: Number(size) });
+  }
+  return { blobs };
+}
+
+function forEachTreeFile(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRITER_SCAN, onFile, cachedTree = null) {
+  const fail = (r) => ({ reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${gitFailure(r)}` });
+  const listed = cachedTree ?? listTreeBlobs(repo, rev, alias);
+  if (listed.reason) return listed;
+  const blobs = [];
+  for (const b of listed.blobs) {
+    if (regularOnly && b.mode !== "100644" && b.mode !== "100755") continue;
+    if (b.size >= maxBytes) continue;
+    blobs.push(b);
   }
   const chunks = [];
   let cur = []; let bytes = 0;
@@ -269,7 +293,6 @@ function scanFiles(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRI
     cur.push(b); bytes += b.size;
   }
   if (cur.length) chunks.push(cur);
-  const files = [];
   for (const chunk of chunks) {
     const r = git(repo, ["cat-file", "--batch"], { input: Buffer.from(chunk.map((b) => b.oid).join("\n") + "\n"), encoding: "buffer" });
     if (r.status !== 0 || r.error) return fail(r);
@@ -284,10 +307,29 @@ function scanFiles(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRI
       const body = buf.subarray(nl + 1, nl + 1 + size);
       pos = nl + 1 + size + 1;
       if (skipBinary && body.includes(0)) continue;      // binary (writer scan only)
-      files.push({ path: b.path, lines: blobLines(body) });
+      onFile(b.path, body);
     }
   }
-  return { files };
+  return {};
+}
+
+// Iterate lines of a Buffer with the exact same line semantics as blobLines(buf) without allocating a lines[] array.
+function forEachBlobLine(buf, fn) {
+  const len = buf.length;
+  if (len === 0) return;
+  let pos = 0;
+  let lineNum = 0;
+  while (pos < len) {
+    const nl = buf.indexOf(0x0a, pos);
+    lineNum += 1;
+    if (nl < 0) {
+      fn(buf.toString("utf8", pos, len), lineNum);
+      break;
+    }
+    const end = nl > pos && buf[nl - 1] === 0x0d ? nl - 1 : nl;
+    fn(buf.toString("utf8", pos, end), lineNum);
+    pos = nl + 1;
+  }
 }
 
 // The one reader of file content into lines, used by every line-based scan (definition lookup, line ranges and their hashes,
@@ -400,18 +442,18 @@ export function coverageState(input, repoPaths, options = {}) {
     Object.defineProperty(repos, alias, { value: { synced, head: headSha }, enumerable: true, writable: true, configurable: true });
   }
 
-  // per repo, lazily: the renames since synced and the scanned files at HEAD
+  // per repo, lazily: the renames since synced and tree listing at HEAD (blobs are streamed file-by-file, never held in RAM)
   const cache = new Map();
   const ctx = (alias) => {
     if (!cache.has(alias)) {
       const repo = own(repoPaths, alias);
       const { synced, head: h } = own(repos, alias);
-      let renames = null; let files = null; let moveFiles = null;
+      let renames = null; let treeBlobs = null;
       cache.set(alias, {
         repo, synced, head: h,
         renames: () => (renames ??= renamesBetween(repo, synced, h)),
-        files: () => (files ??= scanFiles(repo, h, alias, WRITER_SCAN)),
-        moveFiles: () => (moveFiles ??= scanFiles(repo, h, alias, MOVE_SCAN)),
+        treeBlobs: () => (treeBlobs ??= listTreeBlobs(repo, h, alias)),
+        forEachFile: (scanOpts, onFile) => forEachTreeFile(repo, h, alias, scanOpts, onFile, (treeBlobs ??= listTreeBlobs(repo, h, alias))),
         fileCache: new Map(),
       });
     }
@@ -428,6 +470,7 @@ export function coverageState(input, repoPaths, options = {}) {
   const { located } = v;
 
   const items = [];
+  const pendingMovesByRepo = new Map();
   for (const { it, c, re, synced, head, candidate, renamedFrom } of located) {
     const out = { repo: it.repo, path: it.path, symbol: it.symbol, synced_sha256: null, head_sha256: null, head_path: null, head_line: null, drift: null };
 
@@ -459,29 +502,51 @@ export function coverageState(input, repoPaths, options = {}) {
       continue;
     }
 
-    // not in its file (or the file's rename): moved only when a definition elsewhere has the synced body
-    let found = null;
-    const scan = c.moveFiles();
-    if (scan.reason) return { reason: scan.reason };
-    for (const f of scan.files) {
-      if (f.path === candidate && headLines) continue;
-      for (let i = 0; i < f.lines.length; i += 1) {
-        if (!re.test(f.lines[i])) continue;
-        if (i + synced.length > f.lines.length) continue;   // a range past the end of the file is not the synced body
-        if (rangeHash(f.lines, i + 1, synced.length) === out.synced_sha256) { found = { path: f.path, line: i + 1 }; break; }
-      }
-      if (found) break;
-    }
-    if (found) Object.assign(out, { head_sha256: out.synced_sha256, head_path: found.path, head_line: found.line, drift: "moved", length: synced.length });
-    else out.drift = "unlocated";
+    // not in its file (or the file's rename): queue for one streaming MOVE_SCAN pass per repo
     items.push(out);
+    if (!pendingMovesByRepo.has(it.repo)) pendingMovesByRepo.set(it.repo, { c, list: [] });
+    pendingMovesByRepo.get(it.repo).list.push({ out, re, synced, candidate, headLines, found: null });
+  }
+
+  for (const { c, list } of pendingMovesByRepo.values()) {
+    let remaining = list.length;
+    const scan = c.forEachFile(MOVE_SCAN, (filePath, body) => {
+      if (remaining === 0) return;
+      const active = list.filter((m) => !m.found && !(filePath === m.candidate && m.headLines));
+      if (active.length === 0) return;
+      let fileLines = null;
+      forEachBlobLine(body, (line, lineNum) => {
+        if (remaining === 0) return;
+        for (const m of active) {
+          if (m.found || !m.re.test(line)) continue;
+          if (m.synced.length === 1) {
+            if (sha256(line) === m.out.synced_sha256) {
+              m.found = { path: filePath, line: lineNum };
+              remaining -= 1;
+            }
+            continue;
+          }
+          fileLines ??= blobLines(body);
+          if (lineNum - 1 + m.synced.length > fileLines.length) continue;
+          if (rangeHash(fileLines, lineNum, m.synced.length) === m.out.synced_sha256) {
+            m.found = { path: filePath, line: lineNum };
+            remaining -= 1;
+          }
+        }
+      });
+    });
+    if (scan.reason) return { reason: scan.reason };
+    for (const m of list) {
+      if (m.found) Object.assign(m.out, { head_sha256: m.out.synced_sha256, head_path: m.found.path, head_line: m.found.line, drift: "moved", length: m.synced.length });
+      else m.out.drift = "unlocated";
+    }
   }
 
   // the covered range length is internal: kept off the returned items
   const ranges = items.filter((i) => i.head_path).map((i) => ({ repo: i.repo, path: i.head_path, first: i.head_line, last: i.head_line + i.length - 1 }));
   for (const i of items) delete i.length;
   const state = { repos, items };
-  INTERNAL.set(state, { coverage, ranges, files: (alias) => ctx(alias).files() });
+  INTERNAL.set(state, { coverage, ranges, forEachWriterFile: (alias, onFile) => ctx(alias).forEachFile(WRITER_SCAN, onFile) });
   return state;
 }
 
@@ -501,25 +566,61 @@ export function driftReport(input, repoPaths, options = {}) {
     } else if (i.drift === "pending") lines.push(`pending ${i.symbol} ${i.head_path}:${i.head_line}`);
   }
 
-  const { coverage, ranges, files } = INTERNAL.get(state);
+  const { coverage, ranges, forEachWriterFile } = INTERNAL.get(state);
   const excluded = coverage.excluded_writers ?? [];
+  const writersSpec = coverage.writers ?? [];
   const writers = [];
-  const seen = new Set();
-  for (const w of coverage.writers ?? []) {
-    const re = new RegExp(w.pattern);
-    const scan = files(w.repo);
-    if (scan.reason) return { reason: scan.reason };
-    for (const f of scan.files) {
-      for (let n = 1; n <= f.lines.length; n += 1) {
-        const text = f.lines[n - 1];
-        if (!re.test(text)) continue;
-        if (ranges.some((r) => r.repo === w.repo && r.path === f.path && n >= r.first && n <= r.last)) continue;
-        if (excluded.some((x) => x.repo === w.repo && x.path === f.path && x.text.trim() === text.trim())) continue;
-        const key = `${w.repo}\0${f.path}\0${n}`;
+  if (writersSpec.length > 0) {
+    const rangesByFile = new Map();
+    for (const r of ranges) {
+      const k = `${r.repo}\0${r.path}`;
+      let arr = rangesByFile.get(k);
+      if (!arr) { arr = []; rangesByFile.set(k, arr); }
+      arr.push(r);
+    }
+    const excludedByFile = new Map();
+    for (const x of excluded) {
+      const k = `${x.repo}\0${x.path}`;
+      let set = excludedByFile.get(k);
+      if (!set) { set = new Set(); excludedByFile.set(k, set); }
+      set.add(x.text.trim());
+    }
+    // Group writers by repo (preserving first-seen repo order for error ordering) and stream each repo once.
+    const byRepo = new Map();
+    const matchesByWriter = writersSpec.map(() => []);
+    for (const [idx, w] of writersSpec.entries()) {
+      let group = byRepo.get(w.repo);
+      if (!group) { group = []; byRepo.set(w.repo, group); }
+      group.push({ idx, repo: w.repo, re: new RegExp(w.pattern) });
+    }
+    for (const [repoAlias, group] of byRepo) {
+      const scan = forEachWriterFile(repoAlias, (filePath, body) => {
+        const key = `${repoAlias}\0${filePath}`;
+        const fileRanges = rangesByFile.get(key);
+        const fileExcluded = excludedByFile.get(key);
+        forEachBlobLine(body, (text, n) => {
+          let trimmed = null;
+          for (const g of group) {
+            if (!g.re.test(text)) continue;
+            if (fileRanges && fileRanges.some((r) => n >= r.first && n <= r.last)) continue;
+            if (fileExcluded) {
+              trimmed ??= text.trim();
+              if (fileExcluded.has(trimmed)) continue;
+            }
+            matchesByWriter[g.idx].push({ repo: repoAlias, path: filePath, line: n });
+          }
+        });
+      });
+      if (scan.reason) return { reason: scan.reason };
+    }
+    const seen = new Set();
+    for (const list of matchesByWriter) {
+      for (const m of list) {
+        const key = `${m.repo}\0${m.path}\0${m.line}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        writers.push({ repo: w.repo, path: f.path, line: n });
-        lines.push(`new writer ${f.path}:${n}`);
+        writers.push(m);
+        lines.push(`new writer ${m.path}:${m.line}`);
       }
     }
   }

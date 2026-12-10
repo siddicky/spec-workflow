@@ -170,6 +170,7 @@ function newMachine() {
     counts: { attest: new Map(), unrec: new Map(), merge: new Map() },
     unclassified: [],
     wave: null,
+    latestTs: -Infinity,
   };
 }
 
@@ -184,6 +185,7 @@ function seedMachine(m, state) {
 // The machine state recordEvent keeps between events, as plain JSON (state.ready_ctx).
 const toCtx = (m) => ({
   wave: m.wave,
+  latest_ts: Number.isFinite(m.latestTs) ? m.latestTs : null,
   lane_status: Object.fromEntries(m.laneStatus),
   lane_task: Object.fromEntries(m.laneTask),
   lane_wave: Object.fromEntries(m.laneWave),
@@ -195,6 +197,7 @@ function fromCtx(ctx) {
   const m = newMachine();
   const num = (o) => new Map(Object.entries(o ?? {}).map(([k, v]) => [k, +v]));
   m.wave = Number.isInteger(ctx?.wave) ? ctx.wave : null;
+  m.latestTs = typeof ctx?.latest_ts === "number" && Number.isFinite(ctx.latest_ts) ? ctx.latest_ts : -Infinity;
   m.laneStatus = new Map(Object.entries(ctx?.lane_status ?? {}));
   m.laneTask = new Map(Object.entries(ctx?.lane_task ?? {}));
   m.laneWave = num(ctx?.lane_wave);
@@ -578,39 +581,101 @@ function splitAtPauses(rows, windows, end) {
 
 const PRIORITY = { orchestrator: 0, decision: 1, paused: 2 };
 
-// One sweep over every boundary: worker time, idle time owned by one ready row, and the rest.
-function sweep(rows, spans, start, end) {
+// One sweep over every boundary: worker time, idle time owned by one ready row, and the rest. An event sweep over the
+// sorted boundaries, O((R + S) log(R + S)): a worker span covers its interval; otherwise the open row with the best
+// priority, then the earliest ready time, owns it (the same choice the old pairwise scan made).
+export function sweep(rows, spans, start, end) {
   const clamp = (x) => Math.min(Math.max(x, start), end);
-  const pts = new Set([start, end]);
-  for (const r of rows) {
-    pts.add(clamp(r.readyMs));
-    pts.add(clamp(r.claimedMs ?? end));
-  }
-  for (const s of spans) {
-    pts.add(clamp(s.start));
-    pts.add(clamp(s.end));
-  }
-  const xs = [...pts].sort((a, b) => a - b);
   const total = { worker: 0, orchestrator: 0, decision: 0, paused: 0, other: 0 };
-  for (const r of rows) r.idleMs = 0;
-  for (let k = 0; k < xs.length - 1; k++) {
-    const a = xs[k];
-    const b = xs[k + 1];
-    if (b <= a) continue;
-    if (spans.some((s) => s.start <= a && b <= s.end)) {
-      total.worker += b - a;
-      continue;
+  const ev = [];
+  for (let i = 0; i < spans.length; i++) {
+    const a = clamp(spans[i].start);
+    const b = clamp(spans[i].end);
+    if (b > a) {
+      ev.push({ t: a, kind: 0, v: 1 });
+      ev.push({ t: b, kind: 0, v: -1 });
     }
-    let owner = null;
-    for (const r of rows) {
-      if (!(r.readyMs <= a && b <= (r.claimedMs ?? end))) continue;
-      if (!owner || PRIORITY[r.waiting_on] < PRIORITY[owner.waiting_on] || (PRIORITY[r.waiting_on] === PRIORITY[owner.waiting_on] && r.readyMs < owner.readyMs)) owner = r;
-    }
-    if (owner) {
-      owner.idleMs += b - a;
-      total[owner.waiting_on] += b - a;
-    } else total.other += b - a;
   }
+  const prio = new Uint8Array(rows.length);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    r.idleMs = 0;
+    prio[i] = PRIORITY[r.waiting_on] ?? 3;
+    const a = clamp(r.readyMs);
+    const b = clamp(r.claimedMs ?? end);
+    if (b > a) {
+      ev.push({ t: a, kind: 1, v: i });
+      ev.push({ t: b, kind: 2, v: i });
+    }
+  }
+  ev.sort((x, y) => x.t - y.t);
+  const active = new Uint8Array(rows.length);
+  const heap = [];
+  const less = (a, b) => (prio[a] !== prio[b] ? prio[a] < prio[b] : rows[a].readyMs !== rows[b].readyMs ? rows[a].readyMs < rows[b].readyMs : a < b);
+  const push = (idx) => {
+    let i = heap.length;
+    heap.push(idx);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!less(heap[i], heap[p])) break;
+      const tmp = heap[p];
+      heap[p] = heap[i];
+      heap[i] = tmp;
+      i = p;
+    }
+  };
+  const pop = () => {
+    const last = heap.pop();
+    if (!heap.length) return;
+    heap[0] = last;
+    let i = 0;
+    const n = heap.length;
+    for (;;) {
+      const l = (i << 1) + 1;
+      const r = l + 1;
+      let best = i;
+      if (l < n && less(heap[l], heap[best])) best = l;
+      if (r < n && less(heap[r], heap[best])) best = r;
+      if (best === i) break;
+      const tmp = heap[i];
+      heap[i] = heap[best];
+      heap[best] = tmp;
+      i = best;
+    }
+  };
+  let workerCount = 0;
+  let cur = start;
+  const charge = (dt) => {
+    if (workerCount > 0) {
+      total.worker += dt;
+      return;
+    }
+    while (heap.length && !active[heap[0]]) pop();
+    if (heap.length) {
+      const owner = rows[heap[0]];
+      owner.idleMs += dt;
+      total[owner.waiting_on] += dt;
+    } else {
+      total.other += dt;
+    }
+  };
+  let i = 0;
+  while (i < ev.length) {
+    const t = ev[i].t;
+    if (t > cur) {
+      charge(t - cur);
+      cur = t;
+    }
+    while (i < ev.length && ev[i].t === t) {
+      const e = ev[i++];
+      if (e.kind === 0) workerCount += e.v;
+      else if (e.kind === 1) {
+        active[e.v] = 1;
+        push(e.v);
+      } else active[e.v] = 0;
+    }
+  }
+  if (end > cur) charge(end - cur);
   return total;
 }
 
@@ -797,6 +862,7 @@ export function markReady(state, { action, lane, wave, waiting_on = "orchestrato
   }
   const row = { action, ...(lane != null ? { lane } : {}), ...(wave != null ? { wave } : {}), ready_at: at, waiting_on };
   state.ready_log.push(row);
+  bumpLatestTs(state, ms);
   capLog(state);
   return row;
 }
@@ -807,7 +873,9 @@ export function markClaimed(state, { action, lane, wave, claim } = {}, now) {
   const ms = needNow(now);
   const row = (state.ready_log ?? []).find((r) => !r.claimed_at && sameKey(r, { action, lane, wave }));
   if (!row) return null;
-  row.claimed_at = iso(notBefore(ms, row.ready_at));
+  const claimed = notBefore(ms, row.ready_at);
+  row.claimed_at = iso(claimed);
+  bumpLatestTs(state, claimed);
   if (typeof claim === "string" && claim) row.claim = claim;
   return row;
 }
@@ -848,15 +916,17 @@ export function recordEvent(state, what, now) {
       m.items = [];
       m.out = [];
     }
+    m.latestTs = maxLogTs(state.ready_log);
     state.ready_ctx = toCtx(m);
   }
   if (c.informational) return c.type;
   const m = fromCtx(state.ready_ctx);
   // the clock is kept monotone like normalizeEvents does: never earlier than the latest time already in the log
   const store = explicitStore(state);
-  const latest = Math.max(...(state.ready_log ?? []).flatMap((r) => [toMs(r.ready_at), toMs(r.claimed_at)]).filter(Number.isFinite), -Infinity);
+  const latest = Number.isFinite(m.latestTs) ? m.latestTs : maxLogTs(state.ready_log);
   const t = Math.max(ms, latest);
-  step(m, store, finishedIndex(state), { t, c, what }, () => (state.remote_incidents ?? []).some((r) => !r.resolution && r.classification !== "external_movement"));
+  m.latestTs = t;
+  step(m, store, needsFinish(c.type) ? finishedIndex(state) : null, { t, c, what }, () => (state.remote_incidents ?? []).some((r) => !r.resolution && r.classification !== "external_movement"));
   state.ready_ctx = toCtx(m);
   capLog(state);
   return c.type;
@@ -884,3 +954,26 @@ export function clearPause(state, now) {
   state.pause = null;
   return win;
 }
+
+function needsFinish(type) {
+  return type === "iteration_recorded" || type === "attested" || type === "attest_unanswered" || type === "merge_recorded";
+}
+
+function maxLogTs(log) {
+  let latest = -Infinity;
+  for (const r of Array.isArray(log) ? log : []) {
+    const a = toMs(r?.ready_at);
+    if (Number.isFinite(a) && a > latest) latest = a;
+    const b = toMs(r?.claimed_at);
+    if (Number.isFinite(b) && b > latest) latest = b;
+  }
+  return latest;
+}
+
+function bumpLatestTs(state, ms) {
+  if (state?.ready_ctx && typeof state.ready_ctx === "object" && Number.isFinite(ms)) {
+    const prev = typeof state.ready_ctx.latest_ts === "number" && Number.isFinite(state.ready_ctx.latest_ts) ? state.ready_ctx.latest_ts : -Infinity;
+    if (ms > prev) state.ready_ctx.latest_ts = ms;
+  }
+}
+

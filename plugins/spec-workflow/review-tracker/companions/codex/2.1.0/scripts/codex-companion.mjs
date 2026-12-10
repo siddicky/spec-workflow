@@ -3,11 +3,12 @@
 // Wraps headless `codex exec` for code reviews and delegated tasks.
 // A successful run's stdout is always Codex's final answer, verbatim.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
@@ -214,9 +215,10 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
 }
 
 // codex exec --json prints JSONL events on stdout. We capture the thread id
-// from thread.started and the final answer from the last agent_message item,
-// so stdout stays exactly the final answer while --resume-last stays possible.
-function consumeCodexEvent(line, capture) {
+// from thread.started, the final answer from the last agent_message item, and
+// usage from turn.completed so finish() never re-parses stdout.
+export function consumeCodexEvent(line, capture) {
+  if (!line || line[0] !== "{") return;
   let event;
   try {
     event = JSON.parse(line);
@@ -232,6 +234,8 @@ function consumeCodexEvent(line, capture) {
       capture.finalMessage = event.item.text;
       capture.sawAgentMessage = true;
     }
+  } else if (event.type === "turn.completed" && event.usage) {
+    capture.usage.push(event.usage);
   } else if (event.type === "turn.failed") {
     capture.failure = event.error?.message ?? "codex reported a failed turn";
   }
@@ -273,6 +277,7 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
       finalMessage: "",
       failure: null,
       sawAgentMessage: false,
+      usage: [],
     };
     const killGroup = (sig) => {
       try {
@@ -351,6 +356,7 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
         finalMessage: capture.finalMessage,
         sawAgentMessage: capture.sawAgentMessage,
         failure: capture.failure,
+        usage: capture.usage,
       });
     });
     // If codex exits before consuming stdin, an unhandled EPIPE here would
@@ -382,34 +388,77 @@ function codexSessionsDir() {
   return path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
 }
 
+const ROLLOUT_TAIL_BYTES = 256 * 1024;
+const rolloutPathCache = new Map();
+
 // The rollout file codex writes for a thread (sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl). Only by thread id: two
 // codex lanes in one checkout share a cwd, so a lookup by folder could hand one lane the other's answer.
-function findRollout(threadId) {
+// Short-circuits on first match and memoizes the resolved path per (root, threadId).
+export function findRollout(threadId) {
   if (!threadId) return null;
   const root = codexSessionsDir();
-  const files = [];
+  const cacheKey = `${root}\0${threadId}`;
+  const cached = rolloutPathCache.get(cacheKey);
+  if (cached && fs.existsSync(cached)) return cached;
+  const suffix = `${threadId}.jsonl`;
   const walk = (dir, depth) => {
     let ents = [];
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return null; }
     for (const e of ents) {
       const p = path.join(dir, e.name);
-      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
-      else if (e.isFile() && e.name.startsWith("rollout-") && e.name.endsWith(".jsonl")) files.push(p);
+      if (e.isDirectory() && depth < 3) {
+        const hit = walk(p, depth + 1);
+        if (hit) return hit;
+      } else if (e.isFile() && e.name.startsWith("rollout-") && e.name.endsWith(suffix)) {
+        return p;
+      }
     }
+    return null;
   };
   // only the last two days' folders: a lane never runs longer
   for (const d of [0, 1]) {
     const t = new Date(Date.now() - d * 86400000);
-    walk(path.join(root, String(t.getFullYear()), String(t.getMonth() + 1).padStart(2, "0"), String(t.getDate()).padStart(2, "0")), 3);
+    const hit = walk(path.join(root, String(t.getFullYear()), String(t.getMonth() + 1).padStart(2, "0"), String(t.getDate()).padStart(2, "0")), 3);
+    if (hit) {
+      rolloutPathCache.set(cacheKey, hit);
+      return hit;
+    }
   }
-  return files.find((f) => f.endsWith(`${threadId}.jsonl`)) ?? null;
+  return null;
 }
 
 // The last answer and usage recorded since sinceMs (a resumed thread's file also holds the earlier turns' answers).
-function readRollout(file, sinceMs = 0) {
+// Optional tailBytes reads only the trailing slice of large rollout files (e.g., last 256 KB for post-answer usage).
+export function readRollout(file, sinceMs = 0, { tailBytes = 0 } = {}) {
   const out = { finalMessage: null, usage: null };
   try {
-    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    let text;
+    if (tailBytes > 0) {
+      const st = fs.statSync(file);
+      if (st.size > tailBytes) {
+        const fd = fs.openSync(file, "r");
+        try {
+          const buf = Buffer.allocUnsafe(tailBytes);
+          let read = 0;
+          while (read < tailBytes) {
+            const n = fs.readSync(fd, buf, read, tailBytes - read, st.size - tailBytes + read);
+            if (n <= 0) break;
+            read += n;
+          }
+          text = buf.toString("utf8", 0, read);
+          const firstNl = text.indexOf("\n");
+          text = firstNl >= 0 ? text.slice(firstNl + 1) : "";
+        } finally {
+          fs.closeSync(fd);
+        }
+      } else {
+        text = fs.readFileSync(file, "utf8");
+      }
+    } else {
+      text = fs.readFileSync(file, "utf8");
+    }
+    for (const line of text.split("\n")) {
+      if (!line || !line.includes("event_msg")) continue;
       let e;
       try { e = JSON.parse(line); } catch { continue; }
       if (e?.type !== "event_msg") continue;
@@ -444,10 +493,19 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
     const e = events.find((p) => p?.type === "agent-turn-complete" && typeof p["last-assistant-message"] === "string" && !isTitle(p));
     return e ? { finalMessage: e["last-assistant-message"], sessionId: e["thread-id"] ?? threadId } : null;
   };
-  // the turn ended (Rex reports the program done) without a usable notify: the rollout file has the answer
+  // the turn ended (Rex reports the program done) without a usable notify: the rollout file has the answer.
+  // Skip re-reading the rollout file when its size and mtimeMs have not changed since the last check.
+  let lastRolloutStat = null;
   const fallback = (w) => {
     const file = findRollout(threadId);
-    const r = file ? readRollout(file, w.startedAt) : null;
+    if (!file) return null;
+    let st;
+    try { st = fs.statSync(file); } catch { return null; }
+    if (lastRolloutStat && lastRolloutStat.file === file && lastRolloutStat.size === st.size && lastRolloutStat.mtimeMs === st.mtimeMs) {
+      return null;
+    }
+    lastRolloutStat = { file, size: st.size, mtimeMs: st.mtimeMs };
+    const r = readRollout(file, w.startedAt);
     return r?.finalMessage != null ? { finalMessage: r.finalMessage, sessionId: threadId } : null;
   };
   const r = await runInRex(ctx, {
@@ -458,20 +516,24 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
   });
   if (r.answer) {
     const file = findRollout(r.answer.sessionId);
-    const usage = file ? readRollout(file).usage : null;
-    // finish() reads usage from turn.completed lines, as codex exec --json prints them
-    const stdout = usage ? JSON.stringify({ type: "turn.completed", usage }) + "\n" : "";
-    return { code: 0, signal: null, stdout, stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, sawAgentMessage: true, failure: null };
+    let usage = file ? readRollout(file, 0, { tailBytes: ROLLOUT_TAIL_BYTES }).usage : null;
+    if (!usage && file) {
+      try { if (fs.statSync(file).size > ROLLOUT_TAIL_BYTES) usage = readRollout(file).usage; } catch {}
+    }
+    return { code: 0, signal: null, stdout: "", stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, sawAgentMessage: true, failure: null, usage: usage ? [usage] : [] };
   }
-  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: null };
-  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: "", timedOut: false, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: r.failure ?? "the rex session failed" };
+  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: null, usage: [] };
+  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: "", timedOut: false, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: r.failure ?? "the rex session failed", usage: [] };
 }
 
 async function finish(result, timeoutSec) {
   // Keep each completed turn's usage; subscription billing may still be unavailable.
-  const usage = result.stdout.split(/\r?\n/).flatMap((line) => {
-    try { const e = JSON.parse(line); return e.type === "turn.completed" && e.usage ? [e.usage] : []; } catch { return []; }
-  });
+  const usage = Array.isArray(result.usage)
+    ? result.usage
+    : result.stdout.split(/\r?\n/).flatMap((line) => {
+        if (!line || !line.includes("turn.completed")) return [];
+        try { const e = JSON.parse(line); return e.type === "turn.completed" && e.usage ? [e.usage] : []; } catch { return []; }
+      });
   if (usage.length) process.stderr.write("SPEC_FLOW_TELEMETRY " + JSON.stringify({ provider: "codex", usage, reported_cost_usd: null }) + "\n");
   if (result.timedOut) {
     process.stderr.write(
@@ -592,4 +654,8 @@ async function main() {
   die(`unknown subcommand '${sub}'`, true);
 }
 
-main().catch((err) => die(err && err.message ? err.message : String(err)));
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) main().catch((err) => die(err && err.message ? err.message : String(err)));

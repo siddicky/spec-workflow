@@ -86,8 +86,19 @@ export async function runPooled(items, limit, fn, keyOf = () => null) {
 
 // Verification commands that run in the same Encore app share its local test databases (`encore test` recreates them per
 // run), so two at once terminate each other's connections. They hold the app's directory as their key and run one at a
-// time; commands anywhere else keep the pool.
-export const encoreAppKey = (dir) => (dir && fs.existsSync(path.join(dir, "encore.app")) ? path.resolve(dir) : null);
+// time; commands anywhere else keep the pool, and so does a lone static check (tsc, eslint, prettier, biome) that cannot
+// start the app's tests. Any other command in the app's directory is serialized: `npm test` or a script may run Encore.
+const STATIC_ONLY_RE = /^\s*(?:npx\s+)?(?:tsc|eslint|prettier|biome)\b[^;&|`$()<>\n]*$/;
+export const encoreAppKey = (dir, cmd, cache = null) => {
+  if (!dir) return null;
+  if (cmd !== undefined && STATIC_ONLY_RE.test(String(cmd))) return null;
+  const resolved = path.resolve(dir);
+  if (cache) {
+    if (!cache.has(resolved)) cache.set(resolved, fs.existsSync(path.join(resolved, "encore.app")));
+    return cache.get(resolved) ? resolved : null;
+  }
+  return fs.existsSync(path.join(resolved, "encore.app")) ? resolved : null;
+};
 
 // One check list: each entry's command runs once however many entries name it (`ran`: key -> the run's promise, shared by
 // every list of the merge), and `settle` turns its row into the entry's result. The promise goes into `ran` before anything
@@ -149,6 +160,15 @@ function environmentFor(manifest, cwd, pathEnv, alias = null) {
   return environmentReceipt(cwd, pathEnv, setup);
 }
 
+function makeEnvCache(manifest, pathEnv) {
+  const cache = new Map();
+  return (cwd, alias = null) => {
+    const key = `${cwd}\0${alias ?? ""}`;
+    if (!cache.has(key)) cache.set(key, environmentFor(manifest, cwd, pathEnv, alias));
+    return cache.get(key);
+  };
+}
+
 function baselineIntegrity(log) {
   return { comparator: COMPARATOR_VERSION, digest: crypto.createHash("sha256").update(fs.readFileSync(log)).digest("hex") };
 }
@@ -170,7 +190,11 @@ async function runActivated(list, { outcome, outDir, cwdOf, run }) {
       continue;
     }
     const row = await run(c, k);
-    rows.push(row.exit === 0 ? row : { ...row, sigs: failureSignatures(row.log), failure_evidence: failureEvidence(row.log) });
+    if (row.exit === 0) rows.push(row);
+    else {
+      const ev = failureEvidence(row.log);
+      rows.push({ ...row, sigs: ev.sigs, failure_evidence: ev });
+    }
   }
   return rows;
 }
@@ -215,20 +239,66 @@ function readOwnedState(file) {
 }
 
 // Remove what the previous setup wrote here. Returns the removed paths (for tests and logs).
+// For top-level directories that are wholly owned (every existing entry inside them is in `owned`), remove the directory
+// in one recursive `fs.rmSync` call instead of unlinking tens of thousands of files one by one.
 function removeSetupOutput(wt) {
   const file = ownedStateFile(wt);
   const state = readOwnedState(file);
   const listed = (v) => (Array.isArray(v) ? v.filter((p) => typeof p === "string" && p && !path.isAbsolute(p) && !p.split("/").includes("..")) : []);
   // a setup that never finished recording: its output is what the tree has now that it did not have before
   const owned = state.owned !== undefined ? listed(state.owned) : state.before !== undefined ? (() => { const b = new Set(listed(state.before)); return [...ignoredFiles(wt)].filter((p) => !b.has(p)); })() : [];
-  const dirs = new Set();
-  for (const rel of owned) {
-    fs.rmSync(path.join(wt, rel), { force: true });
-    for (let d = path.dirname(rel); d !== "." && d !== "/"; d = path.dirname(d)) dirs.add(d);
-  }
-  // a directory the setup created is left empty: remove it too (rmdir only takes an empty one; deepest first)
-  for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
-    try { fs.rmdirSync(path.join(wt, d)); } catch {}
+  if (owned.length) {
+    const ownedFiles = new Set(owned);
+    const ownedChildren = new Map();
+    const topDirs = new Map(); // topDir -> count of owned files inside it
+    for (const rel of owned) {
+      const slash = rel.indexOf("/");
+      if (slash > 0) {
+        const top = rel.slice(0, slash);
+        topDirs.set(top, (topDirs.get(top) ?? 0) + 1);
+      }
+      const parts = rel.split("/");
+      for (let i = 0; i < parts.length; i++) {
+        const parent = i === 0 ? "" : parts.slice(0, i).join("/");
+        let set = ownedChildren.get(parent);
+        if (!set) { set = new Set(); ownedChildren.set(parent, set); }
+        set.add(parts[i]);
+      }
+    }
+    const isWhollyOwned = (relDir) => {
+      const expected = ownedChildren.get(relDir);
+      if (!expected) return false;
+      let entries;
+      try { entries = fs.readdirSync(path.join(wt, relDir), { withFileTypes: true }); } catch { return false; }
+      for (const ent of entries) {
+        if (!expected.has(ent.name)) return false;
+        const childRel = `${relDir}/${ent.name}`;
+        if (ent.isDirectory() && !ent.isSymbolicLink()) {
+          if (!isWhollyOwned(childRel)) return false;
+        } else if (!ownedFiles.has(childRel)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const removedTops = new Set();
+    for (const [top, count] of topDirs) {
+      if (count >= 1 && isWhollyOwned(top)) {
+        fs.rmSync(path.join(wt, top), { recursive: true, force: true });
+        removedTops.add(top);
+      }
+    }
+    const dirs = new Set();
+    for (const rel of owned) {
+      const slash = rel.indexOf("/");
+      if (slash > 0 && removedTops.has(rel.slice(0, slash))) continue;
+      fs.rmSync(path.join(wt, rel), { force: true });
+      for (let d = path.dirname(rel); d !== "." && d !== "/"; d = path.dirname(d)) dirs.add(d);
+    }
+    // a directory the setup created is left empty: remove it too (rmdir only takes an empty one; deepest first)
+    for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
+      try { fs.rmdirSync(path.join(wt, d)); } catch {}
+    }
   }
   fs.rmSync(file, { force: true });
   return owned;
@@ -236,7 +306,12 @@ function removeSetupOutput(wt) {
 
 // Run `body` (a setup) on worktrees: each starts clean of the last setup's output, `prepare` runs once that is done (secret
 // files go in then, so they are not counted as the setup's), and what `body` leaves behind is recorded, whether it passes or not.
+// When `worktrees` is empty (no setup commands target any worktree), short-circuit with zero `git ls-files` or JSON writes.
 async function trackingSetupOutput(worktrees, prepare, body) {
+  if (!worktrees.length) {
+    prepare();
+    return await body();
+  }
   for (const wt of worktrees) removeSetupOutput(wt);
   prepare();
   const states = worktrees.map((wt) => ({ wt, file: ownedStateFile(wt), before: ignoredFiles(wt) }));
@@ -287,6 +362,7 @@ function prepare(repo, wt, branch) {
 
 async function workspaceMerge(flags, outDir, partial, manifest) {
   required(flags, ["manifest", "path-env", "workspace-root"]);
+  const concurrency = checkConcurrency(flags);
   const pathEnv = flags["path-env"];
   const wsRoot = path.resolve(flags["workspace-root"]);
   const timeoutSec = seconds(flags, "check-timeout-sec", 600);
@@ -312,11 +388,17 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     const root = { env: { SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, "changed-files", name, "workspace.txt"), all) }, paths: all };
     return (cmd) => own[aliasOf(cmd)] ?? root;
   };
+  // Only track setup output on worktrees that actually have setup commands (or all worktrees if any root-level setup exists).
+  const setupWorktrees = !manifest.setup.length
+    ? []
+    : manifest.setup.some((entry) => !aliasOf(entry.cmd))
+      ? repos.map((r) => r.worktree)
+      : [...new Set(manifest.setup.map((entry) => cwdOf(entry.cmd)))];
   // Setup runs before the baseline (on the bases) and again after the merge (see waveMerge).
   const runSetup = async (prefix) => {
     const results = [];
     // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
-    await trackingSetupOutput(repos.map((r) => r.worktree), () => { for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []); }, async () => {
+    await trackingSetupOutput(setupWorktrees, () => { for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []); }, async () => {
       for (const entry of manifest.setup) {
         const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
         results.push({ ...entry, ...r });
@@ -334,13 +416,24 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     try {
       for (const r of moved) git(r.worktree, ["checkout", "-f", "--detach", baseRevs[r.alias]]);
       const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
-      baseline = [];
       const evidence = evidenceAt(baseRevs, "base");
-      for (const [k, c] of manifest.verification.entries()) {
-        const log = path.join(outDir, `baseline-${k + 1}.log`);
-        const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log });
-        baseline.push({ ...c, ...checkResult(c, r, { revision: baseRevs, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
-      }
+      const baseEnvOf = makeEnvCache(manifest, pathEnv);
+      const baseEncoreCache = new Map();
+      const baseRan = new Map();
+      const baseLogCache = new Map();
+      const baseMeta = (log) => {
+        if (!baseLogCache.has(log)) baseLogCache.set(log, { ev: failureEvidence(log), integrity: baselineIntegrity(log) });
+        return baseLogCache.get(log);
+      };
+      baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
+        launch: (c, log) => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log }),
+        settle: (c, r) => {
+          const cwd = cwdOf(c.cmd);
+          const { ev, integrity } = baseMeta(r.log);
+          return { ...c, ...checkResult(c, r, { revision: baseRevs, cwd, environment: baseEnvOf(cwd, aliasOf(c.cmd)) }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+        },
+        keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, baseEncoreCache),
+      });
     } finally {
       for (const r of repos) resetWorktree(r.worktree);
       for (const r of moved) git(r.worktree, ["checkout", "-f", r.branch]);
@@ -359,16 +452,25 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   }
   const merged = evidenceAt(heads, "merged");
   const ran = new Map();
-  const concurrency = checkConcurrency(flags);
+  const postEnvOf = makeEnvCache(manifest, pathEnv);
+  const postEncoreCache = new Map();
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     // a property check (bound model files to compare first) is its own entry: the same command without them is not it
     launch: (c, log) => runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
-    settle: (c, row) => ({ ...applyDelta(c, checkResult(c, row, { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null }),
-    keyOf: (c) => encoreAppKey(cwdOf(c.cmd)),
+    settle: (c, row) => {
+      const cwd = cwdOf(c.cmd);
+      const alias = aliasOf(c.cmd);
+      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias) })), repo: alias };
+    },
+    keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
-    .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged(c.cmd).paths));
+    .map((c) => {
+      if (c.exit === 0) return withDependencyChanges(c, merged(c.cmd).paths);
+      const ev = failureEvidence(c.log);
+      return withDependencyChanges({ ...c, sigs: ev.sigs, failure_evidence: ev }, merged(c.cmd).paths);
+    });
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {
@@ -378,6 +480,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   if (flags.attribute !== "0") {
     const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
     const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
+    const toBisect = [];
     for (const [k, c] of verification.entries()) {
       if (c.exit === 0 || c.timed_out || c.git_absent || !changed.length) continue;
       const baselineRow = baseline?.find((b) => b.cmd === c.cmd) ?? manifest.attributionBaseline[c.cmd];
@@ -386,36 +489,52 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
       // every failure line was already there on the run's base: nobody's change
       if ((c.sigs ?? []).length && !fresh.length) continue;
       const attribution = { changed, introduced_by: [], method: "inconclusive" };
-      if (partialMerge) attribution.reason = "a branch was left out of this merge";
-      else if (changed.length === 1) Object.assign(attribution, { introduced_by: changed, method: "single-change" });
-      else {
+      if (partialMerge) {
+        attribution.reason = "a branch was left out of this merge";
+        verification[k] = { ...c, attribution };
+      } else if (changed.length === 1) {
+        Object.assign(attribution, { introduced_by: changed, method: "single-change" });
+        verification[k] = { ...c, attribution };
+      } else {
         attribution.reruns = [];
-        for (const alias of changed) {
-          const r = byAlias.get(alias);
-          const log = path.join(outDir, `attr-${k + 1}-${alias}.log`);
-          let row;
-          try {
-            git(r.worktree, ["checkout", "-f", "--detach", bases[alias]]);
-            const withoutAlias = evidenceAt({ ...heads, [alias]: bases[alias] }, `attr-${k + 1}-${alias}`);
-            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...withoutAlias(c.cmd).env }, timeoutSec, log });
-          } finally {
-            git(r.worktree, ["checkout", "-f", r.branch]);
-            if (headSha(r.worktree) !== heads[alias]) throw new InfraError(`attribution left ${r.worktree} off its merged head ${heads[alias]}`);
+        toBisect.push({ k, c, known, fresh, attribution });
+      }
+    }
+    if (toBisect.length) {
+      // Invert loops: check out each changed repo's wave base ONCE and rerun all failing checks against it.
+      for (const alias of changed) {
+        const r = byAlias.get(alias);
+        try {
+          git(r.worktree, ["checkout", "-f", "--detach", bases[alias]]);
+          const withoutAlias = evidenceAt({ ...heads, [alias]: bases[alias] }, `attr-${alias}`);
+          for (const { k, c, known, fresh, attribution } of toBisect) {
+            const log = path.join(outDir, `attr-${k + 1}-${alias}.log`);
+            const row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...withoutAlias(c.cmd).env }, timeoutSec, log });
+            let said = "";
+            let oversize = false;
+            try {
+              const stat = fs.statSync(log);
+              if (stat.size > 8 * 1024 * 1024) oversize = true;
+              else said = fs.readFileSync(log, "utf8");
+            } catch {}
+            const evidence = oversize ? { complete: false, truncated: true, sigs: [] } : failureEvidence(log, said);
+            const left = row.exit === 0 ? [] : evidence.sigs;
+            // gone without this repo's change: it passes, or none of the new failure lines is left
+            const remainingFresh = signatureDelta(known ?? [], left);
+            const gone = !row.timed_out && !gitAbsent({ exit: row.exit, text: said, argv: [String(c.cmd)] }) && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
+            attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone });
+            if (gone) attribution.introduced_by.push(alias);
           }
-          const left = row.exit === 0 ? [] : failureSignatures(log);
-          // gone without this repo's change: it passes, or none of the new failure lines is left
-          const remainingFresh = signatureDelta(known ?? [], left);
-          const evidence = failureEvidence(log);
-          let said = "";
-          try { said = fs.readFileSync(log, "utf8"); } catch {}
-          const gone = !row.timed_out && !gitAbsent({ exit: row.exit, text: said, argv: [String(c.cmd)] }) && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
-          attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone });
-          if (gone) attribution.introduced_by.push(alias);
+        } finally {
+          git(r.worktree, ["checkout", "-f", r.branch]);
+          if (headSha(r.worktree) !== heads[alias]) throw new InfraError(`attribution left ${r.worktree} off its merged head ${heads[alias]}`);
         }
+      }
+      for (const { k, c, attribution } of toBisect) {
         if (attribution.introduced_by.length) attribution.method = "bisect";
         else attribution.reason = attribution.reruns.some((x) => x.timed_out) ? "a rerun timed out" : "the failure stays whichever single repo is put back on its wave base";
+        verification[k] = { ...c, attribution };
       }
-      verification[k] = { ...c, attribution };
     }
   }
   return {
@@ -445,6 +564,7 @@ async function waveMerge(flags, outDir, partial) {
     }
   }
   required(flags, ["repo", "worktree", "branch", "manifest", "path-env"]);
+  const concurrency = checkConcurrency(flags);
   const [repo, wt, manifestFile] = ["repo", "worktree", "manifest"].map((k) => path.resolve(flags[k]));
   const { branch, "path-env": pathEnv } = flags;
   const timeoutSec = seconds(flags, "check-timeout-sec", 600);
@@ -462,7 +582,7 @@ async function waveMerge(flags, outDir, partial) {
   // (untracked files) is back.
   const runSetup = async (prefix) => {
     const results = [];
-    await trackingSetupOutput([wt], () => placeSecretFiles(repo, wt, manifest.secretFiles), async () => {
+    await trackingSetupOutput(manifest.setup.length ? [wt] : [], () => placeSecretFiles(repo, wt, manifest.secretFiles), async () => {
       for (const entry of manifest.setup) {
         const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
         results.push({ ...entry, ...r });
@@ -481,13 +601,23 @@ async function waveMerge(flags, outDir, partial) {
     if (baselineRev !== base_sha) git(wt, ["checkout", "-f", "--detach", baselineRev]);
     try {
       const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
-      baseline = [];
       const { env: baseEnv } = changedEvidence(path.join(outDir, "changed-files", "base.txt"), wt, manifest.changedFrom || baselineRev, baselineRev);
-      for (const [k, c] of manifest.verification.entries()) {
-        const log = path.join(outDir, `baseline-${k + 1}.log`);
-        const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log });
-        baseline.push({ ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
-      }
+      const baseEnvOf = makeEnvCache(manifest, pathEnv);
+      const baseEncoreCache = new Map();
+      const baseRan = new Map();
+      const baseLogCache = new Map();
+      const baseMeta = (log) => {
+        if (!baseLogCache.has(log)) baseLogCache.set(log, { ev: failureEvidence(log), integrity: baselineIntegrity(log) });
+        return baseLogCache.get(log);
+      };
+      baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
+        launch: (c, log) => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log }),
+        settle: (c, r) => {
+          const { ev, integrity } = baseMeta(r.log);
+          return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt) }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+        },
+        keyOf: (c) => encoreAppKey(wt, c.cmd, baseEncoreCache),
+      });
     } finally {
       resetWorktree(wt);
       if (baselineRev !== base_sha) git(wt, ["checkout", "-f", branch]);
@@ -508,15 +638,20 @@ async function waveMerge(flags, outDir, partial) {
 
   const merged = changedEvidence(path.join(outDir, "changed-files", "merged.txt"), wt, manifest.changedFrom || base_sha, head_sha);
   const ran = new Map(); // key -> the run's promise: a command shared by several entries runs once
-  const concurrency = checkConcurrency(flags);
+  const postEnvOf = makeEnvCache(manifest, pathEnv);
+  const postEncoreCache = new Map();
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     launch: (c, log) => runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
-    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })),
-    keyOf: () => encoreAppKey(wt),
+    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt) })),
+    keyOf: (c) => encoreAppKey(wt, c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
-    .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged.paths));
+    .map((c) => {
+      if (c.exit === 0) return withDependencyChanges(c, merged.paths);
+      const ev = failureEvidence(c.log);
+      return withDependencyChanges({ ...c, sigs: ev.sigs, failure_evidence: ev }, merged.paths);
+    });
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {

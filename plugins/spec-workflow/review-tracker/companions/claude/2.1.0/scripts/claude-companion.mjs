@@ -3,11 +3,12 @@
 // Wraps headless `claude -p` for code reviews and delegated tasks.
 // A successful run's stdout is always Claude's final answer, verbatim.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
@@ -341,18 +342,19 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
       if (shutdownStarted) killGroup("SIGKILL");
       // -p --output-format json prints one JSON object containing the final
       // answer (`result`) and the session id needed for --resume continuation.
+      let parsed = null;
       let parsedOk = false;
       let finalMessage = null;
       let sessionId = null;
       try {
-        const parsed = JSON.parse(stdout);
+        parsed = JSON.parse(stdout);
         parsedOk = true;
         if (typeof parsed.result === "string") finalMessage = parsed.result;
         if (typeof parsed.session_id === "string") sessionId = parsed.session_id;
       } catch {
         // Non-JSON stdout (older CLI, warnings): fall back to raw text.
       }
-      resolve({ code, signal, stdout, stderr, timedOut, sessionId, finalMessage, parsedOk });
+      resolve({ code, signal, stdout, stderr, timedOut, sessionId, finalMessage, parsedOk, parsed });
     });
     // If claude exits before consuming stdin, an unhandled EPIPE here would
     // crash the companion; the close handler reports the real failure.
@@ -377,11 +379,12 @@ async function runClaudeLane(opts) {
 }
 
 // Token usage of a session, summed from its transcript (one entry per assistant message id).
-function transcriptUsage(file) {
+export function transcriptUsage(file) {
   const total = {};
   const seen = new Set();
   try {
     for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      if (!line || !line.includes("assistant") || !line.includes("usage")) continue;
       let e;
       try { e = JSON.parse(line); } catch { continue; }
       const u = e?.type === "assistant" ? e.message?.usage : null;
@@ -393,6 +396,19 @@ function transcriptUsage(file) {
   return Object.keys(total).length ? total : null;
 }
 
+function findExecutableOnPath(name, env = process.env) {
+  const pathEnv = env.PATH ?? "";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, name);
+    try {
+      fs.accessSync(full, fs.constants.X_OK);
+      if (fs.statSync(full).isFile()) return full;
+    } catch {}
+  }
+  return "";
+}
+
 // The program a Rex lane session starts. A session running under a clauth profile (CLAUDE_CONFIG_DIR inside
 // ~/.clauth/profiles/<profile>/) starts its lanes the way that profile starts by hand: `clauth start <profile> …`
 // (iwc -> clauth start iwc, personal -> clauth start personal). SPEC_LANE_CLAUTH_PROFILE names another profile, or "0"
@@ -402,7 +418,7 @@ export function claudeLauncher(env = process.env) {
   const forced = env.SPEC_LANE_CLAUTH_PROFILE;
   const profile = forced === "0" ? null : forced || (env.CLAUDE_CONFIG_DIR ?? "").match(/\/\.clauth\/profiles\/([^/]+)(?:\/|$)/)?.[1] || null;
   if (profile) {
-    const bin = env.CLAUTH_BIN || (spawnSync("/bin/sh", ["-c", "command -v clauth"], { encoding: "utf8", env }).stdout || "").trim();
+    const bin = env.CLAUTH_BIN || findExecutableOnPath("clauth", env);
     if (bin) return { cmd: bin, pre: ["start", profile], resume: `clauth start ${profile}`, profile };
   }
   return { cmd: CLAUDE_BIN, pre: [], resume: "claude", profile: null };
@@ -470,19 +486,23 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
   });
   if (r.answer) {
     const usage = r.answer.transcript ? transcriptUsage(r.answer.transcript) : null;
-    const stdout = JSON.stringify({ result: r.answer.finalMessage, session_id: r.answer.sessionId, ...(usage ? { usage } : {}) });
-    return { code: 0, signal: null, stdout, stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, parsedOk: true };
+    const parsed = { result: r.answer.finalMessage, session_id: r.answer.sessionId, ...(usage ? { usage } : {}) };
+    const stdout = JSON.stringify(parsed);
+    return { code: 0, signal: null, stdout, stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, parsedOk: true, parsed };
   }
-  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", parsedOk: true };
-  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: r.failure ?? "the rex session failed", timedOut: false, sessionId: null, finalMessage: null, parsedOk: false };
+  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", parsedOk: true, parsed: null };
+  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: r.failure ?? "the rex session failed", timedOut: false, sessionId: null, finalMessage: null, parsedOk: false, parsed: null };
 }
 
 async function finish(result, timeoutSec) {
   // Preserve provider-reported usage before reducing the CLI response to its final message.
-  try {
-    const raw = JSON.parse(result.stdout);
-    if (raw.usage || raw.modelUsage) process.stderr.write("SPEC_FLOW_TELEMETRY " + JSON.stringify({ provider: "claude", usage: raw.usage ?? null, model_usage: raw.modelUsage ?? null, reported_cost_usd: raw.total_cost_usd ?? null }) + "\n");
-  } catch {}
+  let parsed = result.parsed;
+  if (parsed === undefined && result.stdout) {
+    try { parsed = JSON.parse(result.stdout); } catch { parsed = null; }
+  }
+  if (parsed && (parsed.usage || parsed.modelUsage)) {
+    process.stderr.write("SPEC_FLOW_TELEMETRY " + JSON.stringify({ provider: "claude", usage: parsed.usage ?? null, model_usage: parsed.modelUsage ?? null, reported_cost_usd: parsed.total_cost_usd ?? null }) + "\n");
+  }
   if (result.timedOut) {
     process.stderr.write(
       `claude-companion: claude run timed out after ${timeoutSec}s — partial output follows\n${result.parsedOk ? (result.finalMessage ?? "") : result.stdout}\n`
@@ -493,8 +513,7 @@ async function finish(result, timeoutSec) {
     const how = result.signal ? ` (signal ${result.signal})` : "";
     const tail = result.stderr.trim().split("\n").slice(-10).join("\n");
     // The CLI reports most failures (auth, quota, bad model) as a JSON result with is_error on stdout, not on stderr.
-    let detail = "";
-    try { const p = JSON.parse(result.stdout); detail = [Array.isArray(p.errors) ? p.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") : "", p.subtype && p.subtype !== "success" ? `subtype=${p.subtype}` : ""].filter(Boolean).join("\n"); } catch {}
+    const detail = parsed ? [Array.isArray(parsed.errors) ? parsed.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") : "", parsed.subtype && parsed.subtype !== "success" ? `subtype=${parsed.subtype}` : ""].filter(Boolean).join("\n") : "";
     const said = [(result.parsedOk ? result.finalMessage ?? "" : result.stdout).trim(), detail].filter(Boolean).join("\n").split("\n").slice(-10).join("\n");
     process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${[tail, said].filter(Boolean).join("\n")}\n`);
     process.exit(result.code || 1);
@@ -595,4 +614,8 @@ async function main() {
   die(`unknown subcommand '${sub}'`, true);
 }
 
-main().catch((err) => die(err && err.message ? err.message : String(err)));
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) main().catch((err) => die(err && err.message ? err.message : String(err)));
