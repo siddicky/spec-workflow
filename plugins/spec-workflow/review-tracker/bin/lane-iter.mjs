@@ -495,17 +495,42 @@ const normRel = (p) => p.replace(/^\.\//, "").replace(/\/+$/, "");
 // Files the checks read, as they exist at baseSha: the program when it is a repo path, plus every
 // argument that names a repo file or directory there.
 export function checkInputs(wt, baseSha, checks) {
-  const inputs = [];
+  const candidates = [];
   for (const c of checks) {
     for (const { token, program } of checkTokens(c.cmd)) {
       if (token.startsWith("/") || token.startsWith("~") || token.includes("$") || token.includes("*")) continue;
       const rel = normRel(token);
       if (!rel || rel === ".." || rel.startsWith("../")) continue;
-      if (!gitOk(wt, ["cat-file", "-e", `${baseSha}:${rel}`])) continue;
-      inputs.push({ path: rel, program, ac: c.ac ?? null, cmd: c.cmd });
+      candidates.push({ rel, program, ac: c.ac ?? null, cmd: c.cmd });
     }
   }
-  return inputs;
+  const present = existAtRevision(wt, baseSha, [...new Set(candidates.map((x) => x.rel))]);
+  return candidates.filter((x) => present.get(x.rel)).map(({ rel, program, ac, cmd }) => ({ path: rel, program, ac, cmd }));
+}
+
+// Which of `rels` exist as objects at `rev` (what `git cat-file -e <rev>:<rel>` answers, one spawn per path), asked in a
+// single `cat-file --batch-check`. A gitlink (listed as "submodule", where -e asks whether its commit is present), a path
+// git could not read back from a line of its own (a line break, a leading or trailing blank) and any answer that does
+// not line up with the question are asked one spawn at a time.
+export function existAtRevision(wt, rev, rels) {
+  const out = new Map();
+  const single = (rel) => gitOk(wt, ["cat-file", "-e", `${rev}:${rel}`]);
+  const batched = rels.filter((rel) => !/[\r\n\0]|^\s|\s$/.test(rel));
+  if (batched.length) {
+    const r = spawnSync("git", ["-C", wt, "cat-file", "--batch-check"], { input: batched.map((rel) => `${rev}:${rel}\n`).join(""), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (r.error) throw new InfraError(`git cat-file --batch-check: ${r.error.message}`);
+    const lines = r.stdout.split("\n");
+    lines.pop();
+    if (r.status === 0 && lines.length === batched.length && /^\S/.test(rev)) {
+      for (const [i, rel] of batched.entries()) {
+        const line = lines[i];
+        if (/^[0-9a-f]{40,64} (?:blob|tree|commit|tag) \d+$/.test(line)) out.set(rel, true);
+        else if (line === `${rev}:${rel} missing`) out.set(rel, false);
+      }
+    }
+  }
+  for (const rel of rels) if (!out.has(rel)) out.set(rel, single(rel));
+  return out;
 }
 
 // The test files a check command names that do not exist in the worktree yet (paths as written, `./` dropped, in
