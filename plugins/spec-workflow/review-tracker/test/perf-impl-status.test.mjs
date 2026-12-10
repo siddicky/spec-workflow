@@ -64,6 +64,7 @@ test("the lane's verdict reuses its receipt set, so a record fingerprints once f
   const lane = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
   sh(lane.command, { SPEC_RALPH_EXECUTOR_CMD: producer });
   const recorded = await measure("fingerprint", () => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id }));
+  assert.equal(recorded.count, 3, "the record fingerprints three times: four before the verdict reused its receipt set");
   await D.attest(run, lane.lane_id, "T-1");
 });
 
