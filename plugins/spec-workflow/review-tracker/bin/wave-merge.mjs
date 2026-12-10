@@ -54,16 +54,29 @@ function checkConcurrency(flags) {
 // fn(item, index) over `items` with at most `limit` in flight; results land at their item's index, so the order is the
 // list's whatever finishes first. With limit 1 the next item starts only once the last has finished (today's loop). The
 // first throw stops new items from starting and is rethrown once every item already running has settled: the caller's
-// process exits on a throw, and a check still running then would be left behind.
-export async function runPooled(items, limit, fn) {
+// process exits on a throw, and a check still running then would be left behind. `keyOf(item, index)` names a resource
+// an item holds while it runs (null: none): two items with the same key never run at once, and a worker that finds only
+// items whose key is busy waits for a running item to finish, then takes the first one it can, in list order.
+export async function runPooled(items, limit, fn, keyOf = () => null) {
   const results = new Array(items.length);
-  let next = 0;
+  const pending = items.map((_, i) => i);
+  const busy = new Set();
+  const waiters = [];
   let failure = null;
+  const take = () => {
+    const j = pending.findIndex((i) => { const k = keyOf(items[i], i); return k == null || !busy.has(k); });
+    return j < 0 ? -1 : pending.splice(j, 1)[0];
+  };
   const worker = async () => {
-    while (!failure) {
-      const i = next++;
-      if (i >= items.length) return;
-      try { results[i] = await fn(items[i], i); } catch (error) { failure ??= { error }; }
+    while (!failure && pending.length) {
+      const i = take();
+      if (i < 0) { await new Promise((resolve) => waiters.push(resolve)); continue; }
+      const k = keyOf(items[i], i);
+      if (k != null) busy.add(k);
+      try { results[i] = await fn(items[i], i); } catch (error) { failure ??= { error }; } finally {
+        if (k != null) busy.delete(k);
+        for (const wake of waiters.splice(0)) wake();
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -71,15 +84,20 @@ export async function runPooled(items, limit, fn) {
   return results;
 }
 
+// Verification commands that run in the same Encore app share its local test databases (`encore test` recreates them per
+// run), so two at once terminate each other's connections. They hold the app's directory as their key and run one at a
+// time; commands anywhere else keep the pool.
+export const encoreAppKey = (dir) => (dir && fs.existsSync(path.join(dir, "encore.app")) ? path.resolve(dir) : null);
+
 // One check list: each entry's command runs once however many entries name it (`ran`: key -> the run's promise, shared by
 // every list of the merge), and `settle` turns its row into the entry's result. The promise goes into `ran` before anything
 // is awaited, so an entry that names a command already running waits for that run instead of starting a second one. The
 // run's log is the first entry's: <prefix>-<its position>.log.
-const runChecks = (list, prefix, limit, ran, outDir, { launch, settle }) => runPooled(list, limit, async (c, k) => {
+const runChecks = (list, prefix, limit, ran, outDir, { launch, settle, keyOf }) => runPooled(list, limit, async (c, k) => {
   const key = runKey(c);
   if (!ran.has(key)) ran.set(key, launch(c, path.join(outDir, `${prefix}-${k + 1}.log`)));
   return settle(c, await ran.get(key));
-});
+}, keyOf);
 
 function secretList(value, what) {
   if (value === undefined) return [];
@@ -347,6 +365,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     // a property check (bound model files to compare first) is its own entry: the same command without them is not it
     launch: (c, log) => runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
     settle: (c, row) => ({ ...applyDelta(c, checkResult(c, row, { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null }),
+    keyOf: (c) => encoreAppKey(cwdOf(c.cmd)),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
     .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged(c.cmd).paths));
@@ -494,6 +513,7 @@ async function waveMerge(flags, outDir, partial) {
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     launch: (c, log) => runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
     settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })),
+    keyOf: () => encoreAppKey(wt),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
     .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged.paths));

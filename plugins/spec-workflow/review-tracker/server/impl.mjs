@@ -8985,8 +8985,18 @@ function landingLanes(s, id, lanes) {
 }
 export const taskLanded = (s, id) => {
   const t = producerOf(s, id);
-  return Boolean(t) && !OPEN_TASK.has(t.status) && !unlanded(s, t);
+  if (!t) return closedWithoutProducer(s, id);
+  return !OPEN_TASK.has(t.status) && !unlanded(s, t);
 };
+// A task closed on_base (its work is on the run's base) or waived (dropped on purpose) hands its work to no task, so
+// nothing will ever land in its place: it counts as landed, and what waited on it runs from the next merge on.
+function closedWithoutProducer(s, id, seen = new Set()) {
+  const t = s.tasks.find((x) => x.id === id);
+  if (!t || t.status !== "skipped" || seen.has(id)) return false;
+  seen.add(id);
+  if (t.resolution?.by_task) return closedWithoutProducer(s, t.resolution.by_task, seen);
+  return ["on_base", "waived"].includes(t.resolution?.kind);
+}
 // Activation (D15): a deferred Verification obligation joins a merge once every task it waits on has landed or lands in
 // this merge (`lanes`, the manifest's), the rule splitMergeChecks applies to an AC's merge check. An activated one names
 // the lanes it needs to land here; the others wait, naming the tasks that have not landed.
