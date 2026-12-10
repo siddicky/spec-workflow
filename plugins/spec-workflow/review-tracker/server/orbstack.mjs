@@ -21,7 +21,7 @@ const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 // Test seam: how often the costly reads below ran (a test reads the delta around one call).
-export const perf = { fingerprint: 0 };
+export const perf = { fingerprint: 0, receiptParses: 0 };
 function write(file, value) {
   const temp = file + "." + crypto.randomUUID();
   const bytes = JSON.stringify(value, null, 2) + "\n";
@@ -1756,11 +1756,34 @@ export function deploymentStore(stateDir) {
     }
     return failures;
   };
+  // A receipt is parsed once until its file changes. Receipts are written by `write` (a temp file renamed over the name),
+  // so a rewritten one has a new inode, mtime and size; all of them key the entry. A cached item is frozen: a caller that
+  // changed it would corrupt every later read, so it fails instead.
+  const receiptCache = new Map();
+  const RECEIPT_CACHE_MAX = 4096;
+  const deepFreeze = (value) => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) { Object.freeze(value); for (const v of Object.values(value)) deepFreeze(v); }
+    return value;
+  };
+  const receiptAt = (file) => {
+    const stat = fs.statSync(file, { bigint: true });
+    const sig = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`;
+    const hit = receiptCache.get(file);
+    if (hit?.sig === sig) return hit;
+    perf.receiptParses++;
+    const item = deepFreeze(json(file));
+    const entry = { sig, item, source: JSON.stringify(item.source) };
+    receiptCache.delete(file);
+    if (receiptCache.size >= RECEIPT_CACHE_MAX) receiptCache.delete(receiptCache.keys().next().value);
+    receiptCache.set(file, entry);
+    return entry;
+  };
   const receipts = (run, target, source) => {
     const dir = runDir(run);
     if (!fs.existsSync(dir)) return [];
-    return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
-      .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
+    const wanted = source ? JSON.stringify(source) : null;
+    return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => receiptAt(path.join(dir, file)))
+      .filter((entry) => (!target || entry.item.target === target.key) && (wanted === null || entry.source === wanted)).map((entry) => entry.item);
   };
   return { start, status, stop, check, prewarmFileBatch, probe, list, evidence, evidenceBytes, receipts, cleanup, adoptPreflightCaptures, runRepro, blockedRepro };
 }
