@@ -285,6 +285,7 @@ function readiness(st, a) {
     return { state: s === "done" ? "go" : s === "running" || s === "wait" ? "wait" : "gone", what: `the attester of ${a.args.lane_id} is not running and wrote no ATTEST line (${lane?.attest?.output_file})` };
   }
   if (a.tool === "record_wave_merge") {
+    if (st.merge_recording?.status === "running") return { state: "wait" };
     const s = mergeState(st);
     return { state: s === "done" ? "go" : s === "running" || s === "wait" ? "wait" : "gone", what: "the wave merge is not running and wrote no result.json" };
   }
@@ -451,6 +452,7 @@ async function main() {
         case "record_lane_attest":
           return { outcome: res.needs_reattest ? `ok: ${res.lane_id} flags unanswered, re-attest` : `ok: ${res.lane_id} ${res.stance} -> ${res.lane_status}, task ${res.task_status}` };
         case "record_wave_merge":
+          if (res?.pending) return { outcome: `ok: wave ${res.wave ?? "?"} merge recording in background (${res.job_id})` };
           return { outcome: `ok: wave ${res.wave ?? "?"} merge recorded${res.all_checks_passed === false ? ", checks failed" : ""}${(res.conflicts ?? []).length ? `, ${res.conflicts.length} conflict(s)` : ""}` };
         default:
           return { outcome: "ok" };

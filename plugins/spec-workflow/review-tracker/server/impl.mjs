@@ -2064,7 +2064,7 @@ export function registerImplTools(tools, H) {
     if (multi(s)) return alias ? repoOf(s, alias)?.base_sha ?? null : null;
     return s.base_sha ?? null;
   };
-  const autoRuntimeClaims = async (s, target, claims) => {
+  const autoRuntimeClaims = async (s, target, claims, onProgress = null) => {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
     const { missing } = runtimeReceiptSet(s, target, claims);
@@ -2074,9 +2074,40 @@ export function registerImplTools(tools, H) {
     try {
       deployment = await startDeployment(s, target, {});
       const proofBatch = new Map();
+      // Group claims by service so independent containers (e.g. ms-backend and legacy-php) run concurrently
+      // while claims within one service stay serialized (preserving Encore's shared local test-DB isolation).
+      const byService = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
+        const def = { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id };
+        const svc = def.service || "__default__";
+        if (!byService.has(svc)) byService.set(svc, []);
+        byService.get(svc).push(def);
       }
+      const phpConcurrency = Math.max(1, Number.parseInt(process.env.REVIEW_TRACKER_PHP_CONCURRENCY ?? "2", 10) || 2);
+      const progress = {
+        total_claims: configured.length,
+        completed_claims: 0,
+        services: Object.fromEntries([...byService.entries()].map(([svc, defs]) => [svc, { total: defs.length, completed: 0 }])),
+      };
+      onProgress?.({ ...progress, services: structuredClone(progress.services) });
+      await Promise.all([...byService.entries()].map(async ([service, defs]) => {
+        if (typeof H.runtimeStore.prewarmFileBatch === "function") {
+          const maxTimeout = Math.max(120, ...defs.map((d) => Number(d.timeout_sec) || 120));
+          await H.runtimeStore.prewarmFileBatch(s.run_id, {
+            deployment_id: deployment.deployment_id,
+            service,
+            checks: defs,
+            timeout_sec: Math.min(maxTimeout, s.claim_check_ceiling_sec ?? 600),
+            php_concurrency: phpConcurrency,
+          }, proofBatch);
+        }
+        for (const def of defs) {
+          await H.runtimeStore.check(s.run_id, def, s.claim_check_ceiling_sec, proofBatch);
+          progress.completed_claims++;
+          progress.services[service].completed++;
+          onProgress?.({ ...progress, services: structuredClone(progress.services) });
+        }
+      }));
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
   };
@@ -6683,20 +6714,101 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // In-flight record_wave_merge jobs keyed by "<run_id>:wave-<n>:<attempt_id>". Keeps long container proof
+  // runs from hitting the 1800s MCP idle timeout: record_wave_merge waits up to wait_sec (default 900s, or 0
+  // with async: true), returns { status: "running", pending: true, job_id, progress } if still working, and
+  // delivers the completed result idempotently on the next poll without starting a duplicate deployment.
+  const mergeRecordJobs = new Map();
+  const activeMergeJob = (runId) => {
+    for (const job of mergeRecordJobs.values()) {
+      if (job.run_id === runId && job.status === "running") {
+        return {
+          job_id: job.job_id,
+          wave: job.wave,
+          status: job.status,
+          started_at: job.started_at,
+          elapsed_sec: Math.round((Date.now() - job.started_ms) / 1000),
+          ...(job.progress ? { progress: job.progress } : {}),
+        };
+      }
+    }
+    return null;
+  };
+  const waitForMergeJob = async (job, waitSec) => {
+    if (job.status !== "running" || waitSec <= 0) return;
+    let timer;
+    try {
+      await Promise.race([
+        job.promise.catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, Math.min(waitSec * 1000, 2 ** 31 - 1));
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
-    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
+    schema: {
+      type: "object",
+      required: ["run_id"],
+      properties: {
+        run_id: { type: "string" },
+        async: { type: "boolean", description: "Return immediately with {status:'running', pending:true, job_id} if runtime verification is needed; poll by calling record_wave_merge again" },
+        wait_sec: { type: "number", description: "Seconds to wait before returning a pending job status (default 900; 0 returns immediately)" },
+      },
+    },
     async run(params) {
       const pre = loadImpl(params.run_id);
       H.requireOpen(pre);
       const initialWave = needWave(pre);
       if (!initialWave.merge_assigned) throw new ToolError("assign_wave_merge first");
+      const jobKey = `${params.run_id}:wave-${initialWave.n}:${initialWave.merge_assigned.attempt_id ?? "0"}`;
+      const existing = mergeRecordJobs.get(jobKey);
+      const defaultWait = Number(process.env.REVIEW_TRACKER_RECORD_MERGE_WAIT_SEC ?? 900);
+      const waitSec = params.async === true
+        ? 0
+        : (typeof params.wait_sec === "number" && Number.isFinite(params.wait_sec) && params.wait_sec >= 0 ? params.wait_sec : (Number.isFinite(defaultWait) && defaultWait >= 0 ? defaultWait : 900));
+
+      const settleJob = async (job) => {
+        await waitForMergeJob(job, waitSec);
+        if (job.status === "done") {
+          mergeRecordJobs.delete(jobKey);
+          return job.result;
+        }
+        if (job.status === "error") {
+          mergeRecordJobs.delete(jobKey);
+          throw job.error;
+        }
+        return {
+          status: "running",
+          pending: true,
+          job_id: job.job_id,
+          run_id: params.run_id,
+          wave: job.wave,
+          started_at: job.started_at,
+          elapsed_sec: Math.round((Date.now() - job.started_ms) / 1000),
+          ...(job.progress ? { progress: job.progress } : {}),
+          next: "call record_wave_merge again to poll until completion",
+        };
+      };
+
+      if (existing) return settleJob(existing);
       if (initialWave.merge) throw new ToolError(`wave ${initialWave.n} merge is already recorded`);
       assignedReproRows(initialWave);
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
+      if (multi(pre)) {
+        const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
+        if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
+      }
+
+      const executeRecord = async (onProgress) => {
       const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
       const anyFailing = hostRows.some((c) => c.exit !== 0) || [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].some((c) => !checkOk(c));
       const hostSecrets = anyFailing ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
@@ -6707,10 +6819,6 @@ export function registerImplTools(tools, H) {
         ...(Array.isArray(c.sigs) && c.sigs.length ? { sigs: hostDisplayNew(c, c.sigs, secretModel) } : {}),
         ...(Array.isArray(c.failure_evidence?.sigs) && c.failure_evidence.sigs.length ? { failure_evidence: { ...c.failure_evidence, sigs: hostDisplayNew(c, c.failure_evidence.sigs, secretModel) } } : {}),
       };
-      if (multi(pre)) {
-        const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
-        if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
-      }
       const heads = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].head_sha])) : null;
       const bases = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].base_sha])) : null;
       const expected = heads ?? r.head_sha;
@@ -6728,7 +6836,7 @@ export function registerImplTools(tools, H) {
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
         const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
         if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? []), ...(r.activated_verification ?? [])].every(checkOk))
-          await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
+          await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims, onProgress);
       }
       let reproProof = null;
       if (pre.repro_container?.on && (r.merge_checks ?? []).some((row) => namedRepros(row).length)) {
@@ -6983,6 +7091,26 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         note: openRemoteHolds(s).length ? "resolve_remote_hold, then continue this build" : wave.verification_retry ? "retry_wave_verification next" : "open_wave_gate next",
       };
+      };
+
+      const job = {
+        job_id: `merge-${initialWave.n}-${crypto.randomBytes(6).toString("hex")}`,
+        run_id: params.run_id,
+        wave: initialWave.n,
+        started_at: H.nowIso(),
+        started_ms: Date.now(),
+        status: "running",
+        progress: null,
+        result: null,
+        error: null,
+        promise: null,
+      };
+      job.promise = executeRecord((progress) => { job.progress = progress; }).then(
+        (res) => { job.status = "done"; job.result = res; },
+        (err) => { job.status = "error"; job.error = err; },
+      );
+      mergeRecordJobs.set(jobKey, job);
+      return settleJob(job);
     },
   };
 
@@ -8103,6 +8231,7 @@ export function registerImplTools(tools, H) {
                 ? { cycle: null, status: "open", no_review: true }
                 : null,
         })),
+        ...(activeMergeJob(s.run_id) ? { merge_recording: activeMergeJob(s.run_id) } : {}),
         next,
         // the same steps as {tool, args, mechanical, why} for a dispatcher: mechanical means no judgement is needed (assign or
         // record a lane iteration or attest, route_wave with candidates, assign or record a wave merge). A hint that only

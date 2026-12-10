@@ -7,7 +7,15 @@ import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
 import { classifyRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
-import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
+import { gitAbsent, GIT_ABSENT_REASON, COMPARATOR_VERSION } from "../bin/check-delta.mjs";
+import {
+  parseDecomposableCheck,
+  synthesizeCheckArgv,
+  structuredCheckProblem,
+  stepCacheKey,
+  deploymentFingerprint,
+  prewarmServiceSteps,
+} from "./runtime-proof-batch.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -1068,30 +1076,169 @@ export function deploymentStore(stateDir) {
       comparator_version: COMPARATOR_VERSION, dependency_changes: dependencyChanges ?? [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
   };
+  const snapshotServices = async (dir, info, service, batch) => {
+    const snapKey = `snap:${info.deployment_id}`;
+    let snap = batch?.snapshots?.get(snapKey) ?? null;
+    if (!snap) {
+      const rows = await services(dir, info);
+      const live = rows.filter(healthy);
+      const images = Object.fromEntries(await Promise.all(live.map(async (row) => {
+        const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
+        return [row.id, { service: row.service, image: stdout.trim() }];
+      })));
+      snap = { rows, live, images };
+      if (batch) (batch.snapshots ??= new Map()).set(snapKey, snap);
+    }
+    const selected = snap.rows.filter((row) => row.service === service && healthy(row));
+    if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
+    return snap;
+  };
+  const makeContainerExecRunner = (dir, info, service) => async (argv, timeoutSec) => {
+    const t0 = Date.now();
+    try {
+      const out = await containerExec(dir, info, service, argv, timeoutSec);
+      return { stdout: out.stdout ?? "", stderr: out.stderr ?? "", exitCode: 0, killed: false, durationMs: Date.now() - t0 };
+    } catch (err) {
+      return {
+        stdout: err.stdout ?? "",
+        stderr: err.stderr ?? "",
+        exitCode: Number.isInteger(err.code) ? err.code : null,
+        killed: !!err.killed || !Number.isInteger(err.code),
+        durationMs: Date.now() - t0,
+      };
+    }
+  };
+  // Pre-execute all distinct decomposable test files for one service on a ready deployment, batching
+  // Vitest/Encore files into one runner process and deduplicating repeated PHP/bash steps across claims.
+  const prewarmFileBatch = async (run, { deployment_id: id, service, checks, timeout_sec = 300, php_concurrency = 2 }, batch) => {
+    if (!batch || !Array.isArray(checks) || !checks.length) return { executed: 0, batched: 0, solo: 0 };
+    const dir = location(run, id);
+    const info = metadata(dir);
+    if (info.status !== "ready") throw new Error("deployment is not ready");
+    const { images } = await snapshotServices(dir, info, service, batch);
+    const fingerprint = deploymentFingerprint(info, images);
+    if (!fingerprint) return { executed: 0, batched: 0, solo: 0 };
+    const steps = [];
+    for (const def of checks) {
+      const parsed = parseDecomposableCheck(def);
+      if (parsed) steps.push(...parsed.steps);
+    }
+    if (!steps.length) return { executed: 0, batched: 0, solo: 0 };
+    return prewarmServiceSteps({
+      service,
+      fingerprint,
+      steps,
+      timeoutSec: timeout_sec,
+      phpConcurrency: php_concurrency,
+      batch,
+      execInService: makeContainerExecRunner(dir, info, service),
+    });
+  };
   // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) adds the comparator's observation
   // to the receipt; `strategy: "baseline-delta"` with a `baseline` record then judges the run with the shared comparator:
   // a non-zero exit by gateVerdict (a recognized failure through judgeDelta), and an exit-zero run that does not
   // classify as passed (an execution or infrastructure error) is blocked with gateVerdict's reason. Both judge the
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false }, ceiling, batch) => {
-    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
+  const check = async (run, params, ceiling, batch) => {
+    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix } = params;
+    const argv = synthesizeCheckArgv(params) ?? params.argv;
+    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
     const info = metadata(dir);
     if (info.status !== "ready") throw new Error("deployment is not ready");
-    const rows = await services(dir, info);
-    const live = rows.filter(healthy);
-    const selected = rows.filter((row) => row.service === service && healthy(row));
-    if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
-    const images = Object.fromEntries(await Promise.all(live.map(async (row) => {
-      const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
-      return [row.id, { service: row.service, image: stdout.trim() }];
-    })));
+    const { images } = await snapshotServices(dir, info, service, batch);
+    const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
+
+    // File-level proof memoization & runner batching path: decomposes structured ({ runner, files }) or
+    // recognized test-file chains so each distinct file executes once per (deployment, revision, service, file),
+    // while every claim still emits its own revision-bound E-* receipt.
+    const decomposed = batch ? parseDecomposableCheck({ ...params, argv }) : null;
+    const fingerprint = decomposed ? deploymentFingerprint(info, images) : null;
+    if (decomposed && fingerprint) {
+      await prewarmServiceSteps({
+        service,
+        fingerprint,
+        steps: decomposed.steps,
+        timeoutSec: timeout_sec,
+        batch,
+        execInService: makeContainerExecRunner(dir, info, service),
+      });
+      const fileProofs = [];
+      const reusedFiles = {};
+      let firstFailure = null;
+      let allReused = true;
+      for (const step of decomposed.steps) {
+        const k = stepCacheKey(fingerprint, service, step);
+        const res = batch.fileResults?.get(k) ?? null;
+        if (!res || !res.ok) {
+          allReused = false;
+          if (!firstFailure) firstFailure = res ?? { exitCode: 1, reason: `${step.file}: file proof missing` };
+          fileProofs.push({ file: step.file, runner: step.kind, outcome: "blocked", ...(res?.reason ? { reason: res.reason } : {}) });
+          continue;
+        }
+        const owner = res.ownerEvidenceId ?? null;
+        if (owner && owner !== evidenceId) {
+          reusedFiles[step.file] = owner;
+        } else {
+          res.ownerEvidenceId = evidenceId;
+          allReused = false;
+        }
+        fileProofs.push({
+          file: step.file,
+          runner: step.kind,
+          outcome: "verified",
+          ...(res.passedCount !== undefined ? { passed_tests: res.passedCount, total_tests: res.totalCount } : {}),
+          ...(res.durationMs !== undefined && res.durationMs !== null ? { duration_ms: res.durationMs } : {}),
+          ...(res.wallMs !== undefined && res.wallMs !== null ? { wall_ms: res.wallMs } : {}),
+          ...(res.batched ? { batched: true, batch_size: res.batchSize } : {}),
+          ...(owner && owner !== evidenceId ? { reused_from: owner } : {}),
+        });
+      }
+      const outcome = firstFailure ? "blocked" : verdict;
+      const exitCode = firstFailure ? (firstFailure.exitCode ?? 1) : 0;
+      const reason = firstFailure ? firstFailure.reason : undefined;
+      const reusedIds = Object.values(reusedFiles);
+      const receipt = {
+        evidence_id: evidenceId,
+        run_id: run,
+        deployment_id: id,
+        ...(allReused && reusedIds.length ? { reused_from: reusedIds[0] } : {}),
+        ...(Object.keys(reusedFiles).length ? { reused_files: reusedFiles } : {}),
+        file_proofs: fileProofs,
+        target: info.target,
+        source: info.source,
+        recipe_digest: info.recipe_digest,
+        ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}),
+        images,
+        claim,
+        service,
+        argv,
+        expected,
+        observation,
+        outcome,
+        exit_code: exitCode,
+        ...(level ? { level } : {}),
+        ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
+        ...(lifecycle ? {
+          strategy: strategy ?? null,
+          observation_class: outcome === "verified" ? "passed" : "failed",
+          failure_signatures: [],
+          new_signatures: [],
+          signatures_capped: false,
+          comparator_version: COMPARATOR_VERSION,
+          dependency_changes: info.dependency_changes?.[service] ?? [],
+        } : {}),
+        finished_at: new Date().toISOString(),
+      };
+      write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+      return receipt;
+    }
+
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
     const retained = key ? batch.get(key) ?? null : null;
-    const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
     async function hashArtifact() {
       const { stdout } = await containerExec(dir, info, service, ["sha256sum", "--", artifact_path], timeout_sec);
       const match = stdout.match(/^([a-f0-9]{64}) [ *][^\r\n]+\r?\n?$/);
@@ -1323,7 +1470,7 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, probe, list, evidence, evidenceBytes, receipts, cleanup, adoptPreflightCaptures, runRepro, blockedRepro };
+  return { start, status, stop, check, prewarmFileBatch, probe, list, evidence, evidenceBytes, receipts, cleanup, adoptPreflightCaptures, runRepro, blockedRepro };
 }
 
 // A container baseline record is {claim, base_commit, sigs, capped, truncated, environment, comparator, digest}; its digest
@@ -1341,12 +1488,15 @@ export function manualReceiptMatches(procedure, receipt) {
     procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path }, ceiling = 600) {
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix }, ceiling = 600) {
   if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
     return `timeout_sec must be an integer from 1 through ${ceiling}`;
+  const structProblem = structuredCheckProblem({ runner, files, cwd, prefix });
+  if (structProblem) return structProblem;
+  const effectiveArgv = synthesizeCheckArgv({ argv, runner, files, cwd, prefix, expected }) ?? argv;
   if (typeof claim !== "string" || !claimPattern.test(claim) ||
       typeof service !== "string" || !servicePattern.test(service) ||
-      !Array.isArray(argv) || !argv[0] || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
+      !Array.isArray(effectiveArgv) || !effectiveArgv[0] || effectiveArgv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
       typeof expected !== "string" || !expected.trim() || expected.includes("\n") || expected.length > 1000 ||
       typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
       !["verified", "contradicted"].includes(verdict))
