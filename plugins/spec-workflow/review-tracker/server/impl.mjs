@@ -2049,7 +2049,10 @@ export function registerImplTools(tools, H) {
   const requireRuntimeClaims = (s, target, claims) => {
     claims = needsReceipt(s, target.key.startsWith("lane:") ? withoutFinalManual(s, claims) : claims);
     if (!s.runtime || !claims.length) return {};
-    const current = runtimeReceiptSet(s, target, claims);
+    return receiptEvidence(target, runtimeReceiptSet(s, target, claims));
+  };
+  // The evidence of a receipt set whose claims are all proven, or the refusal naming what is not
+  const receiptEvidence = (target, current) => {
     if (current.missing.length) {
       const rest = current.missing.filter((claim) => !current.foreign.includes(claim));
       const parts = [];
@@ -2072,7 +2075,8 @@ export function registerImplTools(tools, H) {
     if (!s.runtime || !claims.length) return { evidence: {} };
     const current = runtimeReceiptSet(s, target, claims);
     const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === "blocked");
-    if (!blocked.length || blocked.length !== current.missing.length) return { evidence: requireRuntimeClaims(s, target, claims) };
+    // the claims are already filtered and the set is theirs: reuse it rather than fingerprint the target again
+    if (!blocked.length || blocked.length !== current.missing.length) return { evidence: receiptEvidence(target, current) };
     return { ...(Object.keys(current.evidence).length ? { evidence: current.evidence } : {}), failures: blocked.map((claim) => {
       const receipt = current.latest.get(claim);
       const image = Object.values(receipt.images ?? {}).find((item) => item?.service === receipt.service)?.image ?? null;
