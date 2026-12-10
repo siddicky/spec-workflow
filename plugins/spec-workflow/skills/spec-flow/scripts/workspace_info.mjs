@@ -5,7 +5,7 @@
 // Usage: node workspace_info.mjs [path] [--plan <plan.md>]   (--plan adds the plan's ## Repos and whether any is held)
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, execFile } from "node:child_process";
 import { findWorkspace, readMarker, workspaceRepos, readState, nestedRepos, MARKER } from "../../../review-tracker/server/workspace.mjs";
 import { planRepos } from "../../../review-tracker/server/impl.mjs";
 
@@ -87,9 +87,15 @@ if (plan) {
     out.plan.unknown = pr.aliases.filter((a) => !Object.hasOwn(out.repos, a));
     out.plan.held = pr.aliases.filter((a) => out.claims[a]).map((a) => ({ alias: a, run_id: out.claims[a].run_id, slug: out.claims[a].slug }));
     out.plan.nested = nestedRepos(Object.fromEntries(pr.aliases.filter((a) => out.repos[a]).map((a) => [a, out.repos[a]])));
-    out.plan.dirty = pr.aliases
-      .filter((a) => out.repos[a])
-      .filter((a) => spawnSync("git", ["-C", out.repos[a], "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }).stdout.trim() !== "");
+    // one git status per repo, run at once; the aliases keep the plan's order
+    const known = pr.aliases.filter((a) => out.repos[a]);
+    const changed = await Promise.all(known.map((a) => new Promise((resolve, reject) =>
+      execFile("git", ["-C", out.repos[a], "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }, (err, stdout) => {
+        // a git that exits non-zero still has its output read, as before; a git that cannot start is an error
+        if (err && typeof err.code !== "number") reject(err);
+        else resolve(stdout.trim() !== "");
+      }))));
+    out.plan.dirty = known.filter((_, i) => changed[i]);
   } else if (pr) out.plan.problems = [...out.plan.problems, `the plan declares "## Repos" but no ${MARKER} is above ${start}`];
 }
 console.log(JSON.stringify(out, null, 1));
