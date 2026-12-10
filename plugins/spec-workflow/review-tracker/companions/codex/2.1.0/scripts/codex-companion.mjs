@@ -483,7 +483,9 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
   if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
   for (const c of configs ?? []) args.push("--config", c);
   args.push("--config", `notify=${JSON.stringify([process.execPath, REX_TURN_END, files.events])}`);
-  args.push("--config", `projects.${JSON.stringify(cwd)}.trust_level="trusted"`);
+  // an inline table: codex 0.175 splits a dotted -c key on every dot, quoted or not, so a path holding a dot
+  // (.spec-ralph) became an unknown field and the session exited before its first turn
+  args.push("--config", `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`);
   args.push("--", prompt);
   let threadId = resumeThreadId ?? null;
   const pick = (events) => {
