@@ -336,7 +336,7 @@ function pickVendor({ point, tier, facts, menu, fixed }) {
   if (guardKind(point) !== "executor") return { vendor: fixed.vendor, reason: "the lane's vendor" };
   if (facts.locked_vendor) return { vendor: facts.locked_vendor, reason: "locked to the task at its first executor assignment" };
   const mapped = menu?.executor_vendor?.[tier];
-  if (mapped === "claude" || mapped === "codex") return { vendor: mapped, reason: `executor_vendor ${tier} -> ${mapped}` };
+  if (VENDORS.includes(mapped)) return { vendor: mapped, reason: `executor_vendor ${tier} -> ${mapped}` };
   return { vendor: fixed.vendor, reason: "the run's executor (executor_vendor says run)" };
 }
 

@@ -221,7 +221,7 @@ function render(s) {
     row("Routing ceiling", c.value === null ? "none" : `${c.value} (saved)`),
     row("Routing menu", m.source === "saved" ? "saved" : `shipped default (${SHIPPED_MENU})`),
   ];
-  for (const cli of ["claude", "codex"]) for (const e of m.menu[cli] ?? []) lines.push(`  ${cli.padEnd(8)} ${e.tier.padEnd(10)} ${e.model}  ${e.effort}`);
+  for (const cli of ["claude", "codex", "agy"]) for (const e of m.menu[cli] ?? []) lines.push(`  ${cli.padEnd(8)} ${e.tier.padEnd(10)} ${e.model}  ${e.effort}`);
   lines.push(`  executor vendor ${Object.entries(m.menu.executor_vendor).map(([tier, vendor]) => `${tier}=${vendor}`).join(" ")}`);
   lines.push(row("Run arguments", JSON.stringify(s.args)));
   return lines.join("\n");

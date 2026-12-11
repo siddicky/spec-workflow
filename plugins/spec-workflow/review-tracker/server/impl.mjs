@@ -5634,7 +5634,7 @@ export function registerImplTools(tools, H) {
       prev_tier: prevTier,
       min_tier: minTier,
       fixed_reason: fixedReason,
-      locked_vendor: task.routing_vendor === "claude" || task.routing_vendor === "codex" ? task.routing_vendor : null,
+      locked_vendor: EXECUTORS.includes(task.routing_vendor) ? task.routing_vendor : null,
       tests_docs_only: null,
       changed_lines: null,
     };

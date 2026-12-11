@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const COMPANION = path.join(here, "../companions/agy/0.1.0/scripts/agy-companion.mjs");
 
-const { parseAgyStream, judgeRun, readOnlySettings, agyHookConfig, pickAgyEvents } = await import(COMPANION);
+const { parseAgyStream, judgeRun, readOnlySettings, stageWorktreeMcp, transcriptUsage, agyHookConfig, pickAgyEvents } = await import(COMPANION);
 const { ensureAgyLaneServer } = await import("../companions/_shared/lane-mcp.mjs");
 const { resolveModelConfig } = await import("../server/model-config.mjs");
 const { effortError } = await import("../server/prompts.mjs");
-const { defaultMenu, validateMenu } = await import("../server/router.mjs");
+const { defaultMenu, validateMenu, questions, replayDecision } = await import("../server/router.mjs");
 
 const ANSWER = "review body\nVERDICT: SHIP";
 const CONV_ID = "11111111-2222-4333-8444-555555555555";
@@ -126,8 +126,11 @@ process.stdin.on("end", () => {
     assert.equal(cap.argv[cap.argv.indexOf("--effort") + 1], "high");
     const settings = JSON.parse(cap.argv[cap.argv.indexOf("--settings") + 1]);
     assert.equal(settings.toolPermission, "always-proceed");
-    assert.ok(settings.permissions.deny.includes("write_file"));
-    assert.ok(settings.permissions.deny.includes("edit_file"));
+    assert.ok(settings.permissions.deny.includes("write_file(*)"));
+    // COMPANION_NO_SANDBOX=1 simulates no OS sandbox (e.g., Linux): shell execution must also be denied.
+    assert.ok(settings.permissions.deny.includes("command(*)"));
+    assert.ok(settings.permissions.deny.includes("unsandboxed(*)"));
+    assert.match(r.stderr, /no OS read-only sandbox active; denying shell commands/);
     const msg = JSON.parse(cap.stdin.trim());
     assert.deepEqual(msg, { event: "user", message: { content: "Review this diff" } });
 
@@ -171,6 +174,40 @@ process.stdin.on("end", () => {
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(fs.readFileSync(seenMcpPath, "utf8"), "present");
     assert.equal(fs.existsSync(path.join(root, ".agents", "mcp_config.json")), false, "staged mcp_config.json must be cleaned up");
+
+    // Existing non-conflicting .agents/mcp_config.json: merges both configs and restores exact original bytes on exit
+    const agentsDir = path.join(root, ".agents");
+    const targetMcp = path.join(agentsDir, "mcp_config.json");
+    fs.mkdirSync(agentsDir, { recursive: true });
+    const origRaw = JSON.stringify({ mcpServers: { projectTool: { command: "node", args: ["tool.mjs"] } } }, null, 2) + "\n";
+    fs.writeFileSync(targetMcp, origRaw);
+    const seenMergedPath = path.join(root, "seen-merged.json");
+    const mergeScript = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  fs.copyFileSync(path.join(process.cwd(), ".agents", "mcp_config.json"), ${JSON.stringify(seenMergedPath)});
+  process.stdout.write(${JSON.stringify(STREAM_OK)});
+});
+`;
+    const { r: mergedRun } = runCompanion(["task", "--full-access", "--mcp-config", qaMcp, "Do work"], { fakeScript: mergeScript, cwd: root });
+    assert.equal(mergedRun.status, 0, mergedRun.stderr);
+    const seenMerged = JSON.parse(fs.readFileSync(seenMergedPath, "utf8"));
+    assert.deepEqual(Object.keys(seenMerged.mcpServers).sort(), ["playwright", "projectTool"]);
+    assert.equal(fs.readFileSync(targetMcp, "utf8"), origRaw, "original .agents/mcp_config.json must be restored byte-for-byte");
+
+    // Conflicting server name in existing .agents/mcp_config.json fails loudly instead of silently skipping QA config
+    const conflictRaw = JSON.stringify({ mcpServers: { playwright: { command: "other-bin", args: ["--custom"] } } }, null, 2) + "\n";
+    fs.writeFileSync(targetMcp, conflictRaw);
+    const { r: conflictRun } = runCompanion(["task", "--full-access", "--mcp-config", qaMcp, "Do work"], { fakeScript: mergeScript, cwd: root });
+    assert.equal(conflictRun.status, 1);
+    assert.match(conflictRun.stderr, /conflicts with existing .* on server\(s\): playwright/);
+    assert.equal(fs.readFileSync(targetMcp, "utf8"), conflictRaw, "conflicting config must remain untouched");
+
+    // Malformed existing .agents/mcp_config.json fails explicitly
+    fs.writeFileSync(targetMcp, "{bad json");
+    assert.throws(() => stageWorktreeMcp(root, qaMcp), /cannot merge QA MCP config/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -273,13 +310,84 @@ test("model-config, prompts, routing menu, and Rex event helpers support agy", (
   assert.equal(missingAgy.ok, false);
   assert.match(missingAgy.error, /routing_menu\.agy/);
 
-  // Rex hook config & event picking
+  // Rex hook config, event picking, and transcript usage telemetry
   const hk = agyHookConfig("/tmp/turn-end.mjs", "/usr/bin/node");
   assert.ok(Array.isArray(hk.Stop) && hk.Stop[0].command.includes("SPEC_LANE_TURN_END"));
-  const picked = pickAgyEvents([{ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastAssistantMessage: "DONE", conversationId: CONV_ID }]);
-  assert.equal(picked.status, "SUCCESS");
-  assert.equal(picked.finalMessage, "DONE");
-  assert.equal(readOnlySettings("/repo").permissions.deny.includes("write_file"), true);
+  const tDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-usage-"));
+  try {
+    const tFile = path.join(tDir, "transcript.jsonl");
+    fs.writeFileSync(tFile, [
+      JSON.stringify({ step_index: 1, step_type: "agent_response", usage: { input_tokens: 40, output_tokens: 10, thinking_tokens: 4, cache_read_tokens: 0, total_tokens: 50 } }),
+      JSON.stringify({ step_index: 1, step_type: "agent_response", usage: { input_tokens: 40, output_tokens: 10, thinking_tokens: 4, cache_read_tokens: 0, total_tokens: 50 } }),
+      JSON.stringify({ stepIdx: 2, step_type: "agent_response", usage: { inputTokens: 60, outputTokens: 15, thinkingTokens: 6, cacheReadTokens: 20, totalTokens: 75 } }),
+    ].join("\n") + "\n");
+    assert.deepEqual(transcriptUsage(tFile), {
+      input_tokens: 100,
+      output_tokens: 25,
+      thinking_tokens: 10,
+      cache_read_tokens: 20,
+      total_tokens: 125,
+    });
+    const picked = pickAgyEvents([{ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", lastAssistantMessage: "DONE", conversationId: CONV_ID, transcriptPath: tFile }]);
+    assert.equal(picked.status, "SUCCESS");
+    assert.equal(picked.finalMessage, "DONE");
+    assert.deepEqual(picked.usage, {
+      input_tokens: 100,
+      output_tokens: 25,
+      thinking_tokens: 10,
+      cache_read_tokens: 20,
+      total_tokens: 125,
+    });
+    // Feeding Rex-shaped result envelope into judgeRun emits SPEC_FLOW_TELEMETRY
+    const rexEnvelope = JSON.stringify({ event: "result", result: { conversation_id: CONV_ID, status: "SUCCESS", response: picked.finalMessage, usage: picked.usage } }) + "\n";
+    const judged = judgeRun({ code: 0, signal: null, stdout: rexEnvelope, stderr: "", timedOut: false }, 60);
+    assert.equal(judged.code, 0);
+    assert.ok(judged.notes.some((n) => n.startsWith("SPEC_FLOW_TELEMETRY ") && n.includes('"input_tokens":100')));
+  } finally {
+    fs.rmSync(tDir, { recursive: true, force: true });
+  }
+
+  // Read-only settings: sandboxed allows shell under OS sandbox, unsandboxed denies command(*) and unsandboxed(*)
+  assert.deepEqual(readOnlySettings("/repo", { sandboxed: true }).permissions.deny, ["write_file(*)"]);
+  assert.deepEqual(readOnlySettings("/repo", { sandboxed: false }).permissions.deny, ["write_file(*)", "command(*)", "unsandboxed(*)"]);
+});
+
+test("router pickVendor selects explicit high=agy even when the run default executor is claude", () => {
+  const def = defaultMenu();
+  const menu = { ...def, executor_vendor: { quick: "run", standard: "run", high: "agy" } };
+  const q = questions();
+  const legendOf = (name) => Object.fromEntries(q[name].criteria.map((c, i) => [String(i), c]));
+  const score = (name, val) => ({
+    type: "score",
+    score: val,
+    confidence: 0.95,
+    legend: legendOf(name),
+    probabilities: { "0": 0, "1": 0, "2": 0, "3": 0, "4": 1 },
+  });
+  const decision = {
+    point: "executor",
+    role: "executor",
+    mode: "live",
+    policy_version: "routing-policy-v1",
+    fixed_choice: { vendor: "claude", model: "claude-sonnet-5-5", effort: "high", tier: null },
+    facts: { protected: false, streak: 0, iteration: 1, replan: false, prev_tier: null, min_tier: null, fixed_reason: null, locked_vendor: null, tests_docs_only: false, changed_lines: 200 },
+    answers: {
+      complexity: score("complexity", 4),
+      capability_deserved: score("capability_deserved", 4),
+      needs_deep_reasoning: { type: "noul", noul: 0.9 },
+      touches_stakes: { type: "noul", noul: 0.1 },
+    },
+    routed: { vendor: "agy", model: "gemini-4-neon-high", effort: "high", tier: "high" },
+    ran: { vendor: "agy", model: "gemini-4-neon-high", effort: "high", tier: "high" },
+  };
+  const replayed = replayDecision(decision, null, { menu });
+  assert.equal(replayed.fallback, null, JSON.stringify(replayed));
+  assert.equal(replayed.routed.vendor, "agy");
+  assert.equal(replayed.routed.model, "gemini-4-neon-high");
+  assert.equal(replayed.routed.effort, "high");
+  assert.equal(replayed.ran.vendor, "agy");
+  assert.equal(replayed.ran.model, "gemini-4-neon-high");
+  assert.equal(replayed.trace.vendor_reason, "executor_vendor high -> agy");
 });
 
 test("review-tracker create_run and assign_task resolve agy companion and idle timeout", async () => {

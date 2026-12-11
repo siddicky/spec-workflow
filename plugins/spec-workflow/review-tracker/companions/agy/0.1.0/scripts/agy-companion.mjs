@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
-import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
+import { readOnlySandbox } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureAgyLaneServer } from "../../../_shared/lane-mcp.mjs";
 
@@ -20,17 +20,12 @@ const AGY_BIN = process.env.AGY_BIN || "agy";
 const DEFAULT_MODEL = process.env.AGY_COMPANION_MODEL ?? "gemini-4-neon-medium";
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
 const SCOPES = ["auto", "working-tree", "branch"];
-// Deny rules apply in every mode, including always-proceed, blocking built-in write/edit tools.
-// OS-level read-only (sandbox-exec on macOS) backs this up for shell commands.
-const READ_ONLY_DENY_RULES = [
-  "write_file",
-  "edit_file",
-  "notebook_edit",
-  "multi_replace_file_content",
-  "replace_file_content",
-  "write_to_file",
-  "sed_file",
-];
+// agy permission rules use `action(target)` wildcard syntax with Deny > Ask > Allow precedence across all presets.
+// Always deny file writes; when no OS read-only sandbox (macOS sandbox-exec) wraps the process, also deny shell
+// execution (`command(*)`, `unsandboxed(*)`) so a read-only lane on Linux cannot modify the checkout through a shell.
+const READ_ONLY_WRITE_DENY_RULES = ["write_file(*)"];
+const READ_ONLY_SHELL_DENY_RULES = ["command(*)", "unsandboxed(*)"];
+const SANDBOX_STATE_DIRS = [".gemini", ".local/state/agy-zcode-plugin", ".cache"];
 const DEFAULT_TIMEOUT_SEC = 1800;
 let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const STATE_DIR =
@@ -203,32 +198,87 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   return lines.join("\n");
 }
 
-export function readOnlySettings(cwd) {
+export function readOnlySettings(cwd, { sandboxed = false } = {}) {
+  const deny = sandboxed
+    ? [...READ_ONLY_WRITE_DENY_RULES]
+    : [...READ_ONLY_WRITE_DENY_RULES, ...READ_ONLY_SHELL_DENY_RULES];
   return {
     toolPermission: "always-proceed",
     trustedWorkspaces: [cwd],
-    permissions: { deny: READ_ONLY_DENY_RULES },
+    permissions: { deny },
   };
 }
 
+function resolveReadOnlySandbox(cwd, readOnly) {
+  if (!readOnly) return null;
+  const sb = readOnlySandbox(cwd, "agy-companion", SANDBOX_STATE_DIRS);
+  if (sb) {
+    process.stderr.write(`agy-companion: sandbox denies writes under ${sb.paths.join(", ")} and everywhere outside temp and the CLI's state\n`);
+  } else {
+    process.stderr.write("agy-companion: no OS read-only sandbox active; denying shell commands (command(*), unsandboxed(*)) in read-only mode\n");
+  }
+  return sb;
+}
+
+function wrapWithSandbox(bin, args, sb) {
+  if (!sb) return [bin, args];
+  return ["/usr/bin/sandbox-exec", ["-p", sb.profile, bin, ...args]];
+}
+
 // Stage a worktree-local .agents/mcp_config.json when --mcp-config is passed for an executor lane.
-// Returns a cleanup callback; skips with a warning if the worktree already has one so repo files are never clobbered.
-function stageWorktreeMcp(cwd, mcpConfig) {
+// If the worktree already has .agents/mcp_config.json, merge the QA servers cleanly and restore the exact original
+// bytes on cleanup; fail loudly if the existing config is unreadable/invalid or defines a conflicting server name.
+export function stageWorktreeMcp(cwd, mcpConfig) {
   if (!mcpConfig) return () => {};
+  let qa;
+  try {
+    qa = JSON.parse(fs.readFileSync(mcpConfig, "utf8"));
+  } catch (e) {
+    throw new Error(`could not read QA MCP config ${mcpConfig} (${e.message})`);
+  }
+  if (!qa || typeof qa !== "object" || Array.isArray(qa) || !qa.mcpServers || typeof qa.mcpServers !== "object" || Array.isArray(qa.mcpServers)) {
+    throw new Error(`invalid QA MCP config ${mcpConfig}: expected an object with an mcpServers map`);
+  }
   const agentsDir = path.join(cwd, ".agents");
   const target = path.join(agentsDir, "mcp_config.json");
-  if (fs.existsSync(target)) {
-    process.stderr.write(`agy-companion: ${target} already exists; skipping QA MCP staging\n`);
-    return () => {};
-  }
+  const existed = fs.existsSync(target);
   const createdDir = !fs.existsSync(agentsDir);
-  try {
-    fs.mkdirSync(agentsDir, { recursive: true });
-    fs.copyFileSync(mcpConfig, target);
-  } catch (e) {
-    process.stderr.write(`agy-companion: could not stage QA MCP config (${e.message})\n`);
-    return () => {};
+  if (existed) {
+    let originalRaw;
+    let existing;
+    try {
+      originalRaw = fs.readFileSync(target, "utf8");
+      existing = JSON.parse(originalRaw);
+    } catch (e) {
+      throw new Error(`cannot merge QA MCP config into existing ${target}: ${e.message}`);
+    }
+    if (!existing || typeof existing !== "object" || Array.isArray(existing) || (existing.mcpServers !== undefined && (!existing.mcpServers || typeof existing.mcpServers !== "object" || Array.isArray(existing.mcpServers)))) {
+      throw new Error(`cannot merge QA MCP config into existing ${target}: expected a JSON object with an mcpServers map`);
+    }
+    const baseServers = existing.mcpServers ?? {};
+    const conflicts = [];
+    for (const [name, def] of Object.entries(qa.mcpServers)) {
+      if (Object.hasOwn(baseServers, name) && JSON.stringify(baseServers[name]) !== JSON.stringify(def)) {
+        conflicts.push(name);
+      }
+    }
+    if (conflicts.length) {
+      throw new Error(`QA MCP config conflicts with existing ${target} on server(s): ${conflicts.join(", ")}`);
+    }
+    const merged = { ...existing, mcpServers: { ...baseServers, ...qa.mcpServers } };
+    const tmp = `${target}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(merged, null, 2) + "\n");
+    fs.renameSync(tmp, target);
+    return () => {
+      try {
+        const rtmp = `${target}.restore-${process.pid}`;
+        fs.writeFileSync(rtmp, originalRaw);
+        fs.renameSync(rtmp, target);
+      } catch {}
+    };
   }
+  fs.mkdirSync(agentsDir, { recursive: true });
+  fs.copyFileSync(mcpConfig, target);
   return () => {
     try { fs.rmSync(target, { force: true }); } catch {}
     if (createdDir) {
@@ -288,9 +338,66 @@ function transcriptLastMessage(transcriptPath) {
   return null;
 }
 
+const USAGE_KEY_MAP = {
+  input_tokens: "input_tokens",
+  inputTokens: "input_tokens",
+  output_tokens: "output_tokens",
+  outputTokens: "output_tokens",
+  thinking_tokens: "thinking_tokens",
+  thinkingTokens: "thinking_tokens",
+  cache_read_tokens: "cache_read_tokens",
+  cacheReadTokens: "cache_read_tokens",
+  total_tokens: "total_tokens",
+  totalTokens: "total_tokens",
+};
+
+function normalizeUsage(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const normKey = USAGE_KEY_MAP[k] ?? k;
+    if (typeof v === "number" && Number.isFinite(v)) out[normKey] = v;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// Token usage of an agy session, summed from its transcript JSONL (deduplicated by step/message id;
+// if a cumulative terminal result.usage is present, prefer it).
+export function transcriptUsage(transcriptPath) {
+  if (!transcriptPath) return null;
+  const total = {};
+  const seen = new Set();
+  let terminal = null;
+  try {
+    for (const line of fs.readFileSync(transcriptPath, "utf8").split("\n")) {
+      if (!line || !line.includes("usage")) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (row?.event === "result" && row?.result?.usage) {
+        const u = normalizeUsage(row.result.usage);
+        if (u) terminal = u;
+        continue;
+      }
+      const raw = row?.step_update?.usage ?? row?.message?.usage ?? row?.usage;
+      const u = normalizeUsage(raw);
+      if (!u) continue;
+      const dedupeKey = row?.step_update?.step_index ?? row?.step_index ?? row?.stepIdx ?? row?.message?.id ?? row?.id ?? null;
+      if (dedupeKey !== null) {
+        const k = String(dedupeKey);
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      for (const [k, v] of Object.entries(u)) total[k] = (total[k] ?? 0) + v;
+    }
+  } catch {}
+  if (terminal) return terminal;
+  return Object.keys(total).length ? total : null;
+}
+
 export function pickAgyEvents(events) {
   const stop = events.find((p) => p?.hookEventName === "Stop");
   if (!stop) return null;
+  const usage = normalizeUsage(stop.usage) ?? transcriptUsage(stop.transcriptPath);
   const reason = stop.terminationReason ?? "";
   if (reason && reason !== "NO_TOOL_CALL" && reason !== "INJECTED_RESPONSE") {
     return {
@@ -298,6 +405,7 @@ export function pickAgyEvents(events) {
       status: reason === "USER_CANCELED" ? "CANCELED" : "ERROR",
       error: stop.error || `terminated with ${reason}`,
       conversationId: stop.conversationId ?? null,
+      usage,
     };
   }
   const msg =
@@ -309,6 +417,7 @@ export function pickAgyEvents(events) {
     status: "SUCCESS",
     error: null,
     conversationId: stop.conversationId ?? null,
+    usage,
   };
 }
 
@@ -330,6 +439,7 @@ async function runAgyRex(ctx, { prompt, model, effort, readOnly, fullAccess, mcp
   ensureAgyHook();
   const files = laneFiles(ctx.meta);
   const cwd = process.cwd();
+  const sb = resolveReadOnlySandbox(cwd, readOnly);
   const cleanupMcp = readOnly ? () => {} : stageWorktreeMcp(cwd, mcpConfig);
   const args = [];
   const useModel = model || DEFAULT_MODEL;
@@ -337,7 +447,7 @@ async function runAgyRex(ctx, { prompt, model, effort, readOnly, fullAccess, mcp
   if (effort) args.push("--effort", effort);
   if (resumeSessionId) args.push("--conversation", resumeSessionId);
   if (readOnly) {
-    args.push("--settings", JSON.stringify(readOnlySettings(cwd)));
+    args.push("--settings", JSON.stringify(readOnlySettings(cwd, { sandboxed: Boolean(sb) })));
   } else if (fullAccess) {
     args.push("--dangerously-skip-permissions");
     args.push("--settings", JSON.stringify({ trustedWorkspaces: [cwd] }));
@@ -346,12 +456,7 @@ async function runAgyRex(ctx, { prompt, model, effort, readOnly, fullAccess, mcp
     args.push("--settings", JSON.stringify({ trustedWorkspaces: [cwd] }));
   }
   args.push("--prompt-interactive", prompt);
-  const [bin, argv] = sandboxedSpawn(AGY_BIN, args, {
-    readOnly,
-    cwd,
-    label: "agy-companion",
-    stateDirs: [".gemini", ".local/state/agy-zcode-plugin", ".cache"],
-  });
+  const [bin, argv] = wrapWithSandbox(AGY_BIN, args, sb);
   try {
     const r = await runInRex(ctx, {
       cli: "agy",
@@ -375,6 +480,7 @@ async function runAgyRex(ctx, { prompt, model, effort, readOnly, fullAccess, mcp
           status: r.answer.status ?? "SUCCESS",
           response: r.answer.finalMessage ?? "",
           ...(r.answer.error ? { error: r.answer.error } : {}),
+          ...(r.answer.usage ? { usage: r.answer.usage } : {}),
         },
       };
       return { code: 0, signal: null, stdout: JSON.stringify(envelope) + "\n", stderr: "", timedOut: false };
@@ -389,6 +495,7 @@ async function runAgyRex(ctx, { prompt, model, effort, readOnly, fullAccess, mcp
 function runAgy({ prompt, model, effort, readOnly, fullAccess, mcpConfig, resumeSessionId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const cwd = process.cwd();
+    const sb = resolveReadOnlySandbox(cwd, readOnly);
     const cleanupMcp = readOnly ? () => {} : stageWorktreeMcp(cwd, mcpConfig);
     const args = [
       "--input-format", "stream-json",
@@ -400,7 +507,7 @@ function runAgy({ prompt, model, effort, readOnly, fullAccess, mcpConfig, resume
     if (effort) args.push("--effort", effort);
     if (resumeSessionId) args.push("--conversation", resumeSessionId);
     if (readOnly) {
-      args.push("--settings", JSON.stringify(readOnlySettings(cwd)));
+      args.push("--settings", JSON.stringify(readOnlySettings(cwd, { sandboxed: Boolean(sb) })));
     } else if (fullAccess) {
       args.push("--dangerously-skip-permissions");
       args.push("--settings", JSON.stringify({ trustedWorkspaces: [cwd] }));
@@ -408,12 +515,7 @@ function runAgy({ prompt, model, effort, readOnly, fullAccess, mcpConfig, resume
       args.push("--mode", "accept-edits");
       args.push("--settings", JSON.stringify({ trustedWorkspaces: [cwd] }));
     }
-    const [bin, argv] = sandboxedSpawn(AGY_BIN, args, {
-      readOnly,
-      cwd,
-      label: "agy-companion",
-      stateDirs: [".gemini", ".local/state/agy-zcode-plugin", ".cache"],
-    });
+    const [bin, argv] = wrapWithSandbox(AGY_BIN, args, sb);
     const child = spawn(bin, argv, { cwd, env: process.env, detached: true });
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify({ event: "user", message: { content: prompt } }) + "\n");
