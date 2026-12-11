@@ -9,5 +9,10 @@
     { "tier": "standard", "model": "gpt-6.2-sol", "effort": "medium" },
     { "tier": "high", "model": "gpt-6.2-sol", "effort": "high" }
   ],
+  "agy": [
+    { "tier": "quick", "model": "gemini-4-carbon-medium", "effort": "low" },
+    { "tier": "standard", "model": "gemini-4-neon-medium", "effort": "medium" },
+    { "tier": "high", "model": "gemini-4-neon-high", "effort": "high" }
+  ],
   "executor_vendor": { "quick": "run", "standard": "run", "high": "run" }
 }

@@ -12,14 +12,14 @@ import { MODES, TIERS, defaultMenu, effectiveMode, resolveMode, validateMenu } f
 // command name -> key of the settings file (the argument name the tracker's tools take)
 const SETTINGS = { routing: "routing", "routing-menu": "routing_menu", "routing-ceiling": "routing_ceiling" };
 const KEYS = ["routing", "routing_menu", "routing_ceiling"];
-const EXECUTOR_VENDORS = ["claude", "codex", "run"];
+const EXECUTOR_VENDORS = ["claude", "codex", "agy", "run"];
 const USAGE = `usage: node spec-settings.mjs <command>
   args                                      the saved routing arguments as one JSON object ({} when none)
   show [--json]                             the saved settings and what a new run will use
   set routing <off|shadow|live>             the routing mode
   set routing-ceiling <quick|standard|high>  the highest tier routing may choose on its own
-  set routing-menu <file.json|->            a whole menu: the claude and codex tier lists and executor_vendor
-  set executor-vendor <tier=vendor,...>     which vendor runs the executor at each tier: claude, codex or run
+  set routing-menu <file.json|->            a whole menu: the claude, codex (and optional agy) tier lists and executor_vendor
+  set executor-vendor <tier=vendor,...>     which vendor runs the executor at each tier: claude, codex, agy or run
   unset <routing|routing-ceiling|routing-menu>  remove one saved setting
   key set <file|->                          save the TypeSafe API key from a file or from stdin (it is never printed)
   key clear                                 remove the saved TypeSafe API key

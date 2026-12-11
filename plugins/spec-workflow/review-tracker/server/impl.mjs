@@ -77,8 +77,8 @@ const LEGACY_NOTE = "legacy rules (test harness)";
 const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
 
 const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex" };
-const EXECUTORS = ["claude", "codex"]; // companions that support --full-access
-const ATTESTERS = ["claude", "codex", "grok", "muse"];
+const EXECUTORS = ["claude", "codex", "agy"]; // companions that support --full-access
+const ATTESTERS = ["claude", "codex", "grok", "muse", "agy"];
 const OUTCOMES = ["complete", "wave_cap", "aborted"];
 const LANE_ACTIVE = new Set(["running", "checking", "attesting", "interrupted"]);
 const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
@@ -357,7 +357,7 @@ export function declaredPaths(text) {
   return [...out];
 }
 const MAX_CANDIDATES = 16;
-const BUILD_EFFORT = { codex: "low", claude: "xhigh" };
+const BUILD_EFFORT = { codex: "low", claude: "xhigh", agy: "high" };
 const DEFAULT_CLAUDE_ADVISOR = "claude-opus-5-5";
 // Old imported runs without a saved roster retain their original gate contract.
 const GATE_LANES = [
@@ -371,7 +371,7 @@ const LEGACY_GATE_LANES = [
 ];
 const gateRoster = (s) => s.gate_lanes ?? LEGACY_GATE_LANES;
 const gateMode = (lanes) => lanes.some((g) => g.role === "attack") ? "combo" : "adversary";
-const GATE_LANE_RE = /^(claude|codex|muse|grok)(-[a-z0-9]{1,24})?$/;
+const GATE_LANE_RE = /^(claude|codex|muse|grok|agy)(-[a-z0-9]{1,24})?$/;
 const GATE_ROLES = ["verify", "discover", "attack"];
 const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–-]+\s*(.*))?$/i;
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
@@ -8063,7 +8063,7 @@ export function registerImplTools(tools, H) {
     return {
       attester_model: { type: "string", description: "companion --model for the attester (default: the companion's own). Sent as --model on every attestation of the run" },
       routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
-      routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
+      routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], agy?: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
       routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
       routing_policy: { type: "string", enum: Object.keys(ROUTER.ROUTING_POLICIES), description: "the routing policy (the constants that turn Jev's answers into a tier) this run decides under, kept for its whole life and its gate run. Default: routing-policy-v2 while routing is shadow (it records routed tiers, the workers run their fixed settings), routing-policy-v1 otherwise: a live run moves to v2 only when this names it. Cannot change on resume" },
     };
@@ -8102,8 +8102,8 @@ export function registerImplTools(tools, H) {
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
       effortError,
       ceiling,
-      executor: ["claude", "codex"].includes(executor) ? executor : undefined,
-      vendors: vendors.filter((x) => ["claude", "codex"].includes(x)),
+      executor: ["claude", "codex", "agy"].includes(executor) ? executor : undefined,
+      vendors: vendors.filter((x) => ["claude", "codex", "agy"].includes(x)),
     });
     if (!v.ok) throw new ToolError(v.error);
     return v.menu;

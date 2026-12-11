@@ -1,6 +1,7 @@
 const modelProfiles = {
   "codex/gpt-6.2-sol": "Report the before result, the after result, and the unverified behavior as three separate lines. State exact exit codes when available. Treat a skipped phase as unverified.",
   "claude/claude-sonnet-5-5": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available.",
+  "agy/gemini-4-neon-medium": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available.",
 };
 
 const policies = {
@@ -9,6 +10,7 @@ const policies = {
   "vendor-v1": {
     codex: "Run the declared checks in the worktree. In the hand-in, name any failed or skipped check and give the observed output that explains its status.",
     claude: "Keep the investigation notes brief. In the hand-in, map each changed behavior to its executed check and state what the check observed.",
+    agy: "Run the declared checks in the worktree. In the hand-in, map each changed behavior to its executed check and state what the check observed.",
   },
 };
 

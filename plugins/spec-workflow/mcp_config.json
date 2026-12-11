@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "orbstack": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh", "--orbstack"]
+    },
+    "tracker": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"]
+    }
+  }
+}

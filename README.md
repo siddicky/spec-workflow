@@ -23,16 +23,22 @@ Nothing is pushed and no pull request is opened: the build ends at a local integ
 
 ## Install
 
-Clone the repository, then in Claude Code:
+Clone the repository, then install the plugin in **Claude Code**:
 
 ```
 /plugin marketplace add <path to your clone>
 /plugin install spec-workflow@spec-workflow-local
 ```
 
-The plugin bundles the `review-tracker` MCP server, which keeps run, lane, finding and gate state. Start a new Claude Code session after installing or updating it.
+Or in **Antigravity CLI (`agy`)**:
 
-You need Node 22 or newer, and the Claude and Codex CLIs for the default workflow. See [Getting started](docs/getting-started.md) for the full list.
+```sh
+agy plugin install <path to your clone>/plugins/spec-workflow
+```
+
+The plugin bundles the `review-tracker` MCP server, which keeps run, lane, finding and gate state. Start a new CLI session after installing or updating it.
+
+You need Node 22 or newer, and the Claude and Codex CLIs for the default workflow (`agy`, `muse`, and `grok` are also supported as lanes; `agy` supports full executor, attester, review, and routing roles). See [Getting started](docs/getting-started.md) for the full list.
 
 ## Quick start
 

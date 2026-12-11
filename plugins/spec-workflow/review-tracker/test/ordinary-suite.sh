@@ -43,7 +43,7 @@ REPO=${R:h:h:h}
 RT=plugins/spec-workflow/review-tracker
 SUITES=(zero-test-property preflight-generation-model)
 PBT_SEEDS=(101 202)
-absent_tools=(claude codex muse grok cargo rustc)
+absent_tools=(claude codex muse grok agy cargo rustc)
 
 temp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 2
 WORK=$(mktemp -d "$temp_root/rt-ordinary.XXXXXX") || exit 2
@@ -312,7 +312,7 @@ const probeText = read("probe.log") ?? "";
 const probeLines = probeText.split("\n");
 const keys = probeLines.filter((l) => l.startsWith("KEY ")).map((l) => l.slice(4));
 const probe = { finished: probeLines.includes("END"), bin: probeLines.filter((l) => l.startsWith("BINENTRY ")).map((l) => l.slice(9)).sort(), checked: probeLines.filter((l) => l.startsWith("CHECKED ")).map((l) => l.slice(8)), keys, resolved: probeLines.filter((l) => l.startsWith("RESOLVED ")).map((l) => l.slice(9)), problems: [] };
-const EXCLUDED = /^(?:ANTHROPIC_|OPENAI_|TYPESAFE_|CODEX_|CLAUDE_|MUSE_|GROK_|RT_PBT_)|_API_KEY$|_COMPANION_MODEL$|^(?:RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|SEQ_INPROC|SEQ_REAL)$/;
+const EXCLUDED = /^(?:ANTHROPIC_|OPENAI_|TYPESAFE_|CODEX_|CLAUDE_|MUSE_|GROK_|AGY_|RT_PBT_)|_API_KEY$|_COMPANION_MODEL$|^(?:RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|SEQ_INPROC|SEQ_REAL)$/;
 const ALLOWED_KEYS = new Set(["__CF_USER_TEXT_ENCODING", "HOME", "PATH", "SEQ_PATHENV", "TMPDIR", "LANG", "REVIEW_TRACKER_JEV_FAKE", "RT_ORDINARY_DRIVER", "PWD", "OLDPWD", "SHLVL", "_"]);
 if (!probe.finished) probe.problems.push("the probe child did not finish");
 if (!keys.includes("SEQ_PATHENV") || !keys.includes("PATH")) probe.problems.push("the probe child sees no PATH or SEQ_PATHENV");

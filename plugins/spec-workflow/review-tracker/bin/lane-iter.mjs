@@ -1101,6 +1101,10 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     return [executor, "task", "--full-access", ...tuning, ...(advisorModel ? ["--advisor-model", advisorModel] : []), ...mcp, "--timeout-sec", String(timeoutSec),
       "--disallowed-tools", CLAUDE_DENIED_TOOLS, prompt];
   }
+  if (lane === "agy") {
+    const mcp = mcpConfig ? ["--mcp-config", mcpConfig] : [];
+    return [executor, "task", "--full-access", ...tuning, ...mcp, "--timeout-sec", String(timeoutSec), prompt];
+  }
   // codex: -c values are TOML, and JSON string/array literals are valid TOML values. Its shell tools
   // get a filtered env, so the no-push hook is pinned there explicitly.
   const set = (key, value) => ["-c", `${key}=${JSON.stringify(value)}`];
@@ -1283,7 +1287,7 @@ async function laneIter(flags, outDir, partial) {
   if (!/^[1-9]\d*$/.test(flags.iter)) throw new InfraError("--iter needs a positive integer");
   const iter = (partial.iter = Number(flags.iter));
   const lane = flags["executor-lane"];
-  if (!override && lane !== "claude" && lane !== "codex") throw new InfraError("--executor-lane must be claude or codex");
+  if (!override && lane !== "claude" && lane !== "codex" && lane !== "agy") throw new InfraError("--executor-lane must be claude, codex or agy");
   if (flags.port !== undefined && !/^\d+$/.test(flags.port)) throw new InfraError("--port needs a port number");
   const checkTimeout = seconds(flags, "check-timeout-sec", 600);
   const execTimeout = seconds(flags, "executor-timeout-sec", 1800);
