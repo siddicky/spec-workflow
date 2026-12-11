@@ -1,4 +1,4 @@
-// What the four companions (claude, codex, grok, muse) share: the review target (git scope, base-ref validation),
+// What the companions (claude, codex, grok, muse, agy) share: the review target (git scope, base-ref validation),
 // per-repo session state, and running the CLI as a supervised child (its own process group, killed as a group on
 // timeout, idle or an external signal; SPEC_RALPH_CHILD_PIDFILE written for the build supervisor). A timed-out run
 // exits 124 (TIMEOUT_EXIT). Each companion keeps its own argv, read-only flags and answer parsing.

@@ -17,7 +17,7 @@ The script is `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.m
 |---|---|---|
 | **TypeSafe API key** | see "The key" below | `key set -`, then `key status` |
 | **Routing mode** | `off`, `shadow` (decide and record each choice, run the fixed settings) or `live` (run the routed model and effort) | `set routing <off|shadow|live>` |
-| **Menu tiers and vendor map** | per CLI and tier (`quick`, `standard`, `high`): the model and the effort; per tier: `claude`, `codex` or `run` (the run's own executor) | `set routing-menu <file.json|->` for a whole menu, `set executor-vendor <tier=vendor,...>` for the map alone |
+| **Menu tiers and vendor map** | per CLI and tier (`quick`, `standard`, `high`): the model and the effort; per tier: `claude`, `codex`, `agy` or `run` (the run's own executor) | `set routing-menu <file.json|->` for a whole menu, `set executor-vendor <tier=vendor,...>` for the map alone |
 | **Routing ceiling** | the highest tier routing may choose on its own: `quick`, `standard` or `high` | `set routing-ceiling <quick|standard|high>` |
 | **Reset to defaults** | confirm first: it removes every saved routing setting and leaves the key | `unset <routing|routing-ceiling|routing-menu>`, once for each |
 | **Done** | | |

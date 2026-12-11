@@ -2,7 +2,7 @@
 
 ## Install
 
-Clone the repository, then in Claude Code:
+Clone the repository, then install in **Claude Code**:
 
 ```
 /plugin marketplace add <path to your clone>
@@ -11,20 +11,26 @@ Clone the repository, then in Claude Code:
 
 The marketplace is `spec-workflow-local` (from `.claude-plugin/marketplace.json`); the plugin itself is in `plugins/spec-workflow/`.
 
-The plugin starts its own `review-tracker` MCP server. Its tools appear as `mcp__plugin_spec-workflow_review-tracker__*`. If you ever registered a standalone copy, remove it so only one tracker runs:
+Or install in **Antigravity CLI (`agy`)**:
+
+```sh
+agy plugin install <path to your clone>/plugins/spec-workflow
+```
+
+The plugin starts its own `review-tracker` MCP server. In Claude Code its tools appear as `mcp__plugin_spec-workflow_review-tracker__*`; in `agy` they are namespaced under `spec-workflow_review-tracker`. If you ever registered a standalone copy, remove it so only one tracker runs:
 
 ```
 claude mcp remove review-tracker -s user
 ```
 
-After installing or updating the plugin, start a new Claude Code session: a running session keeps the server it started with, and the skills refuse to run against an older server.
+After installing or updating the plugin, start a new CLI session: a running session keeps the server it started with, and the skills refuse to run against an older server.
 
 ## Requirements
 
 | Needed for | What |
 |---|---|
 | Everything after the interview | Node 22 or newer. The launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm` and Homebrew. |
-| Review and gate lanes | `claude` and `codex`, signed in. Install `muse` and `grok` only if you select them. Claude blind discovery is a same-vendor review when Claude authored the plan or change. |
+| Review and gate lanes | `claude` and `codex`, signed in. Install `agy`, `muse`, or `grok` if you select them (`agy` also supports build executor, attester, and dynamic routing roles; override model with `AGY_COMPANION_MODEL`). Claude blind discovery is a same-vendor review when Claude authored the plan or change. |
 | Builds | Whatever the target repo needs on your login `PATH` (for example `uv` for a `uv.lock` repo). A plan whose check names a program that does not resolve is refused. |
 | Test-edit flags (optional) | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. Without it builds still run: test edits get a built-in heuristic check instead (`create_impl_run` and the spec-flow brief say so and how to enable TypeSafe), and the report lists the iterations recorded without the TypeSafe check. |
 | UI tasks | `npx`: lanes start a private headless Playwright MCP for browser QA. |

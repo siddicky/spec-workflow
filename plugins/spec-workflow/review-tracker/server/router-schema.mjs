@@ -18,8 +18,8 @@
 
 export const TIERS = Object.freeze(["quick", "standard", "high"]);
 export const MODES = Object.freeze(["off", "shadow", "live"]);
-export const VENDORS = Object.freeze(["claude", "codex"]);
-export const REVIEW_VENDORS = Object.freeze(["claude", "codex", "muse", "grok"]);
+export const VENDORS = Object.freeze(["claude", "codex", "agy"]);
+export const REVIEW_VENDORS = Object.freeze(["claude", "codex", "muse", "grok", "agy"]);
 export const POINTS = Object.freeze(["executor", "attester", "gate", "plan_review"]);
 export const REVIEW_POINTS = Object.freeze(["gate", "plan_review"]);
 export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
@@ -277,12 +277,13 @@ export const MENU_SCHEMA = Object.freeze({
   fields: {
     claude: { ...tierList, required: false, nullable: false },
     codex: { ...tierList, required: false, nullable: false },
+    agy: { ...tierList, required: false, nullable: false },
     executor_vendor: {
       type: "object",
       closed: true,
       required: true,
       nullable: false,
-      fields: Object.fromEntries(TIERS.map((t) => [t, { type: "enum", values: ["claude", "codex", "run"], required: true, nullable: false }])),
+      fields: Object.fromEntries(TIERS.map((t) => [t, { type: "enum", values: ["claude", "codex", "agy", "run"], required: true, nullable: false }])),
       doc: "the vendor each tier is routed to; run: the run's executor",
     },
   },

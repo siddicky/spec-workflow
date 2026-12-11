@@ -16,6 +16,7 @@ export const VENDOR_EFFORTS = {
   codex: ["none", "minimal", "low", "medium", "high", "xhigh"],
   muse: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   grok: ["low", "medium", "high", "xhigh"],
+  agy: ["none", "low", "medium", "high", "xhigh", "max"],
 };
 
 // Returns an error message, or null when the effort is valid for this lane's CLI.

@@ -140,3 +140,15 @@ export function ensureMuseLaneServer(bin, log = (s) => process.stderr.write(s), 
     configDirs: [museConfig],
   }, log, env);
 }
+
+export function ensureAgyLaneServer(bin, log = (s) => process.stderr.write(s), env = process.env) {
+  const agyConfig = env.AGY_CONFIG_DIR || path.join(os.homedir(), ".gemini", "config");
+  const stateDir = env.AGY_PLUGIN_STATE_DIR || path.join(os.homedir(), ".local", "state", "agy-zcode-plugin");
+  return ensure("agy-companion", bin, {
+    list: ["mcp", "list"],
+    remove: ["mcp", "remove", LANE_SERVER],
+    add: (s) => ["mcp", "add", LANE_SERVER, "--", s.command, ...s.args],
+    stampFile: path.join(stateDir, "lane-mcp-stamp.json"),
+    configDirs: [agyConfig],
+  }, log, env);
+}

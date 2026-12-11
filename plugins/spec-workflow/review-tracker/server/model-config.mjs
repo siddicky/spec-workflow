@@ -5,10 +5,11 @@ const providers = {
   claude: ["CLAUDE_COMPANION_MODEL", "claude-sonnet-5-5"],
   muse: ["MUSE_COMPANION_MODEL", "muse-wonder-1.0"],
   grok: ["GROK_COMPANION_MODEL", "grok-4.7-build-fast"],
+  agy: ["AGY_COMPANION_MODEL", "gemini-4-neon-medium"],
 };
 const stageDefaults = {
   build: {},
-  plan: { claude: "claude-opus-5-5" },
+  plan: { claude: "claude-opus-5-5", agy: "gemini-4-neon-high" },
   "pr-review": {},
   "deep-dive": {},
 };

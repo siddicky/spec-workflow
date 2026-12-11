@@ -317,13 +317,18 @@ const LEGAL_CODEX = [
   [entryOf("high", "gpt-6.2-astra", "high"), entryOf("quick", "gpt-6.2-sol", "low"), entryOf("standard", "gpt-6.2-sol", "medium")],
   [entryOf("quick", "b", "low"), entryOf("standard", LONGEST_MODEL, "medium"), entryOf("high", "defaults", "high")],
 ];
+const LEGAL_AGY = [
+  [entryOf("quick", "gemini-4-carbon-medium", "none"), entryOf("standard", "gemini-4-neon-medium", "medium"), entryOf("high", "gemini-4-neon-high", "max")],
+  [entryOf("high", "gemini-4-neon-high", "xhigh"), entryOf("quick", "gemini-4-carbon-low", "low"), entryOf("standard", "gemini-4-neon-medium", "high")],
+];
 const LEGAL_MODELS = ["claude-haiku-5-5", "a", "Z9", "m.n_o:p/q-r", LONGEST_MODEL, "default-2", "defaults"];
 const LEGAL_VENDOR_MAPS = [
   { quick: "claude", standard: "claude", high: "claude" },
   { quick: "codex", standard: "codex", high: "codex" },
+  { quick: "agy", standard: "agy", high: "agy" },
   { quick: "run", standard: "run", high: "run" },
   { quick: "claude", standard: "codex", high: "run" },
-  { quick: "run", standard: "claude", high: "codex" },
+  { quick: "run", standard: "claude", high: "agy" },
   { quick: "codex", standard: "run", high: "claude" },
 ];
 
@@ -336,7 +341,7 @@ const TABLE = [
   ["facts", "prev_tier", true, ["quick", "standard", "high", null], ["top", 1, ""]],
   ["facts", "min_tier", true, ["quick", "standard", "high", null], ["top", 1, ""]],
   ["facts", "fixed_reason", true, [null], [5, true, {}]],
-  ["facts", "locked_vendor", true, ["claude", "codex", null], ["grok", 1, ""]],
+  ["facts", "locked_vendor", true, ["claude", "codex", "agy", null], ["grok", 1, ""]],
   ["facts", "tests_docs_only", true, [true, false, null], ["yes", 1, 0]],
   ["facts", "changed_lines", true, [0, 400, null], ["x", 1.5, -1]],
   ["fixed", "vendor", false, ["claude"], ["gemini", 1, ""]],
@@ -345,13 +350,14 @@ const TABLE = [
   ["fixed", "tier", true, [null], ["standard", 1]],
   ["routing_menu", "claude", false, LEGAL_CLAUDE, [{}, [], "x", 5]],
   ["routing_menu", "codex", false, LEGAL_CODEX, [{}, [], "x", 5]],
+  ["routing_menu", "agy", false, LEGAL_AGY, [{}, [], "x", 5]],
   ["routing_menu", "executor_vendor", false, LEGAL_VENDOR_MAPS, [{}, "x", { quick: "run" }]],
   ["routing_menu.entry", "tier", false, ["quick", "standard", "high"], ["top", 1]],
   ["routing_menu.entry", "model", false, LEGAL_MODELS, ["default", "bad model", "", 5]],
   ["routing_menu.entry", "effort", false, ["low", "medium", "high", "xhigh", "max"], ["ultra", "", 5]],
-  ["routing_menu.executor_vendor", "quick", false, ["claude", "codex", "run"], ["grok", 1, "Run"]],
-  ["routing_menu.executor_vendor", "standard", false, ["claude", "codex", "run"], ["grok", 1]],
-  ["routing_menu.executor_vendor", "high", false, ["claude", "codex", "run"], ["grok", 1]],
+  ["routing_menu.executor_vendor", "quick", false, ["claude", "codex", "agy", "run"], ["grok", 1, "Run"]],
+  ["routing_menu.executor_vendor", "standard", false, ["claude", "codex", "agy", "run"], ["grok", 1]],
+  ["routing_menu.executor_vendor", "high", false, ["claude", "codex", "agy", "run"], ["grok", 1]],
 ];
 
 // How a (section, key, value) lands in a request; `value` undefined means missing.
@@ -361,6 +367,7 @@ function requestWith(point, section, key, value) {
   if (section === "routing_menu") {
     if (value === undefined) delete menu[key];
     else menu[key] = value;
+    if (key === "agy") menu.executor_vendor.high = "agy";
   } else if (section === "routing_menu.entry") {
     if (value === undefined) delete menu.claude[0][key];
     else menu.claude[0][key] = value;
@@ -416,7 +423,7 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
   for (const [section, key, nullable, good, bad] of TABLE) {
     // the claude tier list is needed only when claude is the lane's vendor: the executor
     // (the claude entries are also tried at the executor, where they are the entries a decision can pick)
-    const points = key === "claude" && section === "routing_menu" ? ["executor"] : section === "routing_menu.entry" ? ["executor", "attester", "plan_review"] : ["attester", "plan_review"];
+    const points = (key === "claude" || key === "agy") && section === "routing_menu" ? ["executor"] : section === "routing_menu.entry" ? ["executor", "attester", "plan_review"] : ["attester", "plan_review"];
     for (const point of points) {
       const review = point === "plan_review";
       const where = `${section}.${key} @ ${point}`;
@@ -441,8 +448,8 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
   // each legal executor_vendor value is not only accepted: it routes the executor to that vendor's entry of the supplied lists
   const demand = { quick: [0, 0], standard: [2, 2], high: [4, 4] };
   for (const tier of ["quick", "standard", "high"]) {
-    for (const vendor of ["claude", "codex", "run"]) {
-      const menu = { claude: LEGAL_CLAUDE[0], codex: LEGAL_CODEX[0], executor_vendor: { quick: "run", standard: "run", high: "run", [tier]: vendor } };
+    for (const vendor of ["claude", "codex", "agy", "run"]) {
+      const menu = { claude: LEGAL_CLAUDE[0], codex: LEGAL_CODEX[0], agy: LEGAL_AGY[0], executor_vendor: { quick: "run", standard: "run", high: "run", [tier]: vendor } };
       setFake({ complexity: demand[tier][0], capability: demand[tier][1] });
       const d = counted(validRequest("executor", { menu }));
       const where = `executor_vendor.${tier} = ${vendor}`;
@@ -450,7 +457,7 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
       assert.equal(d.fallback, undefined, where);
       assert.equal(d.routed.tier, tier, where);
       const used = vendor === "run" ? "claude" : vendor;
-      const entry = (used === "claude" ? LEGAL_CLAUDE[0] : LEGAL_CODEX[0]).find((e) => e.tier === tier);
+      const entry = (used === "claude" ? LEGAL_CLAUDE[0] : used === "codex" ? LEGAL_CODEX[0] : LEGAL_AGY[0]).find((e) => e.tier === tier);
       assert.equal(d.routed.vendor, used, where);
       assert.equal(d.routed.model, entry.model, where);
       assert.equal(d.routed.effort, entry.effort, where);

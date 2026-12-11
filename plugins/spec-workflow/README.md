@@ -17,6 +17,11 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.30.0 — Antigravity CLI (`agy`) support (review-tracker 1.30.0)
+
+- **Native `agy` plugin packaging.** Added `.antigravity-plugin/plugin.json`, `mcp_config.json` (registering `tracker` and `orbstack` with `${PLUGIN_ROOT}`), and `rules/AGENTS.md` so `plugins/spec-workflow` installs and runs directly in Antigravity CLI (`agy plugin install ./plugins/spec-workflow`) alongside Claude Code.
+- **Full `agy` companion and routing support.** Added `companions/agy/0.1.0/scripts/agy-companion.mjs` (`stream-json` transport, `SPEC_FLOW_TELEMETRY`, macOS `sandbox-exec` read-only enforcement, `spec-lane` MCP registration, worktree QA MCP staging, and Rex support) and wired `agy` into `review-tracker` as a reviewer, build executor, attester, and dynamic routing vendor (`AGY_COMPANION_MODEL`, `routing-menu.json`, `spec-settings.mjs`).
+
 ## Unreleased — a plan records the status of every service it builds on
 
 - **Research, then ask.** Before a plan step, pin or check depends on a service or integration, `/spec-ralplan` researches its status read-only (code and configuration, production, meeting notes and chat, tickets, pull requests in this repo and the organization's others, including work in flight that would make a step redundant) and asks the operator with the findings in the question: in service, retired with the calls kept, retired with the calls removed, or not sure. No paid lane runs before every such service has an answer.

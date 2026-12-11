@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.29.0";
+const SERVER_VERSION = "1.30.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -118,9 +118,9 @@ const STATE_DIR = process.env.REVIEW_TRACKER_STATE_DIR ? path.resolve(process.en
 if (STATE_DIR !== HERE && !process.argv.includes("--lane")) fs.mkdirSync(STATE_DIR, { recursive: true });
 const INDEX_PATH = path.join(STATE_DIR, "runs-index.json");
 
-const LANES = ["claude", "codex", "muse", "grok"];
+const LANES = ["claude", "codex", "muse", "grok", "agy"];
 // lane id = <cli> or <cli>-<tag>; the tag lets one CLI carry several lenses/stances in a run
-const LANE_ID_RE = /^(claude|codex|muse|grok)(-[a-z0-9]{1,24})?$/;
+const LANE_ID_RE = /^(claude|codex|muse|grok|agy)(-[a-z0-9]{1,24})?$/;
 const SEVERITIES = ["CRITICAL", "MAJOR", "MINOR", "NOTE"];
 const DISPOSITIONS = ["ADOPTED", "ADJUDICATED-INVALID", "STALE"];
 const COMBO_SUFFICIENT = ["ADOPTED", "ADJUDICATED-INVALID"]; // STALE insufficient for attack-lane must-fixes
@@ -153,13 +153,14 @@ const PROTOCOL_VERSION = "2024-11-05"; // the only version this server claims
 // events while it works; claude prints its JSON answer only at the end, and grok and muse can reason
 // silently for 10-20 minutes, so they get none
 // (their wall-clock --timeout-sec still applies). Untested against live xhigh runs: tune per lane.
-const IDLE_TIMEOUT_DEFAULTS = { codex: 900 };
+const IDLE_TIMEOUT_DEFAULTS = { codex: 900, agy: 900 };
 const EVENTS_CAP = 500;
 const LANE_LENSES = {
   claude: "engineering-bug hunt",
   codex: "spec/doc-consistency audit; independently recomputes arithmetic",
   muse: "architecture/protocol semantics; strictest verdict reading",
   grok: "independent adversarial (operator-style); framing-attack license",
+  agy: "independent architecture and implementation review",
 };
 // Root holding the lane companions (<lane>/<version>/scripts/<lane>-companion.mjs). Default: the
 // copies vendored beside this server; override with REVIEW_TRACKER_COMPANION_ROOT.
@@ -222,7 +223,7 @@ function requireMinServerVersion(min) {
     throw new ToolError(`min_server_version must be a version string like "1.10.0" (got ${JSON.stringify(min)})`);
   if (cmpVer(SERVER_VERSION, min) < 0)
     throw new ToolError(
-      `this review-tracker server is ${SERVER_VERSION}, older than min_server_version ${min}: the running server predates the installed plugin. Reinstall the plugin if needed, then start a new Claude Code session (a running MCP server keeps the version it started with) and retry`,
+      `this review-tracker server is ${SERVER_VERSION}, older than min_server_version ${min}: the running server predates the installed plugin. Reinstall the plugin if needed, then start a new CLI session (a running MCP server keeps the version it started with) and retry`,
     );
 }
 
@@ -1411,7 +1412,7 @@ tools.create_run = {
         type: "array",
         minItems: 1,
         description:
-          'lane ids (<cli> or <cli>-<tag>, cli = claude|codex|muse|grok) or {lane, role, lens} objects; role = verify|discover|attack (legacy adversary|advisory accepted), e.g. ["claude", {lane:"codex-blind",role:"discover"}, {lane:"grok",role:"attack"}]',
+          'lane ids (<cli> or <cli>-<tag>, cli = claude|codex|muse|grok|agy) or {lane, role, lens} objects; role = verify|discover|attack (legacy adversary|advisory accepted), e.g. ["claude", {lane:"codex-blind",role:"discover"}, {lane:"grok",role:"attack"}]',
         items: {
           anyOf: [
             { type: "string" },
@@ -1423,9 +1424,9 @@ tools.create_run = {
                 role: { type: "string", enum: ROLE_INPUTS },
                 lens: { type: "string" },
                 model: { type: "string", description: "the exact companion model approved for this lane" },
-                effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
+                effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max, agy none..max)" },
                 timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec (default: the companion's own, 1800)" },
-                idle_timeout_sec: { type: "integer", minimum: 60, description: "companion --idle-timeout-sec: kill the CLI after this long with no output (default: codex 900; none for claude, which prints only at the end, or grok/muse, which reason silently)" },
+                idle_timeout_sec: { type: "integer", minimum: 60, description: "companion --idle-timeout-sec: kill the CLI after this long with no output (default: codex/agy 900; none for claude, which prints only at the end, or grok/muse, which reason silently)" },
                 backup: {
                   description:
                     "lane that takes over this lens automatically when this lane dies or breaks its output contract twice in one cycle (e.g. grok attack -> codex-attack). A lane id or {lane, effort, timeout_sec, idle_timeout_sec}",
@@ -1493,7 +1494,7 @@ tools.create_run = {
       },
       gate_for: { type: "string", description: "internal (spec-ralph): the implementation run this gate run reviews; its findings are fixed by later waves, not inside the cycle" },
       routing: { type: "string", enum: Router.MODES, description: "model routing of review lanes (cycles 2-3 of a plan review): off | shadow (records what routing would pick, runs the fixed settings) | live (launches the routed menu entry). Default: shadow when TypeSafe is available, else off. SPEC_ROUTING=off in the tracker process is a kill switch read at every assignment" },
-      routing_menu: { type: "object", description: "the operator's menu: {claude: [{tier, model, effort}...], codex: [...], executor_vendor: {quick, standard, high}}, exactly quick/standard/high per vendor (default: server/routing-menu.json)" },
+      routing_menu: { type: "object", description: "the operator's menu: {claude: [{tier, model, effort}...], codex: [...], agy?: [...], executor_vendor: {quick, standard, high}}, exactly quick/standard/high per vendor (default: server/routing-menu.json)" },
       routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
       routing_policy: { type: "string", enum: Object.keys(Router.ROUTING_POLICIES), description: "the routing policy this run decides under, kept for its whole life. Default: routing-policy-v2 while routing is shadow, routing-policy-v1 otherwise (a gate run gets its build's)" },
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
