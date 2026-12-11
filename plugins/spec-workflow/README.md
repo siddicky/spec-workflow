@@ -17,6 +17,14 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.31.0 — Gate findings prove their trigger can happen (review-tracker 1.31.0)
+
+- **One opt-in flag per run.** `create_run` and `create_impl_run` take `reachability_rules: true`, store it on the run and echo it in their result; a build's wave-gate review run copies it from the build. It is fixed at creation: a resume never changes it, and a run created without it (every run opened before 1.31.0 included) keeps today's behaviour. `/spec-ralplan` and `/spec-ralph` pass it on every new run and stop before any lane when a fresh run's result does not echo it.
+- **No must-fix on a static receipt.** On a flagged run, `adjudicate ADOPTED` of a CRITICAL/MAJOR behaviour finding is refused when its new receipt only inspects code (every command is inspect-only, such as `grep`, `sed` or `cat`, read from the receipt's own argv, never its `level`). Adopt it on a test run or on a call to the entry point as the stated caller, or rate it EDGE. Gate defects, findings marked `coverage: true`, pin bindings, re-adoptions on an existing receipt and operator rulings are untouched.
+- **Lower ratings are kept and answered.** On a flagged run a lane that rates a CRITICAL/MAJOR defect MINOR/NOTE (or EDGE) no longer corroborates it: consensus lists it under `lower_rated_by`, `gate_status` and `reconcile_review` return `rating_disagreements`, and adopting such a defect needs a `note` that answers the lower-rated lanes.
+- **Reachability on EXPECTED findings.** On a flagged run every EXPECTED behaviour finding is handed in with `reachability` (`entry_point`, `callers`, and `preconditions` each citing `path:line` or `plan:line`); lane `submit_review` and the `SPEC_FLOW_REVIEW` line both refuse one without it, and every served review skeleton states the rule. Unflagged skeletons are unchanged.
+- **Gate tasks keep their AC.** On a flagged build a gate-finding task takes the ACs its CRITICAL/MAJOR requirement claims name (`"AC-7 / P-7.2"` gives `AC-7`), so its attester is held to the CITES contract and an uncited REPRO block is filed as a note.
+
 ## 0.30.0 — Antigravity CLI (`agy`) support (review-tracker 1.30.0)
 
 - **Native `agy` plugin packaging.** Added `.antigravity-plugin/plugin.json`, `mcp_config.json` (registering `tracker` and `orbstack` with `${PLUGIN_ROOT}`), and `rules/AGENTS.md` so `plugins/spec-workflow` installs and runs directly in Antigravity CLI (`agy plugin install ./plugins/spec-workflow`) alongside Claude Code.

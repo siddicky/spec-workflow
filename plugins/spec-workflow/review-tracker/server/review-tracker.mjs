@@ -93,7 +93,7 @@ import crypto from "node:crypto"; import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
-import * as Orb from "./orbstack.mjs";
+import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
 import { registerImplTools, planRepos, planRuntimePins } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.30.0";
+const SERVER_VERSION = "1.31.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -646,10 +646,14 @@ function parseAttestLines(outputFile) {
 // same defect blind — strong) vs prompted CONFIRMs (a lane agreed after being
 // shown the claim — conditioned on it, weaker). Only evidenced CONFIRMs count
 // as evidenced; only evidenced REFUTEs count at all.
-function findingConsensus(f) {
+function findingConsensus(f, state) {
   const others = f.attestations.filter((a) => a.lane !== f.lane && !a.superseded);
+  const d = state?.reachability_rules ? G.defectOf(state, f.id) : null;
+  const lowerRated = state?.reachability_rules ? (d ? G.lowerRatedLanes(state, d) : []) : null;
+  const ratedMustFix = Boolean(d) && MUST_FIX.has(d.severity ?? d.severity_reported);
   // a re-report by a lane that had the original in its ledger is not independent
-  const independent = new Set(f.independent_reports.filter((r) => r.blind !== false).map((r) => r.lane));
+  const corroborates = (r) => r.blind !== false && !(ratedMustFix && (!MUST_FIX.has(r.severity) || lowerRated.includes(r.lane)));
+  const independent = new Set(f.independent_reports.filter(corroborates).map((r) => r.lane));
   const confirms = new Set(others.filter((a) => a.stance === "CONFIRM").map((a) => a.lane));
   const evidencedConfirms = new Set(others.filter((a) => a.stance === "CONFIRM" && a.evidence && a.grade !== "read").map((a) => a.lane));
   const refutes = new Set(others.filter((a) => a.stance === "REFUTE" && a.evidence && a.grade !== "read").map((a) => a.lane));
@@ -661,14 +665,23 @@ function findingConsensus(f) {
     has_repro: Boolean(f.repro),
     corroborated: independent.size > 0 || confirms.size > 0,
     contested: (independent.size > 0 || confirms.size > 0) && refutes.size > 0,
+    ...(lowerRated ? { lower_rated_by: lowerRated } : {}),
   };
+}
+
+function ratingDisagreements(state, views) {
+  return views
+    .filter((d) => d.must_fix && (d.disposition === null || d.disposition === "ADOPTED"))
+    .map((d) => ({ d, disagreement: G.ratingDisagreement(state, d) }))
+    .filter((x) => x.disagreement)
+    .map(({ d, disagreement }) => ({ finding_id: d.id, reports: disagreement.reports }));
 }
 
 // Corroboration plus the defect's fix state (from the defect view, never from the raw finding): what attest returns.
 function consensusOf(state, f) {
   const d = G.defectOf(state, f.id);
   const att = d?.fix_attestation ?? null;
-  return { ...findingConsensus(f), fix_attestation: att ? att.stance : null, fix_attested_by: att ? att.lane : null, fix_snapshot: att ? (att.snapshot ?? null) : null };
+  return { ...findingConsensus(f, state), fix_attestation: att ? att.stance : null, fix_attested_by: att ? att.lane : null, fix_snapshot: att ? (att.snapshot ?? null) : null };
 }
 
 // ---------- gate math ----------
@@ -792,6 +805,7 @@ function computeGate(state, precomputedViews = null) {
   // view holds only the variant under review.
   const allViews = precomputedViews ?? G.defectViews(state);
   const h = G.gateHolds(state, allViews);
+  if (state.reachability_rules) out.rating_disagreements = ratingDisagreements(state, allViews);
   out.unreconciled_reviews = h.unreconciled;
   out.deferred_review_risks = Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? []).flatMap((r) => (r.review_reconciliation?.findings ?? []).filter((f) => r.review_reconciliation.resolutions?.[f.local_id]?.disposition === "deferred").map((f) => ({ lane, cycle: r.cycle, ...f, resolution: r.review_reconciliation.resolutions[f.local_id] }))));
   if (out.deferred_review_risks.length) out.warnings.push(`retained deferred review risk: ${out.deferred_review_risks.map((r) => `${r.lane}/${r.local_id}: ${r.description}`).join("; ")}`);
@@ -894,7 +908,7 @@ function computeGate(state, precomputedViews = null) {
     const uncorroborated = h.must_fix.filter((d) => {
       const f = d.root;
       if (!f.lane) return false;
-      const c = findingConsensus(f);
+      const c = findingConsensus(f, state);
       return !c.corroborated && !d.fix_attestation && f.attestations.filter((a) => a.lane !== f.lane).length === 0;
     });
     out.uncorroborated_must_fix = ids(uncorroborated);
@@ -1121,7 +1135,7 @@ function cycleSkeletons(state) {
 // Prompt skeleton for a lane in the current cycle: a diff-scoped cycle's discover skeleton carries the diff command.
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
-  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n) });
+  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true });
 }
 
 // Every skeleton handed out is also written to <base_dir>/review-run/<run_id>/c<N>/skeletons/<lane>.md, so the caller
@@ -1180,9 +1194,13 @@ function storeSnapshot(baseDir, snapshot, artifactPath) {
 function carryFindings(src) {
   const cycleShift = -((src.cycle ?? 1) + 1);
   const seqShift = -((Number.isFinite(src.event_seq) ? src.event_seq : 0) + 1);
+  const ratings = G.reconciledRatings(src);
   return src.findings.map((f0) => {
     const f = structuredClone(f0);
     f.carried_from = src.run_id;
+    const carriedRatings = ratings.filter((r) => r.finding_id === f0.id).map(({ lane, severity, realism }) => ({ lane, severity, realism }));
+    if (carriedRatings.length) f.carried_ratings = carriedRatings;
+    else delete f.carried_ratings;
     // Proposal ownership without a proposal is an unfinished task of the source run, and tasks do not carry: with it
     // kept, this run would never assign the proposal again and next_action had nothing to offer for the finding.
     if (!f.proposal) f.proposed_by = null;
@@ -1498,10 +1516,12 @@ tools.create_run = {
       routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
       routing_policy: { type: "string", enum: Object.keys(Router.ROUTING_POLICIES), description: "the routing policy this run decides under, kept for its whole life. Default: routing-policy-v2 while routing is shadow, routing-policy-v1 otherwise (a gate run gets its build's)" },
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
+      reachability_rules: { type: "boolean", description: "default false; fixed at creation. On a runtime run, adopting a CRITICAL/MAJOR on a new receipt whose command only inspects code (grep, sed and the like) is refused unless every CRITICAL/MAJOR report of it is a gate_defect or coverage report" },
     },
   },
   run(params) {
     requireMinServerVersion(params.min_server_version);
+    if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
     if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
@@ -1723,6 +1743,7 @@ tools.create_run = {
         gate_rule: gateRule,
         skeleton_stage: skeletonStage,
         require_skeleton: params.require_skeleton === true,
+        ...(params.reachability_rules === true ? { reachability_rules: true } : {}),
         revision: 0,
         lanes,
         findings: carried ? carried.findings : [],
@@ -1799,6 +1820,7 @@ tools.create_run = {
         gate_rule: gateRule,
         cycle_scope: cycleScope,
         confirmation_scope: confirmationScope,
+        ...(state.reachability_rules ? { reachability_rules: true } : {}),
         server_version: SERVER_VERSION,
         cycle: 1,
         cycle_cap: cycleCap,
@@ -1829,7 +1851,7 @@ tools.create_run = {
               ...(l.effort ? { effort: l.effort } : {}),
               prompt_guidance: STANCE_GUIDANCE[l.role],
               ...(() => {
-                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n });
+                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n, reachability: params.reachability_rules === true });
                 return { prompt_skeleton: text, prompt_skeleton_file: skeletonFile(baseDir, runId, 1, n, text) };
               })(),
             },
@@ -1969,6 +1991,7 @@ function writeLaneSubmitConfig(state, laneName, lane, attempt, attemptId, target
   atomicWrite(config, JSON.stringify({
     run_id: state.run_id, lane: laneName, role: lane.role, stage: state.skeleton_stage ?? "ralplan", cycle: state.cycle,
     attempt_id: attemptId, target: target ?? null, diff_scoped: Boolean(diffScoped), token, spool, mcp_config: mcpConfig, servers: allowed,
+    ...(state.reachability_rules ? { reachability_rules: true } : {}),
   }, null, 2) + "\n");
   return { config, spool, mcp_config: mcpConfig, token_sha256: sha256(token) };
 }
@@ -2847,6 +2870,9 @@ export function extractStructuredReview(raw) {
   if (found.size > 1) throw Object.assign(new Error("several different SPEC_FLOW_REVIEW objects in the output: supply review_result"), { candidates: [...found.values()] });
   return found.size ? [...found.values()][0] : null;
 }
+function outputHasStructuredReview(raw) {
+  try { return extractStructuredReview(raw) !== null; } catch { return true; }
+}
 const validLocalId = (id) => typeof id === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(id) && id !== "__proto__";
 // The gate defects a review flags, at a MAJOR floor (CRITICAL kept), from every candidate object; only IDs a valid
 // replacement could repeat count, so a flag can always be carried into the repair.
@@ -2859,7 +2885,25 @@ function flaggedGateDefects(reviews) {
   }
   return [...out.values()];
 }
-function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null) {
+const REACHABILITY_REF = /^\S+:\d+(-\d+)?$/;
+const filled = (v) => typeof v === "string" && v.trim() !== "";
+function reachabilityProblem(f) {
+  if (f?.realism !== "EXPECTED" || f.gate_defect === true || f.coverage === true) return null;
+  const id = f.local_id ?? "?";
+  const rule = "(entry_point, callers, preconditions with path:line refs); a precondition you cannot show makes it EDGE";
+  const r = f.reachability;
+  if (!r || typeof r !== "object" || Array.isArray(r)) return `${id}: reachability required on an EXPECTED finding ${rule}`;
+  const missing = [];
+  if (!filled(r.entry_point)) missing.push("entry_point is empty");
+  if (!filled(r.callers)) missing.push("callers is empty");
+  if (!Array.isArray(r.preconditions) || !r.preconditions.length) missing.push("preconditions is empty");
+  else r.preconditions.forEach((p, i) => {
+    if (!filled(p?.state)) missing.push(`preconditions[${i}].state is empty`);
+    if (typeof p?.ref !== "string" || !REACHABILITY_REF.test(p.ref)) missing.push(`preconditions[${i}].ref ${JSON.stringify(p?.ref ?? null)} is not path:line or plan:line`);
+  });
+  return missing.length ? `${id}: reachability required on an EXPECTED finding, ${missing.join(", ")} ${rule}` : null;
+}
+function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false } = {}) {
   // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
   let gateDefects = [];
   try {
@@ -2887,12 +2931,15 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       }
       if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
       if (f.gate_defect !== undefined && typeof f.gate_defect !== "boolean") throw new Error(`${f.local_id}: gate_defect must be true or false`);
+      if (f.coverage !== undefined && typeof f.coverage !== "boolean") throw new Error(`${f.local_id}: coverage must be true or false`);
       if (f.gate_defect === true) {
         // a check that ran no test, or a result credited to another revision: every PASS it records proves nothing
         if (!["CRITICAL", "MAJOR"].includes(f.severity)) throw new Error(`${f.local_id}: a gate defect is MAJOR or CRITICAL`);
         if (f.realism !== undefined && f.realism !== "EXPECTED") throw new Error(`${f.local_id}: a gate defect is EXPECTED, never EDGE`);
         if (!["requirement", "stakes"].includes(f.scope_kind)) throw new Error(`${f.local_id}: a gate defect has scope_kind requirement (or stakes)`);
       }
+      const unreached = reachability ? reachabilityProblem(f) : null;
+      if (unreached) throw new Error(unreached);
     }
     const count = value.findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
     let countMismatch = null;
@@ -2915,7 +2962,7 @@ tools.reconcile_review = {
     if (!result) throw new ToolError("no returned review to reconcile");
     if (params.count_mismatch_evidence !== undefined) requireString(params.count_mismatch_evidence, "count_mismatch_evidence");
     if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
-      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null);
+      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true });
       if (replacement.error) throw new ToolError(replacement.error);
       // a repair may fix a malformed contract, never strip a gate defect so it can be downgraded or deferred
       const prior = result.review_reconciliation;
@@ -2941,6 +2988,7 @@ tools.reconcile_review = {
       const downgraded = typeof resolution.downgrade_evidence === "string" && resolution.downgrade_evidence.trim() !== "";
       if (["new", "duplicate"].includes(resolution.disposition)) {
         const ledger = liveFinding(state, resolution.finding_id);
+        const reported = state.findings.find((x) => x.id === resolution.finding_id) ?? ledger;
         // the defect's severity is the highest any report of it gave (a duplicate_of re-report can raise it)
         const effective = G.defectOf(state, ledger.id)?.severity ?? ledger.severity;
         if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
@@ -2948,7 +2996,9 @@ tools.reconcile_review = {
           if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
           if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
         }
-        if (resolution.disposition === "new" && ledger.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+        if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+        if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
+        if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
       }
       if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
@@ -2968,7 +3018,11 @@ tools.reconcile_review = {
     }
     pushEvent(state, `review ${params.lane} reconciled ${Object.keys(receipt.resolutions).length}/${receipt.findings.length}`);
     saveRun(state);
-    return { pending: receipt.findings.filter((f) => !Object.hasOwn(receipt.resolutions, f.local_id)), retained_risks: Object.entries(receipt.resolutions).filter(([, r]) => r.disposition === "deferred" || (typeof r.downgrade_evidence === "string" && r.downgrade_evidence.trim())), ...(receipt.count_mismatch ? { count_mismatch: receipt.count_mismatch } : {}), next: "next_action" };
+    const duplicateTargets = [...new Set((params.resolutions ?? []).filter((r) => r.disposition === "duplicate").map((r) => liveFinding(state, r.finding_id).id))];
+    const disagreements = state.reachability_rules
+      ? { rating_disagreements: duplicateTargets.flatMap((id) => { const found = G.ratingDisagreement(state, G.defectOf(state, id)); return found ? [{ finding_id: id, reports: found.reports }] : []; }) }
+      : {};
+    return { ...disagreements, pending: receipt.findings.filter((f) => !Object.hasOwn(receipt.resolutions, f.local_id)), retained_risks: Object.entries(receipt.resolutions).filter(([, r]) => r.disposition === "deferred" || (typeof r.downgrade_evidence === "string" && r.downgrade_evidence.trim())), ...(receipt.count_mismatch ? { count_mismatch: receipt.count_mismatch } : {}), next: "next_action" };
   },
 };
 
@@ -3106,7 +3160,10 @@ tools.record_result = {
     try { rawOutput = fs.readFileSync(outputFile, "utf8"); } catch {}
     const submission = params.review_result === undefined ? readLaneSubmission(lane.task) : null;
     const reviewSource = params.review_result !== undefined ? "argument" : submission ? "submit_review" : "output";
-    const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result ?? submission?.review, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
+    const structuredReview = params.review_result ?? submission?.review;
+    const reviewHandedIn = structuredReview !== undefined || outputHasStructuredReview(rawOutput);
+    const receiptChecked = state.review_contract_version === 1 || (state.reachability_rules === true && reviewHandedIn);
+    const reconciliation = receiptChecked && !dead ? reviewReceipt(rawOutput, structuredReview, lane.task?.target, parsed?.must_fix ?? mustFix, null, { reachability: state.reachability_rules === true }) : null;
     lane.results.push({
       raw_output: rawOutput,
       ...launchSettings(lane, lane.task),
@@ -3388,6 +3445,8 @@ tools.ledger_add = {
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
       cycle_added: { type: "integer", minimum: 1, description: "the cycle whose review reported it (default and maximum: the current cycle)" },
       duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
+      gate_defect: { type: "boolean", description: "this report is a gate defect: a check meant to run tests can pass having run none, or its result is credited to another revision" },
+      coverage: { type: "boolean", description: "this report is about test coverage (a test that does not pin what it should), not the product's behaviour" },
       repro: {
         type: "string",
         description: "executable evidence: a command that fails while the defect is present, or an exact citation that shows it. Ranks above vote counts: apply_consensus adopts an unrefuted must-fix that has one, and refutations alone cannot invalidate it",
@@ -3405,6 +3464,8 @@ tools.ledger_add = {
     requireOpen(state);
     if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
+    for (const key of ["gate_defect", "coverage"]) if (params[key] !== undefined && typeof params[key] !== "boolean") throw new ToolError(`${key} must be a boolean`);
+    const reportKinds = { ...(params.gate_defect === true ? { gate_defect: true } : {}), ...(params.coverage === true ? { coverage: true } : {}) };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
       for (const key of ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"]) claim[key] = requireString(params[key], key);
@@ -3447,6 +3508,7 @@ tools.ledger_add = {
         ...(Object.keys(claim).length ? { claim } : {}),
         ref: params.ref ?? null,
         ...(duplicateEvidence ? { runtime_evidence: duplicateEvidence } : {}),
+        ...reportKinds,
         blind,
         scope: params.scope ?? null,
         ts: nowIso(),
@@ -3461,7 +3523,9 @@ tools.ledger_add = {
         ...(orig.id !== params.duplicate_of ? { resolved_from: params.duplicate_of } : {}),
         independent_reports: orig.independent_reports.map((r) => r.lane),
         note: blind
-          ? "blind re-discovery recorded — counts as independent corroboration"
+          ? findingConsensus(orig, state).independent_by.includes(params.lane)
+            ? "blind re-discovery recorded — counts as independent corroboration"
+            : `blind re-discovery recorded — ${params.lane} rates ${orig.id} lower, so it does not corroborate it`
           : "re-report recorded; this lane had ledger access (verify stance), so treat it as weaker than a blind re-discovery",
         ...(after.severity !== before.severity ? { severity_note: `${orig.id} now gates as ${after.severity ?? "dismissed"} (was ${before.severity ?? "dismissed"}): a defect takes the highest severity any report gave it` } : {}),
         ...(after.reported_again && !before.reported_again ? { readjudicate: `${orig.id} was adjudicated ${orig.disposition}; this report came after that, so the defect is open again — adjudicate it again (force=true with a note)` } : {}),
@@ -3482,6 +3546,7 @@ tools.ledger_add = {
       fix: params.fix ?? null,
       repro: params.repro === undefined ? null : requireString(params.repro, "repro"),
       variant_id: state.current_variant,
+      ...reportKinds,
     });
     pushEvent(state, `ledger ${id} ${finding.severity} (${finding.lane ?? "operator"})`);
     saveRun(state);
@@ -3501,6 +3566,55 @@ tools.approve_review_scope = {
     saveRun(state); return finding;
   },
 };
+
+const MUST_FIX = new Set(["CRITICAL", "MAJOR"]);
+const exemptReport = (r) => r?.gate_defect === true || r?.coverage === true;
+
+function reportedOnto(results, accepts) {
+  return results.filter((r) => !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error).flatMap((r) => {
+    const receipt = r.review_reconciliation;
+    return Object.entries(receipt.resolutions ?? {})
+      .filter(([, resolution]) => accepts(resolution))
+      .map(([localId]) => receipt.findings.find((x) => x.local_id === localId))
+      .filter((reported) => MUST_FIX.has(reported?.severity));
+  });
+}
+const resolutionsOnto = (state, d) =>
+  reportedOnto(Object.values(state.lanes ?? {}).flatMap((l) => l.results ?? []), (resolution) =>
+    ["new", "duplicate"].includes(resolution.disposition) && G.defectOf(state, resolution.finding_id)?.id === d.id);
+
+const sameReview = (state, lane, cycle) => (state.lanes?.[lane]?.results ?? []).filter((r) => r.cycle === cycle);
+function ownReportExempt(state, entry, lane, cycle, targets) {
+  if (exemptReport(entry)) return true;
+  const aimed = reportedOnto(sameReview(state, lane, cycle), (resolution) => ["new", "duplicate"].includes(resolution.disposition) && targets.includes(resolution.finding_id));
+  return aimed.length > 0 && aimed.every(exemptReport);
+}
+
+function ledgerReportsExempt(state, d) {
+  const byId = new Map(state.findings.map((m) => [m.id, m]));
+  return d.reports.filter((r) => MUST_FIX.has(r.severity)).every((r) => {
+    const member = byId.get(r.on);
+    if (!member) return false;
+    if (r.kind === "original") return member.id === d.id ? exemptReport(member) : ownReportExempt(state, member, member.lane, member.cycle_added, [member.id]);
+    const reReport = member.independent_reports?.find((x) => !x.from_finding && x.seq === r.seq);
+    return !!reReport && ownReportExempt(state, reReport, reReport.lane, reReport.cycle, [member.id, reReport.reported_against].filter(Boolean));
+  });
+}
+
+function staticOnlyAdoption(state, d, receipt) {
+  if (!MUST_FIX.has(d.severity ?? d.severity_reported)) return false;
+  if (ledgerReportsExempt(state, d) && resolutionsOnto(state, d).every(exemptReport)) return false;
+  return receipt.argv === undefined || staticReceipt(receipt.argv);
+}
+
+function refuseUnansweredDisagreement(state, f, d) {
+  if (!state.reachability_rules || !MUST_FIX.has(d.severity ?? d.severity_reported)) return;
+  const disagreement = G.ratingDisagreement(state, d);
+  if (!disagreement) return;
+  const lanes = disagreement.lower_rated_by.join(", ");
+  const ratings = disagreement.reports.map((r) => `${r.lane ?? "operator"}: ${r.severity}${r.realism ? ` ${r.realism}` : ""}`).join("; ");
+  throw new ToolError(`${f.id} is rated lower by ${lanes} (${ratings}): adopting it needs a note that answers ${lanes}`);
+}
 
 tools.adjudicate = {
   description:
@@ -3530,9 +3644,11 @@ tools.adjudicate = {
       if (params.disposition !== "ADJUDICATED-INVALID") throw new ToolError("user_decision applies only to ADJUDICATED-INVALID (STALE is answered empirically; adopting needs no ruling)");
     }
     if (params.cycle_fixed !== undefined) requireInt(params.cycle_fixed, "cycle_fixed", { min: 1 });
-    if (params.note !== undefined) requireString(params.note, "note");
+    if (params.note != null && typeof params.note !== "string") throw new ToolError("note must be a non-empty string");
     const f = liveFinding(state, params.finding_id); // a merged finding resolves to the one that carries it
     const d = G.defectOf(state, f.id);
+    if (params.disposition === "ADOPTED" && !params.note?.trim()) refuseUnansweredDisagreement(state, f, d);
+    if (params.note != null) requireString(params.note, "note");
     if (params.evidence !== undefined) requireString(params.evidence, "evidence");
     if (params.rebaseline !== undefined && typeof params.rebaseline !== "boolean") throw new ToolError("rebaseline must be a boolean");
     if (params.rebaseline) {
@@ -3571,6 +3687,8 @@ tools.adjudicate = {
         if (existing && cited && cited !== existing.evidence_id)
           throw new ToolError(`${f.id}: its replay receipt stays ${existing.evidence_id}; cite that one, or pass rebaseline=true to replace it with ${cited}`);
         const receipt = existing || reviewRunEvidence(state, f.id, params.evidence, outcome);
+        if (!existing && params.disposition === "ADOPTED" && state.reachability_rules && staticOnlyAdoption(state, d, receipt))
+          throw new ToolError(`${f.id} is a ${d.severity ?? d.severity_reported} adopted on ${receipt.evidence_id} only, a static code check (inspect-only commands such as grep or sed): adopt it on a test run or on a call to the entry point as the stated caller that shows the wrong output, or rate it EDGE`);
         f.runtime_disposition = receipt.evidence_id;
         f.runtime_obligation = null;
       }
@@ -3578,7 +3696,7 @@ tools.adjudicate = {
     // the defect's severity: the highest any report of it gave (a dismissed one: the highest reported)
     const mustFix = d.must_fix || (d.dismissed && d.reported_must_fix);
     if (params.disposition === "ADOPTED" && d.disposition !== "ADOPTED" && mustFix) {
-      const c = findingConsensus(f);
+      const c = findingConsensus(f, state);
       const evidenced = c.evidenced_confirms_by.length > 0 || c.independent_by.length > 0 || c.has_repro || params.evidence !== undefined || Boolean(f.runtime_obligation);
       if (!evidenced)
         throw new ToolError(
@@ -3902,7 +4020,8 @@ function nextActionsCore(state) {
     }
     // exactly what apply_consensus settles (default thresholds); anything else must not be sent there again
     const settles = (d) => {
-      const c = findingConsensus(d.root);
+      const c = findingConsensus(d.root, state);
+      if (d.must_fix && c.lower_rated_by?.length) return null;
       if (d.must_fix && c.has_repro) return c.refuted_by.length === 0 ? "adopt" : null;
       if (c.contested) return null;
       if (c.independent_by.length) return "adopt";
@@ -4074,7 +4193,7 @@ tools.status = {
     };
     const consensus = { corroborated: 0, contested: 0, refuted: 0, uncorroborated: 0 };
     for (const f of live) {
-      const c = findingConsensus(f);
+      const c = findingConsensus(f, state);
       if (c.contested) consensus.contested += 1;
       else if (c.corroborated) consensus.corroborated += 1;
       else if (c.refuted_by.length) consensus.refuted += 1;
@@ -4089,6 +4208,7 @@ tools.status = {
       syntheses: synthesisPaths(state),
       mode: state.mode,
       gate_rule: state.gate_rule,
+      ...(state.reachability_rules ? { reachability_rules: true } : {}),
       cycle: `${state.cycle}/${state.cycle_cap}`,
       ...(state.cycle_scope === "variant"
         ? {
@@ -4237,8 +4357,12 @@ tools.apply_consensus = {
     // every defect nobody has decided (gate-model view): unadjudicated, or adjudicated once and reported again since
     for (const d of G.defectViews(state).filter((x) => x.disposition === null)) {
       const f = d.root;
-      const c = findingConsensus(f);
+      const c = findingConsensus(f, state);
       const mustFix = d.must_fix;
+      if (mustFix && c.lower_rated_by?.length) {
+        left.push(`${f.id}: rated lower by ${c.lower_rated_by.join(", ")} — adjudicate manually with a note that answers them`);
+        continue;
+      }
       let evidencedConfirms = c.evidenced_confirms_by;
       let refuters = c.refuted_by;
       if (requireJev) {
@@ -4296,7 +4420,7 @@ tools.apply_consensus = {
         f.disposition_note = note;
       };
       for (const f of adopted) settle(f, "ADOPTED", `consensus: ${basis.get(f.id)}`);
-      for (const f of invalid) settle(f, "ADJUDICATED-INVALID", `consensus: refuted with ${requireJev ? "Jev-checked " : ""}evidence by ${findingConsensus(f).refuted_by.join(", ")}`);
+      for (const f of invalid) settle(f, "ADJUDICATED-INVALID", `consensus: refuted with ${requireJev ? "Jev-checked " : ""}evidence by ${findingConsensus(f, state).refuted_by.join(", ")}`);
       if (adopted.length || invalid.length) {
         pushEvent(state, `apply_consensus: ADOPTED ${adopted.map((f) => f.id).join(",") || "-"}; INVALID ${invalid.map((f) => f.id).join(",") || "-"}`);
         saveRun(state);
@@ -4548,6 +4672,8 @@ tools.link_duplicate = {
       carried.push(`${a.lane}:${a.stance}`);
     }
     G.recordMerge(state, f, o);
+    if (reportKind.endsWith("counts as corroboration") && !findingConsensus(o, state).independent_by.includes(f.lane))
+      reportKind = `independent report — ${f.lane} rates ${o.id} lower, so it does not corroborate it`;
     pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
     // The merged finding's reports are the defect's now, each at its own place in the event order with its own
     // severity and scope. One that is later than the original's fix says the fix did not hold (a report the
@@ -5810,6 +5936,20 @@ const FINDING_SCHEMA = {
     experiment: { type: "string", description: "attack lanes: the cheapest experiment that settles it" },
     diff_scope: { type: "string", enum: ["IN-DIFF", "OUTSIDE-DIFF"], description: "discover lanes in a diff-scoped cycle" },
     gate_defect: { type: "boolean", description: "true when a check meant to run tests can pass having run none, or its result is credited to a revision other than the one it ran against; then MAJOR or CRITICAL, EXPECTED, scope_kind requirement" },
+    coverage: { type: "boolean", description: "true when the finding is about test coverage (a test that does not pin what it should), not the product's behaviour" },
+    reachability: {
+      type: "object",
+      description: "every EXPECTED finding (unless gate_defect or coverage) on a run that asks for it: the entry point, who can call it, and each precondition with the code that creates that data state (path:line, or plan:line for behaviour the plan adds). A missing or unproven precondition makes the finding EDGE. A finding about a test, a check or the plan's text is marked coverage: true and needs none. For behaviour that exists today, the evidence calls the entry point as that caller; a grep of the code's shape does not show reachability",
+      properties: {
+        entry_point: { type: "string", description: "the endpoint, command or function a user or caller hits" },
+        callers: { type: "string", description: "who can call it" },
+        preconditions: {
+          type: "array",
+          description: "each data state the trigger needs, with the code that creates it",
+          items: { type: "object", properties: { state: { type: "string" }, ref: { type: "string", description: "path:line or plan:line (path:line-line for a range)" } } },
+        },
+      },
+    },
   },
 };
 const laneTools = {
@@ -5863,6 +6003,8 @@ function checkLaneReview(cfg, review) {
     if (f?.realism === "EDGE" && !String(f?.signal ?? "").trim()) problems.push(`${id}: an EDGE finding names the production signal that would show it (signal)`);
     if (attack && !String(f?.experiment ?? "").trim()) problems.push(`${id}: an attack names the cheapest experiment that settles it (experiment)`);
     if (cfg.role === "discover" && cfg.diff_scoped && !["IN-DIFF", "OUTSIDE-DIFF"].includes(f?.diff_scope)) problems.push(`${id}: tag diff_scope IN-DIFF or OUTSIDE-DIFF (this cycle reviews a diff)`);
+    const unreached = cfg.reachability_rules === true ? reachabilityProblem(f) : null;
+    if (unreached) problems.push(unreached);
   }
   const mustFix = findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f?.severity)).length;
   const verdict = attack ? null : mustFix ? "FIX-FIRST" : "SHIP";

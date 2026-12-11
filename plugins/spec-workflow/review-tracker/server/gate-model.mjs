@@ -390,6 +390,67 @@ export function defectOf(state, id) {
   return buildDefect(state, root, members, chains, reviewsOf(state));
 }
 
+// Every rating a lane's structured finding gave, keyed by the finding its resolution names: the ratings carried onto
+// a finding by create_run carry_from first, then this run's reconciled reviews. -> [{ finding_id, lane, severity, realism }]
+export function reconciledRatings(state) {
+  const out = [];
+  for (const f of state.findings ?? []) {
+    for (const r of f.carried_ratings ?? []) out.push({ finding_id: f.id, ...r });
+  }
+  for (const [lane, l] of Object.entries(state.lanes ?? {})) {
+    for (const r of l.results ?? []) {
+      const receipt = r.review_reconciliation;
+      if (r.abandoned || r.dead || !receipt || receipt.error) continue;
+      for (const [localId, resolution] of Object.entries(receipt.resolutions ?? {})) {
+        if (!["new", "duplicate"].includes(resolution.disposition)) continue;
+        const reported = (receipt.findings ?? []).find((x) => x.local_id === localId);
+        if (reported) out.push({ finding_id: resolution.finding_id, lane, severity: reported.severity, realism: reported.realism ?? null });
+      }
+    }
+  }
+  return out;
+}
+
+function reconciledOnto(state, d) {
+  return reconciledRatings(state)
+    .filter((r) => liveRoot(state.findings, r.finding_id)?.id === d.id)
+    .map(({ lane, severity, realism }) => ({ lane, severity, realism }));
+}
+
+// Every rating the defect was given, one row per ledger report (in ledger order, dismissed or not: a later
+// adjudication never erases a lower rating) and one per reconciled structured finding no ledger report of its lane
+// stands for. A lane's ledger report stands for its structured finding only when both carry the same severity, so an
+// orchestrator's re-rating never hides either rating.
+export function ratingReports(state, d) {
+  const rows = [...d.reports].sort((a, b) => a.seq - b.seq).map((r) => ({ lane: r.lane, severity: r.severity, realism: null }));
+  const extra = [];
+  for (const s of reconciledOnto(state, d)) {
+    const row = rows.find((x) => x.lane === s.lane && x.severity === s.severity && x.realism === null);
+    if (row) row.realism = s.realism;
+    else extra.push({ ...s });
+  }
+  return [...rows, ...extra];
+}
+
+const isLowerRated = (row) => !isMustFixSev(row.severity) || row.realism === "EDGE";
+const lanesOf = (rows) => [...new Set(rows.map((r) => r.lane ?? OPERATOR_LANE))];
+
+// Lanes whose report rates a must-fix defect MINOR/NOTE or EDGE: they never corroborate it, disagreement or not.
+export function lowerRatedLanes(state, d) {
+  if (!isMustFixSev(d.severity ?? d.severity_reported)) return [];
+  return lanesOf(ratingReports(state, d).filter(isLowerRated));
+}
+
+// The defect's rating disagreement: some report rates it CRITICAL/MAJOR and another MINOR/NOTE, or one reconciled
+// structured finding calls it EXPECTED and another EDGE. -> { reports, lower_rated_by } | null
+export function ratingDisagreement(state, d) {
+  const reports = ratingReports(state, d);
+  const severity = reports.some((r) => isMustFixSev(r.severity)) && reports.some((r) => !isMustFixSev(r.severity));
+  const realism = reports.some((r) => r.realism === "EXPECTED") && reports.some((r) => r.realism === "EDGE");
+  if (!severity && !realism) return null;
+  return { reports, lower_rated_by: lanesOf(reports.filter(isLowerRated)) };
+}
+
 // Only adopted findings without a required obligation are eligible for discretionary work.
 export function discretionaryFindings(state, limit, owned = new Set(), unavailable = new Set()) {
   const eligible = defectViews(state).filter((finding) =>
@@ -428,13 +489,16 @@ export const defectOpen = (d) => d.disposition === null || (d.disposition === "A
 //  uncovered       ADOPTED, not late, fix landed, and no returned review was pointed at a revision declared after it
 // `confirmation` is false for runs created with convergence_check=false (spec-ralph wave gates): holding and
 // uncovered do not hold there.
-// Versioned review receipts keep model allegations separate from adjudicated ledger defects.
+// Versioned review receipts keep model allegations separate from adjudicated ledger defects. A v0 run created with
+// reachability_rules stores a receipt for every review it is handed, and that receipt holds the gate like a v1 one.
 export function reviewIssues(state) {
-  if (state.review_contract_version !== 1) return [];
+  const receiptRequired = state.review_contract_version === 1;
+  if (!receiptRequired && state.reachability_rules !== true) return [];
   return Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? [])
     .filter((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && !r.failed && !r.sat_out)
     .flatMap((r) => {
       const receipt = r.review_reconciliation;
+      if (!receipt && !receiptRequired) return [];
       if (!receipt || receipt.error) return [{ lane, attempt_id: r.task?.attempt_id, reason: receipt?.error ?? "structured review result required" }];
       return receipt.findings.filter((f) => !Object.hasOwn(receipt.resolutions ?? {}, f.local_id)).map((f) => ({ lane, attempt_id: r.task?.attempt_id, local_id: f.local_id, reason: "finding awaits reconciliation" }));
     }));

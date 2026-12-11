@@ -1577,6 +1577,34 @@ export function planStakes(s) {
   return s.stakes ?? [];
 }
 
+const MUST_FIX_SEVERITIES = new Set(["CRITICAL", "MAJOR"]);
+
+// The ACs a gate finding was raised against: every AC-<n> and pin P-<n>.<m> (as AC-<n>) in the scope_ref of each live
+// CRITICAL/MAJOR requirement report of its defect, kept when the plan has that AC, in order of first appearance.
+// [] when the defect's root report is itself a live CRITICAL/MAJOR stakes claim (the task keeps the STAKES contract).
+export function requirementAcs(gs, findingId, knownAcs) {
+  const d = GM.defectOf(gs, findingId);
+  if (!d) return [];
+  const byId = new Map((gs.findings ?? []).map((f) => [f.id, f]));
+  const claimOf = (r) => {
+    const m = byId.get(r.on);
+    if (r.kind === "original") return m?.claim;
+    return (m?.independent_reports ?? []).find((x) => !x.from_finding && x.seq === r.seq)?.claim;
+  };
+  const mustFix = d.reports.filter((r) => r.live && MUST_FIX_SEVERITIES.has(r.severity));
+  if (mustFix.some((r) => r.kind === "original" && r.on === d.root.id && claimOf(r)?.scope_kind === "stakes")) return [];
+  const acs = [];
+  for (const r of mustFix) {
+    const claim = claimOf(r);
+    if (claim?.scope_kind !== "requirement") continue;
+    for (const [, ac, pin] of String(claim.scope_ref ?? "").matchAll(/\bAC-(\d+)\b|\bP-(\d+)\.\d+\b/g)) {
+      const id = `AC-${ac ?? pin}`;
+      if (knownAcs.has(id) && !acs.includes(id)) acs.push(id);
+    }
+  }
+  return acs;
+}
+
 // What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
 export function reproContract(s, task) {
   const items = [];
@@ -3209,6 +3237,7 @@ export function registerImplTools(tools, H) {
     output_dir: od(s), // lanes/, waves/ and gate/ of this run
     replan_after: OR.replanAfterOf(s),
     unattended: s.unattended === true,
+    ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...extra,
   });
 
@@ -3708,6 +3737,7 @@ export function registerImplTools(tools, H) {
     max_lanes: cfg.maxLanes,
     replan_after: cfg.replanAfter,
     unattended: cfg.unattended,
+    ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -3986,6 +4016,7 @@ export function registerImplTools(tools, H) {
         repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
+        reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -4066,6 +4097,7 @@ export function registerImplTools(tools, H) {
       if (replanAfter === null) throw new ToolError(`replan_after must be an integer 1..${OR.REPLAN_AFTER_MAX}, or 0 / false for off`);
       if (params.unattended !== undefined && typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
       const unattended = params.unattended === true;
+      if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const executor = params.executor ?? DEFAULTS.executor;
       const attester = params.attester ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
@@ -4133,7 +4165,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, reachabilityRules: params.reachability_rules === true, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -4276,6 +4308,7 @@ export function registerImplTools(tools, H) {
           max_lanes: maxLanes,
           replan_after: replanAfter,
           unattended,
+          ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -7434,7 +7467,7 @@ export function registerImplTools(tools, H) {
           role: g.role,
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s) }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,
@@ -7522,6 +7555,7 @@ export function registerImplTools(tools, H) {
             convergence_check: false,
             review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            reachability_rules: s.reachability_rules === true,
             // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
             ...(s.routing ? {
               routing: s.routing.mode,
@@ -7617,7 +7651,7 @@ export function registerImplTools(tools, H) {
         },
         bundles: {
           type: "array",
-          description: "group findings into one task each: [{title, finding_ids, plan_step?, ac_refs?}]. Findings not unresolved this cycle or already covered by a task are dropped from the bundle (listed in bundle_dropped); a finding may be in one bundle only. Unbundled findings keep one task each",
+          description: "group findings into one task each: [{title, finding_ids, plan_step?, ac_refs?}]. Findings not unresolved this cycle or already covered by a task are dropped from the bundle (listed in bundle_dropped); a finding may be in one bundle only. Without ac_refs, a build created with reachability_rules gives the bundle the ACs its findings' must-fix requirement claims name. Unbundled findings keep one task each",
           items: {
             type: "object",
             required: ["title", "finding_ids"],
@@ -7725,6 +7759,7 @@ export function registerImplTools(tools, H) {
       const newTasks = [];
       const reopened = [];
       const autoClosed = [];
+      const findingAcs = (id) => requirementAcs(gs, id, knownAc);
       const findingText = (f) => `${f.severity} finding ${f.id}${f.ref ? ` at ${f.ref}` : ""} from the wave ${wave.n} gate review:\n${f.description}\n\nSuggested fix: ${f.fix ?? "(none given)"}`;
 
       // A finding already landed inside another task (a bundle, a neighbouring fix) and attested FIXED on this merged
@@ -7782,7 +7817,8 @@ export function registerImplTools(tools, H) {
           title: `Gate findings ${ids.join(", ")}: ${b.title}`,
           plan_step: b.plan_step === undefined ? null : String(b.plan_step),
           step_text: [`Fix these ${ids.length} findings together; each one must be fixed.`, ...ids.map((id) => findingText(gs.findings.find((f) => f.id === id)))].join("\n\n---\n\n"),
-          ac_refs: b.ac_refs ?? [],
+          ac_refs: b.ac_refs ?? (s.reachability_rules === true ? uniq(ids.flatMap(findingAcs)) : []),
+          ...(b.ac_refs !== undefined ? { ac_refs_explicit: true } : {}),
           attest_only: !checks.length,
           ...(checks.length ? { local_checks: checks, regression_checks: checks.map((c) => ({ ...c })) } : {}),
           source: "gate-finding",
@@ -7805,6 +7841,7 @@ export function registerImplTools(tools, H) {
             title: `Gate finding ${id}: ${f.description.slice(0, 100)}`,
             plan_step: null,
             step_text: findingText(f),
+            ac_refs: s.reachability_rules === true ? findingAcs(id) : [],
             attest_only: !findingChecks[id],
             ...(findingChecks[id] ? { local_checks: [{ ac: id, cmd: findingChecks[id] }], regression_check: { ac: id, cmd: findingChecks[id] } } : {}),
             source: "gate-finding",
@@ -7832,6 +7869,7 @@ export function registerImplTools(tools, H) {
           });
           const again = view && !view.fix_landed && fixedOnce ? (view.rereported?.at(-1) ?? { lane: null, cycle: null }) : null;
           if (!att && !again) continue;
+          if (s.reachability_rules === true && existing.source === "gate-finding" && !existing.ac_refs_explicit) existing.ac_refs = uniq([...(existing.ac_refs ?? []), ...findingAcs(id)]);
           // an owner that took the finding over was not written for it: its step must name it, or the lane that
           // picks the reopened task up would not know what is still wrong
           const from = existing.inherited_findings?.[id];

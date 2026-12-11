@@ -62,8 +62,16 @@ function toolsAndReach(role, servers = []) {
     ...(role === "discover" ? ["- You are blind on purpose: do not read earlier reviews of this change (PR or ticket comments that review it, the run's review-run/ files, any ledger or findings list)."] : []),
   ];
 }
-const CONTRACT_VOTING = [
-  ...STRUCTURED_REVIEW,
+const REACHABILITY = [
+  '- Every EXPECTED finding names its entry point (the endpoint, command or function a user or caller hits), who can call it, and each precondition with the code that creates that data state (`path:line`, or `plan:line` for behaviour the plan adds), in this shape: "reachability": {"entry_point": "...", "callers": "...", "preconditions": [{"state": "...", "ref": "path:line"}]}',
+  "- Rate it EDGE when you cannot show a precondition: a missing or unproven precondition makes the finding EDGE.",
+  "- A finding about a test, a check or the plan's text (not about what the product does) is marked coverage: true and needs no reachability.",
+  "- For behaviour that exists today, the evidence calls the entry point as that caller; a grep of the code's shape does not show reachability.",
+];
+const structuredReview = (reachability) =>
+  reachability ? [...STRUCTURED_REVIEW.slice(0, 3), ...REACHABILITY, ...STRUCTURED_REVIEW.slice(3)] : STRUCTURED_REVIEW;
+const contractVoting = (reachability) => [
+  ...structuredReview(reachability),
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
@@ -72,8 +80,8 @@ const CONTRACT_VOTING = [
   "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
   "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
-const CONTRACT_ATTACK = [
-  ...STRUCTURED_REVIEW,
+const contractAttack = (reachability) => [
+  ...structuredReview(reachability),
   "## Output contract",
   "- Up to 5 supported attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
   "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. A gate defect (a check meant to run tests that can pass having run none, or a result credited to a revision other than the one it ran against) is always EXPECTED and, when it is the evidence for an AC or a gate, at least MAJOR with gate_defect: true. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
@@ -228,7 +236,7 @@ const VENDOR_ADDENDA = {
 // with the command filled in.
 // workspace: a gate over a workspace run (several repos): the lane starts in the merged workspace, where each repo's
 // merged worktree sits at its path relative to the workspace, and {{DIFF_CMD}} is one git diff per repo.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [] }) {
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   const body = stageLenses[role];
@@ -281,7 +289,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     "",
     ...toolsAndReach(role, servers),
     "",
-    ...(role === "attack" ? CONTRACT_ATTACK : CONTRACT_VOTING),
+    ...(role === "attack" ? contractAttack(reachability) : contractVoting(reachability)),
     ...(VENDOR_ADDENDA[cli] ?? []),
     "",
   ].join("\n");
