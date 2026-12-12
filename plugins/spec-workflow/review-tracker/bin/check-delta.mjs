@@ -693,6 +693,42 @@ export function hasShellPipeline(cmd) {
 
 // The program a simple command runs: its first operand that is no VAR=value assignment.
 const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
+// The command string of a shell argv run with -c: the first operand after its options, where -o/+o/-O/+O (alone or ending a
+// cluster such as -euo) and --rcfile/--init-file each take the next word as their argument.
+const SHELL_LONG_OPTIONS_WITH_ARGUMENT = new Set(["--rcfile", "--init-file"]);
+function shellCScript(argv) {
+  let command = false;
+  for (let i = 1; i < argv.length; i++) {
+    const word = argv[i];
+    if (word === "--" || word === "-") return command ? argv[i + 1] : undefined;
+    if (word.startsWith("--")) {
+      if (SHELL_LONG_OPTIONS_WITH_ARGUMENT.has(word)) i++;
+      continue;
+    }
+    if (!/^[-+][A-Za-z]+$/.test(word)) return command ? word : undefined;
+    if (word.startsWith("-") && word.includes("c")) command = true;
+    i += word.slice(1).replace(/[^oO]/g, "").length;
+  }
+  return undefined;
+}
+// A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each
+// command of an `sh|bash|zsh|dash -c` script (substitution contents included), is in INSPECT_ONLY and no command names a
+// test runner. A script the parser cannot read, a non-array or empty argv and a shell without a `-c` script are not static.
+export function staticReceipt(argv) {
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((word) => typeof word === "string")) return false;
+  const program = path.basename(argv[0]);
+  if (!/^(?:ba|da|z)?sh$/.test(program)) return INSPECT_ONLY.has(program) && !RUNNER_WORD.test(argv.join(" "));
+  const script = shellCScript(argv);
+  if (typeof script !== "string" || RUNNER_WORD.test(script)) return false;
+  const commands = shellCommands(script);
+  if (commands.unparsed || commands.limited) return false;
+  return commands.every((command) => {
+    if (RUNNER_WORD.test(command.raw)) return false;
+    const word = command.operands.find((w) => !/^\w+=/.test(w.value));
+    if (!word) return true;
+    return !word.expanded && INSPECT_ONLY.has(path.basename(word.value));
+  });
+}
 // Lint, format and type-check tools: they report findings, never run tests.
 export const STATIC_TOOLS = new Set(["pint", "phpstan", "psalm", "phpcs", "phpcbf", "php-cs-fixer", "rector", "eslint", "prettier",
   "tsc", "vue-tsc", "stylelint", "biome", "oxlint", "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "rubocop",

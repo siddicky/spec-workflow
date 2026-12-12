@@ -1,15 +1,18 @@
 // runtime-proof-batch.mjs — file-level memoization and runner batching for OrbStack runtime claim checks.
 //
-// In a wave merge, dozens of claims often name overlapping subsets of the same Encore/Vitest or PHP test files
-// on one immutable merged revision. This module decomposes structured or recognized shell-chained claim checks
-// into atomic file steps, batches distinct Vitest/Encore files into a single runner process per service with
-// strict per-file JSON report verification (falling back to solo execution if a batch fails or omits a file),
-// memoizes each distinct file result per (deployment fingerprint, service, cwd, step), and lets every claim
-// emit its own revision-bound E-* receipt pointing to the executed run(s).
+// In a wave merge, dozens of claims often name overlapping subsets of the same Encore/Vitest, PHP, or Playwright
+// test files/pins on one immutable merged revision. This module decomposes structured or recognized shell-chained
+// (and digest-verified Playwright claim-wrapper) checks into atomic steps, batches distinct files/pins into a
+// single runner process per service with strict JSON report verification (falling back to solo execution or
+// recursive bisection if a batch fails or omits an item), memoizes each distinct step result per
+// (deployment fingerprint, service, cwd, step), and lets every claim emit its own revision-bound E-* receipt
+// pointing to the executed run(s).
 //
 // Proof integrity invariants:
-//   - Zero-test, missing-file, or failing runs never pass and are never cached as passing.
-//   - Every file path is validated strictly (no "..", no shell metacharacters).
+//   - Zero-test, missing-file, skipped, flaky, or failing runs never pass and are never cached as passing.
+//   - Every file path and pin token is validated strictly (no "..", no shell metacharacters).
+//   - Playwright claim-wrapper batching verifies /usr/local/bin/claim by SHA-256 digest and /app/web presence
+//     before running; any mismatch falls back verbatim to the original command.
 //   - Unrecognized shell logic, artifact_path checks, non-verified verdicts, and baseline-delta checks
 //     return null from parseDecomposableCheck() and run through the ordinary container exec path untouched.
 import crypto from "node:crypto";
@@ -19,9 +22,19 @@ export const STRUCTURED_RUNNERS = ["encore-vitest", "vitest", "php-assert"];
 const SAFE_PATH_RE = /^[A-Za-z0-9._/@-]+$/;
 const SAFE_CWD_RE = /^\/[A-Za-z0-9._/@-]+$/;
 const SAFE_TMP_RE = /^\/tmp\/[A-Za-z0-9._-]+$/;
+const SAFE_CLAIM_ID_RE = /^[A-Za-z0-9._-]+$/;
+const STRICT_PIN_RE = /^P-\d+\.\d+$/;
 const PHP_ASSERT_RE = /^[1-9][0-9]* assertions, 0 failures$/m;
 export const JSON_BEGIN = "__SR_VITEST_JSON_BEGIN__";
 export const JSON_END = "__SR_VITEST_JSON_END__";
+export const PW_JSON_BEGIN = "__SR_PW_JSON_BEGIN__";
+export const PW_JSON_END = "__SR_PW_JSON_END__";
+export const PW_PREBUILD_FAILED = "__SR_PW_PREBUILD_FAILED__";
+export const CLAIM_PROBE_PREFIX = "__SR_CLAIM_PROBE__";
+// Verified SHA-256 digests of known /usr/local/bin/claim wrappers safe to batch for Playwright e2e/cmd checks.
+export const KNOWN_PLAYWRIGHT_CLAIM_SHA256 = new Set([
+  "3523ca174173bf4fb6b3d5b75d75e781b904d6e32941dd33c27535bed2b40d0c",
+]);
 
 export function isSafeRelPath(p) {
   if (typeof p !== "string" || !p || p.length > 500 || !SAFE_PATH_RE.test(p)) return false;
@@ -105,11 +118,50 @@ export function parseDecomposableCheck(check) {
     return { steps, source: "structured" };
   }
 
-  // Path B: strict recognizer for existing sh -c test-file chains
+  // Path B: strict recognizer for existing test-file/pin chains
   const argv = check.argv;
-  if (!Array.isArray(argv) || argv.length !== 3 || (argv[0] !== "sh" && argv[0] !== "/bin/sh") || argv[1] !== "-c") return null;
+  if (!Array.isArray(argv) || !argv.length || typeof check.expected !== "string" || !check.expected.trim()) return null;
+
+  // Pattern 3 (narrow v1): digest-verified `claim` wrapper Playwright checks
+  //   - ["claim", "e2e", "P-1.1"] with expected "P-1.1: pass"
+  //   - ["claim", "cmd", "<id>", "cd web&&o=$(npx playwright test <file> --reporter=line 2>&1);..."] with expected "<id>: pass"
+  if (argv[0] === "claim") {
+    if (argv.length === 3 && argv[1] === "e2e") {
+      const pin = argv[2];
+      if (typeof pin === "string" && STRICT_PIN_RE.test(pin) && check.expected === `${pin}: pass`) {
+        return {
+          steps: [{ kind: "playwright-claim-pin", cwd: "/app/web", pin }],
+          source: "parsed",
+        };
+      }
+      return null;
+    }
+    if (argv.length === 4 && argv[1] === "cmd") {
+      const id = argv[2];
+      const shellCmd = argv[3];
+      if (typeof id !== "string" || !SAFE_CLAIM_ID_RE.test(id) || check.expected !== `${id}: pass` || typeof shellCmd !== "string") {
+        return null;
+      }
+      const cdMatch = /^cd\s+web\s*&&\s*(.*)$/s.exec(shellCmd.trim());
+      if (!cdMatch) return null;
+      let rest = cdMatch[1].trim();
+      if (!rest || /[\n\r`]/.test(rest)) return null;
+      const segRe = /^o=\$\(npx playwright test ([A-Za-z0-9._/@-]+) --reporter=line 2>&1\);echo "\$o"\|tail -\d+;echo "\$o"\|grep -qE '\[1-9\]\[0-9\]\* passed'&&! echo "\$o"\|grep -qE '\[0-9\]\+ \(skipped\|failed\|flaky\|did not run\)'(?:\s*&&\s*(.*))?$/;
+      const steps = [];
+      while (rest) {
+        const m = segRe.exec(rest);
+        if (!m || !isSafeNonEmptyFile(m[1])) return null;
+        steps.push({ kind: "playwright-claim-file", cwd: "/app/web", file: m[1] });
+        rest = (m[2] ?? "").trim();
+      }
+      return steps.length ? { steps, source: "parsed" } : null;
+    }
+    return null;
+  }
+
+  if (argv.length !== 3 || (argv[0] !== "sh" && argv[0] !== "/bin/sh") || argv[1] !== "-c") return null;
   const cmd = argv[2];
-  if (typeof cmd !== "string" || !cmd.trim() || typeof check.expected !== "string" || !check.expected.trim()) return null;
+  if (typeof cmd !== "string" || !cmd.trim()) return null;
 
   // Pattern 1: Encore/Vitest helper chain
   // cd /app;t(){ rm -f /tmp/r.json;CI=true encore test $1 --reporter=json --outputFile=/tmp/r.json>/tmp/l 2>&1;node -e 'r=require(process.argv[1]);process.exit(r.numTotalTests>0&&r.numTotalTests==r.numPassedTests?0:1)' /tmp/r.json;};[c(){ ... };]<chain>&&echo <expected>
@@ -182,7 +234,15 @@ export function parseDecomposableCheck(check) {
 }
 
 export function stepCacheKey(fingerprint, service, step) {
-  return JSON.stringify([fingerprint, service, step.kind, step.cwd, step.prefix ?? null, step.file]);
+  return JSON.stringify([
+    fingerprint,
+    service,
+    step.kind,
+    step.cwd,
+    step.prefix ?? null,
+    step.file ?? null,
+    ...(step.pin !== undefined ? [step.pin] : []),
+  ]);
 }
 
 export function deploymentFingerprint(info, images) {
@@ -304,6 +364,211 @@ export function buildBashScriptArgv({ cwd, file }) {
   return ["sh", "-c", `cd ${shq(cwd)} && bash ${shq(file)}`];
 }
 
+// Probe /usr/local/bin/claim inside the container: return resolved path, SHA-256 digest, and /app/web presence.
+export function buildClaimProbeArgv() {
+  const hashNode = `node -e 'const fs=require("fs"),c=require("crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))'`;
+  const script = [
+    `p=$(command -v claim 2>/dev/null) || exit 0`,
+    `[ -f "$p" ] || exit 0`,
+    `h=$(${hashNode} "$p" 2>/dev/null) || exit 0`,
+    `w=0; [ -d /app/web ] && w=1`,
+    `printf '${CLAIM_PROBE_PREFIX} %s %s %s\\n' "$p" "$h" "$w"`,
+  ].join("; ");
+  return ["sh", "-c", script];
+}
+
+export function parseClaimProbeOutput(stdout) {
+  const lines = String(stdout ?? "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^__SR_CLAIM_PROBE__\s+(\S+)\s+([a-f0-9]{64})\s+([01])$/.exec(lines[i].trim());
+    if (m) return { path: m[1], sha256: m[2], hasWebDir: m[3] === "1" };
+  }
+  return null;
+}
+
+// Build container argv to run a Playwright file batch or pin-token batch with strict JSON output compaction.
+export function buildPlaywrightRunnerArgv({ cwd = "/app/web", files = null, pins = null, preBuildNext = true }) {
+  const id = crypto.randomBytes(6).toString("hex");
+  const report = `/tmp/sr-pw-${id}.json`;
+  const log = `/tmp/sr-pw-${id}.log`;
+  let selectorArgs = "";
+  if (Array.isArray(files) && files.length) {
+    selectorArgs = files.map(shq).join(" ");
+  } else if (Array.isArray(pins) && pins.length) {
+    const escaped = pins.map((p) => `${p.replace(/\./g, "\\.")} `);
+    const pattern = escaped.length === 1 ? escaped[0] : `(?:${escaped.join("|")})`;
+    selectorArgs = `-g ${shq(pattern)}`;
+  } else {
+    throw new Error("buildPlaywrightRunnerArgv requires non-empty files or pins");
+  }
+  const emitReport = `node -e 'const r=require(process.argv[1]);const specs=[];const walk=(s,file,titles)=>{const cf=s.file||file||null;const nt=s.title&&s.title!==s.file?[...titles,s.title]:titles;for(const sp of s.specs||[]){specs.push({file:sp.file||cf,titles:nt,title:sp.title||"",tests:(sp.tests||[]).map(t=>({projectId:t.projectId||"",projectName:t.projectName||"",status:t.status??null,expectedStatus:t.expectedStatus??null,results:Array.isArray(t.results)?t.results.map(x=>({status:x?.status??null,duration:Number(x?.duration)||0})):null}))});}for(const c of s.suites||[])walk(c,cf,nt);};for(const s of r.suites||[])walk(s,null,[]);process.stdout.write(JSON.stringify({config:r.config&&typeof r.config==="object"?{rootDir:r.config.rootDir??null}:null,errors:Array.isArray(r.errors)?r.errors.map(e=>({message:String(e?.message||e||"").slice(0,300)})):null,specs}));' ${report} 2>/dev/null`;
+  const parts = [
+    `export NO_COLOR=1 FORCE_COLOR=0 CI=1`,
+    `cd ${shq(cwd)} || exit 1`,
+    `rm -f ${report} ${log}`,
+  ];
+  if (preBuildNext) {
+    parts.push(`if [ ! -f .next/BUILD_ID ]; then npx next build >/tmp/claim-build.log 2>&1 || { echo '${PW_PREBUILD_FAILED}'; tail -n 40 /tmp/claim-build.log; exit 1; }; fi`);
+  }
+  parts.push(
+    `PLAYWRIGHT_JSON_OUTPUT_FILE=${report} PLAYWRIGHT_JSON_OUTPUT_NAME=${report} npx playwright test ${selectorArgs} --reporter=json >${log} 2>&1; rc=$?`,
+    `if [ -s ${report} ]; then printf '\\n${PW_JSON_BEGIN}\\n'; ${emitReport}; printf '\\n${PW_JSON_END}\\n'; else tail -n 60 ${log}; fi`,
+    `rm -f ${report} ${log}`,
+    `exit $rc`,
+  );
+  return ["sh", "-c", parts.join("; ")];
+}
+
+// Extract compacted Playwright JSON object emitted between PW_JSON_BEGIN and PW_JSON_END markers (or raw JSON fallback).
+export function extractPlaywrightJson(stdout) {
+  const text = String(stdout ?? "");
+  const start = text.lastIndexOf(PW_JSON_BEGIN);
+  const end = start >= 0 ? text.indexOf(PW_JSON_END, start + PW_JSON_BEGIN.length) : -1;
+  const candidate = start >= 0 && end > start ? text.slice(start + PW_JSON_BEGIN.length, end).trim() : text.trim();
+  if (!candidate) return null;
+  try {
+    const parsed = JSON.parse(candidate);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isStrictPlaywrightTestPass(t) {
+  return Boolean(
+    t &&
+    t.status === "expected" &&
+    t.expectedStatus === "passed" &&
+    Array.isArray(t.results) &&
+    t.results.length === 1 &&
+    t.results[0]?.status === "passed",
+  );
+}
+
+function playwrightReportEnvelopeProblem(report) {
+  if (!report || typeof report !== "object") return "playwright JSON report missing or malformed";
+  if (!report.config || typeof report.config.rootDir !== "string" || !path.posix.isAbsolute(report.config.rootDir)) {
+    return "playwright JSON report missing absolute config.rootDir";
+  }
+  if (!Array.isArray(report.errors)) return "playwright JSON report missing errors array";
+  if (report.errors.length > 0) {
+    const first = String(report.errors[0]?.message ?? report.errors[0] ?? "unknown error").slice(0, 200);
+    return `playwright reported top-level error(s): ${first}`;
+  }
+  if (!Array.isArray(report.specs)) return "playwright JSON report missing specs array";
+  return null;
+}
+
+// Strictly verify per-file outcomes from a compacted Playwright JSON report.
+// Every executed spec must resolve inside requestedFiles (fail fast on unexpected extra files),
+// and each requested file must have >0 tests with every test strictly passing (no skips, flaky retries, or expected failures).
+export function verifyPlaywrightFileReport(report, workDir, requestedFiles) {
+  const passed = new Map();
+  const failed = new Map();
+  const missing = [];
+  const unexpected = [];
+  const envelopeError = playwrightReportEnvelopeProblem(report);
+  if (envelopeError) {
+    for (const file of requestedFiles) failed.set(file, `${file}: ${envelopeError}`);
+    return { passed, failed, missing: [], unexpected, envelopeError };
+  }
+  const rootDir = path.posix.normalize(report.config.rootDir);
+  const normReq = (p) => path.posix.normalize(path.posix.isAbsolute(p) ? p : path.posix.join(workDir, p));
+  const normSpec = (p) => path.posix.normalize(path.posix.isAbsolute(p) ? p : path.posix.join(rootDir, p));
+  const wantedSet = new Set(requestedFiles.map(normReq));
+  const aggByPath = new Map();
+  for (const sp of report.specs) {
+    if (!sp || typeof sp.file !== "string" || !sp.file.trim()) {
+      unexpected.push("<missing-file>");
+      continue;
+    }
+    const normalized = normSpec(sp.file);
+    if (!wantedSet.has(normalized)) {
+      if (!unexpected.includes(normalized)) unexpected.push(normalized);
+      continue;
+    }
+    let acc = aggByPath.get(normalized);
+    if (!acc) {
+      acc = { total: 0, passed: 0, durationMs: 0 };
+      aggByPath.set(normalized, acc);
+    }
+    const tests = Array.isArray(sp.tests) ? sp.tests : [];
+    for (const t of tests) {
+      acc.total++;
+      if (isStrictPlaywrightTestPass(t)) acc.passed++;
+      if (Array.isArray(t?.results)) {
+        for (const r of t.results) acc.durationMs += Number(r?.duration) || 0;
+      }
+    }
+  }
+  if (unexpected.length > 0) {
+    const preview = unexpected.slice(0, 5).join(", ") + (unexpected.length > 5 ? ` (+${unexpected.length - 5} more)` : "");
+    const reason = `unexpected test file(s) ran outside requested set: ${preview}`;
+    for (const file of requestedFiles) failed.set(file, `${file}: ${reason}`);
+    return { passed, failed, missing, unexpected, envelopeError: null };
+  }
+  for (const file of requestedFiles) {
+    const wanted = normReq(file);
+    const acc = aggByPath.get(wanted);
+    if (!acc) {
+      missing.push(file);
+      continue;
+    }
+    if (acc.total === 0) {
+      failed.set(file, `${file}: playwright reported 0 tests`);
+    } else if (acc.passed !== acc.total) {
+      failed.set(file, `${file}: ${acc.total - acc.passed} of ${acc.total} test(s) did not pass strictly`);
+    } else {
+      passed.set(file, { passedCount: acc.passed, totalCount: acc.total, durationMs: Math.round(acc.durationMs) });
+    }
+  }
+  return { passed, failed, missing, unexpected, envelopeError: null };
+}
+
+// Strictly verify per-pin outcomes from a compacted Playwright JSON report for literal /^P-\d+\.\d+$/ pin tokens.
+// Credits each pin independently when >=1 matching spec ran (handling multi-pin tests like "P-1.8 P-1.9 ...")
+// and every matched test across all matching specs/projects passed strictly.
+export function verifyPlaywrightPinReport(report, requestedPins) {
+  const passed = new Map();
+  const failed = new Map();
+  const missing = [];
+  const unexpected = [];
+  const envelopeError = playwrightReportEnvelopeProblem(report);
+  if (envelopeError) {
+    for (const pin of requestedPins) failed.set(pin, `${pin}: ${envelopeError}`);
+    return { passed, failed, missing: [], unexpected, envelopeError };
+  }
+  for (const pin of requestedPins) {
+    if (!STRICT_PIN_RE.test(pin)) {
+      failed.set(pin, `${pin}: unsupported pin selector`);
+      continue;
+    }
+    const tokenRe = new RegExp(`(?:^|\\s)${pin.replace(/\./g, "\\.")}(?:\\s|$)`);
+    let total = 0;
+    let strictPassed = 0;
+    let durationMs = 0;
+    for (const sp of report.specs) {
+      if (!sp || typeof sp.title !== "string" || !tokenRe.test(sp.title)) continue;
+      const tests = Array.isArray(sp.tests) ? sp.tests : [];
+      for (const t of tests) {
+        total++;
+        if (isStrictPlaywrightTestPass(t)) strictPassed++;
+        if (Array.isArray(t?.results)) {
+          for (const r of t.results) durationMs += Number(r?.duration) || 0;
+        }
+      }
+    }
+    if (total === 0) {
+      missing.push(pin);
+    } else if (strictPassed !== total) {
+      failed.set(pin, `${pin}: ${total - strictPassed} of ${total} matching test(s) did not pass strictly`);
+    } else {
+      passed.set(pin, { passedCount: strictPassed, totalCount: total, durationMs: Math.round(durationMs) });
+    }
+  }
+  return { passed, failed, missing, unexpected, envelopeError: null };
+}
+
 export function verifyPhpAssertOutput(stdout, stderr, exitCode) {
   if (exitCode !== 0) return { ok: false, reason: `php exited ${exitCode}` };
   const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
@@ -325,7 +590,141 @@ export async function runWithLimit(items, limit, fn) {
   return results;
 }
 
-// Pre-execute all distinct decomposable file steps for one service on a ready deployment.
+// Run a Playwright file or pin batch with zero-exit credit, prebuild/unexpected-file fail-fast,
+// and recursive bisection on ordinary non-zero test failures.
+async function runPlaywrightBisectGroup({ mode, cwd, items, timeoutSec, batch, execInService, stats }) {
+  if (!items.length) return;
+  const isFile = mode === "file";
+  const selectors = items.map((x) => (isFile ? x.step.file : x.step.pin));
+  const execId = "PW-" + crypto.randomBytes(8).toString("hex");
+  const argv = buildPlaywrightRunnerArgv({
+    cwd,
+    files: isFile ? selectors : null,
+    pins: isFile ? null : selectors,
+    preBuildNext: true,
+  });
+  const run = await execInService(argv, timeoutSec);
+  stats.executed++;
+  if (items.length > 1) stats.batched++;
+  else stats.solo++;
+
+  // Fail fast if conditional Next.js prebuild failed before Playwright even started.
+  if (run.exitCode !== 0 && String(run.stdout ?? "").includes(PW_PREBUILD_FAILED)) {
+    for (const item of items) {
+      const label = isFile ? item.step.file : item.step.pin;
+      batch.fileResults.set(item.key, {
+        ok: false,
+        evidenceId: execId,
+        batchExecutionId: execId,
+        exitCode: run.exitCode ?? 1,
+        reason: `${label}: playwright prebuild (next build) failed`,
+        wallMs: run.durationMs,
+        batched: items.length > 1,
+      });
+    }
+    return;
+  }
+
+  const report = extractPlaywrightJson(run.stdout);
+  const verified = isFile
+    ? verifyPlaywrightFileReport(report, cwd, selectors)
+    : verifyPlaywrightPinReport(report, selectors);
+
+  // Fail fast on unexpected extra files (filter ignored): never retry N times.
+  if (verified.unexpected.length > 0) {
+    for (const item of items) {
+      const label = isFile ? item.step.file : item.step.pin;
+      batch.fileResults.set(item.key, {
+        ok: false,
+        evidenceId: execId,
+        batchExecutionId: execId,
+        exitCode: run.exitCode ?? 1,
+        reason: verified.failed.get(label) ?? `${label}: unexpected test files ran`,
+        wallMs: run.durationMs,
+        batched: items.length > 1,
+      });
+    }
+    return;
+  }
+
+  // Zero-exit clean batch: credit every verified passing item; bisect/re-check any missing item.
+  if (run.exitCode === 0 && !run.killed && !verified.envelopeError) {
+    const remaining = [];
+    for (const item of items) {
+      const label = isFile ? item.step.file : item.step.pin;
+      const hit = verified.passed.get(label);
+      if (hit) {
+        batch.fileResults.set(item.key, {
+          ok: true,
+          evidenceId: execId,
+          batchExecutionId: execId,
+          exitCode: 0,
+          passedCount: hit.passedCount,
+          totalCount: hit.totalCount,
+          durationMs: hit.durationMs,
+          wallMs: run.durationMs,
+          batched: items.length > 1,
+          batchSize: items.length,
+        });
+      } else {
+        remaining.push(item);
+      }
+    }
+    if (!remaining.length) return;
+    if (items.length === 1) {
+      const item = remaining[0];
+      const label = isFile ? item.step.file : item.step.pin;
+      const reason = verified.failed.get(label)
+        ?? (verified.missing.includes(label) ? `${label}: missing from playwright JSON report (0 matching tests)` : `${label}: playwright verification failed`);
+      batch.fileResults.set(item.key, {
+        ok: false,
+        evidenceId: execId,
+        batchExecutionId: execId,
+        exitCode: 1,
+        reason,
+        wallMs: run.durationMs,
+        batched: false,
+      });
+      return;
+    }
+    if (remaining.length < items.length) {
+      await runPlaywrightBisectGroup({ mode, cwd, items: remaining, timeoutSec, batch, execInService, stats });
+      return;
+    }
+    // Every item missed on exit 0 (e.g. 0 tests matched in batch): bisect to report clean per-item failures.
+    const mid = Math.ceil(items.length / 2);
+    await runPlaywrightBisectGroup({ mode, cwd, items: items.slice(0, mid), timeoutSec, batch, execInService, stats });
+    await runPlaywrightBisectGroup({ mode, cwd, items: items.slice(mid), timeoutSec, batch, execInService, stats });
+    return;
+  }
+
+  // Non-zero exit, timeout/kill, or report envelope error: record solo failure or bisect into two halves.
+  if (items.length === 1) {
+    const item = items[0];
+    const label = isFile ? item.step.file : item.step.pin;
+    const reason = run.killed
+      ? `${label}: check exceeded its time or output limit`
+      : verified.failed.get(label)
+        ?? verified.envelopeError
+        ?? (verified.missing.includes(label) ? `${label}: missing from playwright JSON report (exit ${run.exitCode ?? "unknown"})` : `${label}: playwright exited ${run.exitCode ?? "unknown"}`);
+    batch.fileResults.set(item.key, {
+      ok: false,
+      evidenceId: execId,
+      batchExecutionId: execId,
+      exitCode: run.exitCode ?? 1,
+      reason,
+      wallMs: run.durationMs,
+      batched: false,
+    });
+    return;
+  }
+
+  const mid = Math.ceil(items.length / 2);
+  await runPlaywrightBisectGroup({ mode, cwd, items: items.slice(0, mid), timeoutSec, batch, execInService, stats });
+  await runPlaywrightBisectGroup({ mode, cwd, items: items.slice(mid), timeoutSec, batch, execInService, stats });
+}
+
+// Pre-execute all distinct decomposable file/pin steps for one service on a ready deployment.
 // Populates `batch.fileResults` (Map<stepCacheKey, FileResult>) and returns timing/stats summary.
 //
 // `execInService(argv, timeoutSec)` -> Promise<{ stdout, stderr, exitCode, killed, durationMs }>
@@ -356,6 +755,8 @@ export async function prewarmServiceSteps({
   const vitestGroups = new Map();
   const phpSteps = [];
   const bashSteps = [];
+  const pwClaimFileSteps = [];
+  const pwClaimPinSteps = [];
   for (const item of todo) {
     const { step } = item;
     if (step.kind === "encore-vitest" || step.kind === "vitest") {
@@ -366,6 +767,10 @@ export async function prewarmServiceSteps({
       phpSteps.push(item);
     } else if (step.kind === "bash-script") {
       bashSteps.push(item);
+    } else if (step.kind === "playwright-claim-file") {
+      pwClaimFileSteps.push(item);
+    } else if (step.kind === "playwright-claim-pin") {
+      pwClaimPinSteps.push(item);
     }
   }
 
@@ -488,6 +893,50 @@ export async function prewarmServiceSteps({
         ? { ok: true, evidenceId: id, exitCode: 0, wallMs: run.durationMs, batched: false }
         : { ok: false, evidenceId: id, exitCode: run.exitCode, reason: `${item.step.file}: ${run.killed ? "exceeded time or output limit" : verdict.reason}`, wallMs: run.durationMs, batched: false });
     });
+  }
+
+  // 4. Digest-verified Playwright claim-wrapper batches (file batch and pin batch kept separate)
+  if (pwClaimFileSteps.length || pwClaimPinSteps.length) {
+    if (!batch.claimProbes) batch.claimProbes = new Map();
+    const probeKey = JSON.stringify([fingerprint, service]);
+    let probe = batch.claimProbes.get(probeKey);
+    if (!probe) {
+      const probeRun = await execInService(buildClaimProbeArgv(), 30);
+      const parsed = probeRun.exitCode === 0 && !probeRun.killed ? parseClaimProbeOutput(probeRun.stdout) : null;
+      probe = {
+        eligible: Boolean(parsed && parsed.path === "/usr/local/bin/claim" && KNOWN_PLAYWRIGHT_CLAIM_SHA256.has(parsed.sha256) && parsed.hasWebDir),
+        parsed,
+      };
+      batch.claimProbes.set(probeKey, probe);
+    }
+    if (!probe.eligible) {
+      for (const item of [...pwClaimFileSteps, ...pwClaimPinSteps]) {
+        batch.fileResults.set(item.key, { fallbackVerbatim: true });
+      }
+    } else {
+      if (pwClaimFileSteps.length) {
+        await runPlaywrightBisectGroup({
+          mode: "file",
+          cwd: "/app/web",
+          items: pwClaimFileSteps,
+          timeoutSec,
+          batch,
+          execInService,
+          stats,
+        });
+      }
+      if (pwClaimPinSteps.length) {
+        await runPlaywrightBisectGroup({
+          mode: "pin",
+          cwd: "/app/web",
+          items: pwClaimPinSteps,
+          timeoutSec,
+          batch,
+          execInService,
+          stats,
+        });
+      }
+    }
   }
 
   return stats;
