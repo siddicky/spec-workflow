@@ -1457,75 +1457,95 @@ export function deploymentStore(stateDir) {
         batch,
         execInService: makeContainerExecRunner(dir, info, service),
       });
-      const fileProofs = [];
-      const reusedFiles = {};
-      let firstFailure = null;
-      let allReused = true;
-      for (const step of decomposed.steps) {
-        const k = stepCacheKey(fingerprint, service, step);
-        const res = batch.fileResults?.get(k) ?? null;
-        if (!res || !res.ok) {
-          allReused = false;
-          if (!firstFailure) firstFailure = res ?? { exitCode: 1, reason: `${step.file}: file proof missing` };
-          fileProofs.push({ file: step.file, runner: step.kind, outcome: "blocked", ...(res?.reason ? { reason: res.reason } : {}) });
-          continue;
+      // Check verbatim fallback BEFORE mutating any ownerEvidenceId: if any step fell back
+      // (e.g. claim wrapper digest mismatch or absent /app/web), run the original argv verbatim.
+      const needsVerbatim = decomposed.steps.some((step) => {
+        const res = batch.fileResults?.get(stepCacheKey(fingerprint, service, step));
+        return Boolean(res?.fallbackVerbatim);
+      });
+      if (!needsVerbatim) {
+        const fileProofs = [];
+        const reusedFiles = {};
+        let firstFailure = null;
+        let allReused = true;
+        for (const step of decomposed.steps) {
+          const k = stepCacheKey(fingerprint, service, step);
+          const res = batch.fileResults?.get(k) ?? null;
+          const proofKey = step.file ?? (step.pin ? `pin:${step.pin}` : "step");
+          const selectorFields = {
+            ...(step.file !== undefined ? { file: step.file } : {}),
+            ...(step.pin !== undefined ? { pin: step.pin } : {}),
+          };
+          if (!res || !res.ok) {
+            allReused = false;
+            if (!firstFailure) firstFailure = res ?? { exitCode: 1, reason: `${proofKey}: proof missing` };
+            fileProofs.push({
+              ...selectorFields,
+              runner: step.kind,
+              outcome: "blocked",
+              ...(res?.batchExecutionId ? { batch_execution_id: res.batchExecutionId } : {}),
+              ...(res?.reason ? { reason: res.reason } : {}),
+            });
+            continue;
+          }
+          const owner = res.ownerEvidenceId ?? null;
+          if (owner && owner !== evidenceId) {
+            reusedFiles[proofKey] = owner;
+          } else {
+            res.ownerEvidenceId = evidenceId;
+            allReused = false;
+          }
+          fileProofs.push({
+            ...selectorFields,
+            runner: step.kind,
+            outcome: "verified",
+            ...(res.batchExecutionId ? { batch_execution_id: res.batchExecutionId } : {}),
+            ...(res.passedCount !== undefined ? { passed_tests: res.passedCount, total_tests: res.totalCount } : {}),
+            ...(res.durationMs !== undefined && res.durationMs !== null ? { duration_ms: res.durationMs } : {}),
+            ...(res.wallMs !== undefined && res.wallMs !== null ? { wall_ms: res.wallMs } : {}),
+            ...(res.batched ? { batched: true, batch_size: res.batchSize } : {}),
+            ...(owner && owner !== evidenceId ? { reused_from: owner } : {}),
+          });
         }
-        const owner = res.ownerEvidenceId ?? null;
-        if (owner && owner !== evidenceId) {
-          reusedFiles[step.file] = owner;
-        } else {
-          res.ownerEvidenceId = evidenceId;
-          allReused = false;
-        }
-        fileProofs.push({
-          file: step.file,
-          runner: step.kind,
-          outcome: "verified",
-          ...(res.passedCount !== undefined ? { passed_tests: res.passedCount, total_tests: res.totalCount } : {}),
-          ...(res.durationMs !== undefined && res.durationMs !== null ? { duration_ms: res.durationMs } : {}),
-          ...(res.wallMs !== undefined && res.wallMs !== null ? { wall_ms: res.wallMs } : {}),
-          ...(res.batched ? { batched: true, batch_size: res.batchSize } : {}),
-          ...(owner && owner !== evidenceId ? { reused_from: owner } : {}),
-        });
+        const outcome = firstFailure ? "blocked" : verdict;
+        const exitCode = firstFailure ? (firstFailure.exitCode ?? 1) : 0;
+        const reason = firstFailure ? firstFailure.reason : undefined;
+        const reusedIds = Object.values(reusedFiles);
+        const receipt = {
+          evidence_id: evidenceId,
+          run_id: run,
+          deployment_id: id,
+          ...(allReused && reusedIds.length ? { reused_from: reusedIds[0] } : {}),
+          ...(Object.keys(reusedFiles).length ? { reused_files: reusedFiles } : {}),
+          file_proofs: fileProofs,
+          target: info.target,
+          source: info.source,
+          recipe_digest: info.recipe_digest,
+          ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}),
+          images,
+          claim,
+          service,
+          argv,
+          expected,
+          observation,
+          outcome,
+          exit_code: exitCode,
+          ...(level ? { level } : {}),
+          ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
+          ...(lifecycle ? {
+            strategy: strategy ?? null,
+            observation_class: outcome === "verified" ? "passed" : "failed",
+            failure_signatures: [],
+            new_signatures: [],
+            signatures_capped: false,
+            comparator_version: COMPARATOR_VERSION,
+            dependency_changes: info.dependency_changes?.[service] ?? [],
+          } : {}),
+          finished_at: new Date().toISOString(),
+        };
+        write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+        return receipt;
       }
-      const outcome = firstFailure ? "blocked" : verdict;
-      const exitCode = firstFailure ? (firstFailure.exitCode ?? 1) : 0;
-      const reason = firstFailure ? firstFailure.reason : undefined;
-      const reusedIds = Object.values(reusedFiles);
-      const receipt = {
-        evidence_id: evidenceId,
-        run_id: run,
-        deployment_id: id,
-        ...(allReused && reusedIds.length ? { reused_from: reusedIds[0] } : {}),
-        ...(Object.keys(reusedFiles).length ? { reused_files: reusedFiles } : {}),
-        file_proofs: fileProofs,
-        target: info.target,
-        source: info.source,
-        recipe_digest: info.recipe_digest,
-        ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}),
-        images,
-        claim,
-        service,
-        argv,
-        expected,
-        observation,
-        outcome,
-        exit_code: exitCode,
-        ...(level ? { level } : {}),
-        ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
-        ...(lifecycle ? {
-          strategy: strategy ?? null,
-          observation_class: outcome === "verified" ? "passed" : "failed",
-          failure_signatures: [],
-          new_signatures: [],
-          signatures_capped: false,
-          comparator_version: COMPARATOR_VERSION,
-          dependency_changes: info.dependency_changes?.[service] ?? [],
-        } : {}),
-        finished_at: new Date().toISOString(),
-      };
-      write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-      return receipt;
     }
 
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"

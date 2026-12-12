@@ -6,11 +6,21 @@ import path from "node:path";
 import test from "node:test";
 import { deploymentStore } from "../server/orbstack.mjs";
 import {
+  CLAIM_PROBE_PREFIX,
   JSON_BEGIN,
   JSON_END,
+  KNOWN_PLAYWRIGHT_CLAIM_SHA256,
+  PW_JSON_BEGIN,
+  PW_JSON_END,
+  PW_PREBUILD_FAILED,
+  buildPlaywrightRunnerArgv,
   buildVitestRunnerArgv,
+  extractPlaywrightJson,
+  parseClaimProbeOutput,
   parseDecomposableCheck,
   synthesizeCheckArgv,
+  verifyPlaywrightFileReport,
+  verifyPlaywrightPinReport,
   verifyVitestJsonReport,
 } from "../server/runtime-proof-batch.mjs";
 import { registerImplTools } from "../server/impl.mjs";
@@ -486,4 +496,482 @@ test("autoRuntimeClaims runs independent services concurrently and record_wave_m
   assert.equal(starts, 1, "polling never starts a duplicate deployment");
   assert.equal(stops, 1, "deployment stopped cleanly once");
   assert.equal(maxConcurrentServices, 2, "ms-backend and legacy-php ran concurrently");
+});
+
+const KNOWN_CLAIM_HASH = [...KNOWN_PLAYWRIGHT_CLAIM_SHA256][0];
+const pwReport = ({ rootDir = "/app/web/e2e", errors = [], specs = [] }) =>
+  `${PW_JSON_BEGIN}\n${JSON.stringify({ config: rootDir === null ? null : { rootDir }, errors, specs })}\n${PW_JSON_END}\n`;
+const pwPassTest = (duration = 120, projectName = "chromium") => ({
+  projectId: projectName,
+  projectName,
+  status: "expected",
+  expectedStatus: "passed",
+  results: [{ status: "passed", duration }],
+});
+
+test("parseDecomposableCheck recognizes narrow v1 Playwright claim e2e and claim cmd chains and rejects non-matching shapes", () => {
+  assert.deepEqual(parseDecomposableCheck({
+    service: "cams-app",
+    argv: ["claim", "e2e", "P-1.1"],
+    expected: "P-1.1: pass",
+  }), {
+    source: "parsed",
+    steps: [{ kind: "playwright-claim-pin", cwd: "/app/web", pin: "P-1.1" }],
+  });
+
+  const t2Cmd = "cd web&&o=$(npx playwright test e2e/mock-exam.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+  assert.deepEqual(parseDecomposableCheck({
+    service: "cams-app",
+    argv: ["claim", "cmd", "T-2", t2Cmd],
+    expected: "T-2: pass",
+  }), {
+    source: "parsed",
+    steps: [{ kind: "playwright-claim-file", cwd: "/app/web", file: "e2e/mock-exam.spec.ts" }],
+  });
+
+  const t3Cmd = "cd web&&o=$(npx playwright test e2e/mock-flow.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'&&o=$(npx playwright test e2e/device-switch.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+  assert.deepEqual(parseDecomposableCheck({
+    service: "cams-app",
+    argv: ["claim", "cmd", "T-3", t3Cmd],
+    expected: "T-3: pass",
+  }), {
+    source: "parsed",
+    steps: [
+      { kind: "playwright-claim-file", cwd: "/app/web", file: "e2e/mock-flow.spec.ts" },
+      { kind: "playwright-claim-file", cwd: "/app/web", file: "e2e/device-switch.spec.ts" },
+    ],
+  });
+
+  // Strict rejections: non-pin e2e id, mismatched expected, AC-1 combined command, path traversal, arbitrary sh -c, baseline-delta
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["claim", "e2e", "AC-1"], expected: "AC-1: pass" }), null);
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["claim", "e2e", "P-1.1"], expected: "DIFFERENT" }), null);
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["claim", "cmd", "T-2", t2Cmd.replace("e2e/mock-exam.spec.ts", "../escape.spec.ts")], expected: "T-2: pass" }), null);
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["claim", "cmd", "AC-1", "cd web && node scripts/vitest-title.mjs a.test.ts 'P-1.2 ' && npx playwright test e2e/auth.spec.ts"], expected: "AC-1: pass" }), null);
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["sh", "-c", "cd /app/web && npx playwright test e2e/auth.spec.ts && echo ok"], expected: "ok" }), null);
+  assert.equal(parseDecomposableCheck({ service: "cams-app", argv: ["claim", "e2e", "P-1.1"], expected: "P-1.1: pass", strategy: "baseline-delta" }), null);
+});
+
+test("verifyPlaywrightFileReport and verifyPlaywrightPinReport enforce strict Playwright 1.66.0 JSON semantics", () => {
+  // File verifier normalizes config.rootDir ("/app/web/e2e") against workDir ("/app/web") + "e2e/*.spec.ts"
+  const fileReport = {
+    config: { rootDir: "/app/web/e2e" },
+    errors: [],
+    specs: [
+      { file: "mock-exam.spec.ts", titles: [], title: "P-1.3 timer", tests: [pwPassTest(200)] },
+      { file: "flaky.spec.ts", titles: [], title: "flaky", tests: [{ projectId: "chromium", projectName: "chromium", status: "flaky", expectedStatus: "passed", results: [{ status: "failed", duration: 10 }, { status: "passed", duration: 20 }] }] },
+      { file: "skipped.spec.ts", titles: [], title: "skipped", tests: [{ projectId: "chromium", projectName: "chromium", status: "skipped", expectedStatus: "skipped", results: [] }] },
+      { file: "expected-fail.spec.ts", titles: [], title: "fail", tests: [{ projectId: "chromium", projectName: "chromium", status: "expected", expectedStatus: "failed", results: [{ status: "failed", duration: 10 }] }] },
+      { file: "empty.spec.ts", titles: [], title: "empty", tests: [] },
+    ],
+  };
+  const vf = verifyPlaywrightFileReport(fileReport, "/app/web", [
+    "e2e/mock-exam.spec.ts",
+    "e2e/flaky.spec.ts",
+    "e2e/skipped.spec.ts",
+    "e2e/expected-fail.spec.ts",
+    "e2e/empty.spec.ts",
+    "e2e/missing.spec.ts",
+  ]);
+  assert.deepEqual(vf.passed.get("e2e/mock-exam.spec.ts"), { passedCount: 1, totalCount: 1, durationMs: 200 });
+  assert.equal(vf.passed.has("e2e/flaky.spec.ts"), false);
+  assert.equal(vf.passed.has("e2e/skipped.spec.ts"), false);
+  assert.equal(vf.passed.has("e2e/expected-fail.spec.ts"), false);
+  assert.equal(vf.passed.has("e2e/empty.spec.ts"), false);
+  assert.deepEqual(vf.missing, ["e2e/missing.spec.ts"]);
+  assert.deepEqual(vf.unexpected, []);
+
+  // Unexpected extra file fails the whole file batch
+  const extraFileReport = {
+    config: { rootDir: "/app/web/e2e" },
+    errors: [],
+    specs: [
+      { file: "mock-exam.spec.ts", titles: [], title: "P-1.3", tests: [pwPassTest(50)] },
+      { file: "auth.spec.ts", titles: [], title: "P-1.1", tests: [pwPassTest(50)] },
+    ],
+  };
+  const vx = verifyPlaywrightFileReport(extraFileReport, "/app/web", ["e2e/mock-exam.spec.ts"]);
+  assert.equal(vx.passed.size, 0);
+  assert.deepEqual(vx.unexpected, ["/app/web/e2e/auth.spec.ts"]);
+  assert.match(vx.failed.get("e2e/mock-exam.spec.ts"), /unexpected test file\(s\)/);
+
+  // Envelope errors: missing errors array, non-empty errors, or relative rootDir reject everything
+  assert.ok(verifyPlaywrightFileReport({ config: { rootDir: "/app/web/e2e" }, specs: [] }, "/app/web", ["e2e/a.spec.ts"]).envelopeError);
+  assert.ok(verifyPlaywrightFileReport({ config: { rootDir: "/app/web/e2e" }, errors: [{ message: "globalSetup boom" }], specs: [] }, "/app/web", ["e2e/a.spec.ts"]).envelopeError);
+  assert.ok(verifyPlaywrightFileReport({ config: { rootDir: "e2e" }, errors: [], specs: [] }, "/app/web", ["e2e/a.spec.ts"]).envelopeError);
+
+  // Pin verifier: multi-pin test credits every pin independently, multi-test pin requires all tests to pass, P-1.1 does not match P-1.10
+  const pinReport = {
+    config: { rootDir: "/app/web/e2e" },
+    errors: [],
+    specs: [
+      { file: "mock-flow.spec.ts", titles: [], title: "P-1.8 P-1.9 P-1.10 mock resumes across relaunch", tests: [pwPassTest(300)] },
+      { file: "mobile.spec.ts", titles: [], title: "P-1.25 /practice layout", tests: [pwPassTest(100)] },
+      { file: "mobile.spec.ts", titles: [], title: "P-1.25 /mock layout", tests: [pwPassTest(110)] },
+      { file: "mobile.spec.ts", titles: [], title: "P-1.26 /practice clip", tests: [pwPassTest(90)] },
+      { file: "mobile.spec.ts", titles: [], title: "P-1.26 /mock clip", tests: [{ projectId: "chromium", projectName: "chromium", status: "unexpected", expectedStatus: "passed", results: [{ status: "failed", duration: 80 }] }] },
+    ],
+  };
+  const vp = verifyPlaywrightPinReport(pinReport, ["P-1.1", "P-1.8", "P-1.9", "P-1.10", "P-1.25", "P-1.26"]);
+  assert.deepEqual(vp.missing, ["P-1.1"], "P-1.1 must not match P-1.10");
+  assert.deepEqual(vp.passed.get("P-1.8"), { passedCount: 1, totalCount: 1, durationMs: 300 });
+  assert.deepEqual(vp.passed.get("P-1.9"), { passedCount: 1, totalCount: 1, durationMs: 300 });
+  assert.deepEqual(vp.passed.get("P-1.10"), { passedCount: 1, totalCount: 1, durationMs: 300 });
+  assert.deepEqual(vp.passed.get("P-1.25"), { passedCount: 2, totalCount: 2, durationMs: 210 });
+  assert.equal(vp.passed.has("P-1.26"), false, "multi-test pin fails if any matching test fails");
+  assert.match(vp.failed.get("P-1.26"), /1 of 2 matching test/);
+
+  // Helper checks: parseClaimProbeOutput & buildPlaywrightRunnerArgv
+  assert.deepEqual(parseClaimProbeOutput(`${CLAIM_PROBE_PREFIX} /usr/local/bin/claim ${KNOWN_CLAIM_HASH} 1\n`), {
+    path: "/usr/local/bin/claim",
+    sha256: KNOWN_CLAIM_HASH,
+    hasWebDir: true,
+  });
+  const pinArgv = buildPlaywrightRunnerArgv({ cwd: "/app/web", pins: ["P-1.1", "P-1.10"], preBuildNext: true });
+  assert.ok(pinArgv[2].includes("PLAYWRIGHT_JSON_OUTPUT_FILE="));
+  assert.ok(pinArgv[2].includes("'(?:P-1\\.1 |P-1\\.10 )'"));
+  assert.equal(extractPlaywrightJson(pwReport({ specs: [] }))?.config?.rootDir, "/app/web/e2e");
+});
+
+test("digest-verified Playwright claim e2e and claim cmd checks batch into separate file and pin runs with provenance", async (t) => {
+  const root = tmpRoot("rt-pw-batch-");
+  const pathBefore = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, {
+    exec: [
+      {
+        when: "__SR_CLAIM_PROBE__",
+        stdout: `${CLAIM_PROBE_PREFIX} /usr/local/bin/claim ${KNOWN_CLAIM_HASH} 1\n`,
+      },
+      {
+        when: "npx playwright test 'e2e/mock-exam.spec.ts' 'e2e/mock-flow.spec.ts' 'e2e/device-switch.spec.ts' --reporter=json",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.3 timer", tests: [pwPassTest(100)] },
+            { file: "mock-flow.spec.ts", titles: [], title: "P-1.8 P-1.9 flow", tests: [pwPassTest(180)] },
+            { file: "device-switch.spec.ts", titles: [], title: "P-1.13 switch", tests: [pwPassTest(140)] },
+          ],
+        }),
+      },
+      {
+        when: "npx playwright test -g '(?:P-1\\.8 |P-1\\.9 |P-1\\.25 )' --reporter=json",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-flow.spec.ts", titles: [], title: "P-1.8 P-1.9 flow", tests: [pwPassTest(180)] },
+            { file: "mobile.spec.ts", titles: [], title: "P-1.25 /practice", tests: [pwPassTest(90)] },
+            { file: "mobile.spec.ts", titles: [], title: "P-1.25 /mock", tests: [pwPassTest(95)] },
+          ],
+        }),
+      },
+    ],
+  });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-55555555-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const batch = new Map();
+    const t2Cmd = "cd web&&o=$(npx playwright test e2e/mock-exam.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+    const t3Cmd = "cd web&&o=$(npx playwright test e2e/mock-flow.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'&&o=$(npx playwright test e2e/device-switch.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+    const defs = [
+      { deployment_id: dep.deployment_id, service: "web", claim: "T-2", argv: ["claim", "cmd", "T-2", t2Cmd], expected: "T-2: pass", observation: "T-2", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "T-3", argv: ["claim", "cmd", "T-3", t3Cmd], expected: "T-3: pass", observation: "T-3", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-1.8", argv: ["claim", "e2e", "P-1.8"], expected: "P-1.8: pass", observation: "P-1.8", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-1.9", argv: ["claim", "e2e", "P-1.9"], expected: "P-1.9: pass", observation: "P-1.9", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-1.25", argv: ["claim", "e2e", "P-1.25"], expected: "P-1.25: pass", observation: "P-1.25", lifecycle: true },
+    ];
+    const stats = await store.prewarmFileBatch(run, { deployment_id: dep.deployment_id, service: "web", checks: defs, timeout_sec: 600 }, batch);
+    assert.equal(stats.batched, 2, "1 file batch + 1 pin batch");
+    assert.equal(stats.solo, 0);
+
+    const receipts = [];
+    for (const def of defs) receipts.push(await store.check(run, def, 600, batch));
+    assert.equal(receipts.every((r) => r.outcome === "verified"), true);
+    assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 3, "1 claim probe + 1 file batch + 1 pin batch across 5 claims");
+    assert.ok(receipts[2].file_proofs[0].batch_execution_id);
+    assert.equal(receipts[2].file_proofs[0].batch_execution_id, receipts[3].file_proofs[0].batch_execution_id, "pins share batch_execution_id");
+    assert.equal(receipts[2].file_proofs[0].pin, "P-1.8");
+    assert.equal(receipts[4].file_proofs[0].passed_tests, 2);
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});
+
+test("Playwright claim wrapper falls back verbatim when digest mismatches or /app/web is absent", async (t) => {
+  const root = tmpRoot("rt-pw-fallback-verbatim-");
+  const pathBefore = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, {
+    exec: [
+      {
+        when: "__SR_CLAIM_PROBE__",
+        stdout: `${CLAIM_PROBE_PREFIX} /usr/local/bin/claim ${"0".repeat(64)} 1\n`,
+      },
+      {
+        when: "claim e2e P-1.1",
+        stdout: "P-1.1: pass\n",
+      },
+    ],
+  });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-66666666-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const batch = new Map();
+    const def = { deployment_id: dep.deployment_id, service: "web", claim: "P-1.1", argv: ["claim", "e2e", "P-1.1"], expected: "P-1.1: pass", observation: "P-1.1", lifecycle: true };
+    await store.prewarmFileBatch(run, { deployment_id: dep.deployment_id, service: "web", checks: [def] }, batch);
+    const r = await store.check(run, def, 600, batch);
+    assert.equal(r.outcome, "verified");
+    assert.equal(Object.hasOwn(r, "file_proofs"), false, "verbatim fallback produces an ordinary receipt");
+    assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 2, "1 probe + 1 verbatim claim exec");
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});
+
+test("Playwright pin batch recursively bisects on non-zero failure, crediting only clean zero-exit halves and isolating the failing pin", async (t) => {
+  const root = tmpRoot("rt-pw-bisect-");
+  const pathBefore = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, {
+    exec: [
+      {
+        when: "__SR_CLAIM_PROBE__",
+        stdout: `${CLAIM_PROBE_PREFIX} /usr/local/bin/claim ${KNOWN_CLAIM_HASH} 1\n`,
+      },
+      {
+        when: "-g '(?:P-1\\.1 |P-1\\.3 |P-1\\.4 |P-1\\.5 )'",
+        stdout: pwReport({
+          specs: [
+            { file: "auth.spec.ts", titles: [], title: "P-1.1 auth", tests: [pwPassTest(50)] },
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.3 timer", tests: [pwPassTest(50)] },
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.4 broken", tests: [{ projectId: "chromium", projectName: "chromium", status: "unexpected", expectedStatus: "passed", results: [{ status: "failed", duration: 50 }] }] },
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.5 good", tests: [pwPassTest(50)] },
+          ],
+        }),
+        status: 1,
+      },
+      {
+        when: "-g '(?:P-1\\.1 |P-1\\.3 )'",
+        stdout: pwReport({
+          specs: [
+            { file: "auth.spec.ts", titles: [], title: "P-1.1 auth", tests: [pwPassTest(50)] },
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.3 timer", tests: [pwPassTest(50)] },
+          ],
+        }),
+        status: 0,
+      },
+      {
+        when: "-g '(?:P-1\\.4 |P-1\\.5 )'",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.4 broken", tests: [{ projectId: "chromium", projectName: "chromium", status: "unexpected", expectedStatus: "passed", results: [{ status: "failed", duration: 50 }] }] },
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.5 good", tests: [pwPassTest(50)] },
+          ],
+        }),
+        status: 1,
+      },
+      {
+        when: "-g 'P-1\\.4 '",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.4 broken", tests: [{ projectId: "chromium", projectName: "chromium", status: "unexpected", expectedStatus: "passed", results: [{ status: "failed", duration: 50 }] }] },
+          ],
+        }),
+        status: 1,
+      },
+      {
+        when: "-g 'P-1\\.5 '",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.5 good", tests: [pwPassTest(50)] },
+          ],
+        }),
+        status: 0,
+      },
+    ],
+  });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-77777777-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const batch = new Map();
+    const defs = ["P-1.1", "P-1.3", "P-1.4", "P-1.5"].map((p) => ({
+      deployment_id: dep.deployment_id,
+      service: "web",
+      claim: p,
+      argv: ["claim", "e2e", p],
+      expected: `${p}: pass`,
+      observation: p,
+      lifecycle: true,
+    }));
+    await store.prewarmFileBatch(run, { deployment_id: dep.deployment_id, service: "web", checks: defs }, batch);
+    const rs = [];
+    for (const d of defs) rs.push(await store.check(run, d, 600, batch));
+    assert.equal(rs[0].outcome, "verified", "P-1.1 credited from zero-exit left half");
+    assert.equal(rs[1].outcome, "verified", "P-1.3 credited from zero-exit left half");
+    assert.equal(rs[2].outcome, "blocked", "P-1.4 isolated as failing");
+    assert.match(rs[2].reason, /did not pass strictly/);
+    assert.equal(rs[3].outcome, "verified", "P-1.5 credited from zero-exit solo");
+    assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 6, "1 probe + 5 bisection executions");
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});
+
+test("Playwright batch fails fast without bisection retries on prebuild failure or unexpected extra files", async (t) => {
+  const root = tmpRoot("rt-pw-failfast-");
+  const pathBefore = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, {
+    exec: [
+      {
+        when: "__SR_CLAIM_PROBE__",
+        stdout: `${CLAIM_PROBE_PREFIX} /usr/local/bin/claim ${KNOWN_CLAIM_HASH} 1\n`,
+      },
+      {
+        when: "npx playwright test 'e2e/mock-exam.spec.ts' 'e2e/mobile.spec.ts' --reporter=json",
+        stdout: pwReport({
+          specs: [
+            { file: "mock-exam.spec.ts", titles: [], title: "P-1.3", tests: [pwPassTest(30)] },
+            { file: "mobile.spec.ts", titles: [], title: "P-1.25", tests: [pwPassTest(30)] },
+            { file: "auth.spec.ts", titles: [], title: "P-1.1", tests: [pwPassTest(30)] },
+          ],
+        }),
+        status: 0,
+      },
+      {
+        when: "-g '(?:P-1\\.1 |P-1\\.3 )'",
+        stdout: `${PW_PREBUILD_FAILED}\nNext.js build error\n`,
+        status: 1,
+      },
+    ],
+  });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-88888888-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const batch = new Map();
+    const t2Cmd = "cd web&&o=$(npx playwright test e2e/mock-exam.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+    const t6Cmd = "cd web&&o=$(npx playwright test e2e/mobile.spec.ts --reporter=line 2>&1);echo \"$o\"|tail -4;echo \"$o\"|grep -qE '[1-9][0-9]* passed'&&! echo \"$o\"|grep -qE '[0-9]+ (skipped|failed|flaky|did not run)'";
+    const defs = [
+      { deployment_id: dep.deployment_id, service: "web", claim: "T-2", argv: ["claim", "cmd", "T-2", t2Cmd], expected: "T-2: pass", observation: "T-2", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "T-6", argv: ["claim", "cmd", "T-6", t6Cmd], expected: "T-6: pass", observation: "T-6", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-1.1", argv: ["claim", "e2e", "P-1.1"], expected: "P-1.1: pass", observation: "P-1.1", lifecycle: true },
+      { deployment_id: dep.deployment_id, service: "web", claim: "P-1.3", argv: ["claim", "e2e", "P-1.3"], expected: "P-1.3: pass", observation: "P-1.3", lifecycle: true },
+    ];
+    await store.prewarmFileBatch(run, { deployment_id: dep.deployment_id, service: "web", checks: defs }, batch);
+    const rs = [];
+    for (const d of defs) rs.push(await store.check(run, d, 600, batch));
+    assert.equal(rs.every((r) => r.outcome === "blocked"), true);
+    assert.match(rs[0].reason, /unexpected test file\(s\)/);
+    assert.match(rs[2].reason, /prebuild \(next build\) failed/);
+    assert.equal(dock.calls().filter(({ sub }) => sub === "exec").length, 3, "1 probe + 1 unexpected-file fail-fast + 1 prebuild fail-fast (0 retries)");
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});
+
+test("buildPlaywrightRunnerArgv compacts real nested Playwright 1.66.0 JSON suites/specs/tests into strict verifier input", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const root = tmpRoot("rt-pw-compact-");
+  try {
+    const rawReportPath = path.join(root, "raw-pw.json");
+    // Mirrors Playwright 1.66.0 JSONReporter output: nested file -> describe -> specs -> tests -> results (with bulky attachments)
+    fs.writeFileSync(rawReportPath, JSON.stringify({
+      config: { rootDir: "/app/web/e2e", workers: 1 },
+      errors: [],
+      suites: [
+        {
+          title: "auth.spec.ts",
+          file: "auth.spec.ts",
+          specs: [
+            {
+              title: "P-1.1 an allowlisted test login reaches the API",
+              ok: true,
+              tests: [{
+                projectId: "chromium",
+                projectName: "chromium",
+                expectedStatus: "passed",
+                status: "expected",
+                results: [{ status: "passed", duration: 420, stdout: [{ text: "huge log".repeat(500) }], attachments: [{ name: "trace", path: "/tmp/trace.zip" }] }],
+              }],
+            },
+          ],
+          suites: [
+            {
+              title: "without a session",
+              file: "auth.spec.ts",
+              specs: [
+                {
+                  title: "P-1.1 GET /api/questions returns 401 JSON",
+                  ok: true,
+                  tests: [{
+                    projectId: "chromium",
+                    projectName: "chromium",
+                    expectedStatus: "passed",
+                    status: "expected",
+                    results: [{ status: "passed", duration: 85 }],
+                  }],
+                },
+              ],
+              suites: [],
+            },
+          ],
+        },
+        {
+          title: "mock-flow.spec.ts",
+          file: "mock-flow.spec.ts",
+          specs: [
+            {
+              title: "P-1.8 P-1.9 P-1.10 mock resumes across relaunch",
+              ok: true,
+              tests: [{
+                projectId: "chromium",
+                projectName: "chromium",
+                expectedStatus: "passed",
+                status: "expected",
+                results: [{ status: "passed", duration: 910 }],
+              }],
+            },
+          ],
+          suites: [],
+        },
+      ],
+    }));
+    const argv = buildPlaywrightRunnerArgv({ cwd: "/app/web", pins: ["P-1.1", "P-1.8", "P-1.9", "P-1.10"], preBuildNext: false });
+    const match = argv[2].match(/node -e '([^']+)'/);
+    assert.ok(match, "runner argv includes in-container JSON compactor");
+    const compactedStdout = execFileSync(process.execPath, ["-e", match[1], rawReportPath], { encoding: "utf8" });
+    assert.equal(compactedStdout.includes("huge log"), false, "bulky stdout/attachments are stripped");
+    const compacted = extractPlaywrightJson(`${PW_JSON_BEGIN}\n${compactedStdout}\n${PW_JSON_END}\n`);
+    const vp = verifyPlaywrightPinReport(compacted, ["P-1.1", "P-1.8", "P-1.9", "P-1.10"]);
+    assert.deepEqual(vp.passed.get("P-1.1"), { passedCount: 2, totalCount: 2, durationMs: 505 });
+    assert.deepEqual(vp.passed.get("P-1.8"), { passedCount: 1, totalCount: 1, durationMs: 910 });
+    assert.deepEqual(vp.passed.get("P-1.9"), { passedCount: 1, totalCount: 1, durationMs: 910 });
+    assert.deepEqual(vp.passed.get("P-1.10"), { passedCount: 1, totalCount: 1, durationMs: 910 });
+    const vf = verifyPlaywrightFileReport(compacted, "/app/web", ["e2e/auth.spec.ts", "e2e/mock-flow.spec.ts"]);
+    assert.deepEqual(vf.passed.get("e2e/auth.spec.ts"), { passedCount: 2, totalCount: 2, durationMs: 505 });
+    assert.deepEqual(vf.passed.get("e2e/mock-flow.spec.ts"), { passedCount: 1, totalCount: 1, durationMs: 910 });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

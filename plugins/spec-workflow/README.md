@@ -24,6 +24,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 - **Lower ratings are kept and answered.** On a flagged run a lane that rates a CRITICAL/MAJOR defect MINOR/NOTE (or EDGE) no longer corroborates it: consensus lists it under `lower_rated_by`, `gate_status` and `reconcile_review` return `rating_disagreements`, and adopting such a defect needs a `note` that answers the lower-rated lanes.
 - **Reachability on EXPECTED findings.** On a flagged run every EXPECTED behaviour finding is handed in with `reachability` (`entry_point`, `callers`, and `preconditions` each citing `path:line` or `plan:line`); lane `submit_review` and the `SPEC_FLOW_REVIEW` line both refuse one without it, and every served review skeleton states the rule. Unflagged skeletons are unchanged.
 - **Gate tasks keep their AC.** On a flagged build a gate-finding task takes the ACs its CRITICAL/MAJOR requirement claims name (`"AC-7 / P-7.2"` gives `AC-7`), so its attester is held to the CITES contract and an uncited REPRO block is filed as a note.
+- **Playwright proof batching.** `runtime-proof-batch.mjs` batches digest-verified `claim e2e <P-n.m>` pin checks and `claim cmd` Playwright file chains into separate JSON-reported Playwright runs with strict per-test verification (`status === "expected"`, `expectedStatus === "passed"`, single passed result), zero-exit batch credit, fail-fast on unexpected files or prebuild failure, and recursive bisection on test failures.
 
 ## 0.30.0 — Antigravity CLI (`agy`) support (review-tracker 1.30.0)
 
