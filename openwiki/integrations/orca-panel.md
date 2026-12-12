@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Workflow Panel
+title: Orca Pipeline Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,10 +37,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
-# Orca Workflow Panel
+# Orca Pipeline Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and the operator answers the workflow’s checkpoints in Claude Code. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 

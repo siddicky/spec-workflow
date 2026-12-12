@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Pull Request Review and Deployment
+title: Pull Request Review
 description: Follow an independent pull request review from revision selection through optional local deployment and cross-examination to operator-controlled draft delivery and cleanup.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
@@ -21,15 +21,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-bc86c7a63b5a441fea61ce62
-    resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
   - id: openwiki-source-bd4901b49f86573fdee11240
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -54,7 +52,7 @@ sequenceDiagram
     S->>T: Record results and reconcile finding IDs
     alt Runtime review
         S->>T: start_deployment for the pinned worktree
-        T->>D: Start Compose from the copied source
+        T->>D: Start Compose from the copied source and wait for readiness
         T-->>S: Return readiness or report startup failure
         opt Deployment ready
             S->>T: run_claim_check under each runnable claim ID
@@ -123,9 +121,9 @@ The operator’s Go authorizes the deployment described in the brief. It does no
 - **Approved recipe:** The linked worktree uses the main checkout's [approved environment recipe](../architecture/approved-environments.md), but Compose builds or mounts the copied PR source. Leave `recipe` and `compose_file` out of both `runtime` and the `start_deployment` call. The approved model is the only source, not a default that falls back to discovery if it fails. For a workspace review target, even one approved repo rules out fallback: if the recipe set is incomplete or cannot be merged, startup is refused.
 - **No approved recipe:** Use the disposable test-only recipe from the brief, a snapshot-relative `compose_file`, or discovery in the copied source. Without an approved recipe, an explicit source on the call takes precedence over the run's configured source. Use fixtures and dummy values for anything the app needs to boot, never production credentials. Compose bind sources must resolve inside the deployment copy and are mounted read-only; an external fixtures directory cannot be bound directly.
 
-OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --build --wait`. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` to inspect deployments and readiness.
+OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --wait`. It adds `--build` when a build service has no reusable image, and retries with a build if a cached image disappears during startup. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` without a `deployment_id` to list deployments and their claim receipts, or pass the ID to inspect one deployment and its live service readiness when ready.
 
-Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The caller selects `verified` for an assertion that shows the defect or `contradicted` for one that shows the opposite. The tracker records that verdict only if the check exits zero and prints the exact expected assertion line on stdout. A command failure, skipped test run or missing assertion line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; raw output is not part of it. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
+Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The caller selects `verified` for an assertion that shows the defect or `contradicted` for one that shows the opposite. The tracker records that verdict only if the check exits zero and prints the exact expected assertion line on stdout. A command failure, a reported test failure, a skipped test run or a missing assertion line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; it does not contain raw command output. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
 
 | `level` | What the check exercised | What the draft can say |
 | --- | --- | --- |
@@ -157,7 +155,7 @@ Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level 
 
 When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, hand the operator the local `review.md` instead.
 
-On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes, orphans and local images before the tracker marks the deployment stopped and drops the copied source. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
+On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes and orphans, using `--rmi local` only for deployments with build services that lack a shared image tag (or if the stored Compose model cannot be read). The tracker then records `stopped` and drops the copied source. Shared content-addressed images are retained for reuse and managed separately from deployment teardown. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
 
 ## Regression coverage
 

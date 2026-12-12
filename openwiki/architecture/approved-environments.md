@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Deployments
-description: How spec-workflow approves repository environment recipes, binds builds to a preflight pass, and provisions and cleans up run-owned OrbStack deployments.
-tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments]
+title: Approved Environments and Runtime Proof
+description: How spec-workflow approves recipes, binds builds to preflight, and turns checks on isolated OrbStack deployments into revision-bound evidence.
+tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -21,22 +21,24 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
+  - id: openwiki-source-69f1926ef5628a81ab93e133
+    resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-7901cde0abce7b014956c7d1
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-ffd0dd44d218326b42495323
-    resource: repo://plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs
   - id: openwiki-source-b360f423ed7a5c92997530d1
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
   - id: openwiki-source-abe1bee3581ba6d068c63c8f
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import.test.mjs
+  - id: openwiki-source-f27002b6af88f31a6d5ba97e
+    resource: repo://plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
-# Approved Environments and Deployments
+# Approved Environments and Runtime Proof
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -69,7 +71,7 @@ sequenceDiagram
     Op->>Check: Check and trial the expected recipe hash
     Check->>PF: Trial without requiring approval
     PF->>Store: Start from temporary worktrees
-    Store->>Docker: Build and wait for services
+    Store->>Docker: Build if needed and wait for services
     PF->>Store: Stop the trial deployment
     Check->>Check: On full pass with approve, record exact hash
     Op->>Tracker: preflight_impl_run
@@ -93,14 +95,56 @@ sequenceDiagram
 - **Standalone reviews and legacy builds** use approved recipes if available. Only when none of the target repos has a currently approved recipe can these contexts use their legacy run recipe or Compose discovery. Once any workspace member has approval, a missing approval in another member or a merge conflict is a refusal, not a fallback.
 - **Workspaces** merge the inline models, resolve each repo's paths relative to its snapshot directory, and reject duplicate resource names rather than picking a winner. The environment digest is SHA-256 over the sorted `alias:hash` lines joined with newlines. A single-repo deployment uses the recipe hash directly. Deployment receipts carry the environment digest so proof from a different recipe cannot satisfy a pinned build.
 
-The deployment store copies the selected target's files and verifies the snapshot against the target fingerprint. Trial and preflight use clean base worktrees; the general snapshotter reads tracked and non-ignored untracked files from its target, not `git archive` of HEAD. It omits tracker metadata, declared secret paths and arbitrary ignored worktree files. Approved setup can deliberately contribute ignored outputs (for example, an installed executable): preflight inventories them before tools run, while other approved deployments run the approved setup in a clean scratch tree. Neither an existing lane cache nor a lane's edited recipe determines that output; setup extras do not change the target fingerprint.
+The deployment store copies the selected target's files and verifies the snapshot against the target fingerprint. Trial and preflight use clean base worktrees; the general snapshotter reads tracked and non-ignored untracked files from its target, not `git archive` of HEAD. It omits tracker metadata, declared secret paths and arbitrary ignored worktree files. Approved setup can deliberately contribute ignored outputs (for example, an installed executable): preflight inventories them before tools run, while other approved deployments run approved setup in a clean scratch tree or reuse the output of an equivalent successful clean run. Neither an existing lane cache nor a lane's edited recipe determines that output; setup extras do not change the target fingerprint.
+
+The tracker’s `setup-cache` is best effort. Reuse requires a recognized lockfile, a known approved environment digest, and readable in-repo secret-file inputs. The key includes recipe and command inputs, secret names and content digests, effective PATH, platform and Node version, target HEAD, and snapshot content. A miss runs setup in scratch; the cache stores generated outputs, not the declared secret files.
 
 `secret_files` are inputs to host commands, not container provisioning inputs. Their paths are excluded from snapshots and cannot be referenced by the approved Compose model. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with test values, snapshot-local paths and read-only binds; use named volumes or tmpfs for container writes. Compose runs in the `orbstack` context without the checkout's `.env`; published ports are rewritten to loopback.
 
 ## Readiness, ownership, and recovery
 
-Each deployment is a separate Compose project stored under its run and deployment IDs. Startup builds and waits (`up --build --wait`, with a 120-second readiness timeout inside the startup budget), then checks that every listed service has running containers and that any reported health is `healthy`. Startup failure attempts teardown and is not a ready deployment. `get_deployment_status` lists current and historical deployments and can show recent service logs for a ready deployment.
+Each deployment is a separate Compose project stored under its run and deployment IDs. Startup uses `up --wait` with a 120-second readiness timeout inside the startup budget. It adds `--build` when a build service has no reusable image, then checks that every approved listed service has running containers and that any reported health is `healthy`.
 
-`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes, orphans, and local images, then drops the snapshot while retaining metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; use the IDs in the failure result, also for a failed preflight cleanup. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
+Eligible build services get a shared `specwf-img:` tag in the resolved Compose model, not in the approved recipe. The key includes the service name, normalized build configuration, full on-disk context (before `.dockerignore` filtering), any Dockerfile outside that context, file-backed build secret digests, and service platform. Explicit images or pull policies and contexts the tracker cannot fully hash are left alone. If a previously present tag disappears and startup without a build fails, the tracker retries once with a build. Containers, networks, and volumes remain project-scoped; shared images have separate best-effort recency cleanup. Startup failure attempts teardown and is not a ready deployment. `get_deployment_status` lists current and historical deployments and can show recent service logs for a ready deployment.
 
-Focused regression coverage includes [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).
+`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; use the IDs in the failure result, also for a failed preflight cleanup. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
+
+## From runtime checks to receipts
+
+`run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
+
+For automatic build proof, the tracker starts a deployment for missing configured claims, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
+
+```mermaid
+sequenceDiagram
+    participant Tracker as Build tracker
+    participant Store as Deployment store
+    participant Docker as OrbStack Compose
+    Tracker->>Store: Start deployment for missing claims
+    Tracker->>Store: Prewarm eligible checks by service
+    Store->>Docker: Read service state and live image IDs
+    Store->>Docker: Run selected file or pin groups
+    loop Each claim in the service
+        Tracker->>Store: Check claim with the proof batch
+        alt Eligible step results available
+            Store->>Store: Evaluate selected steps
+        else Ordinary check or wrapper fallback
+            Store->>Docker: Run original command
+        end
+        Store-->>Tracker: Write and return claim receipt
+    end
+    Tracker->>Store: Stop deployment
+```
+*Automatic runtime proof shares execution within a deployment, not claim receipts across revisions.*
+
+The file-level path accepts structured `runner` and `files` definitions or narrowly recognized Encore/Vitest, PHP assertion, and Playwright wrapper chains. Artifact checks, non-verifying verdicts, and baseline-delta checks are not decomposed. Unrecognized commands stay on the ordinary command path, which checks for the exact expected stdout line and rejects reported test failures or non-runs.
+
+| Runner | Credit and fallback |
+| --- | --- |
+| Encore/Vitest | Group by runner, working directory, and prefix. Credit requires a zero exit and a JSON report showing a nonempty pass for each credited file. Retry missing or failing files individually (all files after a nonzero batch exit), but block the group without retry if unrequested files ran. Encore runs serially within a service to avoid conflicts over its test databases. |
+| Bash and PHP | Recognized Bash self-tests run serially and require exit zero. PHP scripts require exit zero and a positive assertion count with zero failures; script concurrency is bounded by `REVIEW_TRACKER_PHP_CONCURRENCY` (default 2). |
+| Playwright | For recognized `claim e2e` pins or `claim cmd` file chains, require an allowlisted digest for `/usr/local/bin/claim` and the presence of `/app/web`; otherwise run the original command. Eligible file and pin groups run separately. Credit requires zero exit and strict JSON results: each credited test must be expected to pass and have exactly one passed result. Split ordinary failed groups to isolate failures; unexpected files or a failed Next.js prebuild block the group without bisection. |
+
+The step key combines service and runner selectors with a fingerprint of target, source (HEADs and content digest), resolved recipe digest, environment digest, and sorted container/image identities. Without usable image IDs the tracker cannot memoize file steps. A step result may back multiple claims in the batch, but each claim gets its own `E-*` receipt with deployment and source identity, per-step results, and reuse references where applicable. At completion the tracker selects the latest qualifying receipt per claim for the current target and source. New-rules builds additionally require the pinned, still-approved environment hash. A cached execution is therefore not transferable proof for a different revision.
+
+Focused regression coverage includes [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).

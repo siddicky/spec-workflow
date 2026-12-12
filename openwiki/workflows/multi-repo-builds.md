@@ -5,7 +5,7 @@ description: How workspace scope controls repo claims, recipe approval and prefl
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -39,6 +39,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-review-hash.test.mjs
   - id: openwiki-source-bbc0ecd595e2b112170049db
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-union.test.mjs
+  - id: openwiki-source-71911624eb5fa76ce81f9b92
+    resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
   - id: openwiki-source-cbe5bb86a3edc5410c25e791
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-partial-start.test.mjs
   - id: openwiki-source-e36eca066bfa699c6ef6f886
@@ -61,16 +63,16 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
 A workspace build has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
 
 ## Pick the scope before writing the plan
 
-Mark the workspace root with `.spec-workspace.json`, for example `{"id":"acme","repos":{"sdk":"packages/sdk"}}`. The root need not be a Git repo. Discovery walks up from the supplied path to the nearest marker. Eligible non-hidden immediate children that are Git roots are discovered under their directory names. The `repos` map adds deeper roots or overrides a mapping by alias; it doesn't remove an existing alias merely because another one points at the same checkout. Use one stable alias per checkout across plans: workspace-to-workspace overlap is checked by alias, so two aliases for the same checkout are not interchangeable for claim checks. Mapped paths are resolved against the workspace, must stay inside it, and must be Git roots. A workspace build refuses nested repos among the selected roots.
+Mark the workspace root with `.spec-workspace.json`, for example `{"id":"acme","repos":{"sdk":"packages/sdk"}}`. The root need not be a Git repo. Discovery walks up from the supplied path to the nearest marker. Eligible non-hidden immediate children that are Git roots are discovered under their directory names. Aliases must be 1–64 characters, start with an ASCII letter or digit, and contain only ASCII letters, digits, `.`, `_`, or `-`. Put one alias first in each `## Repos` bullet; duplicate aliases and an empty list are rejected. The `repos` map adds deeper roots or overrides a mapping by alias; it doesn't remove an existing alias merely because another one points at the same checkout. Use one stable alias per checkout across plans: workspace-to-workspace overlap is checked by alias, so two aliases for the same checkout are not interchangeable for claim checks. Mapped paths are resolved against the workspace, must stay inside it, and must be Git roots. A workspace build refuses nested repos among the selected roots.
 
-Run the read-only [workspace probe](../../plugins/spec-workflow/skills/spec-flow/scripts/workspace_info.mjs) with a target path and optionally `--plan <plan.md>`. It reports aliases, the containing repo, indexed open builds and reviews, and unknown, held, nested, or tracked-dirty plan repos. Without a marker it can suggest a root from sibling repos; it doesn't make one. A marker above the current repo doesn't make every plan a workspace plan.
+Run the read-only [workspace probe](../../plugins/spec-workflow/skills/spec-flow/scripts/workspace_info.mjs) with a target path and optionally `--plan <plan.md>`. It reports aliases, the containing repo, indexed open builds and reviews, and unknown, held, nested, or tracked-dirty plan repos. It checks tracked dirt concurrently across known plan repos and reports aliases in plan order. Its `held` list is advisory: the probe keeps indexed claims whose tracker is still missing, while build admission applies the five-minute grace period. Without a marker it can suggest a root from sibling repos; it doesn't make one. A marker above the current repo doesn't make every plan a workspace plan.
 
 | Artifact | Single repo | Workspace |
 | --- | --- | --- |
@@ -124,8 +126,10 @@ flowchart TD
     WEB --> WEBM["Web integration worktree"]
     APIM --> TREE["One merged workspace with all selected repos"]
     WEBM --> TREE
-    TREE --> CHECKS["Run checks in their designated repo"]
-    CHECKS --> RECORD["Record merge results and heads"]
+    TREE --> SETUP{"Post-merge setup passes?"}
+    SETUP -->|No| RESTORE["Restore all pre-merge heads"]
+    SETUP -->|Yes| CHECKS["Run checks in their designated repo"]
+    CHECKS --> RECORD["Record per-repo heads and failures"]
     RECORD --> NEXT{"What can proceed?"}
     NEXT -->|Remote hold| HOLD["Resolve remote hold with evidence"]
     HOLD --> NEXT
@@ -142,7 +146,7 @@ When lanes are terminal, `assign_wave_merge` writes one manifest with **every se
 
 The [recipe union](../../plugins/spec-workflow/review-tracker/server/environment.mjs#L922) puts the repos' Compose models in one project. It rebases supported relative host paths (such as local build contexts, bind sources and `env_file`) under the repo's actual workspace directory. Relative paths that escape the repo, external Compose includes or file-backed `extends`, and duplicate names within services, networks, volumes, secrets or configs are errors, not overrides. The workspace environment hash is SHA-256 over sorted `alias:hash` lines: aliases identify the recipes, while directories locate the files.
 
-- **Standalone review:** Deployment looks up current approvals for the review target's repos, not for a later build. A workspace review with a plan artifact uses its declared aliases when present; without a repo list it uses the workspace's discovered set. For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
+- **Standalone review:** Deployment looks up current approvals for the review target's repos, not for a later build. A workspace review with a plan artifact uses its declared aliases when present. Without a repo list, pass `runtime_repo` to `create_run` for a single-repo review whose plan lives at the workspace root. It must resolve to a discovered workspace repo; only that repo enters the saved runtime baseline and deployment target. Without either selection the baseline includes every discovered repo, so snapshot problems in an unrelated checkout can block review creation. For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
 - **Rules-2 build and its wave gate:** The build pins the per-alias recipe hashes; `start_deployment` rechecks approvals at the original checkouts, not in lane worktrees. A wave gate uses its parent build's checkouts and pinned environment even though the gate is a review run. No fallback is allowed. Re-approving different content requires a new build rather than changing the existing one. Runtime receipts count only for the right target revision and approved environment hash.
 
 For a lane runtime deployment, the target uses that lane's worktree plus sibling repos at the wave bases; a merge deployment uses the recorded or expected merged heads for every repo. This runtime snapshot is distinct from a lane's shell access through `SPEC_RALPH_WS`.
@@ -157,9 +161,9 @@ For a lane runtime deployment, the target uses that lane's worktree plus sibling
 
 **Claims last until close, not until a wave finishes.** Workspace claims are reserved under `state.json.lock` before tracker creation; the index is replaced by rename. Overlapping workspace plans are refused by alias, while disjoint plans can run together. Workspace starts also check for open single-repo trackers in the selected checkouts; single-repo starts under a workspace check live claims by checkout path. A missing tracker gets a five-minute window for in-progress creation. Closed trackers or claims with a tracker still missing after the window are treated as stale on a live-claim check. The close path records final heads, writes the report and releases the run's claims; it does not push. Released claims do not remove old worktrees, which can still block a new run of the same plan. Inspect worktrees before removing them.
 
-`state.json` is a discovery index, not the authority for a run's outcome. The tracker is authoritative; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. If the board and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
+`state.json` is a discovery index, not the authority for a run's outcome. The tracker is authoritative; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. For concurrent builds, use the probe to list run IDs, then call `impl_status` for the specific run; workspace status exposes `repos` keyed by alias with each integration branch and head, rather than a single integration head. If the index and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
 
-Concurrent runs also share a separate, locked `<tracker state dir>/ports.json` for lane port blocks. Reservations are reclaimed based on the owning tracker and lane, and the allocator normally probes the block's starting port for an existing listener. If allocation fails, the lane falls back to per-run numbering, which can collide; inspect the run event and the listener before retrying.
+Workspace and single-repo runs under the same tracker state directory share a separate, locked `ports.json`. Each reservation is a ten-port block; `$SPEC_RALPH_PORT` is its first port. An open tracker retains the reservation while the lane is running, checking, attesting, or interrupted. The allocator normally probes only the starting port, not every port in the block. If probing is disabled or fails, the registry alone decides. If allocation fails, the lane falls back to per-run numbering, which can collide; inspect the run event and the listener before retrying.
 
 ## Hand off the integration branches together
 

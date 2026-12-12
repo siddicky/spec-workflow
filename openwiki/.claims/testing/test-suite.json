@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:933b0429b1c8c277cee2e667d59bd2150128df45025e0d4df3c74096cc733446",
+  "pageVersion": "sha256:940f6ecbf139edde2f2d97b96c3b7eb181702beefb63c90c9f0eca821d8124ed",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -77,12 +77,12 @@
       "statement": "The realign helper constructs temporary repos, plans and recipes and performs fake-Docker preflight before success-path creation; the helper requires ready: true even when a refusal has no failed environment rows. Direct tool calls isolate creation refusals otherwise intercepted by the helper.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L127-L197",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L129-L199",
           "version": "repo-lines-v1:sha256:0e43960606969f96f4938c926972ff36b4c2b38402dc00ff451d79d9c1e72544:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNDE5MjYyMDkxYjQxMDU0Zjk1M2ZjNTUyN2YyMGE3OWMyMWYyYmI1YmY1NTViNDk4OGU4NjFmN2FhYWIyOGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1MGFlMGRjZjhjMzQyOGEzZjU4N2I2Nzk1OTgwMTY1MDFjMzRjNWI4ODMwNmQzOWRlZDJiMTkxMTE5YWM1NDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNjZmYWNmMmMyNWM4NDU1ZjNlMzY3MTA2MmQ1MjhhNWUwMThlMDAzNTAzZTU2MmMxZjZlMmJjZTI3NjhjOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJjYzU3YzQ0NTg2MTI0NjAxODJkMzMzOTNiYjVhOTIzOTY5MzliZGE5Y2UwZWRmNGJkYTU2MjFiZmU4ZTc1YWUifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L17-L101",
-          "version": "repo-lines-v1:sha256:53c5a10187d7fdb009abec104028e0b8eb54b12e9c721c3485098cfcbffd5da3:eyJzZWxlY3RlZExpbmVDb3VudCI6ODUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1YWVmYTdiM2QyYTQ1NDQ5NDNmYTVhNDBkZjdkMWU5NTg0YzU0YTY2MjU4NmZmOWE0ZjRlZjYxOTVhMjY0MzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlMjdlOWY2YmIxOGM5OTU4MDY3M2MwZDA0MTdiMDZjZWFhZmYwOGEwZWMzYmEzNTUwNDAzNzIyMzQ4MGFlOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1MTcyMmJmMDllMTg1N2I2MzIwMjk5MGUwZDExZTA3YjVkNmY3ZjA5YmQ4ZTM4MGE1Y2FjM2ViZDYzMDkyNzEifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L17-L103",
+          "version": "repo-lines-v1:sha256:711c3067358b9ad115c2682ed7b6192727d1d55561315ddfdc4f43a0a37ca7c2:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1YWVmYTdiM2QyYTQ1NDQ5NDNmYTVhNDBkZjdkMWU5NTg0YzU0YTY2MjU4NmZmOWE0ZjRlZjYxOTVhMjY0MzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlMjdlOWY2YmIxOGM5OTU4MDY3M2MwZDA0MTdiMDZjZWFhZmYwOGEwZWMzYmEzNTUwNDAzNzIyMzQ4MGFlOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1MTcyMmJmMDllMTg1N2I2MzIwMjk5MGUwZDExZTA3YjVkNmY3ZjA5YmQ4ZTM4MGE1Y2FjM2ViZDYzMDkyNzEifQ"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs#L139-L147",
@@ -109,7 +109,7 @@
       "statement": "A rules-2 gate run uses the parent build's pinned approved recipe and records receipts with its hash; a changed recipe, even if different content is approved again, gives the gate the same refusal as the build before any Docker command.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2125-L2161",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2226-L2262",
           "version": "repo-lines-v1:sha256:d4fd82562b97b04c6013cfa643e1800fb73f183c8093e80bcfc566efa562ab79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MzNhM2MxOTA1N2U4YTEyZDFlOWY2OTJiMjJkODUwY2VkMDhmYmY5MmNlN2Y4Nzk3ZjQ3OTNiOTQyMGFhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyM2IxMDhlODM0OGZhZTQ4Y2JkZGQ5YTlmZjg0NDdhNmRkYTgwOGE2Njc4M2NlY2JmNTc4N2VlOTJjZDE2NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5ZTY2OGIwZWZhYmUwNTZlMWM3ZThhYjc1ZTQ2ZTMxODA0Njc4ODljYWQyMWNlZDgwMzVhNjA5NDE1MTJiNDAifQ"
         },
         {
@@ -235,7 +235,7 @@
       "statement": "P-25 exercises the real tracker flow and runners in Git with fake Docker, a scripted executor and canned attestations and gate reviews, so it proves simulated receipt enforcement rather than a real service start or model review quality.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L215-L291",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L217-L293",
           "version": "repo-lines-v1:sha256:3e7516aad4aa682800c8bf17f0b05c12ac26e4c0bb3653af25bbd4ab353e423d:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4M2QyMGRkMDlmMDM3YzJmNjMwOGFkZmJmNTQxYjU3NzAwZmIyMWIxMjg5MTVlODYyNjIwYWQzNGRiZWFjYWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhMWQxYTYzMzkwMjI5Yzc5ODM0N2U4M2EwNDA1NDQxYzk0MDAwMzUyODRhZDE2OGMxYmY2Y2RmMWQ3MGEzNzAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE2ZTFlZTU5YmI3MWE0ZGI0NzRlNWE3M2VlYmQ3ZjRkYjU2MjQ5ZDQwZjIxMzBhM2I2YzI4M2MzMjQwNjdhMjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
@@ -250,23 +250,27 @@
     },
     {
       "id": "claim_e7069c997ace473390542fd341405460",
-      "statement": "P-24 pins the plugin manifest and marketplace at 0.29.0 and the tracker and stated skill floors at 1.29.0. Its README assertion still checks historical 0.22.0 local-proof notes; other checks cover known-issue wording, underscore aliases, preview errors outside Git, absence of red_first in tool contracts, and error.log exclusion.",
+      "statement": "P-24 pins the Claude and Antigravity manifests and Claude marketplace entry at 0.31.0 and SERVER_VERSION at 1.31.0, separately requiring stated skill floors to remain 1.29.0. Its README assertion still checks historical 0.22.0 local-proof notes; other checks cover known-issue wording, underscore aliases, preview errors outside Git, absence of red_first in tool contracts, and error.log exclusion.",
       "evidence": [
         {
           "resource": "repo://.claude-plugin/marketplace.json",
-          "version": "repo-file-v1:sha256:6639a596c7a020b00f5f4df196d797ed15437858134b0c501172e527d6bdb2b9"
+          "version": "repo-file-v1:sha256:cd30208b8af3b413b746ad4a889ceba626ff4c959fccb9c7aa15861ca01f94a8"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/.antigravity-plugin/plugin.json",
+          "version": "repo-file-v1:sha256:5cf333ddeb9ba8a33d5c246dd4d299e0f358e7511b895726827f3cc0130b4955"
         },
         {
           "resource": "repo://plugins/spec-workflow/.claude-plugin/plugin.json",
-          "version": "repo-file-v1:sha256:6c5978277677396a75e7b2e85cac2b431d618e3515f2e7b994ce17a62809c185"
+          "version": "repo-file-v1:sha256:cdb8700b2693248b2693436851bf541e0cee947cc7493aed8f7c2b10ed422f8c"
         },
         {
-          "resource": "repo://plugins/spec-workflow/README.md",
-          "version": "repo-file-v1:sha256:8e3a778866c3160e8362c213818b7526ec294c17b2790d4894a63b443c939608"
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L112-L112",
+          "version": "repo-lines-v1:sha256:87c5ce3035064ffe057ec0bac24bd2100dcb34bdc0c579eb9a55f565b421cb18:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODdjNWNlMzAzNTA2NGZmZTA1N2VjMGJhYzI0YmQyMTAwZGNiMzRiZGMwYzU3OWViOWE1NWY1NjViNDIxY2IxOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODdjNWNlMzAzNTA2NGZmZTA1N2VjMGJhYzI0YmQyMTAwZGNiMzRiZGMwYzU3OWViOWE1NWY1NjViNDIxY2IxOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzkzMjAzMjZkOWYwZjZjZjRmY2UyYzU5YjZjMzc0NTE5Y2E1OTAyYTJhNmRlZTA2ZmQwYjhjMmYyMDc4OTY0NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGNjYzQ3NzUwOWJiNzYzMDdhMzYxODJlYjdkNDQ4NTg2MDM4ZTVhNzZhNmRiZmM3NGNhZWMxMjRjMGY5NjhkNyJ9"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs",
-          "version": "repo-file-v1:sha256:9b382a839b2fe1c51bdd02ab067a053d015ab554bbee5d6531de95c92de740fb"
+          "version": "repo-file-v1:sha256:bd7072f835cc41f00b04767bc9d1ffbf62ea416ef7b0ca7d76c6edf251441a1a"
         }
       ]
     },
@@ -275,11 +279,11 @@
       "statement": "P-24 also runs the TLC contract shard under a long temp root and inspects the live OrbStack fixture's source for the second-wave receipt path without direct build-state writes; the latter is not a live deployment test.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs#L122-L142",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs#L123-L143",
           "version": "repo-lines-v1:sha256:ac648543b749cc1aae6730ac497139d0d250200461e14605e948ddcd0e87aa8b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4NTA1Zjg1NDIzZWUxMjE3MzliZGU1MTQ3YWNhZWM0ZWNkZGYwMDQyYmU2NzE0NDkyNmY4NTA1YmM4M2RmMjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1Y2MwMDMzODVjOWM5NGRiNTExMDcxYjI2OTkwODVjMmUwMDlkMmNiOGRlOTcyNmQ1MjcxNzQwNWMxODljZWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiZGIyMmFjODZmZWZhZTJhZDg3NDNjMGYxZjBkZmQzOTc3OGI5OGQwYWM0NDc3MTNhNDNkMzgzYjQwNTJmNmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhMjI0NWM5ZTc1YTExNTMzNzVhNjcxNTFjMWFiZjJlMWNjN2I2YTBmZWNkMGQ1MWZkOGY2Yjk1ODk2MzA1NGEifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs#L160-L170",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs#L161-L171",
           "version": "repo-lines-v1:sha256:1b39bd113e2055418daf1e57c9503d6eb073e697bfec0e92ddbbba5f617843d6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzYjI3YTIyMzFmODM5Yzk0ZjY2MjEwMmQ5ZGRmM2YzYzk1MDQ5NGZmMTYxY2U0NjM4MzMwMjA2OTQ2OWM4NTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY2M2E1NDRlZjJlY2I3ZTNiZDJlMzhjNWMzZGJiZWIzNDM4MWNiNGZiNDFhOTRiM2RmYzRhM2JmZjc0YmVlNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
@@ -391,7 +395,7 @@
           "version": "repo-lines-v1:sha256:9d43afeab3665ba1f5a7a0601046be2072d686f94aa12ec8b5eaf531d396627d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjA1ODkwYzU3OWQ3YmU2OWU3ZDk4YWM0ZmY5YTZhYjkyMjhmZDFiYzU4ZWI2NjhhOWQwNDFmZjhhNGNmMTFmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWMyODExYTYzMWQzN2UxOWVkZmNmYTc5ZDAwYjE2NTZlYWUyMTA0NDk3ODdmMjQ4MjViODQ1NjNiOWExOGJiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzY4NGRmYjkzYjczZDYxYTEzZjQ0YjU4ZGMwYTZlMTc0ODZlZTFmZDYyNzRkNWFkZGM5NTI3YzQxNTA1ZjBlYyJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5617-L5646",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5829-L5858",
           "version": "repo-lines-v1:sha256:ef38ee0e1bd605a3e7a89a6f928f7176e4a32ce5c3ffca52754dbf4ac74f8e11:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMDIwZjRkNjdlYTZlOTgzYzgwM2IzYzEzZDliNzJjYTRkMDU2M2Q2OTg2NWJiZTE2NzE2Yjk4OTg4OTk4ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5ODBlOTNiNmI4YWY4NzgyMDVhN2IxZjRiNTg2NmY4ZTdjMDIyYWM5NDY5YTRkZmY5MjU2NjA1ZmVhZWJkNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDZmZDI1ODA0OTk2NWJkMmFmZTg3ODMyMTUwMjc0ZDhhZTM4ZWU2OWQzNjg2OWVlMmZjNmE5MzRmMzhkMjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiM2QxZTllNjYzZjAyNWJjMDU5MGU1NDA2ZmUzMzk1Y2VlYWI5MmY2ZmZkYzY2MzE1ODJmNzcxZjJkMDcyZDEifQ"
         },
         {
@@ -692,7 +696,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
-          "version": "repo-file-v1:sha256:524504c9b22b6b079e0e4034a9adc5c29150bf63ac54d3cb9f9a4d89743a3ab1"
+          "version": "repo-file-v1:sha256:7ec0eeb3202a96caf298f96941344cce09602c7f18a1719c937c95376aa5c0df"
         }
       ]
     },
@@ -709,10 +713,60 @@
           "version": "repo-file-v1:sha256:3479938fcd0b9f0e37c3d97075f53d890c6fc63d9168c04e219e5ef4ce951351"
         }
       ]
+    },
+    {
+      "id": "claim_9e64d6c3d927410cbd5b6e5b5b5bac63",
+      "statement": "The restricted ordinary suite requires node, git, zsh, jq, perl and npm on the launching PATH, links them into a private bin directory, and sets PATH and SEQ_PATHENV to that directory followed by /usr/bin:/bin. Both the driver and tracker-style probe must not resolve claude, codex, muse, grok, agy, cargo or rustc.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/ordinary-suite.sh#L34-L71",
+          "version": "repo-lines-v1:sha256:a737de0e6d8931879e1243ccce4e727ff84cbcf347b2c1ba9004f44c761a37c5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4Mjg4Zjc5NjEwYTNhYjRhODRlNmZmODA1OWE4MzUzYWI5Mjk2YzJiY2JmNjk1MWQ0MjkzNjZmOWY2YWIwNzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4NmNkOTM0NDU1NDJkNTRhMWVlYjcxYzI2YWQ2Y2UxMWI4ZDZlZTkyZjQ2OTZhZDA3ZDhjYWMyNzYzNGQ5YzAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRjZDE1MmMzNWU0ZjAyOGY1OTRiNjFkNzMwYzAzNGUzOGMwOTUzNzVmODBlYTI3NThkMTlmZDIyZTlhOTUwNzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxZDE3ZWVhZTZiNDRlMDdlMDQ1ODg0ZDg0ZjJmY2JhMzY5YzJiN2ZkYzg1MDE0N2I4OTcwMmUxMGY3OTE0N2EifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_59aa3350142549c994b669044de27e24",
+      "statement": "The performance status fixture verifies that one call does not recompute blockers or fingerprint the merge target for every row, reuses environment receipts across shared inputs, and agrees with the close refusal when a receipt is removed; restoration clears the blocker on the next call.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/perf-impl-status.test.mjs#L71-L120",
+          "version": "repo-lines-v1:sha256:c7832b3d4fdf2165d37e3c0486fa23463de12696b58b39ebf8e716fe4fc4f5a5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczMmZmZGJlYmY2YjI0NDA2MTBkNTcxNDMwNTdlNjgzN2E0MThhYmFhZjMzYmQxOGEzNmNmMzI2ZWFjNzNlMzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBmNTJiMmNkMTQ4ZGIwN2VmNWQ0YjZjNGJiYTZiMzY4NGJjZTYxNzU1NmNlMzlhZTNiZjBmMzkwYzAyYjMwMTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFiMGQ4YjlmYzIzYmIzNjFmMjFjZmRjNjhkODk1MGMwNWUzZjI5ZmI4Njg3YjZhOWZlZTYzYzljZjM2MmMxNWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_520b77bda2934506a1a938e988965893",
+      "statement": "The lane input performance fixture requires one git cat-file --batch-check invocation and checks path existence parity with individual cat-file -e calls for unusual paths and bad revisions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/perf-lane-iter-check-inputs.test.mjs#L36-L66",
+          "version": "repo-lines-v1:sha256:824814a62b3920d62fd21ffc40edb159e802882deddc0e389b20922f02458e6b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1ODVjNDRmMjM2MmIyYTE3ZGRkNTZlMzVmOWM3ZDliOTcxOWI1YzMwNmFlNWRlZjM1MjFhYzNlMGIwYzQxYzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY4YmQzZGVkY2MxM2IyOWY3ZWI1YzUwYmI3MjI3NWNhZDg5MGI0NDU0NTFmMzU3N2IzZDhhZDYyZWZlZDA2MjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_03e4b6d576cd47739a743cd5bb29d453",
+      "statement": "The verification-map feature performance fixture checks parity with per-feature diffing while literal paths share a union diff per revision; globs and pathspec magic can take separate queries.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/perf-vmap-feature-status.test.mjs#L86-L130",
+          "version": "repo-lines-v1:sha256:174cf6ac2b2d56675709902bd9490243c68413d7dbfbfd25e750007a218b3305:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhZmI4YWNlMzdmOTZjMzc2Njk3YjQyYjI4YzgwNmZiN2Y1MTAyODcyMDFiYWZkY2MwODkwYjExYWM5ZGQyYzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0YzFmNjQxNjYzZTcxNzljYjAyODRkNmI2YjgxYmMwNTVlZmEzOGFhNDk4OGJlOTI3NGJmYTY5Yzk2NmE5MDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_eb625aa4e119475a8902ae013523e4f6",
+      "statement": "The verification-map execution status performance fixture checks one read per execution record while preserving latest-record selection, tie-breaking, control and cleanup rules.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs",
+          "version": "repo-file-v1:sha256:5d2ba5220a7696d4d646c820715c2ab08e54a7de0efccb092368b3a61b9e3961"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-09T11:59:42.574Z"
+    "at": "2026-12-12T01:17:18.676Z"
   }
 }

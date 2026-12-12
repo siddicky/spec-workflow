@@ -1,4 +1,4 @@
 # Files
 
-- [Experiment Capture and Study Evaluation](experiment-capture.md) - Follow opt-in workflow capture from frozen enrollment through archive repair, export, and artifact-bound independent evaluation. Learn how study rosters and analysis preserve assignments and distinguish missing measurements from zero.
-- [Diagnose and Recover Interrupted Runs](recovery.md) - Diagnose blocked reviews, builds and environment preflights from tracker state and worker evidence. Recover without changing approvals or racing an unattended dispatcher.
+- [Experiment Capture](experiment-capture.md) - Trace opt-in workflow capture from stage enrollment through durable tracker saves, filtered evidence, adapter telemetry, and archive repair. Export the archive for independent evaluation without mistaking missing measurements for zero.
+- [Recovery and Diagnostics](recovery.md) - Diagnose blocked reviews, builds and environment preflights from tracker state and worker evidence. Recover without changing approvals or racing an unattended dispatcher.

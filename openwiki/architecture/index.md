@@ -1,4 +1,4 @@
 # Files
 
-- [Approved Environments and Deployments](approved-environments.md) - How spec-workflow approves repository environment recipes, binds builds to a preflight pass, and provisions and cleans up run-owned OrbStack deployments.
-- [Review Tracker Runtime and State](tracker-runtime.md) - How spec-workflow dispatches MCP calls, persists authoritative review and build state, and decides whether deployment receipts count as proof.
+- [Approved Environments and Runtime Proof](approved-environments.md) - How spec-workflow approves recipes, binds builds to preflight, and turns checks on isolated OrbStack deployments into revision-bound evidence.
+- [Tracker Runtime and State Ownership](tracker-runtime.md) - How spec-workflow dispatches MCP calls, persists authoritative review and build state, and decides whether deployment receipts count as proof.

@@ -1,18 +1,22 @@
 ---
 type: workflow
-title: Feature Verification Maps
+title: Verification Maps
 description: Run a feature procedure against an approved deployment, interpret its evidence and classification, and understand when a clean pass earns reusable credit.
 tags: [verification, deployments, evidence, credit]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
   - id: openwiki-source-5ee992ca71126e66f4814fd0
     resource: repo://docs/verification-maps.md
+  - id: openwiki-source-0e11e55bb7db61651accf866
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-f2e7191bc284804d41a8366c
     resource: repo://plugins/spec-workflow/review-tracker/bin/verify-map.mjs
+  - id: openwiki-source-0386384cb3674e9177261ef6
+    resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-cleanup.mjs
   - id: openwiki-source-511f40d7bc72a563f579b310
@@ -29,22 +33,28 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
   - id: openwiki-source-ba4dfebeb0b78f377c5b4af5
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-independence.test.mjs
+  - id: openwiki-source-e0f2e571ba0f35df246de2b0
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-run-setup-once.test.mjs
+  - id: openwiki-source-4cd70bb8c3b343618434f881
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
 
 ## Define and authorize a procedure
 
-Schema v1 is single-repo. The git-excluded `.spec-ralph/verification/manifest.json` contains named feature entries. Each entry describes coverage (`covers`), relevant `source_paths`, a `procedure_doc` relative to the map directory (normally `features/<id>.md`), and optional executable helpers listed by path and SHA-256. Helpers must be tracked at `HEAD` and match their declared digests. Steps target services in `launch.services`, drawn from the environment recipe. A step specifies an argument vector, an expected line, and the observation that line supports. Evidence needs a visible observation and paired before/after checks for each declared side effect, or a reason in `side_effects.none` that the feature has no side effect. See the [manifest contract](../../docs/verification-maps.md#manifest-v1) for the field reference.
+Schema v1 is single-repo. The git-excluded `.spec-ralph/verification/manifest.json` contains named feature entries. Each entry describes coverage (`covers`), relevant `source_paths`, a `procedure_doc` relative to the map directory (normally `features/<id>.md`), and optional executable helpers listed by path and SHA-256. Helpers must be tracked at `HEAD` and match their declared digests. Steps target services in `launch.services`, drawn from the environment recipe. That list scopes the feature's checks; deployment starts the approved recipe's services, not a separate feature-specific stack. A step specifies an argument vector, an expected line, and the observation that line supports. Evidence needs a visible observation and paired before/after checks for each declared side effect, or a reason in `side_effects.none` that the feature has no side effect. See the [manifest contract](../../docs/verification-maps.md#manifest-v1) for the field reference.
 
-The map hash covers the raw manifest bytes. The feature hash covers the recursively key-sorted feature entry, the procedure document bytes, and the declared `path:sha256` for each helper in manifest order. This separates the identity of one procedure from the identity of the whole manifest.
+`check` collects schema and file problems rather than stopping at the first one. Unknown keys are rejected, step names must be unique within a feature, and step fields use the runtime claim-check validator with the claim ID `<feature>.<step>`. A workspace root with `.spec-workspace.json` is refused. Service membership is checked against the recipe file when it is valid; successful validation alone does not establish recipe approval.
+
+Both hashes are SHA-256. The map hash covers the raw manifest bytes. The feature hash concatenates, without separators, the JSON of the recursively key-sorted feature entry, the procedure document bytes, and the declared `path:sha256` for each helper in manifest order. This separates the identity of one procedure from the identity of the whole manifest.
 
 Use `/spec-environment <repo> --verification` on operator request or after the spec-flow Go, never from inside a build. Start with an approved recipe. Survey the user surface, existing harnesses, observable results, and isolation requirements; drive the real user path and verify the resulting state rather than using a test-only setter. Show the entry, procedure, and helpers with their digests before asking for **Write it**. That authorizes writing the map, not credit: check it, then run it with the feature hash prefix to earn credit. The [review-run lifecycle example](../../docs/verification-maps-first-feature.md) drives `create_run` over MCP stdio and checks both `tracker.json` creation and the recorded run ID.
 
@@ -55,19 +65,21 @@ Invoke `node plugins/spec-workflow/review-tracker/bin/verify-map.mjs` with one o
 | Subcommand | Use |
 |---|---|
 | `check <repo>` | Validate the map and list features with their hashes and inventory status. |
-| `status <repo>` | Inspect inventory, latest candidate execution, cleanup summary, and recipe changes since credit. |
+| `status <repo>` | Inspect inventory, recipe approval and changes since credit, and the latest candidate per feature by `started_at` (not the latest control or the last pass). The execution summary includes revision, classification, control ID, and cleanup status when available. |
 | `describe <repo> --feature <id>` | Read the procedure, ordered steps, run command, and evidence location. |
 | `run <repo> --feature <id> [--rev <sha>] [--approve --expect <sha8>]` | Run at `HEAD` by default. Request credit explicitly with `--approve` and a matching feature hash prefix of at least eight hex characters. |
 | `cleanup <repo> --execution <id>` | Retry cleanup of one recorded execution. |
 
 ```mermaid
 flowchart TD
-    A[Load map and check recipe approval] -->|Approved| B[Record running execution and launch detached revision]
+    A[Load map and check recipe approval] -->|Approved| B[Record worktree path and create detached checkout]
+    B --> S[Copy secret files and run setup then start deployment]
     A -->|Not approved| H[Finish as environment blocked without deployment]
-    B -->|Launch succeeds| C[Doctor checks instance and readiness]
+    S -->|Launch succeeds| C[Doctor checks instance and readiness]
     C -->|Doctor succeeds| D[Before evidence then Drive then after evidence]
     D --> E[Classify results]
-    B -->|Launch fails| E
+    B -->|Checkout fails| E
+    S -->|Launch fails| E
     C -->|Doctor fails| E
     E -->|Action or evidence failure with prior credit| F[Run current procedure at credited revision]
     F --> G[Finish execution record]
@@ -77,9 +89,11 @@ flowchart TD
     J -->|Yes| K[Recheck map and feature identity before writing credit]
     J -->|No| L[No new credit]
 ```
-The runner finishes classification before cleanup and considers credit only after a clean, explicitly approved pass.
+The flow shows how the runner classifies a candidate, cleans up the candidate and any control, and considers credit only after a clean, explicitly approved pass.
 
-Launch uses a temporary detached worktree at the requested revision and the approved recipe. Doctor checks deployment ownership, revision and snapshot digest, recipe hash, helper bytes, then readiness. Evidence runs in manifest order within each phase and records all checks in that phase; a failed before check prevents Drive. Drive stops at its first failure, and after evidence runs only if Drive succeeds.
+Launch resolves the requested revision to a commit and creates a fresh detached worktree; uncommitted changes in the operator's checkout are not the revision under test. It copies the declared secret files before running the approved host `setup_cmds` in order. Missing secrets or a failed setup command block deployment. Setup steps are recorded as `setup:1`, `setup:2`, and so on, with outcome, exit code, and timeout flag, not command text or output. Normally, setup runs once per execution: the deployment snapshot copies the inventoried setup output from that fresh worktree. If output inventory fails, the snapshot machinery falls back to its normal setup-output path. A control has its own worktree and Launch.
+
+Doctor checks deployment ownership, revision and a freshly computed worktree snapshot digest, the currently approved recipe hash, helper bytes in that worktree, then readiness. These checks bind the receipts to the instance and revision actually tested. Evidence runs in manifest order within each phase and records all checks in that phase; a failed before check prevents Drive. Drive stops at its first failure, and after evidence runs only if Drive succeeds.
 
 | Candidate result | Classification |
 |---|---|
@@ -94,7 +108,7 @@ Launch uses a temporary detached worktree at the requested revision and the appr
 
 Under `<stateDir>/verification-maps/<sha256 of repo root>/`, `executions/<id>.json` records identity, revision, deployment, phase results, and the classification. The runner writes the worktree path before creating it and finishes the record before cleanup. Checks go through the deployment store and reference receipts under `<stateDir>/orbstack/<id>/E-*.json`. Records retain selected assertions and outcomes, not raw command output; host setup output is discarded. Declared evidence artifacts are a separate exception: a verified evidence step may reference a file created earlier, which must remain unchanged during the check. The runner copies it into `evidence/<id>/`, verifies its bytes against the receipt hash, checks the saved bytes again, and indexes it in `bundle.json`. Don't put secrets in artifacts or paste evidence contents into chat.
 
-Cleanup looks under the execution's own run ID, including deployments not yet linked from an interrupted record. It checks the deployment's real on-disk location and expected project identity before running cleanup checks on ready deployments or stopping them. It removes only the recorded worktree, never the main checkout, and reports leftover containers, volumes, and networks rather than pruning them. `executions/<id>.cleanup.json` records what stopped, what remains, and whether the worktree was removed. Cleanup can be retried without rewriting classification; `status` shows a still-`running` record with a cleanup record as `interrupted`. A run exits successfully only for a clean pass and, if requested, successful credit. See [Recovery](../operations/recovery.md).
+Cleanup looks under the execution's own run ID, including deployments not yet linked from an interrupted record. It checks the deployment's real on-disk location and expected project identity before running cleanup checks on ready deployments or stopping them. It removes only the recorded worktree, never the main checkout, and reports leftover containers, volumes, and networks rather than pruning them. `executions/<id>.cleanup.json` records what stopped, what remains, and whether the worktree was removed. Cleanup can be retried without rewriting classification; `status` shows a still-`running` record with a cleanup record as `interrupted`. A failed cleanup check can make `ok` false even with an empty residual list. If a run launched a control, inspect and retry its cleanup separately using `control_execution_id`. A run exits successfully only for a clean pass and, if requested, successful credit. See [Recovery](../operations/recovery.md).
 
 ## Credit is not a pass or build acceptance
 
@@ -106,4 +120,8 @@ Use `/spec-environment --verification --maintain` to rerun before deciding wheth
 
 In [the build workflow](build-waves.md), spec-flow lists credited coverage in the stage 3 brief without making it a blocker. Spec-ralph QA reruns credited features covering changed flows against the merged head, without crediting or editing maps. A pass covers that flow, a product defect goes back to bug routing, and uncovered flows or flows blocked by procedure, environment, or instance issues go to browser QA. Credit is a reusable known-good baseline, not acceptance of a new build.
 
-For regression coverage, see the [credit tests](../../plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs) for independent feature edits, stale hash prefixes, mid-run manifest changes, and residual volumes, and the [cleanup ownership tests](../../plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs) for the owned-resource boundary.
+### Plan verification is a separate gate
+
+A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unknown wrapped program is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [static wrapper regression tests](../../plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs) and the [test suite](../testing/test-suite.md).
+
+For regression coverage, see the [setup-once test](../../plugins/spec-workflow/review-tracker/test/verification-run-setup-once.test.mjs) for the Launch-to-snapshot handoff, the [credit tests](../../plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs) for independent feature edits, stale hash prefixes, mid-run manifest changes, and residual volumes, and the [cleanup ownership tests](../../plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs) for the owned-resource boundary.

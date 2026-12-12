@@ -1,3 +1,3 @@
 # Files
 
-- [Choosing and Running Repository Tests](test-suite.md) - Choose a focused review-tracker or Orca regression, inspect the runner tiers, replay generated failures, or opt in to live checks.
+- [Test Suite and Change Validation](test-suite.md) - Choose focused, ordinary, performance, or release checks for a review-tracker or Orca change, and know when live validation is needed.

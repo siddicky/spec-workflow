@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Experiment Capture and Study Evaluation
-description: Follow opt-in workflow capture from frozen enrollment through archive repair, export, and artifact-bound independent evaluation. Learn how study rosters and analysis preserve assignments and distinguish missing measurements from zero.
+title: Experiment Capture
+description: Trace opt-in workflow capture from stage enrollment through durable tracker saves, filtered evidence, adapter telemetry, and archive repair. Export the archive for independent evaluation without mistaking missing measurements for zero.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -25,10 +25,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-roster.mjs
   - id: openwiki-source-a52ddef1f895d4d12ea7b35f
     resource: repo://plugins/spec-workflow/review-tracker/bin/study.mjs
+  - id: openwiki-source-ed364424b0b1fcf67d5b13c9
+    resource: repo://plugins/spec-workflow/review-tracker/companions/agy/0.1.0/scripts/agy-companion.mjs
   - id: openwiki-source-36cf7440324caadefe07e0b1
     resource: repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs
   - id: openwiki-source-67fb25748a60ada2b7b753a3
     resource: repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs
+  - id: openwiki-source-c9f15f6ed5449c77ed653fd1
+    resource: repo://plugins/spec-workflow/review-tracker/companions/grok/0.3.0/scripts/grok-companion.mjs
+  - id: openwiki-source-587c1846bd281e1b74ca2426
+    resource: repo://plugins/spec-workflow/review-tracker/companions/muse/0.3.0/scripts/muse-companion.mjs
   - id: openwiki-source-e187f8ea46873133b4b7ee55
     resource: repo://plugins/spec-workflow/review-tracker/server/experiment.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -47,10 +53,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
-# Experiment Capture and Study Evaluation
+# Experiment Capture
 
 `--experiment <manifest.json>` measures a workflow without authorizing or changing it. The live tracker still owns routing, gates and run outcomes; normal stage approvals and paid-call limits still apply. The archive records what happened. An `arm` labels the assigned workflow and `workflow` describes the intended settings; neither configures the run. Use the normal, approved stage options to execute the assignment. If the assigned settings are unsupported, report the blocker rather than silently substituting another workflow. See [Spec Lifecycle](../workflows/spec-lifecycle.md) and [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -105,7 +111,7 @@ Under the state directory, standalone and version 1 study episodes use `experime
 
 Each episode directory contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
 
-Capture copies referenced files, not the whole repository or QA tree. It follows known tracker and runner fields, resolves nested relative references against the containing artifact, and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
+Capture copies referenced files, not the whole repository or QA tree. It follows known tracker and runner fields, and checks a fixed list of files in a runner's `out_dir`. It does not follow arbitrary JSON keys that look like paths. Nested relative references resolve against the containing artifact. The walker deduplicates resolved paths and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). A malformed referenced JSON file can still be copied, with an `invalid_json` diagnostic, but its nested references are not followed. Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
 
 ### Record what the tracker cannot infer
 
@@ -114,6 +120,32 @@ Spec-flow calls `experiment.mjs observe` before and after stages, including the 
 Record approved arguments and decisions as checkpoints, changed settings or skipped checks as deviations, and actual measured operator time as interventions. Approval is not labor time; leave time unknown if it was not measured. Observations do not change a gate or run outcome. Keep study labels, hypotheses, held-out cases and evaluation results out of executor and reviewer prompts. Keep secret cases outside the manifest too: use a protocol ID or hash and retain the cases with the independent evaluator.
 
 ## Repair capture without repeating the action
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Tracker
+    participant Live as Live tracker file
+    participant Archive as Episode archive
+    Caller->>Tracker: Submit workflow mutation
+    Tracker->>Tracker: Apply change and queue state snapshot
+    Tracker->>Live: Persist mutation and pending receipt together
+    Tracker->>Archive: Drain pending receipts and write evidence
+    alt Archive write succeeds
+        Tracker->>Live: Persist drained queue and capture status
+        Tracker-->>Caller: Return committed workflow result
+    else Archive write fails
+        Tracker->>Live: Save remaining queue and failure status
+        Tracker-->>Caller: Return committed result with degraded capture
+        Caller->>Tracker: Retry capture by run ID
+        Tracker->>Live: Reload committed tracker and pending receipts
+        Tracker->>Archive: Retry pending writes and record capture failures
+        Tracker->>Live: Persist capture bookkeeping only
+    end
+```
+*Figure: The live tracker commits the workflow change and its pending receipt before copying evidence. The second tracker write records capture bookkeeping, not a new workflow revision.*
+
+Missing source files, non-files and evidence that exceeds traversal or size limits can leave a snapshot with partial evidence even when capture reports `ok`. Unexpected I/O errors or failed archive publication can instead stop the drain with a pending receipt. If the final tracker bookkeeping write fails, the durable pending queue can be drained again; published receipts need not be rewritten.
 
 If a successful mutation reports `capture.status: degraded`, **the mutation is already committed**. Keep the returned result, fix the archive storage issue, and call `retry_experiment_capture {"run_id":"<run_id>"}`. It works for closed runs as long as the live index and tracker are still available. Do not reassign a lane or re-record a result merely to regenerate its archive.
 
@@ -129,7 +161,20 @@ Export also accepts a manifest pointing to an existing archive, but directory fo
 
 - **Calls are dispatch records, not a billing ledger.** Attempt IDs keep redispatches distinct even when they reuse a prompt. Undispatched lanes are not calls; an interrupted executor can appear with no result. Export uses archived evidence and retains completed call metadata even when later captures lack the original logs.
 - **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay; for executors with process timestamps it measures the runner's child process. Do not sum overlapping calls or nested build and gate durations as episode wall time.
-- **Missing usage or cost is not zero.** The companion header supplies the resolved model when available. Claude and Codex emit provider telemetry on `SPEC_FLOW_TELEMETRY`; Codex usage is an array of completed-turn records, not cumulative totals. Do not add Claude's aggregate and per-model counters together. Unreported usage or cost is unknown, including when a provider omits it or a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
+- **Missing usage or cost is not zero.** Export reads the archived companion stderr: the first-line header supplies model and effort when available, and `SPEC_FLOW_TELEMETRY` supplies usage and any reported cost. Unreported values are unknown, including when a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
+
+### Session evidence and adapter telemetry
+
+The capture walker does not discover provider session files or copy entire transcript directories. The adapters can read local session files to produce an answer or usage, but export reads the captured stderr blob, not those local files. See [Model Lanes](../integrations/model-lanes.md) for the live lane transports.
+
+| Adapter | What can reach the export |
+|---|---|
+| Claude | Headless runs can emit aggregate usage, per-model usage and provider-reported cost from the CLI response. Do not add aggregate and per-model counters together. In Rex, the Stop hook supplies the answer and transcript path; the adapter sums assistant usage once per message ID across that transcript and reports no cost. A resumed transcript can include earlier turns. |
+| Codex | Headless runs emit an array of usage records from `turn.completed` events. In Rex, the notify hook supplies the answer, with the rollout as a fallback, and usage comes from the latest available `total_token_usage` in the rollout. That cumulative thread total is wrapped in a one-element array; it is not a per-turn delta. Codex does not report cost here. |
+| Antigravity (`agy`) | The Rex Stop hook supplies usage when present; otherwise the adapter reads usage from the transcript and can also use it as an answer fallback. The adapter emits normalized usage when available, without cost. |
+| Grok and Muse | Their Rex hooks supply the answer or failure status, not experiment usage telemetry. Their companions do not emit `SPEC_FLOW_TELEMETRY`. |
+
+The version 2 analyzer sums numeric usage fields by name without converting session totals to deltas. For resumed Rex sessions, adding those totals across calls can count earlier tokens again. Keep transport and counter scope in mind when comparing arms.
 
 ## Score separately from the workflow
 

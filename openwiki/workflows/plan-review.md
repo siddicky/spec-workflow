@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format and Review Gate
+title: Plan Format and Review Gates
 description: How an approved spec becomes a reviewed plan, and how the tracker turns plan steps, acceptance criteria, and pins into build tasks and proof obligations.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -31,6 +31,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
+  - id: openwiki-source-91a502ac9eadb83f475dafd5
+    resource: repo://plugins/spec-workflow/review-tracker/test/reach-static-refusal.test.mjs
   - id: openwiki-source-4090646be7d9c0a50b3633d5
     resource: repo://plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs
   - id: openwiki-source-47224a85eb8b042f0a1dd7ea
@@ -45,10 +47,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-interview/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
-# Plan Format and Review Gate
+# Plan Format and Review Gates
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -70,7 +72,7 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L431-L480) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4788-L4819) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1264-L1300) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L431-L480) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4928-L4962) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1264-L1300) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
@@ -84,11 +86,11 @@ Before dispatching review lanes, run the [read-only preview](../../docs/plan-for
 node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
 ```
 
-It uses the build's `parsePlan` and reports checks, task dependencies, dependency-free wave-one candidates, coverage pins, diagnostics, and the base checked for citations. The candidates are not a final schedule: actual routing also applies file overlap and the lane limit.
+It uses the build's `parsePlan` and reports checks, task dependencies, dependency-free wave-one candidates, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed. The candidates are not a final schedule: actual routing also applies file overlap and the lane limit.
 
 ### Property checking is not a new-build gate
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3293-L3346) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3400-L3450) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -100,26 +102,29 @@ New plan reviews, including light reviews, [require tracker 1.29.0 or later and 
 
 ```mermaid
 flowchart TD
-    Draft["Draft and preview plan"] --> Review["Verify with ledger and discover blind"]
-    Review --> Ledger["Reconcile reports and deduplicate defects"]
-    Ledger --> Decision["Adjudicate with evidence and approve new scope"]
-    Decision --> Fix["Land adopted fixes and attest independently"]
-    Decision --> Gate{"Gate status"}
+    Draft["Draft plan and clear citation diagnostics"] --> Review["Run approved review lanes"]
+    Review --> Ledger["Reconcile reports into distinct defects"]
+    Ledger --> Decision["Adjudicate on evidence or bind a future pin"]
+    Decision -->|Adopted must-fix| Fix["Land fix and attest on gated revision"]
+    Decision -->|No fix needed| Gate{"Gate status"}
     Fix --> Gate
-    Gate -->|Needs work under cap| Again["Repair or run a confirmation cycle"]
-    Again -->|Repair| Fix
-    Again -->|New cycle| Review
-    Gate -->|Open| Approval["Operator approval"]
-    Gate -->|Still held at cap| Override["Explicit operator override if approved"]
-    Override -->|Approved and build authorized| Build
-    Approval -->|Approved and build authorized| Build["Build validates plan and collects proof"]
+    Gate -->|Unresolved evidence or fix| Decision
+    Gate -->|Confirmation needed under cap| Review
+    Gate -->|Open| Approval{"Operator decision"}
+    Gate -->|Close held with residue| Approval
+    Approval -->|Approve or explicitly override| Handoff["Approved plan"]
+    Approval -->|Small edits disclosed as unreviewed| Approval
+    Approval -->|Material changes if cap allows| Review
+    Approval -->|Cancel| Stop["No build"]
+    Handoff -->|Separate build go-ahead| Build["Validate plan and collect build proof"]
 ```
 *Plan-review cycle in the normal gated modes: tracker decisions drive revisions and confirmation, while approval and build proof are separate.*
 
 1. **Record and reconcile.** `next_action` drives the cycle through assignment, return and follow-up. A version-1 `SPEC_FLOW_REVIEW` receipt identifies the reviewed revision and each local finding; CRITICAL/MAJOR entries include scope, trigger and consequence. `reconcile_review` maps every local ID to a new or duplicate ledger finding, an evidenced rejection, or a permitted deferral. It does not adopt findings. A mismatch between the verdict count and structured count requires an explanation, and replacing the structured result invalidates its prior resolutions. Unreconciled output holds the gate and prevents advancing the cycle.
 2. **Count defects, not reports.** `ledger_add duplicate_of` records rediscovery; `link_duplicate` merges already recorded findings. The pure `gate-model.mjs` derives one defect view from the ordered events across all merged members. The strongest live severity and strictest live diff scope apply. A live report after the fix reopens it; a later report of a dismissed defect needs adjudication again. Restarting with `carry_from` preserves the ledger and unresolved holds without treating the carried history as new findings.
-3. **Settle the claim.** Adopting `new_scope` needs explicit `approve_review_scope`, which records the scope decision but does not adopt the finding. In runtime review, settle observed behavior with a deployment receipt; use the operator's quoted ruling for rejection only when no runtime check can settle it. For future behavior, `adjudicate runtime_obligation` can bind adoption to an observable pin in the gated plan. `EDGE` risks outside routine conditions can become known issues; a lower severity or ordinary blocking deferral needs `downgrade_evidence`. Stakes findings and flagged gate defects (such as a test that can pass without running any tests) cannot be downgraded or deferred.
-4. **Land, attest, and confirm.** After editing, update the SHA-256 snapshot with `gate_status`, record the landed fix with `cycle_fixed`, then get a non-author lane's `FIXED` attestation on the original claim. Runtime replay uses the same adoption command and service with a different observed result; a future-behavior obligation instead attests the plan's pin. `PARTIAL` or `NOT-FIXED` still holds. For a landed fix verified in an earlier cycle that cannot produce a receipt on the gated head, `accept_fix` records the operator's quoted ruling in place of a lane attestation. Disclose it at approval: it is neither independent verification nor a receipt, and a later report can reopen the defect. A stale attestation on a current-cycle CRITICAL holds; for a MAJOR it warns. Fix attestation is not confirmation: a returned voting review must target a revision declared after the fix. Diff-scoped follow-up reviews compare stored snapshots and cover changed hunks and affected context; re-reports tagged in-diff count with the original. If new distinct must-fixes stop declining, the tracker can switch to a propose cycle and require a post-proposal snapshot before dispatching review lanes.
+3. **Settle the claim.** Adopting `new_scope` needs explicit `approve_review_scope`, which records the scope decision but does not adopt the finding. In runtime review, settle observed behavior with a deployment receipt; use the operator's quoted ruling for rejection only when no runtime check can settle it. For future behavior, `adjudicate runtime_obligation` can bind adoption to an observable pin in the gated plan. Rate realism against the approved workflow, scale, and Stakes, not the reviewer's confidence. `EXPECTED` findings keep their severity; `EDGE` risks outside routine conditions can become known issues. A lower severity or ordinary blocking deferral needs `downgrade_evidence`. Explicit guarantees still apply to rare triggers. Stakes findings and flagged gate defects (such as a test that can pass without running any tests) cannot be downgraded or deferred; a defect in the evidence for an AC or gate is at least MAJOR.
+   **Reachability before adoption.** New reviews, including light, pass `reachability_rules: true` and stop before dispatch if creation does not echo it; resumed reviews keep their saved rules. For a CRITICAL/MAJOR behavior finding, name the entry point, who can call it, and where each precondition is established. Adopt observed behavior on a test or entry-point receipt showing the wrong result as that caller. The tracker refuses a new inspect-only receipt as the sole adoption evidence for a non-exempt must-fix, even if it is labelled `unit`. Mark test, check, and wording findings `coverage: true`; coverage and gate defects are exempt from the reachability rule, not from evidence requirements. When lanes disagree on severity or realism, check reachability and answer the lower rating in the adoption note. For behavior not yet implemented, cite the planned caller and preconditions and bind the pin instead.
+4. **Land, attest, and confirm.** After editing, update the SHA-256 snapshot with `gate_status`, record the landed fix with `cycle_fixed`, then get a non-author lane's `FIXED` attestation on the original claim. For runtime `FIXED`, cite a `contradicted` receipt on the gated target with the exact adoption argv and service but a different observed assertion line. Use an adoption check that prints the observed state both before and after the fix: a check that only prints while the defect exists can warn and cannot show the corrected state. To replace such a replay baseline, re-adjudicate `ADOPTED` with `force: true`, a note, `rebaseline: true`, and a new verified receipt on the current review target. A future-behavior obligation instead attests the plan's pin. `PARTIAL` or `NOT-FIXED` still holds. For a landed fix verified in an earlier cycle that cannot produce a receipt on the gated head, `accept_fix` records the operator's quoted ruling in place of a lane attestation. Disclose it at approval: it is neither independent verification nor a receipt, and a later report can reopen the defect. A stale attestation on a current-cycle CRITICAL holds; for a MAJOR it warns. Fix attestation is not confirmation: a returned voting review must target a revision declared after the fix. Diff-scoped follow-up reviews compare stored snapshots and cover changed hunks and affected context; re-reports tagged in-diff count with the original. If new distinct must-fixes stop declining, the tracker can switch to a propose cycle and require a post-proposal snapshot before dispatching review lanes.
 
 The consensus gate needs final voting lanes and at least one live return; `SHIP` and `FIX-FIRST` are calibration, not a majority vote. Unadjudicated must-fixes, unresolved adopted fixes, missing evidence, and required confirmation keep it `HELD`. A resolved MAJOR reported only outside the diff is a `late_findings` item, not a reason for another cycle. **Cap exception:** in the last allowed diff-scoped cycle, from cycle 2 onward, a must-fix new in that cycle that the gate considers resolved can drop the blind-confirmation hold. The gate can then open if nothing else holds it. It lists those fixes by ID, severity, and title as `not_blind_reviewed`, and `close_run` preserves that list in `gate_at_close`. Name them at approval, even if the gate is `OPEN`. This exception does not waive other holds, older unconfirmed fixes, or confirmation in full-scope or cap-one runs that require it. `next_cycle` refuses past the cap; if the gate remains `HELD`, close the run with the unresolved residue.
 

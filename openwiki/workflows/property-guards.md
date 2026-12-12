@@ -1,12 +1,14 @@
 ---
 type: workflow
-title: Property Guards and Model-Checking Evidence
+title: Post-Build Property Guards
 description: How spec-guard checks operator-selected known issues with bounded TLA+ models, binds evidence to revisions, and withdraws credit when checks cannot be maintained.
 tags: [spec workflow, model checking, known issues, evidence]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-2a3a9e0f82f733924344cab7
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs
   - id: openwiki-source-387f92d90d9e7d7da7d9808c
@@ -25,10 +27,12 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after a build closes `complete`. The operator chooses known issues from `.claude/specs/<slug>.known-issues.md` using their IDs, triggers, and signals. Start only on direct request or on the operator’s Go through `spec-flow`. This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
+
+New [build plans](plan-review.md) cannot use property pins: the tracker refuses a `[property: ...]` pin, a `## Property files` section, or a build check command that names `tlc-check.sh`. The tracker checks the commands it would run, not plan prose or the bodies of project scripts. Use the post-build guard stage for model-checking evidence instead.
 
 ## Model the consequence, not the response
 
@@ -51,7 +55,7 @@ The recorder runs the skill’s checker on a private model snapshot. Each attemp
 **Model-only versus code-linked.** A model-only pass reports `model checked (coverage: none declared; drift not detected)`. A code-linked guard uses `Coverage.json` to name synced commits, definition anchors and hashed code ranges, and optionally patterns for writes to the state the rule observes. The model body cites the bound commit and mirrored source lines. A clean registry tells the recorder that the declared coverage still matches; it is not an implementation verifier. Once an attempt records coverage, removing the registry blocks later attempts rather than silently falling back to model-only evidence.
 
 - **Recheck (`--check`):** rerun covered models without redrafting. `guard-maintain.mjs entries <specs dir> <slug>` discovers entries with a registry or recorded coverage. Valid drift findings skip TLC. A recheck also compares covered hashes with the last credited pass to detect a rollback that makes the registry look clean, unless the registry was resynced to a strict descendant of the pass’s HEAD.
-- **Maintain (`--maintain`):** use `guard-maintain.mjs report <model dir>` to distinguish changed, moved, renamed, unlocated, and pending ranges from uncovered writer hits. An unchanged range shifting within the same file is not drift. With the operator, restate changed ranges in `head_lines`, re-add an unlocated item at its new location as `pending`, and cover real writers. Exclude only false positives, using exact line text and a reason. `guard-maintain.mjs resync <model dir>` refuses unresolved unlocated items, new writer hits, or changed ranges without `head_lines`. After resync, update the model’s source citations and record again.
+- **Maintain (`--maintain`):** use `guard-maintain.mjs report <model dir>` to distinguish changed, moved, renamed, unlocated, and pending ranges from uncovered writer hits. An unchanged range shifting within the same file is not drift. `report` prints the finding count and exits `0` for no findings, `1` for findings, or `2` for an input or command error. With the operator, restate changed ranges in `head_lines`, re-add an unlocated item at its new location as `pending`, and cover real writers. Exclude only false positives, using exact line text and a reason. `guard-maintain.mjs resync <model dir>` refuses unresolved unlocated items, new writer hits, or changed ranges without `head_lines`. On success it rewrites the registry to HEAD, adopting the resolved paths and ranges and clearing `pending` and `head_lines`. Neither maintenance command restores `guarded` Status: update the model’s source citations and record again to earn a new pass.
 - **Property changes:** a covered guard can block when its property or rule definitions change without approval. Use `--approve-property <token>` only after operator approval; a mismatched token for a covered guard with a valid current property is refused before publication.
 
 **Counterexamples.** The guards section keeps the normal-run violation trace. Use `Review.md` to map the trace actions, in order, to bound source lines and distinguish real bugs, model artifacts, and unverified steps. After the operator’s Go, `--run-replay` runs a declared replay only on `VIOLATED`, without a shell in a temporary checkout at the replay repo’s bound commit. The replay test must already be present there. The runner requires both the expected exit code and output marker to credit reproduction or non-reproduction; otherwise replay is inconclusive. Review and replay are separate from the model outcome and do not change it. The implementation-verifier evidence class remains `unavailable`.
@@ -64,11 +68,11 @@ flowchart TD
     Admit -->|No| Refused["Refused — exit 3"]
     Admit -->|Yes| Lock{"Lock and write-ahead succeed?"}
     Lock -->|No| NotSaved["Not recorded — exit 2"]
-    Lock -->|Yes| Validate{"Model and coverage inputs valid?"}
+    Lock -->|Yes| Validate{"Initial inputs, model and coverage valid?"}
     Validate -->|No| Blocked["Blocked — exit 2"]
     Validate -->|Yes| Drift{"Coverage drift found?"}
     Drift -->|Yes| Stale["Stale — exit 4, no TLC run"]
-    Drift -->|No| Result{"Creditable checker result?"}
+    Drift -->|No| Result{"Remaining checks allow credit?"}
     Result -->|No| Blocked
     Result -->|Holds| Pass["Pass — exit 0"]
     Result -->|Violated| Fail["Failed — exit 1"]

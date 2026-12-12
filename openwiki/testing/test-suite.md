@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Choosing and Running Repository Tests
-description: Choose a focused review-tracker or Orca regression, inspect the runner tiers, replay generated failures, or opt in to live checks.
-tags: [testing, release-contracts, review-tracker, orca]
+title: Test Suite and Change Validation
+description: Choose focused, ordinary, performance, or release checks for a review-tracker or Orca change, and know when live validation is needed.
+tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -17,10 +17,10 @@ sources:
     resource: repo://orca-plugin/test/read-state.test.mjs
   - id: openwiki-source-f8f7485c982d16fb1dbda63a
     resource: repo://orca-plugin/test/worker.test.mjs
+  - id: openwiki-source-c41b5f81f895f465e3d91f01
+    resource: repo://plugins/spec-workflow/.antigravity-plugin/plugin.json
   - id: openwiki-source-097bc59f6e3da0207b021839
     resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
-  - id: openwiki-source-98d71025b77487724cd7b4f3
-    resource: repo://plugins/spec-workflow/README.md
   - id: openwiki-source-552a575d1cf79b9b27935e6c
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -81,6 +81,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs
   - id: openwiki-source-f9a9a37f016cf0c6c13b24eb
     resource: repo://plugins/spec-workflow/review-tracker/test/ordinary-suite.sh
+  - id: openwiki-source-747d933d6f9c0f9f40f6b1cd
+    resource: repo://plugins/spec-workflow/review-tracker/test/perf-impl-status.test.mjs
+  - id: openwiki-source-b20ff8ca178c579701a98b3a
+    resource: repo://plugins/spec-workflow/review-tracker/test/perf-lane-iter-check-inputs.test.mjs
+  - id: openwiki-source-05d4f3d7a0c822c56df060b5
+    resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-feature-status.test.mjs
+  - id: openwiki-source-bf3a45e7ac00ba10a9c09ad7
+    resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs
   - id: openwiki-source-3e57ba38bbb7b26e488fb47f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs
   - id: openwiki-source-d6b02701dfd216b49a020655
@@ -127,10 +135,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
   - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
-# Choosing and Running Repository Tests
+# Test Suite and Change Validation
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -158,6 +166,16 @@ For the underlying rules, see [Plan Review](../workflows/plan-review.md), [Build
 - **Terminal approval and recipe loading:** [`environment.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) checks byte-level hashes, non-terminal or wrong input, invalid recipes, Git exclusions, workspace path rebasing and union hashes, and absence of approval fields in MCP tool schemas. The narrower [`environment-approval-exact-input.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-exact-input.test.mjs) and [`environment-approval-update.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-update.test.mjs) rule out padded hash input and approval of bytes changed after the prompt. For path validation, use the closest targeted fixture; for example, [`environment-secret-env-file-symlink.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs) proves that a Compose `env_file` referring to a declared secret is refused even via a symlink.
 - **Build preflight:** `env-preflight*.test.mjs` exercise the fake-Docker preflight items, the separate pass record, and cleanup or retry. For example, [`env-preflight-direct-stop-retry.test.mjs`](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) checks that failed teardown leaves preflight not ready but returns deployment IDs that `stop_deployment` can retry under the direct server's default state configuration.
 
+## Performance regressions
+
+Run the focused `perf-*.test.mjs` file for the path you changed. These fixtures count repeated work and check that the result still means the same thing; they are not wall-clock benchmarks.
+
+| Change | What to validate |
+|---|---|
+| Build status and receipt reuse | [`perf-impl-status.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-impl-status.test.mjs) counts blocker computation, fingerprints, and environment receipts across rows that share inputs. It also removes a receipt to check that the status board and the close refusal agree and that restoring it clears the blocker on the next call. |
+| Lane check inputs | [`perf-lane-iter-check-inputs.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-lane-iter-check-inputs.test.mjs) wraps Git to assert one `cat-file --batch-check` for the inputs, then checks per-path results against individual `cat-file -e` queries, including unusual paths and bad revisions. |
+| Verification-map status | [`perf-vmap-feature-status.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-vmap-feature-status.test.mjs) compares status with a per-feature diff: literal paths share a union diff per revision, while glob and pathspec-magic features can require separate queries. [`perf-vmap-status-executions.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs) checks that execution records are read once without changing latest-run, tie-break, control, or cleanup rules. |
+
 ## Release contracts and end-to-end fixtures
 
 Use [`build-loop-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) for the bounded build review loop: two dependent tasks reach `complete` using the tracker's next actions, with one operator ruling. A kept reproduction runs as a merge check in the merge-only wave; the report records the edge note and the operator's reason. The lane and merge runners are real; the executor is scripted and attestation is hand-written.
@@ -176,7 +194,7 @@ flowchart TD
     Closed --> Proof["Assert the opening proof table"]
 ```
 
-The P-25 walkthrough follows one two-criterion build from creation refusals to its final proof report.
+The P-25 walkthrough follows one two-criterion build from creation refusals to its final proof report. Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to check this lifecycle without running the rest of the heavy tier.
 
 - **P-25.1** checks the full approval command in the refusal, no tracker creation on either refusal, and a stored `rules: 2` build with a passing preflight, the approved hash and clean `Builds on:` declarations. The fixture approves through the same module as `approve-environment.mjs`; it runs neither that CLI nor the environment-authoring trial in this walkthrough.
 - **P-25.2** tampers with `AC-2`'s receipt hashes after two gated waves. The rejected close names `AC-2`, not `AC-1`, without closing `complete`; restoring the receipts lets it close. The last merge has an approved-recipe receipt for each criterion.
@@ -184,7 +202,7 @@ The P-25 walkthrough follows one two-criterion build from creation refusals to i
 
 P-25 uses real tracker/runner paths and Git, scripted executors, canned attestation and review output, and fake `docker` on `PATH`. It proves that the build lifecycle enforces and reports the simulated deployment evidence, not that a real service started or that a model found the right defects.
 
-[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. The manifest and marketplace are pinned to `0.29.0` and `SERVER_VERSION` and stated skill floors to `1.29.0`. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
+[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. It pins both the Claude and Antigravity manifests and the Claude marketplace entry to `0.31.0`, and `SERVER_VERSION` to `1.31.0`. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
 
 [`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) reads `SERVER_VERSION` from `server/review-tracker.mjs` and compares it with stdio `list_runs`, rather than duplicating the release literal. It checks [PR Review](../workflows/pr-review.md) prompt skeletons and placeholder refusals, and assigns a lane in a fixture PR-head repo. There is no deployment: the test exercises missing-evidence refusals, the operator-ruling exception, and a receipt-free PR `CONFIRM` that is stored as `read` and counts for no evidenced confirmation. Citing a nonexistent receipt still fails.
 
@@ -199,6 +217,7 @@ From the repository root:
 ```sh
 node --test-name-pattern="^P-6\." plugins/spec-workflow/review-tracker/test/environment.test.mjs
 node plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
+node plugins/spec-workflow/review-tracker/test/perf-lane-iter-check-inputs.test.mjs
 RT_ONLY=pr-stage RT_JOBS=1 RT_KEEP=1 zsh plugins/spec-workflow/review-tracker/test/run-all.sh
 zsh plugins/spec-workflow/review-tracker/test/run-all.sh
 node --test orca-plugin/test
@@ -224,7 +243,7 @@ Orca is separate. [`read-state.test.mjs`](../../orca-plugin/test/read-state.test
 
 [`run-all.sh`](../../plugins/spec-workflow/review-tracker/test/run-all.sh) selects whole suites or groups of numbered sections. `RT_ONLY` matches a **shard name substring**, not a suite filename or Node pin; confirm the expected shard actually appears in the results. `RT_JOBS` limits parallel shards (default 50; `1` preserves the same shard boundaries). [`rt-shard.zsh`](../../plugins/spec-workflow/review-tracker/test/rt-shard.zsh) generates a script with remapped scratch paths under a private temp root, clears inherited tracker state location, and starts it in a separate process session. Numbered selections retain setup, helper definitions and the footer; keep sections that share state or run IDs together. Shards disable fsync, Rex and host port probing for isolation; that is not live coverage of those behaviors.
 
-The runner is intended for local macOS testing (Node 22 and `uv`, with BSD tools and `sandbox-exec` for relevant fixtures). On Linux, install `zsh` and `jq` and compare path-sensitive failures against `main` before treating them as regressions. See [Development](../../docs/development.md) for platform details.
+Use Node 22 and run from the repository root with Git, `zsh`, and `jq` available. The tracker suite targets macOS: relevant fixtures use BSD tools and `sandbox-exec`, and two `test-impl.sh` checks need `uv` on the login `PATH`. On Linux, install `zsh` and `jq` and compare path-sensitive failures against `main` before treating them as regressions. See [Development](../../docs/development.md) for platform details.
 
 `RT_LOGS` picks the log directory; by default a new temp log directory is kept. Open `<shard>.log` for captured output and use `.rc` and `.sec` for exit status and duration. A shard needs a result from the current invocation, exit zero, and a last nonblank line with positive passes and zero failures. [`run-all-selftest.sh`](../../plugins/spec-workflow/review-tracker/test/run-all-selftest.sh) exercises missing, zero, diagnostic-only, trailing-output, unreadable, and stale-result cases. `RT_KEEP=1` preserves the private root when the shard process exits nonzero; it does not preserve roots for a summary-only failure with exit zero.
 
@@ -238,7 +257,7 @@ The **legacy switch is test-only**. Older shell fixtures start through [`legacy-
 
 ### Restricted ordinary suite (S01)
 
-This is a separate harness, not the default wave-gate tier. Run `zsh plugins/spec-workflow/review-tracker/test/ordinary-suite.sh <out-dir>` to produce a fresh run. It launches selected shards, full Node runs, seeded properties and generated build sequences under `env -i` with a private `HOME` and restricted `PATH`. A child probe checks that model CLIs and Rust tools don't resolve and that excluded variables are absent. Inspect `summary.json`, the per-run receipts and `bundle.json` in the output directory. The two `node-tests` shard runs must match the exact D7 baseline failure identities for their launch directories (none at repo root, five from `test/`), not just the baseline counts. The driver also reports KI-38 parser retries separately.
+This is a separate harness, not the default wave-gate tier. Run `zsh plugins/spec-workflow/review-tracker/test/ordinary-suite.sh <out-dir>` to produce a fresh run. It launches selected shards, full Node runs, seeded properties and generated build sequences under `env -i` with a private `HOME` and restricted `PATH`. The driver needs `node`, `git`, `zsh`, `jq`, `perl`, and `npm` on the launching `PATH`. It links them into a private bin directory and sets both `PATH` and `SEQ_PATHENV` to that directory followed by `/usr/bin:/bin`. It requires `claude`, `codex`, `muse`, `grok`, `agy`, `cargo`, and `rustc` not to resolve in either the driver or a tracker-style probe child. The child also checks the environment allowlist; do not pass credentials or companion settings to make a restricted run succeed. Inspect `summary.json`, the per-run receipts and `bundle.json` in the output directory. The two `node-tests` shard runs must match the exact D7 baseline failure identities for their launch directories (none at repo root, five from `test/`), not just the baseline counts. The driver also reports KI-38 parser retries separately.
 
 [`clean-controls.test.mjs`](../../plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs) skips unless `RT_S01_HEAVY=1`. Its `S01-ORDINARY` diagnostic tells you whether it ran the driver or reused results. The [cache](../../plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs) keys on HEAD, the tracked diff and the `plugins/` tree contents, not mtimes. It accepts only a matching complete bundle with nonempty regular artifacts and publishes the completion marker last.
 

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle and Operator Approvals
+title: Spec Lifecycle
 description: Learn how spec-flow derives the next stage from artifacts, briefs the operator on unresolved work and build preconditions, and asks for Go. Covers local build delivery and optional post-build guards for deferred known issues.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-09T11:59:42.574Z
+    at: 2026-12-12T01:17:18.676Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -35,7 +35,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-09T11:59:42.574Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** A guard is optional after a completed build, never a build or shipping gate.
@@ -65,7 +65,8 @@ flowchart TD
     Env -->|Recipe approved| Preview
     Preview -->|Proof setup missing| Wait["Resolve before creating build"]
     Wait -->|Proof setup ready| Preview
-    Preview -->|Preflight clear and build Go| Build["3 · Build waves"]
+    Preview -->|Build Go| Trial["Trial approved recipe at base"]
+    Trial -->|Passing preflight| Build["3 · Build waves"]
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
     Build -->|Any closed outcome| Brief["Final build brief"]
@@ -100,6 +101,8 @@ Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invo
 
 Planning and building preflight `list_runs.server_version` on the running review-tracker: below 1.29.0, or if the version is absent, withhold Go. This minimum also applies to light runs. Stages 2 and 3 require the approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
+For stages 2 and 3, show whether model routing is off, shadow, or live, and the tier menu and vendor mapping when routing is enabled. Use the saved settings from `spec-settings.mjs show` unless the operator chose different settings for this run.
+
 The stage 3 brief also identifies test-edit review coverage. If the preview reports TypeSafe unavailable, deterministic heuristics still check test edits; that's an open item, not a blocker. If the preview and tracker disagree, the setting returned by `create_impl_run` is authoritative. The brief shows whether reproduction handoff is enabled and how many consecutive rejections trigger a replan. It asks separately, alongside build Go, whether to allow unattended execution (default **No**); **Yes** authorizes dispatcher continuation and paid headless decisions. A resume keeps the saved unattended setting unless the operator asks to change it.
 
 ## Establish the cause, then approve the change
@@ -116,15 +119,21 @@ The interview looks in the repository before asking the operator. With `--trace`
 - **Plan → build:** read the `## Review record` and tracker close evidence for overrides, PARTIAL or NOT-FIXED findings, late findings, unreviewed changes, and non-independent coverage. Group the residue by step under `Open:` and show the build preview. Recommend **Patch plan first** when either exposes unresolved work: a lane gets its step text and pins, not the Review record, and build creation locks the plan hash. Ask the operator to approve the exact edits; fold relevant requirements into the affected steps and record the edits as unreviewed without changing the approval status. If building as-is is allowed, propose unresolved findings as follow-up tasks from wave 2; wave 1 takes only plan task IDs.
 - **Known issues are separate:** findings are rated `EXPECTED` for the stated workflow and scale or `EDGE` for exceptional combinations. Stakes damage and defects in the gate itself are not downgraded away as edges. Planning writes deferred edges and accepted residue into the known-issues table; wave gates append to it without changing the locked plan. Each row names the trigger, production signal, and candidate fix. Brief deferred entries as risks, not blockers or build tasks. If the operator chooses to address one before shipping, patch its step and mark the row `dropped <date>: fixed before ship`.
 
+### What the plan preview tells planning
+
+The same parser preview runs during planning, before paid review. Its `planning_profile` helps set review depth: check design-changing assumptions and indirect consumers for every plan; for architecture-depth work, also trace state ownership, write boundaries, cross-repo contracts, and blast radius. An optional `## Verification profile` maps evidence requirements to existing acceptance criteria, at plan or step level. It does not replace the acceptance or receipt contract.
+
 ### What the build preview must show
 
 Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` lists candidates without dependencies, not the final roster: lane limits and overlapping `Files:` can defer a candidate. The preview also flags clipped step text, which can hide requirements from executors and attesters.
 
-- **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Either sends the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
+- **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
 - **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. On authorization, invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build, then recheck readiness. That skill shows the recipe before writing, writes on **Write it**, and approves only the exact hash that passes the full trial. Later edits invalidate approval. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
 - **Local proof.** The build-creation preflight needs coverage for every acceptance criterion, pin, approved Verification command, and step with no acceptance criterion of its own (including a step covered only by a criterion shared with other steps). Each needs a `runtime.checks` or `runtime.manual_checks` entry, or an `unprovable` reason supplied by the operator at creation. A manual Verification item needs a manual procedure, and an `unprovable` claim cannot also have a check. Missing proof setup blocks creation. To close `complete`, checked claims need verified receipts from deployments of the approved recipe on the merged revision; the latest receipt counts, not an older pass. The report lists claims not shown locally and why. An unattended build cannot start with an `unprovable` claim. An open build created before 1.26.0 resumes under its original rules, without the recipe and proof gate. See [Build Waves](build-waves.md).
 
-A Verification command with recognized failures on the base can be baselined at preflight: only new failure signatures count at merges. A command that waits on a producing step, inferred from its declared output or named with `after step N`, is deferred until that step lands, then judged without a baseline. Move one-off checks out of `## Verification` so they do not run every wave.
+**Verification maps are advisory at the build checkpoint.** For each changed repo, run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs status <repo>` and list credited features beside the user-visible acceptance criteria they cover, or say there is no map. A missing map does not block Go. Build QA runs credited features that cover changed flows. After a `complete` build, report their execution records and any uncovered changed flows. Offer `/spec-environment <repo> --verification` to add coverage, or `--verification --maintain` for a run classified `procedure_drift`. This requires separate Go and is not a shipping condition.
+
+A Verification command with recognized failures on the base can be baselined at preflight: only new failure signatures count at merges, on both the host and in the container. A command that waits on a producing step, inferred from its declared output or named with `after step N`, is deferred until that step lands, then judged without a baseline. A `blocked` item, unlike a baselined or deferred item, needs its stated problem resolved before creation. Move one-off checks out of `## Verification` so they do not run every wave.
 
 The brief's read-only preview does not replace the build's own `preflight_impl_run`. Before creating a new build, spec-ralph trials the approved recipe in a temporary worktree at the base commit. Creation requires a passing preflight record, and each pass is good for one build.
 
