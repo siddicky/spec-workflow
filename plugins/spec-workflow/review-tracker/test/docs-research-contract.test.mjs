@@ -337,7 +337,7 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   const currentHeadSnippet = currentHeadMatch[1];
   assert.match(
     currentHeadSnippet,
-    /node test\/guided-compare\.mjs run [^\n]*--purpose confirmatory(?:[ \t]+[^\n]*)?--exposure-log[ \t]+(?!-)\S+/,
+    /^[ \t]*node test\/guided-compare\.mjs run[ \t]+(?:[^\n#]*[ \t]+)?--purpose[ \t]+confirmatory[ \t]+(?:[^\n#]*[ \t]+)?--exposure-log[ \t]+(?![-#])\S+/m,
   );
   assert.match(s08, /`--purpose <development\|validation\|confirmatory>`/);
   assert.match(s08, /`--exposure-log <path>`/);
