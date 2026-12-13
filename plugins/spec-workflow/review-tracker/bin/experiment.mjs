@@ -23,9 +23,11 @@ try {
     const observation = command === "observe" ? JSON.parse(fs.readFileSync(observationFile, "utf8")) : undefined;
     if (command === "observe") validateObservation(observation);
     const resolved = path.resolve(file);
+    const existingOnly = command === "export" || (command === "observe" && ["evaluator_qualification", "corpus_exposure"].includes(observation.kind));
+    const dryRun = command === "observe" && ["evaluator_qualification", "corpus_exposure"].includes(observation.kind);
     const experiment = fs.statSync(resolved).isDirectory()
       ? { root: resolved }
-      : enrollExperiment(resolved, stateDir, { existingOnly: command === "export" });
+      : enrollExperiment(resolved, stateDir, { existingOnly, dryRun });
     const out = command === "observe" ? recordObservation(experiment, observation) : exportExperiment(experiment.root);
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   }

@@ -122,7 +122,7 @@ export function analyzeStudy(study, archiveRoot = path.join(stateDir(), "experim
   return { schema_version: 1, study_id: study.protocol.study_id, protocol: study.protocol, episodes, arms, diagnostics, limitations: ["Feasibility/descriptive report; no efficacy claim or default-policy recommendation.", "All assigned episodes remain in delivery denominators; missing defects remain unknown.", "Independent evaluator must remain blind to arm, prompts and workflow history; share only blind output."] };
 }
 
-const USAGE = "Usage: study.mjs assign <protocol.json> <tasks.json> <directory> | blind <archive> [study.json] | evaluate <packet.json> <evaluation.json> <archive> [study.json] | analyze <study.json> [archives-root] | check-candidate <study.json> <episode_id> <repo>";
+const USAGE = "Usage: study.mjs assign <protocol.json> <tasks.json> <directory> | blind <archive> [study.json] | evaluate <packet.json> <evaluation.json> <archive> [study.json] | qualify <qualification.json> <archive> | expose <exposure.json> <archive> [archives-root] | analyze <study.json> [archives-root] | check-candidate <study.json> <episode_id> <repo>";
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const idOk = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v);
 const textOk = (v) => typeof v === "string" && v.trim().length > 0;
@@ -171,7 +171,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       result = Array.isArray(protocol.arms) ? assignStudyV2(protocol, read(second), path.resolve(third)) : assignStudy(protocol, read(second), path.resolve(third));
     } else if (command === "blind" && file) result = blindCommand(path.resolve(file), second);
     else if (command === "evaluate" && file && second && third) result = evaluateCommand(file, second, path.resolve(third), fourth);
-    else if (command === "analyze" && file) { const study = read(file); result = study.schema_version === 2 ? analyzeStudyV2(study, second) : analyzeStudy(study, second); }
+    else if (command === "qualify" && file && second) {
+      result = recordObservation(
+        { root: path.resolve(second) },
+        { kind: "evaluator_qualification", source: "external", data: read(file), evidence_files: [path.resolve(file)] },
+      );
+    } else if (command === "expose" && file && second) {
+      result = recordObservation(
+        { root: path.resolve(second) },
+        { kind: "corpus_exposure", source: "harness", data: read(file), evidence_files: [path.resolve(file)] },
+        third ? { archiveRoot: path.resolve(third) } : undefined,
+      );
+    } else if (command === "analyze" && file) { const study = read(file); result = study.schema_version === 2 ? analyzeStudyV2(study, second) : analyzeStudy(study, second); }
     else if (command === "check-candidate" && file && second && third) {
       result = checkCandidate(read(file), path.dirname(path.resolve(file)), second, path.resolve(third));
       if (!result.ok) process.exitCode = 1;
