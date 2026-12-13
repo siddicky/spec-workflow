@@ -310,11 +310,11 @@ export function recordObservation(experiment, observation, options = {}) {
   }
   const event = { schema_version: 1, id: crypto.randomUUID(), recorded_at: new Date().toISOString(), run_id, kind, source, data,
     artifacts: artifacts(experiment.root, evidence_files.map((evidence_file) => ({ evidence_file })), experiment.root) };
-  exclusive(path.join(experiment.root, "observations", `${event.id}.json`), json(event));
   if (kind === "corpus_exposure") {
     const archiveRoot = path.resolve(options?.archiveRoot ?? path.dirname(path.dirname(path.resolve(experiment.root))));
     exclusive(path.join(archiveRoot, ".corpus-exposures", `${event.id}.json`), json(event));
   }
+  exclusive(path.join(experiment.root, "observations", `${event.id}.json`), json(event));
   return event;
 }
 

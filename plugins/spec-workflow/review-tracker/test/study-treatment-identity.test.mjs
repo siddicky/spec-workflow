@@ -309,16 +309,16 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
     reasoning_effort: "high",
     budget: { wave_cap: 4, lane_iter_cap: 3, max_lanes: 2, executor_timeout_sec: 300, custom_runner_cap: 99 },
   };
-  const makeArms = (treatment = baseTreatment) => [
+  const makeArms = (treatment = baseTreatment, budgets = { wave_cap: 4 }) => [
     {
       arm_id: "arm-treated",
       description: "treated arm",
-      workflow: { models: { executor_model: "m1" }, budgets: { wave_cap: 4 }, treatment },
+      workflow: { models: { executor_model: "m1" }, budgets, treatment },
     },
     {
       arm_id: "arm-control",
       description: "control arm",
-      workflow: { models: { executor_model: "m1" }, budgets: { wave_cap: 4 } },
+      workflow: { models: { executor_model: "m1" }, budgets },
     },
   ];
 
@@ -379,6 +379,14 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
       expected: ["treatment.reasoning_effort differs from arm"],
     },
     {
+      label: "budget.wave_cap",
+      budgets: { wave_cap: 6 },
+      buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 6, lane_iter_cap: 3 },
+      provider: "anthropic",
+      effort: "high",
+      expected: ["treatment.budget.wave_cap differs from arm"],
+    },
+    {
       label: "budget.lane_iter_cap",
       buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 4, lane_iter_cap: 9 },
       provider: "anthropic",
@@ -402,7 +410,7 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
   ];
 
   for (const c of cases) {
-    const s = makeStudy(makeArms(), c.protocolHarness ?? "h-1.0");
+    const s = makeStudy(makeArms(baseTreatment, c.budgets), c.protocolHarness ?? "h-1.0");
     const ep = s.study.episodes.find((e) => e.arm_id === "arm-treated");
     addExecutorResultEvidence(ep.episode_id, {
       buildState: c.buildState,

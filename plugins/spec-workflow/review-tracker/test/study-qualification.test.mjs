@@ -208,8 +208,8 @@ test("P-2.1 study.mjs qualify and experiment.mjs observe record valid 6-control 
     ["empty qualification_id", { ...validReceipt, qualification_id: "   " }],
     ["short protocol_sha256", { ...validReceipt, protocol_sha256: "abc" }],
     ["missing control", { ...validReceipt, controls: passingControls().slice(0, 5) }],
-    ["duplicate control", { ...validReceipt, controls: [...passingControls().slice(0, 5), { kind: "reference", observed: "pass" }] }],
-    ["unknown control", { ...validReceipt, controls: [...passingControls().slice(0, 5), { kind: "bogus", observed: "fail" }] }],
+    ["duplicate control", { ...validReceipt, controls: [...passingControls(), { kind: "reference", observed: "pass" }] }],
+    ["unknown control", { ...validReceipt, controls: [...passingControls(), { kind: "bogus", observed: "fail" }] }],
     ["bad observed value", { ...validReceipt, controls: [{ kind: "reference", observed: "maybe" }, ...passingControls().slice(1)] }],
   ];
   for (const [label, data] of badReceipts) {
@@ -217,6 +217,7 @@ test("P-2.1 study.mjs qualify and experiment.mjs observe record valid 6-control 
     refusesWithZeroWrites(sb, sb.state, "study.mjs", ["qualify", f, archive(0)]);
     const obsF = writeJson(`bad-obs-${label.replace(/\s+/g, "-")}.json`, { kind: "evaluator_qualification", source: "external", data });
     refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", archive(0), obsF]);
+    refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", manifestFile(0), obsF]);
   }
 
   // Wrong protocol_sha256 or archive manifest missing protocol_sha256 refused with zero writes
