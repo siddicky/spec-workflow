@@ -213,16 +213,45 @@ test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .c
   assert.equal(rosterJsonl.confirmatory_eligible, false);
   assert.deepEqual(rosterJsonl.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 
+  // Independent explicit --exposure-log directory before any shared ledger writes
+  const outNoFlagClean = path.join(sb.root, "out-no-flag-clean");
+  const resNoFlagClean = sb.runCompare("assign", "--out", outNoFlagClean, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resNoFlagClean.status, 0, resNoFlagClean.stderr);
+  assert.equal(read(path.join(outNoFlagClean, "roster.json")).corpus_fresh, true);
+  assert.equal(read(path.join(outNoFlagClean, "roster.json")).confirmatory_eligible, true);
+
+  const indepEnvelope = {
+    schema_version: 1,
+    id: "exp-indep-1",
+    recorded_at: "2026-01-01T00:00:00.000Z",
+    run_id: null,
+    kind: "corpus_exposure",
+    source: "harness",
+    data: {
+      corpus_digest: sb.heldDigest.toUpperCase(),
+      candidate_digest: "b".repeat(64),
+      purpose: "development",
+      protocol_digest: "c".repeat(64),
+      evaluation_id: "eval-indep-1",
+      exposed_to_optimizer: true,
+    },
+    artifacts: [],
+  };
+  const independentExposureDir = path.join(sb.root, "independent-exposure-dir");
+  fs.mkdirSync(independentExposureDir);
+  fs.writeFileSync(path.join(independentExposureDir, "expose-event.json"), JSON.stringify(indepEnvelope));
+  const outExplicitDir = path.join(sb.root, "out-explicit-dir");
+  const resExplicitDir = sb.runCompare("assign", "--out", outExplicitDir, "--purpose", "confirmatory", "--exposure-log", independentExposureDir, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resExplicitDir.status, 0, resExplicitDir.stderr);
+  const rosterExplicitDir = read(path.join(outExplicitDir, "roster.json"));
+  assert.equal(rosterExplicitDir.corpus_fresh, false);
+  assert.equal(rosterExplicitDir.confirmatory_eligible, false);
+  assert.deepEqual(rosterExplicitDir.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
   // Directory of study.mjs expose JSON observation files + automatic scan when --exposure-log is omitted
   const exposedEvent = recordSharedLedgerExposure(sb, { digest: sb.heldDigest.toUpperCase(), exposedToOptimizer: true });
   const sharedLedgerDir = path.join(sb.stateDir, "experiments", ".corpus-exposures");
   assert.ok(fs.existsSync(path.join(sharedLedgerDir, `${exposedEvent.id}.json`)));
-
-  const outExplicitDir = path.join(sb.root, "out-explicit-dir");
-  const resExplicitDir = sb.runCompare("assign", "--out", outExplicitDir, "--purpose", "confirmatory", "--exposure-log", sharedLedgerDir, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
-  assert.equal(resExplicitDir.status, 0, resExplicitDir.stderr);
-  assert.equal(read(path.join(outExplicitDir, "roster.json")).confirmatory_eligible, false);
-  assert.deepEqual(read(path.join(outExplicitDir, "roster.json")).confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 
   // Explicit --exposure-log directory rejects [] inside an individual observation .json file
   const dirWithArray = path.join(sb.root, "dir-with-array");

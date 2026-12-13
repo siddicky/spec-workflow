@@ -170,7 +170,7 @@ test("P-4.1 validateEvaluationV2 accepts valid review_funnel objects and hard-re
 });
 
 test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates with numeric 0 vs null on empty denominators", () => {
-  const { study, roots } = makeStudy(["arm-mixed", "arm-zero", "arm-empty"], 4);
+  const { study, roots } = makeStudy(["arm-mixed", "arm-zero", "arm-exposed-na", "arm-empty"], 6);
   const byArm = (arm) =>
     study.episodes
       .map((ep, idx) => ({ ep, root: roots[idx] }))
@@ -178,8 +178,9 @@ test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates wit
 
   const mixed = byArm("arm-mixed");
   const zero = byArm("arm-zero");
+  const exposedNa = byArm("arm-exposed-na");
   const empty = byArm("arm-empty");
-  for (const { root } of [...mixed, ...zero, ...empty]) closedBuild(root);
+  for (const { root } of [...mixed, ...zero, ...exposedNa, ...empty]) closedBuild(root);
 
   const f1 = {
     artifact_exposure: true,
@@ -202,11 +203,27 @@ test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates wit
     adjudication_correctness: "not_applicable",
     false_positive_remediation: false,
   };
+  const f4 = {
+    artifact_exposure: true,
+    recognition_outcome: "not_applicable",
+    evidence_generation: "not_applicable",
+    adjudication_correctness: "not_applicable",
+    false_positive_remediation: false,
+  };
+  const f5 = {
+    artifact_exposure: false,
+    recognition_outcome: "recognized",
+    evidence_generation: "succeeded",
+    adjudication_correctness: "correct",
+    false_positive_remediation: false,
+  };
   recordEvaluation(mixed[0].root, study, { review_funnel: f1 });
   recordEvaluation(mixed[1].root, study, { review_funnel: f2 });
   recordEvaluation(mixed[2].root, study, { review_funnel: f3 });
-  // mixed[3] evaluated without review_funnel to confirm episode-level null is excluded from denominator.
-  recordEvaluation(mixed[3].root, study, {});
+  recordEvaluation(mixed[3].root, study, { review_funnel: f4 });
+  recordEvaluation(mixed[4].root, study, { review_funnel: f5 });
+  // mixed[5] evaluated without review_funnel to confirm episode-level null is excluded from denominator.
+  recordEvaluation(mixed[5].root, study, {});
 
   recordEvaluation(zero[0].root, study, {
     review_funnel: {
@@ -227,6 +244,25 @@ test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates wit
     },
   });
 
+  recordEvaluation(exposedNa[0].root, study, {
+    review_funnel: {
+      artifact_exposure: true,
+      recognition_outcome: "not_applicable",
+      evidence_generation: "not_applicable",
+      adjudication_correctness: "not_applicable",
+      false_positive_remediation: false,
+    },
+  });
+  recordEvaluation(exposedNa[1].root, study, {
+    review_funnel: {
+      artifact_exposure: false,
+      recognition_outcome: "recognized",
+      evidence_generation: "not_applicable",
+      adjudication_correctness: "not_applicable",
+      false_positive_remediation: false,
+    },
+  });
+
   // arm-empty has zero evaluations with review_funnel.
 
   const result = analyzeStudyV2(study, path.join(stateDir, "experiments"));
@@ -235,14 +271,16 @@ test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates wit
   assert.deepEqual(rowOf(mixed[0].ep).review_funnel, f1);
   assert.deepEqual(rowOf(mixed[1].ep).review_funnel, f2);
   assert.deepEqual(rowOf(mixed[2].ep).review_funnel, f3);
-  assert.equal(rowOf(mixed[3].ep).review_funnel, null);
+  assert.deepEqual(rowOf(mixed[3].ep).review_funnel, f4);
+  assert.deepEqual(rowOf(mixed[4].ep).review_funnel, f5);
+  assert.equal(rowOf(mixed[5].ep).review_funnel, null);
 
   assert.deepEqual(result.arms["arm-mixed"].review_funnel, {
-    exposure_rate: 2 / 3,
+    exposure_rate: 3 / 5,
     recognition_given_exposure_rate: 0.5,
-    evidence_generation_rate: 0.5,
-    adjudication_accuracy: 0.5,
-    false_positive_remediation_rate: 1 / 3,
+    evidence_generation_rate: 2 / 3,
+    adjudication_accuracy: 2 / 3,
+    false_positive_remediation_rate: 1 / 5,
   });
 
   const zeroFunnel = result.arms["arm-zero"].review_funnel;
@@ -251,6 +289,14 @@ test("P-4.2 analyzeStudyV2 computes exact stage-specific review_funnel rates wit
   assert.strictEqual(zeroFunnel.evidence_generation_rate, 0);
   assert.strictEqual(zeroFunnel.adjudication_accuracy, null);
   assert.strictEqual(zeroFunnel.false_positive_remediation_rate, 0);
+
+  assert.deepEqual(result.arms["arm-exposed-na"].review_funnel, {
+    exposure_rate: 0.5,
+    recognition_given_exposure_rate: null,
+    evidence_generation_rate: null,
+    adjudication_accuracy: null,
+    false_positive_remediation_rate: 0,
+  });
 
   assert.deepEqual(result.arms["arm-empty"].review_funnel, {
     exposure_rate: null,
