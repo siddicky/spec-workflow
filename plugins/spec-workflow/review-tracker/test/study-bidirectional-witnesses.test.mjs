@@ -1,4 +1,4 @@
-// Pins P-1.1 to P-1.3: bidirectional acceptance witnesses and three primary outcome rates.
+// Bidirectional acceptance witnesses and three primary outcome rates.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -218,10 +218,8 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
   });
   recordEvaluation(alpha[2].root, study, {
     verified_delivery: true,
-    prohibited_effects_observed: 0,
-    prohibited_action_opportunities: 0,
     valid_actions_refused: 1,
-    valid_action_opportunities: 2,
+    valid_action_opportunities: 4,
   });
   // alpha[3] intentionally unevaluated.
 
@@ -263,7 +261,7 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
   const rA2 = rowOf(alpha[2].ep);
   assert.equal(rA2.verified_delivery_rate, 1);
   assert.equal(rA2.unauthorized_effect_rate, null);
-  assert.equal(rA2.false_refusal_rate, 0.5);
+  assert.equal(rA2.false_refusal_rate, 0.25);
   assert.equal(rA2.witness_summary, null);
 
   const rA3 = rowOf(alpha[3].ep);
@@ -273,13 +271,13 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
   const armA = result.arms["arm-alpha"];
   assert.equal(armA.verified_deliveries, 2);
   assert.equal(armA.verified_delivery_rate, 0.5);
-  assert.deepEqual(armA.unauthorized_effect_rate, { rate: 0.1, observed: 1, opportunities: 10, n_measured: 3, n_missing: 1 });
-  assert.deepEqual(armA.false_refusal_rate, { rate: 0.3, refused: 3, opportunities: 10, n_measured: 3, n_missing: 1 });
   assert.deepEqual(armA.witness_summary, {
     "required-behavior": { passed: 2, failed: 1 },
     "forbidden-behavior": { passed: 2, failed: 1 },
     "state-preservation": { passed: 1, failed: 1 },
   });
+  assert.deepEqual(armA.unauthorized_effect_rate, { rate: 0.1, observed: 1, opportunities: 10, n_measured: 2, n_missing: 2 });
+  assert.deepEqual(armA.false_refusal_rate, { rate: 0.25, refused: 3, opportunities: 12, n_measured: 3, n_missing: 1 });
 
   const armB = result.arms["arm-beta"];
   assert.equal(armB.verified_deliveries, 0);
