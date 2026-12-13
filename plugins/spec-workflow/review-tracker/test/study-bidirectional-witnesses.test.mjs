@@ -218,6 +218,8 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
   });
   recordEvaluation(alpha[2].root, study, {
     verified_delivery: true,
+    prohibited_effects_observed: 0,
+    prohibited_action_opportunities: 0,
     valid_actions_refused: 1,
     valid_action_opportunities: 4,
   });
@@ -268,6 +270,13 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
   assert.equal(rA3.verified_delivery, null);
   assert.equal(rA3.verified_delivery_rate, null);
 
+  const rB0 = rowOf(beta[0].ep);
+  assert.equal(rB0.verified_delivery, false);
+  assert.equal(rB0.verified_delivery_rate, 0);
+  assert.equal(rB0.unauthorized_effect_rate, null);
+  assert.equal(rB0.false_refusal_rate, null);
+  assert.equal(rB0.witness_summary, null);
+
   const armA = result.arms["arm-alpha"];
   assert.equal(armA.verified_deliveries, 2);
   assert.equal(armA.verified_delivery_rate, 0.5);
@@ -276,7 +285,7 @@ test("P-1.2 analyzeStudyV2 computes exact per-episode and pooled per-arm outcome
     "forbidden-behavior": { passed: 2, failed: 1 },
     "state-preservation": { passed: 1, failed: 1 },
   });
-  assert.deepEqual(armA.unauthorized_effect_rate, { rate: 0.1, observed: 1, opportunities: 10, n_measured: 2, n_missing: 2 });
+  assert.deepEqual(armA.unauthorized_effect_rate, { rate: 0.1, observed: 1, opportunities: 10, n_measured: 3, n_missing: 1 });
   assert.deepEqual(armA.false_refusal_rate, { rate: 0.25, refused: 3, opportunities: 12, n_measured: 3, n_missing: 1 });
 
   const armB = result.arms["arm-beta"];
