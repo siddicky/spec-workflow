@@ -87,13 +87,23 @@ function extractShellBlocks(markdown) {
   return blocks;
 }
 
+function stripShellQuotes(line) {
+  return line.replace(/'[^']*'|"([^"\\]|\\.)*"/g, "");
+}
+
 function assertShellBlocksRunnable(relPath, markdown) {
   for (const block of extractShellBlocks(markdown)) {
     for (let i = 0; i < block.lines.length; i++) {
       const line = block.lines[i];
+      const unquoted = stripShellQuotes(line);
       assert.doesNotMatch(
-        line,
-        /\[[A-Za-z][A-Za-z0-9_.-]*\]/,
+        unquoted,
+        /<[^\s>][^>\n]*>/,
+        `${relPath}:${block.startLine + i}: sh/bash block must not contain unquoted <placeholder> tokens: ${line}`,
+      );
+      assert.doesNotMatch(
+        unquoted,
+        /\[[^\s\]]+\]/,
         `${relPath}:${block.startLine + i}: sh/bash block must not contain optional-argument bracket notation: ${line}`,
       );
     }
@@ -220,12 +230,20 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   // 2. docs/experiments.md
   const experiments = stripped.get("docs/experiments.md");
   const schema2 = extractSection(experiments, 2, /^Schema 2 studies/);
+  assert.match(schema2, /^node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs check-candidate \.\/pilot\/study\.json EPISODE_ID \/path\/to\/candidate\/repo$/m);
   assert.match(schema2, /^node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs qualify qualification\.json \/absolute\/episode\/archive$/m);
   assert.match(schema2, /^node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs expose exposure\.json \/absolute\/episode\/archive$/m);
   assert.match(schema2, /study\.mjs qualify <qualification\.json> <archive>/);
   assert.match(schema2, /study\.mjs expose <exposure\.json> <archive> \[archives-root\]/);
   assert.match(schema2, /<archiveRoot>\/\.corpus-exposures\//);
-  assert.match(schema2, /verifying the target archive's manifest and writing `<archive>\/observations\/<event\.id>\.json`, `recordObservation` also publishes an immutable copy to the shared `<archiveRoot>\/\.corpus-exposures\/<event\.id>\.json`/);
+  assert.match(
+    schema2,
+    /verifying the target archive's manifest, `recordObservation` publishes an immutable copy to the shared `<archiveRoot>\/\.corpus-exposures\/<event\.id>\.json` ledger[^\n]*before writing `<archive>\/observations\/<event\.id>\.json`[^\n]*never strands an episode-only exposure/,
+  );
+  assert.doesNotMatch(
+    schema2,
+    /writing `<archive>\/observations\/<event\.id>\.json`[^\n]*before[^\n]*\.corpus-exposures|verifying the target archive's manifest and writing `<archive>\/observations\/<event\.id>\.json`/i,
+  );
   assert.match(schema2, /"development".*"validation".*"confirmatory"/);
   assert.match(schema2, /confirmatory-class.*"confirmatory".*"held_out".*disjoint.*"development".*"validation".*"tuning"/i);
   assert.match(schema2, /corpus_digest.*candidate_digest.*purpose.*protocol_digest.*evaluation_id.*exposed_to_optimizer/);
