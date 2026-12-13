@@ -196,6 +196,9 @@ function stripListMarker(line) {
 // the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
+// Keep text_special separate from text so escaped brackets (\[...\]) never read as plan tags.
+const MD_INLINE_UNESCAPED = new MarkdownIt({ html: true });
+MD_INLINE_UNESCAPED.core.ruler.disable("text_join");
 const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
 // A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
 // copy markdown-it reads, so token line maps index the same lines the readers get.
@@ -651,105 +654,52 @@ function parseAcTable(lines) {
 
 const POLARITY_TAG_RE = /\[(required-behavior|forbidden-behavior|state-preservation)\]/g;
 
-function inlineLinkEnd(out, openParen) {
-  let k = openParen + 1;
-  while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
-  const destStart = k;
-  if (out[k] === "<") {
-    k++;
-    while (k < out.length && out[k] !== ">" && out[k] !== "<") k++;
-    if (k >= out.length || out[k] !== ">") return -1;
-    k++;
-  } else {
-    let depth = 0;
-    while (k < out.length) {
-      const ch = out[k];
-      if (ch === " " || ch === "\t") break;
-      if (ch === "(") depth++;
-      else if (ch === ")") {
-        if (depth === 0) break;
-        depth--;
-      }
-      k++;
+function unescapedTextRuns(cell, references) {
+  const src = String(cell ?? "").replaceAll("\r", LONE_CR);
+  const inline = MD_INLINE_UNESCAPED.parseInline(src, { references: { ...(references ?? {}) } })[0];
+  const runs = [];
+  let cur = "";
+  let linkDepth = 0;
+  const flush = () => {
+    if (cur) {
+      runs.push(cur);
+      cur = "";
+    }
+  };
+  for (const tok of inline?.children ?? []) {
+    if (tok.type === "link_open") {
+      flush();
+      linkDepth++;
+      continue;
+    }
+    if (tok.type === "link_close") {
+      flush();
+      if (linkDepth > 0) linkDepth--;
+      continue;
+    }
+    if (linkDepth > 0) continue;
+    if (tok.type === "text") {
+      cur += tok.content;
+    } else {
+      flush();
     }
   }
-  const hasDest = k > destStart;
-  const wsStart = k;
-  while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
-  const hadWs = k > wsStart;
-  if (k < out.length && out[k] !== ")" && (!hasDest || hadWs)) {
-    const q = out[k];
-    if (q === '"' || q === "'" || q === "(") {
-      const close = q === "(" ? ")" : q;
-      k++;
-      while (k < out.length && out[k] !== close) k++;
-      if (k >= out.length) return -1;
-      k++;
-      while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
-    }
-  }
-  return k < out.length && out[k] === ")" ? k : -1;
-}
-
-function maskNonTagMarkdown(text, references = null) {
-  const s = String(text ?? "");
-  const out = s.split("");
-  for (const c of codeSpans(s)) out.fill(" ", c.start, c.end);
-  for (let i = 0; i < out.length - 1; i++) {
-    if (out[i] === "\\" && /[!-\/:-@[-`{-~]/.test(out[i + 1])) {
-      out[i] = " ";
-      out[i + 1] = " ";
-      i++;
-    }
-  }
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] !== "<") continue;
-    const m = /^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/.exec(out.slice(i).join(""));
-    if (m) {
-      out.fill(" ", i, i + m[0].length);
-      i += m[0].length - 1;
-    }
-  }
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] !== "[") continue;
-    let depth = 1;
-    let j = i + 1;
-    while (j < out.length && depth > 0) {
-      if (out[j] === "[") depth++;
-      else if (out[j] === "]") depth--;
-      if (depth > 0) j++;
-    }
-    if (depth !== 0) continue;
-    const start = i > 0 && out[i - 1] === "!" ? i - 1 : i;
-    let end = -1;
-    if (out[j + 1] === "(") {
-      end = inlineLinkEnd(out, j + 1);
-    } else if (out[j + 1] === "[") {
-      let k = j + 2;
-      while (k < out.length && out[k] !== "]" && out[k] !== "[") k++;
-      if (k < out.length && out[k] === "]") end = k;
-    } else if (references && Object.hasOwn(references, MD.utils.normalizeReference(s.slice(i + 1, j)))) {
-      end = j;
-    }
-    if (end >= 0) {
-      out.fill(" ", start, end + 1);
-      i = end;
-    }
-  }
-  return out.join("");
+  flush();
+  return runs;
 }
 
 function parseWitnessPolarities(cell, { aliases = null, references = null } = {}) {
-  const masked = maskNonTagMarkdown(cell, references);
   const repoAliases = aliases?.length ? new Set(aliases) : null;
   const found = [];
-  for (const m of masked.matchAll(POLARITY_TAG_RE)) {
-    const tag = m[1];
-    if (repoAliases?.has(tag)) continue;
-    const prev = m.index > 0 ? masked[m.index - 1] : "";
-    const next = m.index + m[0].length < masked.length ? masked[m.index + m[0].length] : "";
-    if (/[A-Za-z0-9_!\]-]/.test(prev) || /[A-Za-z0-9_(\[-]/.test(next)) continue;
-    if (!found.includes(tag)) found.push(tag);
+  for (const run of unescapedTextRuns(cell, references)) {
+    for (const m of run.matchAll(POLARITY_TAG_RE)) {
+      const tag = m[1];
+      if (repoAliases?.has(tag)) continue;
+      const prev = m.index > 0 ? run[m.index - 1] : "";
+      const next = m.index + m[0].length < run.length ? run[m.index + m[0].length] : "";
+      if (/[A-Za-z0-9_!-]/.test(prev) || /[A-Za-z0-9_-]/.test(next)) continue;
+      if (!found.includes(tag)) found.push(tag);
+    }
   }
   return found;
 }
