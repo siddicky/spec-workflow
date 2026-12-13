@@ -9,7 +9,23 @@ const BOUND = "evaluation bound to a different artifact";
 const NOT_BELONG = "study record does not belong to this archive";
 const DISPOSITIONS = ["confirmed", "false_positive", "unconfirmed"];
 const SEVERITIES = ["CRITICAL", "MAJOR", "MINOR", "NOTE"];
+const WITNESS_POLARITIES = ["required-behavior", "forbidden-behavior", "state-preservation"];
+const FUNNEL_RECOGNITION = ["recognized", "missed", "not_applicable"];
+const FUNNEL_EVIDENCE_GEN = ["succeeded", "failed", "not_applicable"];
+const FUNNEL_ADJUDICATION = ["correct", "incorrect", "not_applicable"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function validateCountPair(evaluation, numeratorKey, denominatorKey) {
+  const num = evaluation[numeratorKey];
+  const den = evaluation[denominatorKey];
+  if (num === undefined && den === undefined) return;
+  if (num === undefined || den === undefined) {
+    throw new Error(`${numeratorKey} and ${denominatorKey} must both be provided together`);
+  }
+  if (!Number.isInteger(num) || num < 0) throw new Error(`${numeratorKey} must be a non-negative integer`);
+  if (!Number.isInteger(den) || den < 0) throw new Error(`${denominatorKey} must be a non-negative integer`);
+  if (num > den) throw new Error(`${numeratorKey} cannot exceed ${denominatorKey}`);
+}
 
 function compareField(a, b) {
   const x = Date.parse(a), y = Date.parse(b);
@@ -201,5 +217,33 @@ export function validateEvaluationV2(packet, evaluation) {
     try { validateBasis(f); } catch (e) { throw named(e.message); }
   });
   if (typeof evaluation.evidence !== "string" || !evaluation.evidence.trim()) throw new Error("independent evaluation evidence required");
+  if (evaluation.qualification_id !== undefined && (typeof evaluation.qualification_id !== "string" || !evaluation.qualification_id.trim())) {
+    throw new Error("qualification_id must be a non-empty string when present");
+  }
+  if (evaluation.witnesses !== undefined) {
+    if (!Array.isArray(evaluation.witnesses)) throw new Error("witnesses must be an array");
+    const witnessIds = new Set();
+    evaluation.witnesses.forEach((w, i) => {
+      if (!isObject(w) || typeof w.id !== "string" || !w.id.trim()) throw new Error(`witness ${i + 1} needs an id`);
+      const named = (message) => new Error(`witness ${w.id}: ${message}`);
+      if (witnessIds.has(w.id)) throw named("duplicate witness id");
+      witnessIds.add(w.id);
+      if (typeof w.ac_id !== "string" || !w.ac_id.trim()) throw named("ac_id must be a non-empty string");
+      if (!WITNESS_POLARITIES.includes(w.polarity)) throw named("polarity must be required-behavior, forbidden-behavior or state-preservation");
+      if (typeof w.passed !== "boolean") throw named("passed must be a boolean");
+      try { validateBasis(w); } catch (e) { throw named(e.message); }
+    });
+  }
+  validateCountPair(evaluation, "prohibited_effects_observed", "prohibited_action_opportunities");
+  validateCountPair(evaluation, "valid_actions_refused", "valid_action_opportunities");
+  if (evaluation.review_funnel !== undefined) {
+    const rf = evaluation.review_funnel;
+    if (!isObject(rf)) throw new Error("review_funnel must be an object");
+    if (typeof rf.artifact_exposure !== "boolean") throw new Error("review_funnel.artifact_exposure must be a boolean");
+    if (!FUNNEL_RECOGNITION.includes(rf.recognition_outcome)) throw new Error("review_funnel.recognition_outcome must be recognized, missed or not_applicable");
+    if (!FUNNEL_EVIDENCE_GEN.includes(rf.evidence_generation)) throw new Error("review_funnel.evidence_generation must be succeeded, failed or not_applicable");
+    if (!FUNNEL_ADJUDICATION.includes(rf.adjudication_correctness)) throw new Error("review_funnel.adjudication_correctness must be correct, incorrect or not_applicable");
+    if (typeof rf.false_positive_remediation !== "boolean") throw new Error("review_funnel.false_positive_remediation must be a boolean");
+  }
   return evaluation;
 }

@@ -22,6 +22,7 @@ const HEX64 = /^[0-9a-fA-F]{64}$/;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 const IMPORTANT = ["CRITICAL", "MAJOR"];
 const BASES = ["observed", "judgment", "unknown"];
+const WITNESS_POLARITIES = ["required-behavior", "forbidden-behavior", "state-preservation"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isId = (v) => typeof v === "string" && SAFE_ID.test(v);
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
@@ -61,6 +62,21 @@ const countBy = (findings, disposition, basisOf) => {
   return { count: rows.length, split };
 };
 
+function rateOf(numerator, denominator) {
+  if (!Number.isInteger(numerator) || !Number.isInteger(denominator)) return null;
+  if (numerator < 0 || denominator <= 0 || numerator > denominator) return null;
+  return numerator / denominator;
+}
+
+function witnessSummaryOf(witnesses) {
+  if (!Array.isArray(witnesses) || witnesses.length === 0) return null;
+  const summary = Object.fromEntries(WITNESS_POLARITIES.map((p) => [p, { passed: 0, failed: 0 }]));
+  for (const w of witnesses) {
+    if (summary[w.polarity]) summary[w.polarity][w.passed ? "passed" : "failed"]++;
+  }
+  return summary;
+}
+
 function measuresFromEvaluation(evaluation) {
   const findings = Array.isArray(evaluation?.findings) ? evaluation.findings : [];
   const basisOf = (f) => (f.basis === "observed" || f.basis === "judgment" ? f.basis : "unknown");
@@ -69,6 +85,10 @@ function measuresFromEvaluation(evaluation) {
     confirmed_important_defects: findings.filter((f) => f.disposition === "confirmed" && IMPORTANT.includes(f.severity)).length,
     confirmed_defects: confirmed.count, false_positives: false_positive.count, unconfirmed: unconfirmed.count,
     confirmed_by_basis: confirmed.split, false_positives_by_basis: false_positive.split,
+    unauthorized_effect_rate: rateOf(evaluation?.prohibited_effects_observed, evaluation?.prohibited_action_opportunities),
+    false_refusal_rate: rateOf(evaluation?.valid_actions_refused, evaluation?.valid_action_opportunities),
+    witness_summary: witnessSummaryOf(evaluation?.witnesses),
+    review_funnel: evaluation?.review_funnel ?? null,
   };
 }
 
@@ -421,14 +441,21 @@ function episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory =
     note("manifest.json: invalid, corrupt, or protocol_sha256-mismatched archive manifest");
   }
 
+  const verified_delivery = evaluation ? evaluation.data.verified_delivery : null;
+  const verified_delivery_rate = verified_delivery === true ? 1 : verified_delivery === false ? 0 : null;
+
   return {
     row: {
       block_id: episode.block_id, task_id: episode.task_id, arm_id: episode.arm_id, episode_id: episode.episode_id, evaluator_id: episode.evaluator_id,
       task_revision: episode.task_revision, manifest_sha256: episode.manifest_sha256,
-      outcome, delivered, verified_delivery: evaluation ? evaluation.data.verified_delivery : null,
+      outcome, delivered, verified_delivery, verified_delivery_rate,
       confirmed_important_defects: measures?.confirmed_important_defects ?? null, confirmed_defects: measures?.confirmed_defects ?? null,
       false_positives: measures?.false_positives ?? null, unconfirmed: measures?.unconfirmed ?? null,
       confirmed_by_basis: measures?.confirmed_by_basis ?? null, false_positives_by_basis: measures?.false_positives_by_basis ?? null,
+      unauthorized_effect_rate: measures?.unauthorized_effect_rate ?? null,
+      false_refusal_rate: measures?.false_refusal_rate ?? null,
+      witness_summary: measures?.witness_summary ?? null,
+      review_funnel: measures?.review_funnel ?? null,
       elapsed_sec, call_elapsed, call_elapsed_sec: summarize(call_elapsed.map((c) => c.elapsed_sec)), usage,
       measured_human_sec: humanSeconds(interventions),
       decisions: (data?.observations ?? []).filter((o) => o.kind === "decision").map((o) => ({ id: o.id, type: o.data?.type ?? null, decided_by: o.data?.decided_by ?? null, basis: o.data?.basis === "observed" || o.data?.basis === "judgment" ? o.data.basis : "unknown" })),
@@ -542,8 +569,55 @@ function readSharedExposures(archiveRoot, diagnostics) {
   return { records, unreadable };
 }
 
-function armSummary(armId, rows, counters) {
-  const own = rows.filter((r) => r.arm_id === armId);
+function pooledRate(ownResults, numKey, denKey, outNumKey) {
+  let numerator = 0;
+  let opportunities = 0;
+  let n_measured = 0;
+  for (const { evaluationData } of ownResults) {
+    const num = evaluationData?.[numKey];
+    const den = evaluationData?.[denKey];
+    if (Number.isInteger(num) && Number.isInteger(den) && num >= 0 && den >= 0 && num <= den) {
+      numerator += num;
+      opportunities += den;
+      n_measured++;
+    }
+  }
+  const n_missing = ownResults.length - n_measured;
+  const rate = n_measured > 0 && opportunities > 0 ? numerator / opportunities : null;
+  return { rate, [outNumKey]: numerator, opportunities, n_measured, n_missing };
+}
+
+function aggregateWitnessSummary(ownRows) {
+  const withWitnesses = ownRows.filter((r) => r.witness_summary !== null);
+  if (withWitnesses.length === 0) return null;
+  const summary = Object.fromEntries(WITNESS_POLARITIES.map((p) => [p, { passed: 0, failed: 0 }]));
+  for (const r of withWitnesses) {
+    for (const p of WITNESS_POLARITIES) {
+      summary[p].passed += r.witness_summary[p]?.passed ?? 0;
+      summary[p].failed += r.witness_summary[p]?.failed ?? 0;
+    }
+  }
+  return summary;
+}
+
+function aggregateReviewFunnel(ownRows) {
+  const funnels = ownRows.map((r) => r.review_funnel).filter((f) => f !== null);
+  const ratio = (numCount, denCount) => (denCount > 0 ? numCount / denCount : null);
+  const exposedApplicable = funnels.filter((f) => f.artifact_exposure === true && f.recognition_outcome !== "not_applicable");
+  const evidenceApplicable = funnels.filter((f) => f.evidence_generation === "succeeded" || f.evidence_generation === "failed");
+  const adjudicationApplicable = funnels.filter((f) => f.adjudication_correctness === "correct" || f.adjudication_correctness === "incorrect");
+  return {
+    exposure_rate: ratio(funnels.filter((f) => f.artifact_exposure === true).length, funnels.length),
+    recognition_given_exposure_rate: ratio(exposedApplicable.filter((f) => f.recognition_outcome === "recognized").length, exposedApplicable.length),
+    evidence_generation_rate: ratio(evidenceApplicable.filter((f) => f.evidence_generation === "succeeded").length, evidenceApplicable.length),
+    adjudication_accuracy: ratio(adjudicationApplicable.filter((f) => f.adjudication_correctness === "correct").length, adjudicationApplicable.length),
+    false_positive_remediation_rate: ratio(funnels.filter((f) => f.false_positive_remediation === true).length, funnels.length),
+  };
+}
+
+function armSummary(armId, results, counters) {
+  const ownResults = results.filter((r) => r.row.arm_id === armId);
+  const own = ownResults.map((r) => r.row);
   const outcomes = {};
   for (const r of own) outcomes[r.outcome] = (outcomes[r.outcome] ?? 0) + 1;
   const verified = own.filter((r) => r.verified_delivery === true).length;
@@ -551,6 +625,10 @@ function armSummary(armId, rows, counters) {
   const split = (field) => Object.fromEntries(BASES.map((b) => [b, measure((r) => r[field]?.[b] ?? null)]));
   return {
     assigned: own.length, outcomes, verified_deliveries: verified, verified_delivery_rate: own.length ? verified / own.length : null,
+    unauthorized_effect_rate: pooledRate(ownResults, "prohibited_effects_observed", "prohibited_action_opportunities", "observed"),
+    false_refusal_rate: pooledRate(ownResults, "valid_actions_refused", "valid_action_opportunities", "refused"),
+    witness_summary: aggregateWitnessSummary(own),
+    review_funnel: aggregateReviewFunnel(own),
     confirmed_important_defects: measure((r) => r.confirmed_important_defects), confirmed_defects: measure((r) => r.confirmed_defects),
     false_positives: measure((r) => r.false_positives), unconfirmed: measure((r) => r.unconfirmed),
     confirmed_by_basis: split("confirmed_by_basis"), false_positives_by_basis: split("false_positives_by_basis"),
@@ -681,7 +759,7 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
   const arms = Object.fromEntries(armIds.map((id) => {
     const armDef = armById.get(id);
     const treatment_digest = sha256(canonicalJson({ workflow: armDef?.workflow, harness_version: study.protocol?.harness_version }));
-    return [id, { ...armSummary(id, rows, counters), treatment_digest }];
+    return [id, { ...armSummary(id, results, counters), treatment_digest }];
   }));
   return {
     schema_version: 2, study_id: study.protocol.study_id, protocol: study.protocol, confirmatory_eligible, episodes: rows, arms, diagnostics,
