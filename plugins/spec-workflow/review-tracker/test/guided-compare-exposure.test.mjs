@@ -224,6 +224,15 @@ test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .c
   assert.equal(read(path.join(outExplicitDir, "roster.json")).confirmatory_eligible, false);
   assert.deepEqual(read(path.join(outExplicitDir, "roster.json")).confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 
+  // Explicit --exposure-log directory rejects [] inside an individual observation .json file
+  const dirWithArray = path.join(sb.root, "dir-with-array");
+  fs.mkdirSync(dirWithArray);
+  fs.writeFileSync(path.join(dirWithArray, "bad-array.json"), "[]");
+  const outBadDir = path.join(sb.root, "out-bad-dir-array");
+  const resBadDir = sb.runCompare("assign", "--out", outBadDir, "--purpose", "confirmatory", "--exposure-log", dirWithArray, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.notEqual(resBadDir.status, 0);
+  assert.equal(fs.existsSync(outBadDir), false);
+
   // Omitting --exposure-log still detects the exposure in <stateDir>/experiments/.corpus-exposures/
   const outAutoScan = path.join(sb.root, "out-auto-scan");
   const resAutoScan = sb.runCompare("assign", "--out", outAutoScan, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
@@ -531,4 +540,51 @@ test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, co
   assert.equal(resultCorruptPrior.corpus_fresh, false);
   assert.equal(resultCorruptPrior.confirmatory_eligible, false);
   assert.ok(resultCorruptPrior.confirmatory_reasons.some((r) => r.includes("prior result.json")));
+
+  // 9. Overwriting an individual .corpus-exposures/<id>.json file with [] (or {}, empty, dangling symlink, non-regular file)
+  // fails closed in both assign() and report() (never treated as an empty log).
+  const sbArrayObs = setupSandbox(t, { useDefaultLedger: true });
+  const priorObs = recordSharedLedgerExposure(sbArrayObs, { digest: "5".repeat(64), exposedToOptimizer: false });
+  const obsPath = path.join(sbArrayObs.defaultStateDir, "experiments", ".corpus-exposures", `${priorObs.id}.json`);
+  const outArrayAfterAssign = path.join(sbArrayObs.root, "out-array-after-assign");
+  const assignArrayOk = sbArrayObs.runCompare("assign", "--out", outArrayAfterAssign, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbArrayObs.held);
+  assert.equal(assignArrayOk.status, 0, assignArrayOk.stderr);
+  assert.equal(read(path.join(outArrayAfterAssign, "roster.json")).corpus_fresh, true);
+  assert.equal(read(path.join(outArrayAfterAssign, "roster.json")).confirmatory_eligible, true);
+
+  fs.writeFileSync(obsPath, "[]");
+  const reportArrayObs = sbArrayObs.runCompare("report", "--out", outArrayAfterAssign);
+  assert.equal(reportArrayObs.status, 0, reportArrayObs.stderr);
+  const resultArrayObs = read(path.join(outArrayAfterAssign, "result.json"));
+  assert.equal(resultArrayObs.corpus_fresh, false);
+  assert.equal(resultArrayObs.confirmatory_eligible, false);
+  assert.ok(resultArrayObs.confirmatory_reasons.some((r) => r.includes(`${priorObs.id}.json`)));
+
+  const outArrayOnAssign = path.join(sbArrayObs.root, "out-array-on-assign");
+  const assignArrayFail = sbArrayObs.runCompare("assign", "--out", outArrayOnAssign, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbArrayObs.held);
+  assert.equal(assignArrayFail.status, 0, assignArrayFail.stderr);
+  const rosterArrayFail = read(path.join(outArrayOnAssign, "roster.json"));
+  assert.equal(rosterArrayFail.corpus_fresh, false);
+  assert.equal(rosterArrayFail.confirmatory_eligible, false);
+  assert.ok(rosterArrayFail.confirmatory_reasons.some((r) => r.includes(`${priorObs.id}.json`)));
+
+  for (const [label, setupBadEntry] of [
+    ["empty", (p) => fs.writeFileSync(p, "   \n")],
+    ["empty-object", (p) => fs.writeFileSync(p, "{}")],
+    ["directory", (p) => fs.mkdirSync(p)],
+    ["dangling-symlink", (p) => fs.symlinkSync(path.join(sbArrayObs.root, "missing-obs-target"), p)],
+  ]) {
+    const sbEntry = setupSandbox(t);
+    const outEntry = path.join(sbEntry.root, `out-${label}`);
+    assert.equal(sbEntry.runCompare("assign", "--out", outEntry, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbEntry.held).status, 0);
+    const entryDir = path.join(sbEntry.stateDir, "experiments", ".corpus-exposures");
+    fs.mkdirSync(entryDir, { recursive: true });
+    const badPath = path.join(entryDir, `${label}.json`);
+    setupBadEntry(badPath);
+    assert.equal(sbEntry.runCompare("report", "--out", outEntry).status, 0);
+    const resEntry = read(path.join(outEntry, "result.json"));
+    assert.equal(resEntry.corpus_fresh, false, `expected corpus_fresh false for ${label}`);
+    assert.equal(resEntry.confirmatory_eligible, false, `expected confirmatory_eligible false for ${label}`);
+    assert.ok(resEntry.confirmatory_reasons.some((r) => r.includes(`${label}.json`)), `expected reason naming ${label}.json`);
+  }
 });

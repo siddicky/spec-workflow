@@ -96,6 +96,21 @@ function normalizeExposureEntry(entry, label) {
   return rec;
 }
 
+function parseSingleExposureObject(text, sourceLabel) {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error(`malformed exposure file ${sourceLabel}: empty`);
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`malformed JSON in exposure file ${sourceLabel}: ${err.message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`malformed exposure file ${sourceLabel}: expected single JSON object`);
+  }
+  return normalizeExposureEntry(parsed, sourceLabel);
+}
+
 function parseExposureText(text, sourceLabel) {
   const trimmed = text.trim();
   if (!trimmed) throw new Error(`malformed exposure log ${sourceLabel}: empty`);
@@ -161,6 +176,24 @@ function scanExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
   const errors = [];
   for (const file of files) {
     const full = path.join(dir, file);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch (err) {
+      let detail = err.message;
+      if (err?.code === "ENOENT") {
+        try {
+          fs.lstatSync(full);
+          detail = "dangling symlink";
+        } catch {}
+      }
+      errors.push(`unreadable exposure file ${full}: ${detail}`);
+      continue;
+    }
+    if (!stat.isFile()) {
+      errors.push(`unreadable exposure file ${full}: not a regular file`);
+      continue;
+    }
     let text;
     try {
       text = fs.readFileSync(full, "utf8");
@@ -169,7 +202,7 @@ function scanExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
       continue;
     }
     try {
-      records.push(...parseExposureText(text, full));
+      records.push(parseSingleExposureObject(text, full));
     } catch (err) {
       errors.push(err.message);
     }
