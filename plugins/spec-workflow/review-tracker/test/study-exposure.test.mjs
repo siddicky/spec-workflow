@@ -229,6 +229,11 @@ test("P-3.2 study.mjs expose and experiment.mjs observe write both episode obser
   refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, path.join(sb.root, "no-such-dir")]);
   refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, nonArchive]);
   refusesWithZeroWrites(sb, sb.root, "experiment.mjs", ["observe", nonArchive, obsFile]);
+  const unenrolledManifest = writeJson("unenrolled-expose.experiment.json", {
+    ...JSON.parse(fs.readFileSync(path.join(studyDir, `${study.episodes[0].episode_id}.experiment.json`), "utf8")),
+    episode_id: "unenrolled-expose-99",
+  });
+  refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", unenrolledManifest, obsFile]);
 
   const badExposures = [
     ["bad-corpus-digest", { ...validExposure, corpus_digest: "xyz" }],
@@ -404,7 +409,8 @@ test("P-3.3 cross-study CLI analyze detects case-insensitive optimizer exposure 
   assert.ok(unreadDirAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
 
   // Corrupt JSON in .corpus-exposures via CLI study.mjs analyze also fails closed
-  fs.writeFileSync(path.join(ledgerDir, "corrupt-entry.json"), "{not-valid-json");
+  const corruptEntryPath = path.join(ledgerDir, "corrupt-entry.json");
+  fs.writeFileSync(corruptEntryPath, "{not-valid-json");
   const corruptRun = cli(sb, "study.mjs", ["analyze", path.join(sb.root, "study-study-conf-C", "study.json")]);
   assert.equal(corruptRun.status, 0, corruptRun.stderr);
   const corruptAnalysis = JSON.parse(corruptRun.stdout);
@@ -413,4 +419,89 @@ test("P-3.3 cross-study CLI analyze detects case-insensitive optimizer exposure 
   assert.equal(corruptAnalysis.episodes[0].verified_delivery, true);
   assert.ok(corruptAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
   assert.ok(corruptAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+  fs.rmSync(corruptEntryPath);
+
+  // Mocking fs.existsSync to return false for .corpus-exposures must NOT mask a recorded exposure or unreadable ledger
+  const studyB = JSON.parse(fs.readFileSync(path.join(sb.root, "study-study-conf-B", "study.json"), "utf8"));
+  const origExistsSync = fs.existsSync;
+  const existsFalseMock = mock.method(fs, "existsSync", function (p, ...rest) {
+    if (path.resolve(String(p)) === path.resolve(ledgerDir)) return false;
+    return origExistsSync.call(fs, p, ...rest);
+  });
+  let hiddenExistsAnalysis;
+  try {
+    hiddenExistsAnalysis = analyzeStudyV2(studyB, sb.experiments);
+  } finally {
+    existsFalseMock.mock.restore();
+  }
+  assert.equal(hiddenExistsAnalysis.confirmatory_eligible, false);
+  assert.equal(hiddenExistsAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(hiddenExistsAnalysis.episodes[0].verified_delivery, true);
+  assert.ok(hiddenExistsAnalysis.episodes[0].departures.includes("confirmatory corpus previously exposed to optimizer"));
+
+  // Unreadable ledger file (dangling symlink *.json inside .corpus-exposures) must fail closed while preserving episode data
+  const danglingFile = path.join(ledgerDir, "dangling-entry.json");
+  fs.symlinkSync(path.join(sb.root, "does-not-exist.json"), danglingFile);
+  const danglingFileAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  fs.rmSync(danglingFile);
+  assert.equal(danglingFileAnalysis.confirmatory_eligible, false);
+  assert.equal(danglingFileAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(danglingFileAnalysis.episodes[0].verified_delivery, true);
+  assert.equal(danglingFileAnalysis.episodes[0].confirmed_important_defects, 1);
+  assert.ok(danglingFileAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(danglingFileAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+
+  // Inaccessible/dangling .corpus-exposures directory (dangling symlink AND regular file ENOTDIR AND chmod 000 on non-root)
+  const backupLedger = path.join(sb.root, "ledger-backup");
+  fs.renameSync(ledgerDir, backupLedger);
+  try {
+    // 1. Dangling symlink at .corpus-exposures (also affects Study B previously disqualified corpus)
+    fs.symlinkSync(path.join(sb.root, "missing-ledger-target"), ledgerDir);
+    const danglingDirB = analyzeStudyV2(studyB, sb.experiments);
+    assert.equal(danglingDirB.confirmatory_eligible, false);
+    assert.equal(danglingDirB.episodes[0].confirmatory_eligible, false);
+    assert.equal(danglingDirB.episodes[0].verified_delivery, true);
+    assert.ok(danglingDirB.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+    assert.ok(danglingDirB.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+    fs.rmSync(ledgerDir);
+
+    // 2. Regular file at .corpus-exposures (ENOTDIR)
+    fs.writeFileSync(ledgerDir, "not a directory");
+    const fileAtLedgerC = analyzeStudyV2(studyC, sb.experiments);
+    assert.equal(fileAtLedgerC.confirmatory_eligible, false);
+    assert.equal(fileAtLedgerC.episodes[0].confirmatory_eligible, false);
+    assert.equal(fileAtLedgerC.episodes[0].verified_delivery, true);
+    assert.ok(fileAtLedgerC.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+    fs.rmSync(ledgerDir);
+  } finally {
+    fs.rmSync(ledgerDir, { recursive: true, force: true });
+    fs.renameSync(backupLedger, ledgerDir);
+  }
+
+  // Real chmod 000 on .corpus-exposures when running as non-root
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    fs.chmodSync(ledgerDir, 0o000);
+    let chmodAnalysis;
+    try {
+      chmodAnalysis = analyzeStudyV2(studyB, sb.experiments);
+    } finally {
+      fs.chmodSync(ledgerDir, 0o700);
+    }
+    assert.equal(chmodAnalysis.confirmatory_eligible, false);
+    assert.equal(chmodAnalysis.episodes[0].confirmatory_eligible, false);
+    assert.equal(chmodAnalysis.episodes[0].verified_delivery, true);
+    assert.ok(chmodAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  }
+
+  // Episode-level dangling observations symlink on an un-evaluated episode in Study C must also fail closed
+  const ep1Obs = path.join(sb.experiments, ".episodes-v2", studyC.episodes[1].episode_id, "observations");
+  fs.symlinkSync(path.join(sb.root, "missing-ep-obs-target"), ep1Obs);
+  const danglingEpObsAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  fs.rmSync(ep1Obs);
+  assert.equal(danglingEpObsAnalysis.confirmatory_eligible, false);
+  assert.equal(danglingEpObsAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(danglingEpObsAnalysis.episodes[0].verified_delivery, true);
+  assert.equal(danglingEpObsAnalysis.episodes[0].confirmed_important_defects, 1);
+  assert.ok(danglingEpObsAnalysis.diagnostics.some((d) => (d.error ?? "").includes("episode observations unreadable")));
+  assert.ok(danglingEpObsAnalysis.episodes[0].departures.includes("episode observations unreadable"));
 });

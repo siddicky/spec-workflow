@@ -307,7 +307,7 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
     harness: "claude",
     harness_version: "h-1.0",
     reasoning_effort: "high",
-    budget: { wave_cap: 4, lane_iter_cap: 3, custom_runner_cap: 99 },
+    budget: { wave_cap: 4, lane_iter_cap: 3, max_lanes: 2, executor_timeout_sec: 300, custom_runner_cap: 99 },
   };
   const makeArms = (treatment = baseTreatment) => [
     {
@@ -322,11 +322,11 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
     },
   ];
 
-  // Baseline matching archive -> zero departures (custom_runner_cap is unobservable and ignored)
+  // Baseline matching archive -> zero departures (custom_runner_cap is unobservable and ignored even when build carries a differing value)
   const clean = makeStudy(makeArms(), "h-1.0");
   const cleanEp = clean.study.episodes.find((e) => e.arm_id === "arm-treated");
   addExecutorResultEvidence(cleanEp.episode_id, {
-    buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 4, lane_iter_cap: 3 },
+    buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 4, lane_iter_cap: 3, max_lanes: 2, executor_timeout_sec: 300, custom_runner_cap: 1 },
     provider: "anthropic",
     effort: "high",
   });
@@ -384,6 +384,20 @@ test("P-5.2 analyzeStudyV2 reports zero treatment departures on matching archive
       provider: "anthropic",
       effort: "high",
       expected: ["treatment.budget.lane_iter_cap differs from arm"],
+    },
+    {
+      label: "budget.max_lanes",
+      buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 4, max_lanes: 8 },
+      provider: "anthropic",
+      effort: "high",
+      expected: ["treatment.budget.max_lanes differs from arm"],
+    },
+    {
+      label: "budget.executor_timeout_sec",
+      buildState: { executor: "claude", server_version: "h-1.0", executor_model: "m1", executor_effort: "high", wave_cap: 4, executor_timeout_sec: 60 },
+      provider: "anthropic",
+      effort: "high",
+      expected: ["treatment.budget.executor_timeout_sec differs from arm"],
     },
   ];
 

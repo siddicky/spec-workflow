@@ -219,12 +219,20 @@ test("P-2.1 study.mjs qualify and experiment.mjs observe record valid 6-control 
     refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", archive(0), obsF]);
   }
 
-  // Wrong protocol_sha256 refused with zero writes
+  // Wrong protocol_sha256 or archive manifest missing protocol_sha256 refused with zero writes
   const wrongProto = (study.protocol_sha256[0] === "0" ? "1" : "0") + study.protocol_sha256.slice(1);
   const wrongFile = writeJson("wrong-proto.json", { ...validReceipt, protocol_sha256: wrongProto });
   const wrongObsFile = writeJson("wrong-proto-obs.json", { kind: "evaluator_qualification", source: "external", data: { ...validReceipt, protocol_sha256: wrongProto } });
   refusesWithZeroWrites(sb, sb.state, "study.mjs", ["qualify", wrongFile, archive(0)]);
   refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", manifestFile(0), wrongObsFile]);
+
+  const noProtoArchive = path.join(sb.root, "no-proto-archive");
+  fs.mkdirSync(noProtoArchive);
+  const baseManifest = JSON.parse(fs.readFileSync(manifestFile(0), "utf8"));
+  delete baseManifest.protocol_sha256;
+  fs.writeFileSync(path.join(noProtoArchive, "manifest.json"), JSON.stringify(baseManifest, null, 2));
+  refusesWithZeroWrites(sb, noProtoArchive, "study.mjs", ["qualify", validFile, noProtoArchive]);
+  refusesWithZeroWrites(sb, noProtoArchive, "experiment.mjs", ["observe", noProtoArchive, validObsFile]);
 });
 
 test("P-2.2 analyzeStudyV2 sets confirmatory_eligible true when every evaluated episode binds to a latest passing receipt (including superseding an earlier fail)", () => {
@@ -333,15 +341,15 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
   const mixedCases = [
     {
       label: "missing",
-      qualId: "qual-missing-mix",
+      qualId: "qual-case-0",
       setup: () => {},
-      expectToken: "qual-missing-mix",
+      expectToken: "not found",
     },
     {
       label: "wrong-protocol",
-      qualId: "qual-wrong-mix",
+      qualId: "qual-case-1",
       setup: (s) => addQualificationObs(s.archive(1), {
-        qualification_id: "qual-wrong-mix",
+        qualification_id: "qual-case-1",
         protocol_sha256: "e".repeat(64),
         controls: passingControls(),
         recorded_at: "2026-01-01T01:00:00.000Z",
@@ -350,9 +358,9 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
     },
     {
       label: "failing",
-      qualId: "qual-fail-mix",
+      qualId: "qual-case-2",
       setup: (s) => addQualificationObs(s.archive(1), {
-        qualification_id: "qual-fail-mix",
+        qualification_id: "qual-case-2",
         protocol_sha256: s.study.protocol_sha256,
         controls: passingControls().map((c) => (c.kind === "valid_alternative" ? { kind: "valid_alternative", observed: "fail" } : c)),
         recorded_at: "2026-01-01T01:00:00.000Z",
@@ -383,33 +391,39 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
     assert.ok(rMix.episodes[1].departures.some((d) => d.includes(sMix.study.episodes[1].episode_id) && d.includes(mc.qualId) && d.includes(mc.expectToken)), mc.label);
   }
 
-  // 4. Every single one of the 6 controls flipped independently from passing matrix
-  for (const target of passingControls()) {
+  // 4. Every single one of the 6 controls flipped independently from passing matrix (neutral opaque IDs: zero token leakage)
+  const allControlKinds = passingControls().map((c) => c.kind);
+  for (const [idx, target] of passingControls().entries()) {
     const flipped = passingControls().map((c) => (c.kind === target.kind ? { kind: c.kind, observed: c.observed === "pass" ? "fail" : "pass" } : c));
-    const sFlip = makeConfirmatoryStudy(sb, { studyId: `conf-flip-${target.kind}` });
+    const neutralQualId = `qual-flip-${idx}`;
+    const sFlip = makeConfirmatoryStudy(sb, { studyId: `conf-flip-${idx}` });
+    const epId = sFlip.study.episodes[0].episode_id;
+    assert.equal(allControlKinds.some((k) => neutralQualId.includes(k) || epId.includes(k)), false);
     addClosedBuild(sFlip.archive(0));
     addQualificationObs(sFlip.archive(0), {
-      qualification_id: `qual-${target.kind}`,
+      qualification_id: neutralQualId,
       protocol_sha256: sFlip.study.protocol_sha256,
       controls: flipped,
       recorded_at: "2026-01-01T01:00:00.000Z",
     });
-    addBoundEval(sFlip.archive(0), sFlip.study, { qualification_id: `qual-${target.kind}` });
+    addBoundEval(sFlip.archive(0), sFlip.study, { qualification_id: neutralQualId });
     const rFlip = analyzeStudyV2(sFlip.study, sb.experiments);
     assert.equal(rFlip.confirmatory_eligible, false, target.kind);
     assert.equal(rFlip.episodes[0].confirmatory_eligible, false, target.kind);
     assert.equal(rFlip.episodes[0].verified_delivery, true, target.kind);
     assert.equal(rFlip.episodes[0].confirmed_important_defects, 1, target.kind);
+    const otherKinds = allControlKinds.filter((k) => k !== target.kind);
+    const namesOnlyTarget = (d) => d.includes(epId) && d.includes(neutralQualId) && d.includes(target.kind) && otherKinds.every((k) => !d.includes(k));
     assert.ok(
-      rFlip.episodes[0].diagnostics.some((d) => d.includes(sFlip.study.episodes[0].episode_id) && d.includes(`qual-${target.kind}`) && d.includes(target.kind)),
-      `expected diagnostic naming ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].diagnostics)}`,
+      rFlip.episodes[0].diagnostics.some(namesOnlyTarget),
+      `expected diagnostic naming only ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].diagnostics)}`,
     );
     assert.ok(
-      rFlip.episodes[0].departures.some((d) => d.includes(sFlip.study.episodes[0].episode_id) && d.includes(`qual-${target.kind}`) && d.includes(target.kind)),
-      `expected departure naming ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].departures)}`,
+      rFlip.episodes[0].departures.some(namesOnlyTarget),
+      `expected departure naming only ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].departures)}`,
     );
     assert.ok(
-      rFlip.diagnostics.some((d) => d.episode_id === sFlip.study.episodes[0].episode_id && (d.error ?? "").includes(target.kind)),
+      rFlip.diagnostics.some((d) => d.episode_id === epId && (d.error ?? "").includes(target.kind) && otherKinds.every((k) => !(d.error ?? "").includes(k))),
       target.kind,
     );
   }

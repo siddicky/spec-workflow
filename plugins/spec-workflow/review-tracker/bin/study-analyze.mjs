@@ -166,10 +166,63 @@ function outcomeOf(data, build) {
 // Each archive input is loaded on its own: a read or parse failure is returned as an error and blanks only what depends on it.
 const attempt = (load) => { try { return { value: load(), error: null }; } catch (e) { return { value: null, error: e.message }; } };
 
+// Lists a directory without gating on fs.existsSync: distinguishes genuinely absent paths (ENOENT all the way)
+// from dangling symlinks, ENOTDIR, EACCES, or other access failures.
+function listDirSafe(dir, diagnostics, stopAt = null) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (e) {
+    if (e?.code !== "ENOENT") {
+      diagnostics.push({ path: dir, error: e.message });
+      return { entries: [], unreadable: true };
+    }
+    const resolvedDir = path.resolve(dir);
+    const resolvedStop = stopAt ? path.resolve(stopAt) : null;
+    let cur = resolvedDir;
+    for (;;) {
+      try {
+        fs.lstatSync(cur);
+        if (cur === resolvedDir) {
+          diagnostics.push({ path: dir, error: "dangling symlink or unreadable directory" });
+          return { entries: [], unreadable: true };
+        }
+        try {
+          fs.statSync(cur);
+          return { entries: [], unreadable: false };
+        } catch (sErr) {
+          if (sErr?.code === "ENOENT") {
+            diagnostics.push({ path: cur, error: "dangling symlink or unreadable directory" });
+          } else {
+            diagnostics.push({ path: cur, error: sErr.message });
+          }
+          return { entries: [], unreadable: true };
+        }
+      } catch (lErr) {
+        if (lErr?.code !== "ENOENT") {
+          diagnostics.push({ path: cur, error: lErr.message });
+          return { entries: [], unreadable: true };
+        }
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur || (resolvedStop && cur === resolvedStop) || (!resolvedStop && cur !== resolvedDir)) {
+        return { entries: [], unreadable: false };
+      }
+      cur = parent;
+    }
+  }
+  return { entries, unreadable: false };
+}
+
 // Used only when the whole export fails: manifest, observations and run states are re-read one input at a time. Calls need the export, so they stay unavailable.
 function salvageArchive(root, errors) {
   const readJson = (file) => { const r = attempt(() => JSON.parse(fs.readFileSync(file, "utf8"))); if (r.error) errors.push(`${path.relative(root, file)}: ${r.error}`); return r.value; };
-  const listing = (dir, keep) => { const r = attempt(() => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])); if (r.error) errors.push(`${path.relative(root, dir)}: ${r.error}`); return r.value.filter(keep ?? (() => true)); };
+  const listing = (dir, keep) => {
+    const dirErrors = [];
+    const { entries } = listDirSafe(dir, dirErrors, root);
+    for (const e of dirErrors) errors.push(`${path.relative(root, e.path)}: ${e.error}`);
+    return entries.sort().filter(keep ?? (() => true));
+  };
   const manifest = readJson(path.join(root, "manifest.json"));
   const histories = listing(path.join(root, "runs")).map((id) => listing(path.join(root, "runs", id), (f) => f.endsWith(".json"))
     .map((f) => readJson(path.join(root, "runs", id, f))).filter((h) => h?.state?.run_id && Array.isArray(h.artifacts))
@@ -201,7 +254,7 @@ function patchMissingOf(root, data, build) {
   return out;
 }
 
-function episodeRow(study, episode, archiveRoot, diagnostics) {
+function episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory = false } = {}) {
   const root = experimentArchive(archiveRoot, study.protocol.study_id, episode.episode_id, { version2: true });
   const rowDiagnostics = [];
   const note = (error) => { rowDiagnostics.push(error); diagnostics.push({ episode_id: episode.episode_id, error }); };
@@ -213,7 +266,30 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
     data = salvageArchive(root, errors);
     for (const e of errors) note(e);
   }
-  const manifestBytes = attempt(() => fs.readFileSync(path.join(root, "manifest.json"))).value;
+  let manifestBytes = null;
+  let manifestUnreadable = false;
+  const manifestPath = path.join(root, "manifest.json");
+  try {
+    manifestBytes = fs.readFileSync(manifestPath);
+  } catch (e) {
+    if (isConfirmatory) {
+      if (e?.code !== "ENOENT") {
+        manifestUnreadable = true;
+        note(`manifest.json: ${e.message}`);
+      } else {
+        try {
+          fs.lstatSync(manifestPath);
+          manifestUnreadable = true;
+          note("manifest.json: dangling symlink");
+        } catch (lErr) {
+          if (lErr?.code !== "ENOENT") {
+            manifestUnreadable = true;
+            note(`manifest.json: ${lErr.message}`);
+          }
+        }
+      }
+    }
+  }
   const arms = Array.isArray(study.arms) ? study.arms : study.protocol.arms ?? [];
   const arm = arms.find((a) => a.arm_id === episode.arm_id);
   const build = data ? latestImplementRun(data) : undefined;
@@ -268,8 +344,26 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   ])];
   const builds = data?.runs.filter((r) => r.kind === "implement") ?? [];
 
+  const obsDir = path.join(root, "observations");
+  const obsCheckErrors = [];
+  const obsCheck = isConfirmatory ? listDirSafe(obsDir, obsCheckErrors, archiveRoot) : { entries: [], unreadable: false };
+  if (obsCheck.unreadable) {
+    for (const err of obsCheckErrors) note(`observations: ${err.error}`);
+  }
+  const obsFiles = obsCheck.entries.filter((f) => f.endsWith(".json"));
+  const obsList = data?.observations ?? [];
+  const obsContentInvalid = Boolean(
+    isConfirmatory
+    && !obsCheck.unreadable
+    && (obsList.length !== obsFiles.length || obsList.some((o) => !isObject(o) || typeof o.kind !== "string")),
+  );
+  if (obsContentInvalid) note("observations: unreadable or invalid observation record");
+
   const observationsUnreadable = Boolean(
-    data?.diagnostics?.some(
+    obsCheck.unreadable
+    || obsContentInvalid
+    || manifestUnreadable
+    || data?.diagnostics?.some(
       (d) => (d.status === "unreadable" || d.status === "corrupt_or_missing")
         && typeof d.path === "string"
         && (path.basename(d.path) === "observations" || path.basename(path.dirname(d.path)) === "observations"),
@@ -359,15 +453,12 @@ function qualificationFailure(episodeId, qualId, receipts, protocolSha) {
 
 function readSharedExposures(archiveRoot, diagnostics) {
   const dir = path.join(archiveRoot, ".corpus-exposures");
-  if (!fs.existsSync(dir)) return { records: [], unreadable: false };
-  const listed = attempt(() => fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort());
-  if (listed.error) {
-    diagnostics.push({ path: dir, error: listed.error });
-    return { records: [], unreadable: true };
-  }
+  const listed = listDirSafe(dir, diagnostics, archiveRoot);
+  if (listed.unreadable) return { records: [], unreadable: true };
+  const files = listed.entries.filter((f) => f.endsWith(".json")).sort();
   const records = [];
   let unreadable = false;
-  for (const file of listed.value) {
+  for (const file of files) {
     const full = path.join(dir, file);
     const parsed = attempt(() => JSON.parse(fs.readFileSync(full, "utf8")));
     if (parsed.error) {
@@ -380,7 +471,7 @@ function readSharedExposures(archiveRoot, diagnostics) {
       : isObject(parsed.value) && typeof parsed.value.corpus_digest === "string"
         ? parsed.value
         : null;
-    if (!rec || typeof rec.corpus_digest !== "string" || typeof rec.exposed_to_optimizer !== "boolean") {
+    if (!rec || typeof rec.corpus_digest !== "string" || !rec.corpus_digest.trim() || typeof rec.exposed_to_optimizer !== "boolean") {
       diagnostics.push({ path: full, error: "invalid corpus_exposure record" });
       unreadable = true;
       continue;
@@ -410,18 +501,22 @@ function armSummary(armId, rows, counters) {
 
 export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "experiments")) {
   const diagnostics = [];
-  const results = study.episodes.map((episode) => episodeRow(study, episode, archiveRoot, diagnostics));
-  const rows = results.map((r) => r.row);
   const heldOutEntries = study.held_out ?? study.protocol?.held_out ?? [];
   const isConfirmatory = heldOutEntries.some((e) => e?.role === "confirmatory") || study.protocol?.purpose === "confirmatory";
+  const results = study.episodes.map((episode) => episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory }));
+  const rows = results.map((r) => r.row);
 
   let confirmatory_eligible = null;
   if (isConfirmatory) {
     const receipts = new Map();
+    let archiveQualCorrupt = false;
     for (const obs of results.flatMap((r) => r.observations)) {
       if (obs?.kind !== "evaluator_qualification") continue;
       const qualId = obs.data?.qualification_id;
-      if (typeof qualId !== "string" || !qualId.trim()) continue;
+      if (!isObject(obs.data) || typeof qualId !== "string" || !qualId.trim()) {
+        archiveQualCorrupt = true;
+        continue;
+      }
       const prev = receipts.get(qualId);
       if (!prev || compareReceipts(obs, prev) > 0) receipts.set(qualId, obs);
     }
@@ -460,7 +555,7 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
       .map((o) => o.data);
     const { records: sharedExposures, unreadable: sharedLedgerUnreadable } = readSharedExposures(archiveRoot, diagnostics);
     const episodeObsUnreadable = results.some((r) => r.observationsUnreadable);
-    const ledgerUnreadable = sharedLedgerUnreadable || archiveExposureCorrupt || episodeObsUnreadable;
+    const ledgerUnreadable = sharedLedgerUnreadable || archiveExposureCorrupt || archiveQualCorrupt || episodeObsUnreadable;
     const exposedToOptimizer = [...archiveExposures, ...sharedExposures].some(
       (rec) => rec?.exposed_to_optimizer === true
         && typeof rec.corpus_digest === "string"
@@ -477,7 +572,7 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
 
     if (exposedToOptimizer) markIneligible("confirmatory corpus previously exposed to optimizer");
     if (sharedLedgerUnreadable || archiveExposureCorrupt) markIneligible("corpus exposure ledger unreadable");
-    if (episodeObsUnreadable) markIneligible("episode observations unreadable");
+    if (episodeObsUnreadable || archiveQualCorrupt) markIneligible("episode observations unreadable");
 
     if (evaluated.length === 0) {
       diagnostics.push({ error: "no bound evaluations recorded" });
