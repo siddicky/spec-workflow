@@ -646,6 +646,28 @@ function parseAcTable(lines) {
   return rows;
 }
 
+const POLARITY_TAG_RE = /\[(required-behavior|forbidden-behavior|state-preservation)\]/g;
+
+function stripCodeSpans(text) {
+  const s = String(text ?? "");
+  const spans = codeSpans(s);
+  if (!spans.length) return s;
+  let out = "", at = 0;
+  for (const c of spans) {
+    out += s.slice(at, c.start) + " ";
+    at = c.end;
+  }
+  return out + s.slice(at);
+}
+
+function parseWitnessPolarities(cell) {
+  const found = [];
+  for (const m of stripCodeSpans(cell).matchAll(POLARITY_TAG_RE)) {
+    if (!found.includes(m[1])) found.push(m[1]);
+  }
+  return found;
+}
+
 // spansOf(cell): the Markdown code spans of a line (CommonMark), defined with codeSpans below (Verification obligations)
 
 function programOf(span) {
@@ -1075,6 +1097,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
     if (digests.length > 1) problems.push(`"## Property files": \`${file}\` is listed with different digests (${digests.map((d) => d.slice(0, 12)).join(", ")})`);
   }
+  const acPolarities = new Map();
   for (const r of rows) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
@@ -1093,7 +1116,33 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     // its own repo's worktree and nothing else
     const stepRepo = refs.length === 1 ? steps.find((s) => s.n === refs[0])?.repo : null;
     const local = refs.length === 1 && check !== null && (!aliases || home === stepRepo);
-    acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: withRepo(aliases && home, check), check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined, behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined } : null, local, ...(aliases && home ? { repo: home } : {}) });
+    const polarities = parseWitnessPolarities(r.verified);
+    if (polarities.length) {
+      const acKey = acNum(r.ac);
+      let entry = acPolarities.get(acKey);
+      if (!entry) acPolarities.set(acKey, (entry = { ac: r.ac, tags: new Set() }));
+      for (const tag of polarities) entry.tags.add(tag);
+    }
+    const witnessPolarity = polarities.length === 1 ? polarities[0] : polarities.length > 1 ? polarities : undefined;
+    acs.push({
+      ac: r.ac,
+      steps: refs,
+      check: check
+        ? {
+            cmd: withRepo(aliases && home, check),
+            check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined,
+            behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined,
+            ...(witnessPolarity !== undefined ? { witness_polarity: witnessPolarity } : {}),
+          }
+        : null,
+      local,
+      ...(aliases && home ? { repo: home } : {}),
+    });
+  }
+  for (const { ac, tags } of acPolarities.values()) {
+    if (tags.has("forbidden-behavior") && !tags.has("required-behavior")) {
+      warnings.push(`${ac}: carries [forbidden-behavior] without a paired [required-behavior] tag, risking an over-restrictive implementation`);
+    }
   }
   // step-order dependencies: route_wave starts a task only once every task it depends on has landed (done and
   // merged into the integration branch, or skipped)
