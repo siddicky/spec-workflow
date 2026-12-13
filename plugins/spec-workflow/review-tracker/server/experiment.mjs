@@ -12,7 +12,10 @@ const hash = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const json = (v) => JSON.stringify(v, null, 2) + "\n";
 const id = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v);
 const text = (v) => typeof v === "string" && v.trim().length > 0;
-const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect", "decision"];
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+const QUALIFICATION_CONTROLS = ["reference", "valid_alternative", "noop", "over_permissive", "over_restrictive", "invalid_state_transition"];
+const EXPOSURE_PURPOSES = ["development", "validation", "confirmatory"];
+const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect", "decision", "evaluator_qualification", "corpus_exposure"];
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.3.0/scripts/muse-companion.mjs", "../companions/grok/0.3.0/scripts/grok-companion.mjs", "../companions/agy/0.1.0/scripts/agy-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs", "../bin/study-canonical.mjs", "../bin/study-roster.mjs", "../bin/study-candidate.mjs", "../bin/study-packet.mjs", "../bin/study-analyze.mjs"];
 // Tests may copy only the server. Missing files are explicit rather than hashing an incomplete tree as complete.
@@ -240,6 +243,45 @@ function validateDecision(data, source) {
   for (const k of ["task_id", "attempt_id"]) if (data[k] !== undefined && !text(data[k])) throw new Error(`${k} must be a non-empty string when present`);
 }
 
+export function validateEvaluatorQualification(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("evaluator_qualification data must be a JSON object");
+  if (!text(data.qualification_id)) throw new Error("evaluator_qualification needs qualification_id");
+  if (typeof data.protocol_sha256 !== "string" || !HEX64.test(data.protocol_sha256)) throw new Error("evaluator_qualification protocol_sha256 must be 64 hexadecimal characters");
+  if (!Array.isArray(data.controls)) throw new Error("evaluator_qualification needs controls array");
+  const seen = new Set();
+  for (const control of data.controls) {
+    if (!control || typeof control !== "object" || Array.isArray(control)) throw new Error("qualification control must be an object");
+    if (!QUALIFICATION_CONTROLS.includes(control.kind)) throw new Error(`unknown qualification control kind: ${control.kind}`);
+    if (seen.has(control.kind)) throw new Error(`duplicate qualification control kind: ${control.kind}`);
+    seen.add(control.kind);
+    if (control.observed !== "pass" && control.observed !== "fail") throw new Error(`qualification control ${control.kind} observed must be pass or fail`);
+  }
+  const missing = QUALIFICATION_CONTROLS.filter((k) => !seen.has(k));
+  if (missing.length) throw new Error(`evaluator_qualification missing required controls: ${missing.join(", ")}`);
+}
+
+export function validateCorpusExposure(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("corpus_exposure data must be a JSON object");
+  for (const field of ["corpus_digest", "candidate_digest", "protocol_digest"]) {
+    if (typeof data[field] !== "string" || !HEX64.test(data[field])) throw new Error(`corpus_exposure ${field} must be 64 hexadecimal characters`);
+  }
+  if (!EXPOSURE_PURPOSES.includes(data.purpose)) throw new Error(`corpus_exposure purpose must be one of ${EXPOSURE_PURPOSES.join(", ")}`);
+  if (!text(data.evaluation_id)) throw new Error("corpus_exposure needs evaluation_id");
+  if (typeof data.exposed_to_optimizer !== "boolean") throw new Error("corpus_exposure exposed_to_optimizer must be a boolean");
+}
+
+function readArchiveManifest(root) {
+  if (typeof root !== "string" || !root) throw new Error("archive manifest unreadable");
+  let manifest;
+  try { manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")); }
+  catch { throw new Error("archive manifest unreadable"); }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) || manifest.schema_version !== 1) throw new Error("archive manifest unreadable");
+  if (!["study_id", "episode_id", "task_id", "arm"].every((k) => id(manifest[k]))) throw new Error("archive manifest unreadable");
+  if (!["hypothesis", "primary_metric", "evaluation_protocol", "assignment_method"].every((k) => text(manifest[k]))) throw new Error("archive manifest unreadable");
+  if (!manifest.workflow || typeof manifest.workflow !== "object" || Array.isArray(manifest.workflow)) throw new Error("archive manifest unreadable");
+  return manifest;
+}
+
 // Everything recordObservation checks that does not need the archive. The CLI calls it before enrolling, so a refusal writes nothing.
 export function validateObservation(observation) {
   if (!observation || typeof observation !== "object" || Array.isArray(observation)) throw new Error("observation must be a JSON object");
@@ -249,15 +291,30 @@ export function validateObservation(observation) {
   if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length) throw new Error("non-empty observation data is required");
   if (!Array.isArray(evidence_files) || evidence_files.some((f) => typeof f !== "string" || !path.isAbsolute(f))) throw new Error("evidence_files must be absolute paths");
   if (kind === "decision") validateDecision(data, source);
+  if (kind === "evaluator_qualification") validateEvaluatorQualification(data);
+  if (kind === "corpus_exposure") validateCorpusExposure(data);
 }
 
-export function recordObservation(experiment, observation) {
+export function recordObservation(experiment, observation, options = {}) {
   if (!experiment) throw new Error("run is not enrolled in an experiment");
   validateObservation(observation);
   const { kind, source, data, run_id = null, evidence_files = [] } = observation;
+  if (kind === "evaluator_qualification" || kind === "corpus_exposure") {
+    const manifest = readArchiveManifest(experiment.root);
+    if (kind === "evaluator_qualification") {
+      if (typeof manifest.protocol_sha256 !== "string" || !HEX64.test(manifest.protocol_sha256)
+        || manifest.protocol_sha256.toLowerCase() !== data.protocol_sha256.toLowerCase()) {
+        throw new Error("evaluator_qualification protocol_sha256 does not match archive manifest");
+      }
+    }
+  }
   const event = { schema_version: 1, id: crypto.randomUUID(), recorded_at: new Date().toISOString(), run_id, kind, source, data,
     artifacts: artifacts(experiment.root, evidence_files.map((evidence_file) => ({ evidence_file })), experiment.root) };
   exclusive(path.join(experiment.root, "observations", `${event.id}.json`), json(event));
+  if (kind === "corpus_exposure") {
+    const archiveRoot = path.resolve(options?.archiveRoot ?? path.dirname(path.dirname(path.resolve(experiment.root))));
+    exclusive(path.join(archiveRoot, ".corpus-exposures", `${event.id}.json`), json(event));
+  }
   return event;
 }
 

@@ -3,11 +3,19 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { experimentArchive, exportExperiment } from "../server/experiment.mjs";
-import { sha256 } from "./study-canonical.mjs";
+import { canonicalJson, sha256 } from "./study-canonical.mjs";
 import { blindEpisodeV2, latestImplementRun, unreadableRunState, validateEvaluationV2 } from "./study-packet.mjs";
 
 const stateDir = () => process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
 const BUILD_SETTINGS = ["executor", "attester", "executor_model", "attester_model", "executor_advisor_model", "executor_effort", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"];
+const EXPECTED_QUALIFICATION_CONTROLS = {
+  reference: "pass",
+  valid_alternative: "pass",
+  noop: "fail",
+  over_permissive: "fail",
+  over_restrictive: "fail",
+  invalid_state_transition: "fail",
+};
 const IMPORTANT = ["CRITICAL", "MAJOR"];
 const BASES = ["observed", "judgment", "unknown"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -107,6 +115,36 @@ function departuresOf({ study, episode, arm, data, build, manifestBytes }) {
     if (!lane) continue;
     const differs = data.runs.some((run) => run.kind !== "implement" && isObject(run.lanes) && isObject(run.lanes[lane[1]]) && !sameValue(run.lanes[lane[1]][lane[2]], value));
     if (differs) out.push(`${key} differs from arm`);
+  }
+  const treatment = arm?.workflow?.treatment;
+  if (isObject(treatment)) {
+    if (treatment.provider !== undefined) {
+      const providerDiffers = (data.calls ?? []).some(
+        (call) => call.provider_telemetry?.provider != null && !sameValue(call.provider_telemetry.provider, treatment.provider),
+      );
+      if (providerDiffers) out.push("treatment.provider differs from arm");
+    }
+    if (treatment.harness !== undefined && build && build.executor != null && !sameValue(build.executor, treatment.harness)) {
+      out.push("treatment.harness differs from arm");
+    }
+    if (treatment.harness_version !== undefined && build && build.server_version != null && !sameValue(build.server_version, treatment.harness_version)) {
+      out.push("treatment.harness_version differs from arm");
+    }
+    if (treatment.reasoning_effort !== undefined) {
+      const buildEffortDiffers = build && build.executor_effort != null && !sameValue(build.executor_effort, treatment.reasoning_effort);
+      const callEffortDiffers = (data.calls ?? []).some(
+        (call) => call.role === "executor" && call.effort != null && !sameValue(call.effort, treatment.reasoning_effort),
+      );
+      if (buildEffortDiffers || callEffortDiffers) out.push("treatment.reasoning_effort differs from arm");
+    }
+    if (isObject(treatment.budget)) {
+      for (const [key, value] of Object.entries(treatment.budget)) {
+        if (!BUILD_SETTINGS.includes(key)) continue;
+        if (build && build[key] != null && !sameValue(build[key], value)) {
+          out.push(`treatment.budget.${key} differs from arm`);
+        }
+      }
+    }
   }
   const exposed = data.histories.flat().some((snapshot) => isObject(snapshot.state?.experiment) && ["arm", "study_id"].some((k) => Object.hasOwn(snapshot.state.experiment, k)));
   if (exposed) out.push("enrollment record exposes arm");
@@ -231,22 +269,105 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   const builds = data?.runs.filter((r) => r.kind === "implement") ?? [];
 
   return {
-    block_id: episode.block_id, task_id: episode.task_id, arm_id: episode.arm_id, episode_id: episode.episode_id, evaluator_id: episode.evaluator_id,
-    task_revision: episode.task_revision, manifest_sha256: episode.manifest_sha256,
-    outcome, delivered, verified_delivery: evaluation ? evaluation.data.verified_delivery : null,
-    confirmed_important_defects: measures?.confirmed_important_defects ?? null, confirmed_defects: measures?.confirmed_defects ?? null,
-    false_positives: measures?.false_positives ?? null, unconfirmed: measures?.unconfirmed ?? null,
-    confirmed_by_basis: measures?.confirmed_by_basis ?? null, false_positives_by_basis: measures?.false_positives_by_basis ?? null,
-    elapsed_sec, call_elapsed, call_elapsed_sec: summarize(call_elapsed.map((c) => c.elapsed_sec)), usage,
-    measured_human_sec: humanSeconds(interventions),
-    decisions: (data?.observations ?? []).filter((o) => o.kind === "decision").map((o) => ({ id: o.id, type: o.data?.type ?? null, decided_by: o.data?.decided_by ?? null, basis: o.data?.basis === "observed" || o.data?.basis === "judgment" ? o.data.basis : "unknown" })),
-    departures: departuresOf({ study, episode, arm, data, build, manifestBytes }),
-    missing, diagnostics: rowDiagnostics,
-    evaluation_id: evaluation?.id ?? null,
-    recovery_attempts: data ? recoveryAttempts(data, builds) : null,
-    capture_failure_events: data?.observations.filter((o) => o.data?.capture_failure) ?? null,
-    capture_diagnostics: data?.diagnostics ?? [{ status: "archive_missing" }],
+    row: {
+      block_id: episode.block_id, task_id: episode.task_id, arm_id: episode.arm_id, episode_id: episode.episode_id, evaluator_id: episode.evaluator_id,
+      task_revision: episode.task_revision, manifest_sha256: episode.manifest_sha256,
+      outcome, delivered, verified_delivery: evaluation ? evaluation.data.verified_delivery : null,
+      confirmed_important_defects: measures?.confirmed_important_defects ?? null, confirmed_defects: measures?.confirmed_defects ?? null,
+      false_positives: measures?.false_positives ?? null, unconfirmed: measures?.unconfirmed ?? null,
+      confirmed_by_basis: measures?.confirmed_by_basis ?? null, false_positives_by_basis: measures?.false_positives_by_basis ?? null,
+      elapsed_sec, call_elapsed, call_elapsed_sec: summarize(call_elapsed.map((c) => c.elapsed_sec)), usage,
+      measured_human_sec: humanSeconds(interventions),
+      decisions: (data?.observations ?? []).filter((o) => o.kind === "decision").map((o) => ({ id: o.id, type: o.data?.type ?? null, decided_by: o.data?.decided_by ?? null, basis: o.data?.basis === "observed" || o.data?.basis === "judgment" ? o.data.basis : "unknown" })),
+      departures: departuresOf({ study, episode, arm, data, build, manifestBytes }),
+      missing, diagnostics: rowDiagnostics,
+      evaluation_id: evaluation?.id ?? null,
+      recovery_attempts: data ? recoveryAttempts(data, builds) : null,
+      capture_failure_events: data?.observations.filter((o) => o.data?.capture_failure) ?? null,
+      capture_diagnostics: data?.diagnostics ?? [{ status: "archive_missing" }],
+    },
+    observations: data?.observations ?? [],
+    evaluationData: evaluation?.data ?? null,
   };
+}
+
+function compareReceipts(a, b) {
+  const ta = Date.parse(a?.recorded_at);
+  const tb = Date.parse(b?.recorded_at);
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    if (ta !== tb) return ta - tb;
+  } else if (Number.isFinite(ta)) return 1;
+  else if (Number.isFinite(tb)) return -1;
+  const sa = String(a?.recorded_at ?? "");
+  const sb = String(b?.recorded_at ?? "");
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  const ia = String(a?.id ?? "");
+  const ib = String(b?.id ?? "");
+  return ia < ib ? -1 : ia > ib ? 1 : 0;
+}
+
+function qualificationFailure(episodeId, qualId, receipts, protocolSha) {
+  if (typeof qualId !== "string" || !qualId.trim()) {
+    return `episode ${episodeId}: evaluation missing qualification_id`;
+  }
+  const receipt = receipts.get(qualId);
+  if (!receipt) {
+    return `episode ${episodeId}: evaluator qualification ${qualId} not found`;
+  }
+  const expectedProto = typeof protocolSha === "string" ? protocolSha.toLowerCase() : null;
+  const actualProto = typeof receipt.data?.protocol_sha256 === "string" ? receipt.data.protocol_sha256.toLowerCase() : null;
+  if (!expectedProto || actualProto !== expectedProto) {
+    return `episode ${episodeId}: evaluator qualification ${qualId} protocol_sha256 mismatch`;
+  }
+  const badControls = [];
+  const controls = Array.isArray(receipt.data?.controls) ? receipt.data.controls : null;
+  if (!controls) {
+    for (const kind of Object.keys(EXPECTED_QUALIFICATION_CONTROLS)) badControls.push(`${kind} (missing)`);
+  } else {
+    const byKind = new Map();
+    for (const c of controls) {
+      if (!isObject(c) || typeof c.kind !== "string") continue;
+      if (!Object.hasOwn(EXPECTED_QUALIFICATION_CONTROLS, c.kind)) {
+        badControls.push(`${c.kind} (unknown)`);
+        continue;
+      }
+      const list = byKind.get(c.kind) ?? [];
+      list.push(c);
+      byKind.set(c.kind, list);
+    }
+    for (const [kind, expected] of Object.entries(EXPECTED_QUALIFICATION_CONTROLS)) {
+      const entries = byKind.get(kind) ?? [];
+      if (entries.length === 0) badControls.push(`${kind} (missing)`);
+      else if (entries.length > 1) badControls.push(`${kind} (duplicate)`);
+      else if (entries[0].observed !== expected) badControls.push(`${kind} (expected ${expected}, observed ${entries[0].observed})`);
+    }
+  }
+  if (badControls.length) {
+    return `episode ${episodeId}: evaluator qualification ${qualId} failed controls: ${badControls.join(", ")}`;
+  }
+  return null;
+}
+
+function readSharedExposures(archiveRoot, diagnostics) {
+  const dir = path.join(archiveRoot, ".corpus-exposures");
+  if (!fs.existsSync(dir)) return [];
+  const listed = attempt(() => fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort());
+  if (listed.error) {
+    diagnostics.push({ path: dir, error: listed.error });
+    return [];
+  }
+  const records = [];
+  for (const file of listed.value) {
+    const full = path.join(dir, file);
+    const parsed = attempt(() => JSON.parse(fs.readFileSync(full, "utf8")));
+    if (parsed.error) {
+      diagnostics.push({ path: full, error: parsed.error });
+      continue;
+    }
+    if (parsed.value?.kind === "corpus_exposure" && isObject(parsed.value.data)) records.push(parsed.value.data);
+    else if (isObject(parsed.value) && typeof parsed.value.corpus_digest === "string") records.push(parsed.value);
+  }
+  return records;
 }
 
 function armSummary(armId, rows, counters) {
@@ -269,12 +390,87 @@ function armSummary(armId, rows, counters) {
 
 export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "experiments")) {
   const diagnostics = [];
-  const rows = study.episodes.map((episode) => episodeRow(study, episode, archiveRoot, diagnostics));
+  const results = study.episodes.map((episode) => episodeRow(study, episode, archiveRoot, diagnostics));
+  const rows = results.map((r) => r.row);
+  const heldOutEntries = study.held_out ?? study.protocol?.held_out ?? [];
+  const isConfirmatory = heldOutEntries.some((e) => e?.role === "confirmatory") || study.protocol?.purpose === "confirmatory";
+
+  let confirmatory_eligible = null;
+  if (isConfirmatory) {
+    const receipts = new Map();
+    for (const obs of results.flatMap((r) => r.observations)) {
+      if (obs?.kind !== "evaluator_qualification") continue;
+      const qualId = obs.data?.qualification_id;
+      if (typeof qualId !== "string" || !qualId.trim()) continue;
+      const prev = receipts.get(qualId);
+      if (!prev || compareReceipts(obs, prev) > 0) receipts.set(qualId, obs);
+    }
+
+    const evaluated = [];
+    for (const r of results) {
+      if (r.evaluationData === null) {
+        r.row.confirmatory_eligible = null;
+        continue;
+      }
+      evaluated.push(r.row);
+      const err = qualificationFailure(r.row.episode_id, r.evaluationData.qualification_id, receipts, study.protocol_sha256);
+      if (err) {
+        r.row.confirmatory_eligible = false;
+        r.row.diagnostics.push(err);
+        if (!r.row.departures.includes(err)) r.row.departures.push(err);
+        diagnostics.push({ episode_id: r.row.episode_id, error: err });
+      } else {
+        r.row.confirmatory_eligible = true;
+      }
+    }
+
+    const confirmatoryDigests = new Set(
+      heldOutEntries
+        .filter((e) => e && (e.role === "confirmatory" || e.role === "held_out") && typeof e.sha256 === "string")
+        .map((e) => e.sha256.toLowerCase()),
+    );
+    const archiveExposures = results
+      .flatMap((r) => r.observations)
+      .filter((o) => o?.kind === "corpus_exposure" && isObject(o.data))
+      .map((o) => o.data);
+    const sharedExposures = readSharedExposures(archiveRoot, diagnostics);
+    const exposedToOptimizer = [...archiveExposures, ...sharedExposures].some(
+      (rec) => rec?.exposed_to_optimizer === true
+        && typeof rec.corpus_digest === "string"
+        && confirmatoryDigests.has(rec.corpus_digest.toLowerCase()),
+    );
+
+    if (exposedToOptimizer) {
+      const msg = "confirmatory corpus previously exposed to optimizer";
+      diagnostics.push({ error: msg });
+      for (const row of rows) {
+        if (!row.departures.includes(msg)) row.departures.push(msg);
+        if (row.confirmatory_eligible !== null) row.confirmatory_eligible = false;
+      }
+    }
+
+    if (evaluated.length === 0) {
+      diagnostics.push({ error: "no bound evaluations recorded" });
+    }
+
+    confirmatory_eligible = evaluated.length > 0
+      && evaluated.every((row) => row.confirmatory_eligible === true)
+      && !exposedToOptimizer;
+  } else {
+    for (const row of rows) row.confirmatory_eligible = null;
+  }
+
   const counters = [...new Set(rows.flatMap((r) => Object.keys(r.usage?.counters ?? {})))].sort();
-  const armIds = (Array.isArray(study.arms) ? study.arms : study.protocol.arms ?? []).map((a) => a.arm_id);
-  const arms = Object.fromEntries(armIds.map((id) => [id, armSummary(id, rows, counters)]));
+  const armDefs = Array.isArray(study.arms) ? study.arms : study.protocol?.arms ?? [];
+  const armById = new Map(armDefs.map((a) => [a.arm_id, a]));
+  const armIds = armDefs.map((a) => a.arm_id);
+  const arms = Object.fromEntries(armIds.map((id) => {
+    const armDef = armById.get(id);
+    const treatment_digest = sha256(canonicalJson({ workflow: armDef?.workflow, harness_version: study.protocol?.harness_version }));
+    return [id, { ...armSummary(id, rows, counters), treatment_digest }];
+  }));
   return {
-    schema_version: 2, study_id: study.protocol.study_id, protocol: study.protocol, episodes: rows, arms, diagnostics,
+    schema_version: 2, study_id: study.protocol.study_id, protocol: study.protocol, confirmatory_eligible, episodes: rows, arms, diagnostics,
     limitations: [
       "Descriptive report; no statistics, no efficacy claim and no default-policy recommendation.",
       "Every assigned episode stays in its arm's denominator; a measure that was not taken is null, never 0.",

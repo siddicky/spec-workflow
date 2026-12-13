@@ -1,0 +1,358 @@
+// Pins P-3.1 to P-3.3: three-tier corpus partitions, shared exposure ledger, and cross-study disqualifier.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+process.env.REVIEW_TRACKER_NO_FSYNC = "1";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const BIN = path.join(here, "..", "bin");
+const { assignStudyV2 } = await import("../bin/study-roster.mjs");
+const { blindEpisodeV2 } = await import("../bin/study-packet.mjs");
+
+const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+const ARMS = ["baseline-arm", "candidate-arm"];
+
+function sandbox(label) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `study-exp-${label}-`)));
+  process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }));
+  const state = path.join(root, "state");
+  fs.mkdirSync(state);
+  const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: state, REVIEW_TRACKER_NO_FSYNC: "1", HOME: root, XDG_STATE_HOME: root };
+  return { root, state, experiments: path.join(state, "experiments"), env };
+}
+
+function cli(sb, script, args) {
+  return spawnSync(process.execPath, [path.join(BIN, script), ...args], { cwd: sb.root, env: sb.env, encoding: "utf8" });
+}
+
+function snapshot(dir) {
+  const out = new Map();
+  const walk = (d) => {
+    if (!fs.existsSync(d)) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { out.set(`${path.relative(dir, p)}/`, "dir"); walk(p); }
+      else if (e.isFile()) out.set(path.relative(dir, p), sha(fs.readFileSync(p)));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+function refusesWithZeroWrites(sb, watch, script, args) {
+  const before = snapshot(watch);
+  const run = cli(sb, script, args);
+  const after = snapshot(watch);
+  assert.notEqual(run.status, 0, `expected refusal for ${script} ${args.join(" ")}`);
+  assert.deepEqual([...after], [...before], "refused command must write zero files or directories");
+  return run;
+}
+
+function makeProtocol(sb, { studyId, heldOut }) {
+  const inputs = path.join(sb.root, `inputs-${studyId}`);
+  fs.mkdirSync(inputs, { recursive: true });
+  const protocolDoc = path.join(inputs, "protocol.md");
+  fs.writeFileSync(protocolDoc, `protocol ${studyId}\n`);
+  return {
+    study_id: studyId,
+    hypothesis: "arms differ",
+    primary_metric: "verified_delivery",
+    evaluation_protocol: "eval-v2",
+    evaluation_protocol_file: protocolDoc,
+    evaluation_window_days: 14,
+    missing_measurement_policy: "count as failure",
+    harness_version: "h-1",
+    seed: "02".repeat(32),
+    held_out: heldOut,
+    arms: ARMS.map((arm_id) => ({
+      arm_id,
+      description: `${arm_id} description`,
+      workflow: { models: { executor_model: `m-${arm_id}` }, budgets: { wave_cap: 4 } },
+    })),
+  };
+}
+
+function makeTasks() {
+  return [1, 2].map((i) => ({ task_id: `t-${i}`, block_id: "b-1", base_sha: "1".repeat(40) }));
+}
+
+function passingControls() {
+  return [
+    { kind: "reference", observed: "pass" },
+    { kind: "valid_alternative", observed: "pass" },
+    { kind: "noop", observed: "fail" },
+    { kind: "over_permissive", observed: "fail" },
+    { kind: "over_restrictive", observed: "fail" },
+    { kind: "invalid_state_transition", observed: "fail" },
+  ];
+}
+
+function addClosedBuild(root) {
+  const patch = "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+ok\n";
+  const bytes = Buffer.from(patch, "utf8");
+  const digest = sha(bytes);
+  fs.mkdirSync(path.join(root, "blobs"), { recursive: true });
+  fs.writeFileSync(path.join(root, "blobs", digest), bytes);
+  const runDir = path.join(root, "runs", "i-1");
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(runDir, `1-${crypto.randomUUID()}.json`),
+    JSON.stringify({
+      schema_version: 1,
+      captured_at: "2026-01-01T01:00:00.000Z",
+      runtime: {},
+      state: { run_id: "i-1", kind: "implement", status: "closed", outcome: "complete", created_at: "2026-01-01T00:00:00.000Z", closed_at: "2026-01-01T01:00:00.000Z", revision: 1, server_version: "h-1" },
+      artifacts: [],
+      code: [{ repo: "repo", base_sha: "base", head_sha: "head", status: "captured", sha256: digest, blob: `blobs/${digest}` }],
+    }),
+  );
+}
+
+test("P-3.1 assignStudyV2 accepts development, validation, and confirmatory alongside legacy roles and refuses cross-class digest reuse", () => {
+  const sb = sandbox("p31");
+  const dDev = "1".repeat(64);
+  const dVal = "2".repeat(64);
+  const dConf = "3".repeat(64);
+  const dTune = "4".repeat(64);
+  const dHeld = "5".repeat(64);
+
+  const studyDir = path.join(sb.root, "study-valid");
+  const study = assignStudyV2(
+    makeProtocol(sb, {
+      studyId: "partition-ok",
+      heldOut: [
+        { id: "c-dev", role: "development", sha256: dDev },
+        { id: "c-val", role: "validation", sha256: dVal },
+        { id: "c-conf", role: "confirmatory", sha256: dConf },
+        { id: "c-tune", role: "tuning", sha256: dTune },
+        { id: "c-held", role: "held_out", sha256: dHeld },
+      ],
+    }),
+    makeTasks(),
+    studyDir,
+    { stateDir: sb.state },
+  );
+  assert.deepEqual(study.held_out.map((e) => e.role), ["development", "validation", "confirmatory", "tuning", "held_out"]);
+
+  for (const confRole of ["confirmatory", "held_out"]) {
+    for (const nonConfRole of ["development", "validation", "tuning"]) {
+      const collisionDir = path.join(sb.root, `collision-${confRole}-${nonConfRole}`);
+      const before = snapshot(sb.state);
+      assert.throws(
+        () => assignStudyV2(
+          makeProtocol(sb, {
+            studyId: `col-${confRole}-${nonConfRole}`,
+            heldOut: [
+              { id: "n1", role: nonConfRole, sha256: dDev },
+              { id: "c1", role: confRole, sha256: dDev.toUpperCase() },
+            ],
+          }),
+          makeTasks(),
+          collisionDir,
+          { stateDir: sb.state },
+        ),
+        /share sha256/i,
+      );
+      assert.equal(fs.existsSync(collisionDir), false);
+      assert.deepEqual([...snapshot(sb.state)], [...before]);
+    }
+  }
+
+  const badRoleDir = path.join(sb.root, "bad-role");
+  assert.throws(
+    () => assignStudyV2(
+      makeProtocol(sb, { studyId: "bad-role-study", heldOut: [{ id: "x1", role: "production", sha256: dDev }] }),
+      makeTasks(),
+      badRoleDir,
+      { stateDir: sb.state },
+    ),
+    /role/,
+  );
+  assert.equal(fs.existsSync(badRoleDir), false);
+});
+
+test("P-3.2 study.mjs expose and experiment.mjs observe write both episode observation and shared .corpus-exposures ledger, refusing invalid inputs with zero writes", () => {
+  const sb = sandbox("p32");
+  const studyDir = path.join(sb.root, "study-expose");
+  const study = assignStudyV2(
+    makeProtocol(sb, { studyId: "expose-study", heldOut: [{ id: "dev-1", role: "development", sha256: "a".repeat(64) }] }),
+    makeTasks(),
+    studyDir,
+    { stateDir: sb.state },
+  );
+  const archive = (i) => path.join(sb.experiments, ".episodes-v2", study.episodes[i].episode_id);
+  const writeJson = (name, obj) => {
+    const f = path.join(sb.root, name);
+    fs.writeFileSync(f, JSON.stringify(obj, null, 2));
+    return f;
+  };
+
+  const validExposure = {
+    corpus_digest: "A".repeat(64),
+    candidate_digest: "b".repeat(64),
+    purpose: "development",
+    protocol_digest: "c".repeat(64),
+    evaluation_id: "eval-1",
+    exposed_to_optimizer: true,
+  };
+  const expFile = writeJson("exposure.json", validExposure);
+  const resExpose = cli(sb, "study.mjs", ["expose", expFile, archive(0)]);
+  assert.equal(resExpose.status, 0, resExpose.stderr);
+  const ev1 = JSON.parse(resExpose.stdout);
+  assert.equal(ev1.kind, "corpus_exposure");
+  assert.ok(fs.existsSync(path.join(archive(0), "observations", `${ev1.id}.json`)));
+  assert.ok(fs.existsSync(path.join(sb.experiments, ".corpus-exposures", `${ev1.id}.json`)));
+
+  // Also test explicit [archives-root] and bin/experiment.mjs observe
+  const customRoot = path.join(sb.root, "custom-archives-root");
+  const resExposeCustom = cli(sb, "study.mjs", ["expose", expFile, archive(0), customRoot]);
+  assert.equal(resExposeCustom.status, 0, resExposeCustom.stderr);
+  const ev2 = JSON.parse(resExposeCustom.stdout);
+  assert.ok(fs.existsSync(path.join(customRoot, ".corpus-exposures", `${ev2.id}.json`)));
+
+  const obsFile = writeJson("exposure-obs.json", { kind: "corpus_exposure", source: "harness", data: { ...validExposure, exposed_to_optimizer: false } });
+  const resObs = cli(sb, "experiment.mjs", ["observe", path.join(studyDir, `${study.episodes[1].episode_id}.experiment.json`), obsFile]);
+  assert.equal(resObs.status, 0, resObs.stderr);
+  const ev3 = JSON.parse(resObs.stdout);
+  assert.ok(fs.existsSync(path.join(archive(1), "observations", `${ev3.id}.json`)));
+  assert.ok(fs.existsSync(path.join(sb.experiments, ".corpus-exposures", `${ev3.id}.json`)));
+
+  // Refusals writing zero files
+  const nonArchive = path.join(sb.root, "non-archive");
+  fs.mkdirSync(nonArchive);
+  refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, path.join(sb.root, "no-such-dir")]);
+  refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, nonArchive]);
+  refusesWithZeroWrites(sb, sb.root, "experiment.mjs", ["observe", nonArchive, obsFile]);
+
+  const badExposures = [
+    ["bad-corpus-digest", { ...validExposure, corpus_digest: "xyz" }],
+    ["bad-candidate-digest", { ...validExposure, candidate_digest: "123" }],
+    ["bad-protocol-digest", { ...validExposure, protocol_digest: "456" }],
+    ["bad-purpose", { ...validExposure, purpose: "staging" }],
+    ["empty-eval-id", { ...validExposure, evaluation_id: "" }],
+    ["non-boolean-exposed", { ...validExposure, exposed_to_optimizer: "true" }],
+  ];
+  for (const [label, data] of badExposures) {
+    const f = writeJson(`bad-${label}.json`, data);
+    refusesWithZeroWrites(sb, sb.state, "study.mjs", ["expose", f, archive(0)]);
+    const oF = writeJson(`bad-obs-${label}.json`, { kind: "corpus_exposure", source: "harness", data });
+    refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", archive(0), oF]);
+  }
+});
+
+test("P-3.3 cross-study CLI analyze detects case-insensitive optimizer exposure from earlier development study while non-optimizer and unrelated exposures do not disqualify", () => {
+  const sb = sandbox("p33");
+  const exposedDigest = "AbCdEf01".repeat(8);
+  const cleanConfDigest = "12345678".repeat(8);
+  const unrelatedDigest = "9999aaaa".repeat(8);
+
+  const writeJson = (name, obj) => {
+    const f = path.join(sb.root, name);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify(obj, null, 2));
+    return f;
+  };
+
+  // Study A (development): records mixed-case optimizer exposure for exposedDigest,
+  // non-optimizer exposure for cleanConfDigest, and optimizer exposure for unrelatedDigest.
+  const studyADir = path.join(sb.root, "study-A");
+  const studyA = assignStudyV2(
+    makeProtocol(sb, {
+      studyId: "study-dev-A",
+      heldOut: [{ id: "dev-corpus", role: "development", sha256: exposedDigest }],
+    }),
+    makeTasks(),
+    studyADir,
+    { stateDir: sb.state },
+  );
+  const archiveA0 = path.join(sb.experiments, ".episodes-v2", studyA.episodes[0].episode_id);
+  const expTrueFile = writeJson("exp-true.json", {
+    corpus_digest: exposedDigest.toUpperCase(),
+    candidate_digest: "b".repeat(64),
+    purpose: "development",
+    protocol_digest: studyA.protocol_sha256,
+    evaluation_id: "eval-dev-1",
+    exposed_to_optimizer: true,
+  });
+  const expFalseCleanFile = writeJson("exp-false-clean.json", {
+    corpus_digest: cleanConfDigest.toUpperCase(),
+    candidate_digest: "b".repeat(64),
+    purpose: "confirmatory",
+    protocol_digest: studyA.protocol_sha256,
+    evaluation_id: "eval-dev-2",
+    exposed_to_optimizer: false,
+  });
+  const expTrueUnrelatedFile = writeJson("exp-true-unrelated.json", {
+    corpus_digest: unrelatedDigest,
+    candidate_digest: "b".repeat(64),
+    purpose: "development",
+    protocol_digest: studyA.protocol_sha256,
+    evaluation_id: "eval-dev-3",
+    exposed_to_optimizer: true,
+  });
+  for (const f of [expTrueFile, expFalseCleanFile, expTrueUnrelatedFile]) {
+    const r = cli(sb, "study.mjs", ["expose", f, archiveA0]);
+    assert.equal(r.status, 0, r.stderr);
+  }
+
+  // Helper to assign, build, qualify, evaluate, and CLI-analyze a confirmatory study
+  const runConfirmatory = (studyId, confDigest) => {
+    const dir = path.join(sb.root, `study-${studyId}`);
+    const study = assignStudyV2(
+      makeProtocol(sb, {
+        studyId,
+        heldOut: [{ id: "conf-corpus", role: "confirmatory", sha256: confDigest }],
+      }),
+      makeTasks(),
+      dir,
+      { stateDir: sb.state },
+    );
+    const studyFile = path.join(dir, "study.json");
+    const epArchive = path.join(sb.experiments, ".episodes-v2", study.episodes[0].episode_id);
+    addClosedBuild(epArchive);
+    const qualFile = writeJson(`qual-${studyId}.json`, {
+      qualification_id: `qual-${studyId}`,
+      protocol_sha256: study.protocol_sha256,
+      controls: passingControls(),
+    });
+    assert.equal(cli(sb, "study.mjs", ["qualify", qualFile, epArchive]).status, 0);
+    const packet = blindEpisodeV2(epArchive, study);
+    const packetFile = writeJson(`packet-${studyId}.json`, packet);
+    const evalFile = writeJson(`eval-${studyId}.json`, {
+      schema_version: 2,
+      evaluator_id: packet.evaluator_id,
+      protocol: packet.evaluation_protocol,
+      protocol_sha256: packet.protocol_sha256,
+      packet_sha256: packet.packet_sha256,
+      final_revisions: packet.final_revisions,
+      patch_sha256: packet.patches.map((p) => p.sha256),
+      verified_delivery: true,
+      qualification_id: `qual-${studyId}`,
+      findings: [{ id: "F1", disposition: "confirmed", severity: "MAJOR", basis: "observed", evidence: { command: "npm test", exit_code: 1 } }],
+      evidence: "ran checks",
+    });
+    const evRun = cli(sb, "study.mjs", ["evaluate", packetFile, evalFile, epArchive, studyFile]);
+    assert.equal(evRun.status, 0, evRun.stderr);
+    const analyzeRun = cli(sb, "study.mjs", ["analyze", studyFile]);
+    assert.equal(analyzeRun.status, 0, analyzeRun.stderr);
+    return JSON.parse(analyzeRun.stdout);
+  };
+
+  // Study B uses lowercase exposedDigest -> disqualified via cross-study shared ledger
+  const analysisB = runConfirmatory("study-conf-B", exposedDigest.toLowerCase());
+  assert.equal(analysisB.confirmatory_eligible, false);
+  assert.ok(analysisB.diagnostics.some((d) => (d.error ?? "").includes("confirmatory corpus previously exposed to optimizer")));
+  assert.ok(analysisB.episodes[0].departures.includes("confirmatory corpus previously exposed to optimizer"));
+  assert.equal(analysisB.episodes[0].verified_delivery, true);
+  assert.equal(analysisB.episodes[0].confirmed_important_defects, 1);
+
+  // Study C uses cleanConfDigest (which had exposed_to_optimizer: false) -> confirmatory_eligible: true
+  const analysisC = runConfirmatory("study-conf-C", cleanConfDigest.toLowerCase());
+  assert.equal(analysisC.confirmatory_eligible, true);
+  assert.equal(analysisC.episodes[0].confirmatory_eligible, true);
+});

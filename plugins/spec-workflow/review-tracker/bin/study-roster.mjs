@@ -4,9 +4,11 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { enrollExperiment } from "../server/experiment.mjs";
-import { rosterDigest, sha256 } from "./study-canonical.mjs";
+import { canonicalJson, rosterDigest, sha256 } from "./study-canonical.mjs";
 
 const ASSIGNMENT_METHOD = "randomized complete blocks (seeded permutation per block)";
+const HELD_OUT_ROLES = ["development", "validation", "confirmatory", "tuning", "held_out"];
+const CONFIRMATORY_ROLES = new Set(["confirmatory", "held_out"]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/; // the server/experiment.mjs id rule; it excludes ":"
 const HEX64 = /^[0-9a-fA-F]{64}$/;
 const isId = (v) => typeof v === "string" && SAFE_ID.test(v);
@@ -87,6 +89,14 @@ function validate(protocol, tasks, directory) {
     if (typeof arm.description !== "string" || arm.description.length < 6) throw new Error(`arm ${arm.arm_id} description shorter than 6 characters`);
     if (!isObject(arm.workflow) || !isObject(arm.workflow.models) || !Object.keys(arm.workflow.models).length) throw new Error(`arm ${arm.arm_id} needs models`);
     if (!isObject(arm.workflow.budgets) || !Object.keys(arm.workflow.budgets).length) throw new Error(`arm ${arm.arm_id} needs budgets`);
+    if (arm.workflow.treatment !== undefined) {
+      const t = arm.workflow.treatment;
+      if (!isObject(t)) throw new Error(`arm ${arm.arm_id} treatment must be an object`);
+      for (const key of ["provider", "harness", "harness_version", "reasoning_effort"]) {
+        if (t[key] !== undefined && !isText(t[key])) throw new Error(`arm ${arm.arm_id} treatment.${key} must be a non-empty string`);
+      }
+      if (t.budget !== undefined && !isObject(t.budget)) throw new Error(`arm ${arm.arm_id} treatment.budget must be an object`);
+    }
   }
   if (protocol.seed !== undefined && !(typeof protocol.seed === "string" && /^[0-9a-fA-F]{64}$/.test(protocol.seed))) throw new Error("seed must be 64 hexadecimal characters");
   const protocolBytes = readFileOrRefuse(protocol.evaluation_protocol_file, "evaluation_protocol_file");
@@ -98,12 +108,13 @@ function validate(protocol, tasks, directory) {
     if (!isObject(entry)) throw new Error("each held_out entry must be an object");
     if (Object.hasOwn(entry, "content")) throw new Error(`held-out entry ${entry.id} must not carry content`);
     if (!isId(entry.id)) throw new Error("held-out entry id must be a safe identifier");
-    if (entry.role !== "tuning" && entry.role !== "held_out") throw new Error(`held-out entry ${entry.id} role must be tuning or held_out`);
+    if (!HELD_OUT_ROLES.includes(entry.role)) throw new Error(`held-out entry ${entry.id} role must be one of ${HELD_OUT_ROLES.join(", ")}`);
     if (typeof entry.sha256 !== "string" || !HEX64.test(entry.sha256)) throw new Error(`held-out entry ${entry.id} needs a 64-hex sha256`);
     if (entry.path !== undefined && !isText(entry.path)) throw new Error(`held-out entry ${entry.id} path must be a non-empty string`);
     const digest = entry.sha256.toLowerCase();
-    const seen = roles.get(digest) ?? new Set(); seen.add(entry.role); roles.set(digest, seen);
-    if (seen.size > 1) throw new Error(`tuning and held-out share sha256 ${digest}`);
+    const roleClass = CONFIRMATORY_ROLES.has(entry.role) ? "confirmatory" : "non_confirmatory";
+    const seen = roles.get(digest) ?? new Set(); seen.add(roleClass); roles.set(digest, seen);
+    if (seen.size > 1) throw new Error(`tuning and held-out share sha256 ${digest} (confirmatory and non-confirmatory roles must be disjoint)`);
     return { id: entry.id, role: entry.role, sha256: digest, ...(entry.path !== undefined ? { path: entry.path } : {}) };
   });
 
@@ -176,6 +187,12 @@ export function assignStudyV2(protocol, tasks, directory, options = {}) {
     const content = JSON.stringify(manifest, null, 2) + "\n";
     return { manifest, content, manifest_sha256: sha256(content) };
   });
+  const arm_treatment_digests = Object.fromEntries(
+    protocol.arms.map((arm) => [
+      arm.arm_id,
+      sha256(canonicalJson({ workflow: arm.workflow, harness_version: protocol.harness_version })),
+    ]),
+  );
   const study = {
     schema_version: 2,
     assigned_at: new Date().toISOString(),
@@ -183,6 +200,7 @@ export function assignStudyV2(protocol, tasks, directory, options = {}) {
     protocol_sha256,
     seed,
     arms: protocol.arms,
+    arm_treatment_digests,
     held_out: heldOut,
     roster_sha256,
     episodes: episodes.map((e, i) => ({
