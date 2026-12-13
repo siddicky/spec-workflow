@@ -147,6 +147,54 @@ test("P-6.1 parsePlan extracts witness_polarity for single, multiple, and duplic
   assert.equal(Object.hasOwn(multiRepoLegacy.acs[1].check, "witness_polarity"), false);
   assert.equal(multiRepoLegacy.acs[2].repo, "required-behavior");
   assert.equal(multiRepoLegacy.acs[2].check.witness_polarity, "forbidden-behavior");
+
+  const inlineHtmlCases = parse(
+    makePlan([
+      "| AC-1 | 1 | [forbidden-behavior]<!-- witness note -->(docs/witnesses.md) `node --version` |",
+      "| AC-2 | 1 | See [forbidden-<wbr>behavior] `node --version` |",
+      '| AC-3 | 1 | <!-- [required-behavior] --> <span title="[state-preservation]">note</span> [forbidden-behavior] `node --version` |',
+      '| AC-4 | 1 | <span title="[forbidden-behavior]">note</span> `node --version` |',
+    ]),
+  );
+  assert.deepEqual(inlineHtmlCases.problems, []);
+  assert.equal(inlineHtmlCases.acs[0].check.witness_polarity, "forbidden-behavior");
+  assert.equal(Object.hasOwn(inlineHtmlCases.acs[1].check, "witness_polarity"), false);
+  assert.equal(inlineHtmlCases.acs[2].check.witness_polarity, "forbidden-behavior");
+  assert.equal(Object.hasOwn(inlineHtmlCases.acs[3].check, "witness_polarity"), false);
+
+  const htmlPipeNoSep = parse(
+    [
+      "## Steps",
+      "1. Implement part 1.",
+      "   Files: `src/part-1.mjs`",
+      "   Depends on: none",
+      "",
+      "## AC trace table",
+      "| AC-1 | 1 | <!-- a | b --> [forbidden-behavior] `node --version` |",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(htmlPipeNoSep.problems, []);
+  assert.equal(htmlPipeNoSep.acs[0].check.witness_polarity, "forbidden-behavior");
+
+  const multilineCommentCell = parse(
+    [
+      "## Steps",
+      "1. Implement part 1.",
+      "   Files: `src/part-1.mjs`",
+      "   Depends on: none",
+      "",
+      "## AC trace table",
+      "| AC-1 | 1 | [forbidden-behavior] `node --version` <!-- [required-behavior]",
+      "--> |",
+      "Prose <!-- [required-behavior]",
+      "--> | AC-2 | 1 | [forbidden-behavior] `node --version` |",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(multilineCommentCell.problems, []);
+  assert.equal(multilineCommentCell.acs[0].check.witness_polarity, "forbidden-behavior");
+  assert.equal(multilineCommentCell.acs[1].check.witness_polarity, "forbidden-behavior");
 });
 
 test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and preserves untagged legacy plans", () => {
@@ -285,6 +333,19 @@ test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and p
   assert.deepEqual(legacyWithEscapedLink.warnings, []);
   assert.deepStrictEqual(legacyWithEscapedLink.acs, legacy.acs);
 
+  const legacyWithHtmlBreakInLabel = parse(
+    makePlan([
+      "| AC-1 | 1 | [behavioral_test] [new] See [forbidden-<wbr>behavior] `node --version` |",
+      "| AC-2 | 2 | [regression_check] [existing] `node --version` |",
+      "| AC-3 | 1, 2 | `node --version` |",
+    ], { steps: 2 }),
+  );
+  assert.deepEqual(legacyWithHtmlBreakInLabel.problems, []);
+  assert.deepEqual(legacyWithHtmlBreakInLabel.warnings, []);
+  assert.deepStrictEqual(legacyWithHtmlBreakInLabel.acs, legacy.acs);
+  assert.deepStrictEqual(legacyWithHtmlBreakInLabel.tasks[0].local_checks, legacy.tasks[0].local_checks);
+  assert.deepStrictEqual(legacyWithHtmlBreakInLabel.mergeChecks, legacy.mergeChecks);
+
   const falsePairingCases = [
     [
       makePlan([
@@ -316,6 +377,16 @@ test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and p
     [
       makePlan([
         "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] `[required-behavior]` `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] [required-<!-- witness note -->behavior] `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] <!-- [required-behavior] --> `node --version` |",
       ]),
     ],
     [

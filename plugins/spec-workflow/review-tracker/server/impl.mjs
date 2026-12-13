@@ -207,11 +207,14 @@ const LONE_CR = "";
 // hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
+const RAW_LINES = Symbol("rawLines");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
   const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
+  const raw = [...src];
+  const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
     for (let l = from.l; l < end && l < visible.length; l++) {
@@ -224,7 +227,10 @@ function markdownOf(lines) {
   for (const t of tokens) {
     if (t.type === "tr_open") row = t.map;
     if (HIDDEN_BLOCKS.has(t.type) && t.map) {
-      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) visible[i] = "";
+      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
+        visible[i] = "";
+        raw[i] = "";
+      }
       continue;
     }
     if (t.type !== "inline" || !t.children?.some((c) => c.type === "html_inline")) continue;
@@ -248,6 +254,13 @@ function markdownOf(lines) {
       const first = find(frags[0], at, end);
       if (!first) continue;
       if (frags.length === 1) {
+        const rawC = first.c + shift[first.l];
+        if (frags[0].includes("|") && raw[first.l].slice(rawC, rawC + frags[0].length) === frags[0]) {
+          raw[first.l] = raw[first.l].slice(0, rawC) + "<!-- -->" + raw[first.l].slice(rawC + frags[0].length);
+          shift[first.l] += 8 - frags[0].length;
+        } else {
+          shift[first.l] += frags[0].length;
+        }
         visible[first.l] = visible[first.l].slice(0, first.c) + visible[first.l].slice(first.c + frags[0].length);
         at = first;
         continue;
@@ -257,16 +270,34 @@ function markdownOf(lines) {
       const last = frags[frags.length - 1];
       const j = visible[lastL].indexOf(last);
       if (j < 0) continue;
+      const rawC = first.c + shift[first.l];
+      if (raw[first.l].slice(rawC, rawC + frags[0].length) === frags[0]) {
+        raw[first.l] = raw[first.l].slice(0, rawC) + "<!-- -->";
+      }
       visible[first.l] = visible[first.l].slice(0, first.c);
-      for (let l = first.l + 1; l < lastL; l++) visible[l] = "";
+      for (let l = first.l + 1; l < lastL; l++) {
+        visible[l] = "";
+        raw[l] = "";
+      }
       const prefix = visible[lastL].match(/^[\s>]*/)[0];
+      const rawJ = j + shift[lastL];
+      if (raw[lastL].slice(rawJ, rawJ + last.length) === last) {
+        const rawPrefix = raw[lastL].match(/^[\s>]*/)[0];
+        raw[lastL] = rawPrefix + "<!-- -->" + raw[lastL].slice(rawJ + last.length);
+        shift[lastL] = rawPrefix.length + 8 - prefix.length;
+      }
       visible[lastL] = prefix + visible[lastL].slice(j + last.length);
       at = { l: lastL, c: prefix.length };
     }
     // a line the cut left blank (it held only HTML) is empty, as a hidden block's line is
-    for (let l = start; l < end; l++) if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
+    for (let l = start; l < end; l++) {
+      if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) {
+        visible[l] = "";
+        raw[l] = "";
+      }
+    }
   }
-  return { tokens, visible, references: env.references ?? {} };
+  return { tokens, visible, raw, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -398,14 +429,17 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, references } = markdownOf(lines);
+  const { tokens, visible, raw, references } = markdownOf(lines);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
   heads.forEach((i, k) => {
     const next = heads[k + 1];
-    const sec = visible.slice(tokens[i].map[1], next === undefined ? lines.length : tokens[next].map[0]);
+    const from = tokens[i].map[1];
+    const to = next === undefined ? lines.length : tokens[next].map[0];
+    const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
+    Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -640,14 +674,26 @@ function parseStepRefs(cell) {
   return [...set].sort((x, y) => x - y);
 }
 
+function rawTableRow(rawLine, visibleLine) {
+  const firstPipe = rawLine.indexOf("|");
+  if (firstPipe < 0) return rawLine;
+  const end = visibleLine.trimEnd().endsWith("|") ? rawLine.lastIndexOf("|") + 1 : rawLine.length;
+  return rawLine.slice(firstPipe, Math.max(firstPipe, end));
+}
+
 function parseAcTable(lines) {
+  const rawLines = lines?.[RAW_LINES];
   const rows = [];
-  for (const line of lines) {
+  for (let i = 0; i < (lines?.length ?? 0); i++) {
+    const line = lines[i];
     if (!/^\s*\|/.test(line)) continue;
     const cells = splitRow(line);
     if (cells.length < 3 || /^:?-{2,}:?$/.test(cells[0]) || /^ac$/i.test(cells[0])) continue;
     const id = cells[0].replace(/[`*]/g, "").trim().match(/^AC-?\d+/i)?.[0];
-    if (id) rows.push({ ac: id.toUpperCase(), delivering: cells[1], verified: cells[2] });
+    if (!id) continue;
+    const rawLine = rawLines?.[i];
+    const verifiedRaw = rawLine !== undefined && rawLine !== line ? (splitRow(rawTableRow(rawLine, line))[2] ?? cells[2]) : cells[2];
+    rows.push({ ac: id.toUpperCase(), delivering: cells[1], verified: cells[2], verifiedRaw });
   }
   return rows;
 }
@@ -1152,7 +1198,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     // its own repo's worktree and nothing else
     const stepRepo = refs.length === 1 ? steps.find((s) => s.n === refs[0])?.repo : null;
     const local = refs.length === 1 && check !== null && (!aliases || home === stepRepo);
-    const polarities = parseWitnessPolarities(r.verified, { aliases: declared?.aliases, references: secs[REF_DEFS] });
+    const polarities = parseWitnessPolarities(r.verifiedRaw ?? r.verified, { aliases: declared?.aliases, references: secs[REF_DEFS] });
     if (polarities.length) {
       const acKey = acNum(r.ac);
       let entry = acPolarities.get(acKey);
