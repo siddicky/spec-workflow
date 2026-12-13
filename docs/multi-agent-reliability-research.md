@@ -58,19 +58,22 @@ NL2FullStack ([arXiv:2612.11756](https://arxiv.org/abs/2612.11756), 2,225 execut
   - `state-preservation` (rejected or failed operations do not corrupt protected state or consume valid attempts)
   See [reliability contracts](reliability.md) and [spec and plan format](plan-format.md) for optional AC trace table polarity tags (`[required-behavior]`, `[forbidden-behavior]`, `[state-preservation]`) and the non-blocking one-sided prohibition lint warning.
 - **6-control evaluator qualification**: NL2FullStack qualifies graders against known-good, no-op, and near-miss implementations. Before an evaluator supports confirmatory claims in `review-tracker`, it must be qualified against all six control kinds:
-  - `reference`: `pass`
-  - `valid_alternative`: `pass`
-  - `noop`: `fail`
-  - `over_permissive`: `fail`
-  - `over_restrictive`: `fail`
-  - `invalid_state_transition`: `fail`
+  - `reference`: expected `pass`
+  - `valid_alternative`: expected `pass`
+  - `noop`: expected `fail`
+  - `over_permissive`: expected `fail`
+  - `over_restrictive`: expected `fail`
+  - `invalid_state_transition`: expected `fail`
 - **Joint treatment identity**: On a 20-task NL2FullStack subset comparing OpenHands and OpenCode at matched 40-minute limits, switching CLI harness shifted pass rates by +17 pp for GPT-5.6 Sol and +23 pp for Qwen3.8-Max. Model, CLI harness, `harness_version`, `reasoning_effort`, execution `budget`, and workflow policy therefore jointly constitute the experimental treatment (`workflow.treatment` and canonical `treatment_digest` in the [experiment guide](experiments.md)).
 
 ### RSI-Exam 1.0 — visible-to-hidden generalization loss and 3-tier corpus exposure
 
 RSI-Exam 1.0 ([arXiv:2612.12838](https://arxiv.org/abs/2612.12838), 1,520 rollouts across 80 tasks—35 public and 45 private—and 19 model–harness systems) reports that every evaluated system degraded on unseen hidden inputs relative to visible inputs, with a 14.2% mean relative score reduction (range 8.1%–20.4%) and rank changes between visible and hidden evaluations. Top systems more consistently used independent development validation (35/40 vs 9/40), checked run-to-run noise (30/40 vs 8/40), and rejected gains limited to visible data (35/40 vs 11/40).
 
-- **3-tier corpus partitions**: Separate policy development from final claims using `development`, `validation`, and `confirmatory` corpus roles (alongside legacy `tuning` and `held_out`), enforcing cross-class SHA-256 disjointness between confirmatory-class (`confirmatory`, `held_out`) and non-confirmatory-class (`development`, `validation`, `tuning`) digests.
+- **3-tier corpus partitions**: Separate policy optimization, candidate selection, and final claims using `development`, `validation`, and `confirmatory` corpus roles (alongside legacy `tuning` and `held_out`), enforcing cross-class SHA-256 disjointness between confirmatory-class (`confirmatory`, `held_out`) and non-confirmatory-class (`development`, `validation`, `tuning`) digests:
+  - `development`: iterative tuning, debugging, and optimization.
+  - `validation`: comparing and selecting candidates, policies, or methods before freezing for confirmatory evaluation.
+  - `confirmatory`: fresh, single-use final evaluation never previously exposed to an optimizer.
 - **Exposure accounting**: Track optimizer exposure with append-only `corpus_exposure` observations and the shared `<archiveRoot>/.corpus-exposures/` ledger (`study.mjs expose`). Any confirmatory corpus digest with `exposed_to_optimizer: true` disqualifies confirmatory eligibility (`confirmatory_eligible: false`) while preserving all episode data.
 - **S08 adaptive PBT**: Evaluate new adaptive property-based testing candidates against fresh, unexposed mutant corpora alongside mandatory `clean` control rows under matched budgets (`guided-compare.mjs --purpose` and `--exposure-log`).
 

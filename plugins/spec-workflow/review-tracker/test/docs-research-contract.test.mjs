@@ -113,11 +113,50 @@ function assertShellBlocksRunnable(relPath, markdown) {
 function assertControlExpectation(text, kind, expected) {
   const line = text
     .split("\n")
-    .find((l) => new RegExp(`\\b${kind}\\b`).test(l));
+    .find((l) => new RegExp(`^\\s*-\\s+\`${kind}\`:`).test(l));
   assert.ok(line, `missing qualification control line for ${kind}`);
   const opposite = expected === "pass" ? "fail" : "pass";
-  assert.match(line, new RegExp(`\\b${expected}\\b`, "i"), `${kind} must expect ${expected}: ${line}`);
+  assert.match(
+    line,
+    new RegExp(`^\\s*-\\s+\`${kind}\`:\\s+expected\\s+\`${expected}\`\\s*$`),
+    `${kind} must declare exact non-negated expected \`${expected}\`: ${line}`,
+  );
   assert.doesNotMatch(line, new RegExp(`\\b${opposite}\\b`, "i"), `${kind} must not expect ${opposite}: ${line}`);
+  assert.doesNotMatch(line, /\b(?:not|never|no|without)\b/i, `${kind} must not negate expectation: ${line}`);
+}
+
+function extractBoldParagraph(markdown, boldHeadingPrefix) {
+  const paragraph = markdown
+    .split(/\n{2,}/)
+    .find((p) => p.startsWith(`**${boldHeadingPrefix}`));
+  assert.ok(paragraph, `missing paragraph starting with **${boldHeadingPrefix}`);
+  return paragraph;
+}
+
+function assertThreeTierRoles(text, { quoted }) {
+  const tok = (role) => (quoted ? `\`"${role}"\`` : `\`${role}\``);
+  for (const role of ["development", "validation", "confirmatory"]) {
+    assert.doesNotMatch(
+      text,
+      new RegExp(`${tok(role)}\\s*(?::|is(?:\\s+used)?)\\s*(?:not|never)\\b`, "i"),
+      `${role} tier operational role must not be negated`,
+    );
+  }
+  assert.match(
+    text,
+    new RegExp(`${tok("development")}[^\\n.]*(?:iterative\\s+)?tuning[^\\n.]*optimization`, "i"),
+    "missing operational role for development tier",
+  );
+  assert.match(
+    text,
+    new RegExp(`${tok("validation")}[^\\n.]*comparing and selecting candidates[^\\n.]*before[^\\n.]*confirmatory`, "i"),
+    "missing operational role for validation tier",
+  );
+  assert.match(
+    text,
+    new RegExp(`${tok("confirmatory")}[^\\n.]*fresh[^\\n.]*final evaluation[^\\n.]*never[^\\n.]*exposed to an optimizer`, "i"),
+    "missing operational role for confirmatory tier",
+  );
 }
 
 test("P-9.1 research, experiments, reliability, and plan-format docs satisfy schema, CLI, polarity, and formatting contracts without HTML comments or .git", () => {
@@ -203,6 +242,7 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(rsi, /19 model–harness systems/);
   assert.match(rsi, /35\/40 vs 9\/40[^\n]*30\/40 vs 8\/40[^\n]*35\/40 vs 11\/40/);
   assert.match(rsi, /\bdevelopment\b.*\bvalidation\b.*\bconfirmatory\b/);
+  assertThreeTierRoles(rsi, { quoted: false });
   assert.match(rsi, /corpus_exposure/);
   assert.match(rsi, /\.corpus-exposures/);
   assert.match(rsi, /exposed_to_optimizer:\s*true[^\n]*confirmatory_eligible:\s*false/);
@@ -246,7 +286,11 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   );
   assert.match(schema2, /"development".*"validation".*"confirmatory"/);
   assert.match(schema2, /confirmatory-class.*"confirmatory".*"held_out".*disjoint.*"development".*"validation".*"tuning"/i);
-  assert.match(schema2, /corpus_digest.*candidate_digest.*purpose.*protocol_digest.*evaluation_id.*exposed_to_optimizer/);
+  const threeTier = extractBoldParagraph(schema2, "Three-tier partitions and exposure accounting");
+  assert.match(threeTier, /"development".*"validation".*"confirmatory"/);
+  assert.match(threeTier, /"confirmatory".*"held_out".*confirmatory-class.*"development".*"validation".*"tuning".*non-confirmatory-class.*hard-refuses any `sha256` shared across classes/i);
+  assertThreeTierRoles(threeTier, { quoted: true });
+  assert.match(threeTier, /corpus_digest.*candidate_digest.*purpose.*protocol_digest.*evaluation_id.*exposed_to_optimizer/);
   for (const [kind, expected] of [
     ["reference", "pass"],
     ["valid_alternative", "pass"],
