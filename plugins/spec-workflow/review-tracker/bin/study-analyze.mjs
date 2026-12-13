@@ -16,11 +16,37 @@ const EXPECTED_QUALIFICATION_CONTROLS = {
   over_restrictive: "fail",
   invalid_state_transition: "fail",
 };
+const EXPOSURE_PURPOSES = ["development", "validation", "confirmatory"];
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
 const IMPORTANT = ["CRITICAL", "MAJOR"];
 const BASES = ["observed", "judgment", "unknown"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isId = (v) => typeof v === "string" && SAFE_ID.test(v);
+const isText = (v) => typeof v === "string" && v.trim().length > 0;
+const isValidIsoTimestamp = (v) => typeof v === "string" && ISO_TIMESTAMP.test(v) && Number.isFinite(Date.parse(v));
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+function isValidArchiveManifest(manifest) {
+  return isObject(manifest)
+    && manifest.schema_version === 1
+    && ["study_id", "episode_id", "task_id", "arm"].every((k) => isId(manifest[k]))
+    && ["hypothesis", "primary_metric", "evaluation_protocol", "assignment_method"].every((k) => isText(manifest[k]))
+    && isObject(manifest.workflow);
+}
+
+function isValidExposureRecord(rec) {
+  if (!isObject(rec)) return false;
+  if (typeof rec.corpus_digest !== "string" || !HEX64.test(rec.corpus_digest)) return false;
+  if (typeof rec.exposed_to_optimizer !== "boolean") return false;
+  if (rec.candidate_digest !== undefined && (typeof rec.candidate_digest !== "string" || !HEX64.test(rec.candidate_digest))) return false;
+  if (rec.protocol_digest !== undefined && (typeof rec.protocol_digest !== "string" || !HEX64.test(rec.protocol_digest))) return false;
+  if (rec.purpose !== undefined && !EXPOSURE_PURPOSES.includes(rec.purpose)) return false;
+  if (rec.evaluation_id !== undefined && !isText(rec.evaluation_id)) return false;
+  return true;
+}
 
 // {sum, n_measured, n_missing}: a missing value is counted as missing, never summed as 0.
 function summarize(values) {
@@ -370,6 +396,31 @@ function episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory =
     ) || rowDiagnostics.some((e) => e.startsWith("observations/") || e.startsWith("observations:")),
   );
 
+  const expectedProtoSha = typeof study.protocol_sha256 === "string" && HEX64.test(study.protocol_sha256)
+    ? study.protocol_sha256.toLowerCase()
+    : null;
+  const manifestProtoSha = typeof data?.manifest?.protocol_sha256 === "string" && HEX64.test(data.manifest.protocol_sha256)
+    ? data.manifest.protocol_sha256.toLowerCase()
+    : null;
+  const manifestDigestOk = !episode.manifest_sha256 || (manifestBytes !== null && sha256(manifestBytes) === episode.manifest_sha256);
+  const manifestTrusted = Boolean(
+    !manifestUnreadable
+    && manifestBytes !== null
+    && isValidArchiveManifest(data?.manifest)
+    && expectedProtoSha !== null
+    && manifestProtoSha === expectedProtoSha
+    && manifestDigestOk
+    && data.manifest.study_id === study.protocol?.study_id
+    && data.manifest.episode_id === episode.episode_id,
+  );
+  const manifestCorruptOnDisk = Boolean(
+    isConfirmatory
+    && (manifestUnreadable || (manifestBytes !== null && !manifestTrusted)),
+  );
+  if (manifestCorruptOnDisk && !manifestUnreadable) {
+    note("manifest.json: invalid, corrupt, or protocol_sha256-mismatched archive manifest");
+  }
+
   return {
     row: {
       block_id: episode.block_id, task_id: episode.task_id, arm_id: episode.arm_id, episode_id: episode.episode_id, evaluator_id: episode.evaluator_id,
@@ -390,6 +441,8 @@ function episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory =
     },
     observations: data?.observations ?? [],
     observationsUnreadable,
+    manifestTrusted,
+    manifestCorruptOnDisk,
     evaluationData: evaluation?.data ?? null,
   };
 }
@@ -397,28 +450,31 @@ function episodeRow(study, episode, archiveRoot, diagnostics, { isConfirmatory =
 function compareReceipts(a, b) {
   const ta = Date.parse(a?.recorded_at);
   const tb = Date.parse(b?.recorded_at);
-  if (Number.isFinite(ta) && Number.isFinite(tb)) {
-    if (ta !== tb) return ta - tb;
-  } else if (Number.isFinite(ta)) return 1;
-  else if (Number.isFinite(tb)) return -1;
-  const sa = String(a?.recorded_at ?? "");
-  const sb = String(b?.recorded_at ?? "");
-  if (sa !== sb) return sa < sb ? -1 : 1;
+  if (ta !== tb) return ta - tb;
   const ia = String(a?.id ?? "");
   const ib = String(b?.id ?? "");
   return ia < ib ? -1 : ia > ib ? 1 : 0;
 }
 
-function qualificationFailure(episodeId, qualId, receipts, protocolSha) {
+function qualificationFailure(episodeId, qualId, receipts, protocolSha, invalidReceiptReasons) {
   if (typeof qualId !== "string" || !qualId.trim()) {
     return `episode ${episodeId}: evaluation missing qualification_id`;
+  }
+  const invalidReason = invalidReceiptReasons?.get(qualId);
+  if (invalidReason) {
+    return `episode ${episodeId}: ${invalidReason}`;
   }
   const receipt = receipts.get(qualId);
   if (!receipt) {
     return `episode ${episodeId}: evaluator qualification ${qualId} not found`;
   }
-  const expectedProto = typeof protocolSha === "string" ? protocolSha.toLowerCase() : null;
-  const actualProto = typeof receipt.data?.protocol_sha256 === "string" ? receipt.data.protocol_sha256.toLowerCase() : null;
+  if (!isValidIsoTimestamp(receipt.recorded_at)) {
+    return `episode ${episodeId}: evaluator qualification ${qualId} has invalid recorded_at`;
+  }
+  const expectedProto = typeof protocolSha === "string" && HEX64.test(protocolSha) ? protocolSha.toLowerCase() : null;
+  const actualProto = typeof receipt.data?.protocol_sha256 === "string" && HEX64.test(receipt.data.protocol_sha256)
+    ? receipt.data.protocol_sha256.toLowerCase()
+    : null;
   if (!expectedProto || actualProto !== expectedProto) {
     return `episode ${episodeId}: evaluator qualification ${qualId} protocol_sha256 mismatch`;
   }
@@ -429,7 +485,10 @@ function qualificationFailure(episodeId, qualId, receipts, protocolSha) {
   } else {
     const byKind = new Map();
     for (const c of controls) {
-      if (!isObject(c) || typeof c.kind !== "string") continue;
+      if (!isObject(c) || typeof c.kind !== "string") {
+        badControls.push("malformed control entry");
+        continue;
+      }
       if (!Object.hasOwn(EXPECTED_QUALIFICATION_CONTROLS, c.kind)) {
         badControls.push(`${c.kind} (unknown)`);
         continue;
@@ -466,12 +525,14 @@ function readSharedExposures(archiveRoot, diagnostics) {
       unreadable = true;
       continue;
     }
-    const rec = parsed.value?.kind === "corpus_exposure" && isObject(parsed.value.data)
-      ? parsed.value.data
-      : isObject(parsed.value) && typeof parsed.value.corpus_digest === "string"
-        ? parsed.value
-        : null;
-    if (!rec || typeof rec.corpus_digest !== "string" || !rec.corpus_digest.trim() || typeof rec.exposed_to_optimizer !== "boolean") {
+    const val = parsed.value;
+    if (!isObject(val) || (val.kind !== undefined && val.kind !== "corpus_exposure")) {
+      diagnostics.push({ path: full, error: "invalid corpus_exposure record" });
+      unreadable = true;
+      continue;
+    }
+    const rec = val.kind === "corpus_exposure" ? val.data : val;
+    if (!isValidExposureRecord(rec)) {
       diagnostics.push({ path: full, error: "invalid corpus_exposure record" });
       unreadable = true;
       continue;
@@ -509,16 +570,41 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
   let confirmatory_eligible = null;
   if (isConfirmatory) {
     const receipts = new Map();
+    const invalidReceiptReasons = new Map();
     let archiveQualCorrupt = false;
-    for (const obs of results.flatMap((r) => r.observations)) {
-      if (obs?.kind !== "evaluator_qualification") continue;
-      const qualId = obs.data?.qualification_id;
-      if (!isObject(obs.data) || typeof qualId !== "string" || !qualId.trim()) {
+    for (const r of results) {
+      const qualObs = r.observations.filter((obs) => obs?.kind === "evaluator_qualification");
+      if (!qualObs.length) continue;
+      if (!r.manifestTrusted) {
         archiveQualCorrupt = true;
+        const msg = `episode ${r.row.episode_id}: archive manifest invalid or missing for evaluator qualification`;
+        r.row.diagnostics.push(msg);
+        if (!r.row.departures.includes(msg)) r.row.departures.push(msg);
+        diagnostics.push({ episode_id: r.row.episode_id, error: msg });
+        for (const obs of qualObs) {
+          const qualId = obs.data?.qualification_id;
+          if (isObject(obs.data) && typeof qualId === "string" && qualId.trim() && !invalidReceiptReasons.has(qualId)) {
+            invalidReceiptReasons.set(qualId, `evaluator qualification ${qualId} archived under invalid manifest`);
+          }
+        }
         continue;
       }
-      const prev = receipts.get(qualId);
-      if (!prev || compareReceipts(obs, prev) > 0) receipts.set(qualId, obs);
+      for (const obs of qualObs) {
+        const qualId = obs.data?.qualification_id;
+        if (!isObject(obs.data) || typeof qualId !== "string" || !qualId.trim()) {
+          archiveQualCorrupt = true;
+          continue;
+        }
+        if (!isValidIsoTimestamp(obs.recorded_at)) {
+          const msg = `evaluator qualification ${qualId} has invalid recorded_at`;
+          if (!invalidReceiptReasons.has(qualId)) invalidReceiptReasons.set(qualId, msg);
+          r.row.diagnostics.push(msg);
+          diagnostics.push({ episode_id: r.row.episode_id, error: msg });
+          continue;
+        }
+        const prev = receipts.get(qualId);
+        if (!prev || compareReceipts(obs, prev) > 0) receipts.set(qualId, obs);
+      }
     }
 
     const evaluated = [];
@@ -528,7 +614,7 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
         continue;
       }
       evaluated.push(r.row);
-      const err = qualificationFailure(r.row.episode_id, r.evaluationData.qualification_id, receipts, study.protocol_sha256);
+      const err = qualificationFailure(r.row.episode_id, r.evaluationData.qualification_id, receipts, study.protocol_sha256, invalidReceiptReasons);
       if (err) {
         r.row.confirmatory_eligible = false;
         r.row.diagnostics.push(err);
@@ -545,17 +631,19 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
         .map((e) => e.sha256.toLowerCase()),
     );
     const archiveExposureObs = results
-      .flatMap((r) => r.observations)
-      .filter((o) => o?.kind === "corpus_exposure");
-    const archiveExposureCorrupt = archiveExposureObs.some(
-      (o) => !isObject(o.data) || typeof o.data.corpus_digest !== "string" || typeof o.data.exposed_to_optimizer !== "boolean",
-    );
+      .flatMap((r) => r.observations.map((obs) => ({ episode_id: r.row.episode_id, obs })))
+      .filter(({ obs }) => obs?.kind === "corpus_exposure");
+    const invalidArchiveExposures = archiveExposureObs.filter(({ obs }) => !isValidExposureRecord(obs.data));
+    const archiveExposureCorrupt = invalidArchiveExposures.length > 0;
+    for (const { episode_id, obs } of invalidArchiveExposures) {
+      diagnostics.push({ episode_id, error: `invalid corpus_exposure record in episode ${episode_id}${obs?.id ? ` (${obs.id})` : ""}` });
+    }
     const archiveExposures = archiveExposureObs
-      .filter((o) => isObject(o.data))
-      .map((o) => o.data);
+      .filter(({ obs }) => isValidExposureRecord(obs.data))
+      .map(({ obs }) => obs.data);
     const { records: sharedExposures, unreadable: sharedLedgerUnreadable } = readSharedExposures(archiveRoot, diagnostics);
-    const episodeObsUnreadable = results.some((r) => r.observationsUnreadable);
-    const ledgerUnreadable = sharedLedgerUnreadable || archiveExposureCorrupt || archiveQualCorrupt || episodeObsUnreadable;
+    const episodeObsUnreadable = results.some((r) => r.observationsUnreadable || r.manifestCorruptOnDisk);
+    const ledgerUnreadable = sharedLedgerUnreadable || archiveExposureCorrupt || archiveQualCorrupt || episodeObsUnreadable || invalidReceiptReasons.size > 0;
     const exposedToOptimizer = [...archiveExposures, ...sharedExposures].some(
       (rec) => rec?.exposed_to_optimizer === true
         && typeof rec.corpus_digest === "string"

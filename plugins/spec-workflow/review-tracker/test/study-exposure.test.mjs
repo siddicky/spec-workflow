@@ -504,4 +504,61 @@ test("P-3.3 cross-study CLI analyze detects case-insensitive optimizer exposure 
   assert.equal(danglingEpObsAnalysis.episodes[0].confirmed_important_defects, 1);
   assert.ok(danglingEpObsAnalysis.diagnostics.some((d) => (d.error ?? "").includes("episode observations unreadable")));
   assert.ok(danglingEpObsAnalysis.episodes[0].departures.includes("episode observations unreadable"));
+
+  // Truncated/malformed corpus_digest in shared .corpus-exposures ledger must fail closed
+  const truncatedLedgerPath = path.join(ledgerDir, "truncated-digest.json");
+  fs.writeFileSync(truncatedLedgerPath, JSON.stringify({
+    schema_version: 1,
+    id: "exp-trunc-ledger",
+    recorded_at: "2026-01-01T01:00:00.000Z",
+    run_id: null,
+    kind: "corpus_exposure",
+    source: "harness",
+    data: {
+      corpus_digest: "abcdef01",
+      candidate_digest: "b".repeat(64),
+      purpose: "development",
+      protocol_digest: "c".repeat(64),
+      evaluation_id: "eval-trunc-ledger",
+      exposed_to_optimizer: true,
+    },
+    artifacts: [],
+  }));
+  const truncLedgerAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  fs.rmSync(truncatedLedgerPath);
+  assert.equal(truncLedgerAnalysis.confirmatory_eligible, false);
+  assert.equal(truncLedgerAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(truncLedgerAnalysis.episodes[0].verified_delivery, true);
+  assert.equal(truncLedgerAnalysis.episodes[0].confirmed_important_defects, 1);
+  assert.ok(truncLedgerAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(truncLedgerAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+
+  // Truncated/malformed corpus_digest in episode observations/ must fail closed
+  fs.mkdirSync(ep1Obs, { recursive: true });
+  const truncatedEpObsPath = path.join(ep1Obs, "truncated-ep-exposure.json");
+  fs.writeFileSync(truncatedEpObsPath, JSON.stringify({
+    schema_version: 1,
+    id: "exp-trunc-ep",
+    recorded_at: "2026-01-01T01:00:00.000Z",
+    run_id: null,
+    kind: "corpus_exposure",
+    source: "harness",
+    data: {
+      corpus_digest: "abcd",
+      candidate_digest: "b".repeat(64),
+      purpose: "development",
+      protocol_digest: "c".repeat(64),
+      evaluation_id: "eval-trunc-ep",
+      exposed_to_optimizer: true,
+    },
+    artifacts: [],
+  }));
+  const truncEpAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  fs.rmSync(truncatedEpObsPath);
+  assert.equal(truncEpAnalysis.confirmatory_eligible, false);
+  assert.equal(truncEpAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(truncEpAnalysis.episodes[0].verified_delivery, true);
+  assert.equal(truncEpAnalysis.episodes[0].confirmed_important_defects, 1);
+  assert.ok(truncEpAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(truncEpAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
 });

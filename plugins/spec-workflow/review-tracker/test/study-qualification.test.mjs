@@ -478,4 +478,73 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
   assert.equal(rPassFailNewer.episodes[0].confirmed_important_defects, 1);
   assert.ok(rPassFailNewer.episodes[0].diagnostics.some((d) => d.includes("qual-requal-newer") && d.includes("invalid_state_transition")));
   assert.ok(rPassFailNewer.episodes[0].departures.some((d) => d.includes("qual-requal-newer") && d.includes("invalid_state_transition")));
+
+  // 6. Extra null / non-object control entry in archived receipt must fail closed
+  const sExtraNull = makeConfirmatoryStudy(sb, { studyId: "conf-extra-null" });
+  addClosedBuild(sExtraNull.archive(0));
+  addQualificationObs(sExtraNull.archive(0), {
+    qualification_id: "qual-extra-null",
+    protocol_sha256: sExtraNull.study.protocol_sha256,
+    controls: [...passingControls(), null],
+    recorded_at: "2026-01-01T01:00:00.000Z",
+  });
+  addBoundEval(sExtraNull.archive(0), sExtraNull.study, { qualification_id: "qual-extra-null" });
+  const rExtraNull = analyzeStudyV2(sExtraNull.study, sb.experiments);
+  assert.equal(rExtraNull.confirmatory_eligible, false);
+  assert.equal(rExtraNull.episodes[0].confirmatory_eligible, false);
+  assert.equal(rExtraNull.episodes[0].verified_delivery, true);
+  assert.equal(rExtraNull.episodes[0].confirmed_important_defects, 1);
+  assert.ok(rExtraNull.episodes[0].diagnostics.some((d) => d.includes("qual-extra-null") && d.includes("malformed")));
+  assert.ok(rExtraNull.episodes[0].departures.some((d) => d.includes("qual-extra-null") && d.includes("malformed")));
+
+  // 7. Unparseable recorded_at alongside a passing receipt (or alone) must fail closed and disqualify qualification_id
+  const sBadTs = makeConfirmatoryStudy(sb, { studyId: "conf-bad-ts" });
+  addClosedBuild(sBadTs.archive(0));
+  addQualificationObs(sBadTs.archive(0), {
+    id: "q-valid-pass",
+    qualification_id: "qual-bad-ts",
+    protocol_sha256: sBadTs.study.protocol_sha256,
+    controls: passingControls(),
+    recorded_at: "2026-01-01T01:00:00.000Z",
+  });
+  addQualificationObs(sBadTs.archive(0), {
+    id: "q-corrupt-ts",
+    qualification_id: "qual-bad-ts",
+    protocol_sha256: sBadTs.study.protocol_sha256,
+    controls: passingControls(),
+    recorded_at: "not-an-iso-timestamp",
+  });
+  addBoundEval(sBadTs.archive(0), sBadTs.study, { qualification_id: "qual-bad-ts" });
+  const rBadTs = analyzeStudyV2(sBadTs.study, sb.experiments);
+  assert.equal(rBadTs.confirmatory_eligible, false);
+  assert.equal(rBadTs.episodes[0].confirmatory_eligible, false);
+  assert.equal(rBadTs.episodes[0].verified_delivery, true);
+  assert.equal(rBadTs.episodes[0].confirmed_important_defects, 1);
+  assert.ok(rBadTs.episodes[0].diagnostics.some((d) => d.includes("qual-bad-ts") && d.includes("recorded_at")));
+  assert.ok(rBadTs.episodes[0].departures.some((d) => d.includes("qual-bad-ts") && d.includes("recorded_at")));
+
+  // 8. Receipt archived under corrupt or protocol_sha256-mismatched manifest must NOT certify evaluations
+  for (const [label, corruptManifest] of [
+    ["corrupt-json", "{not-valid-json"],
+    ["mismatched-proto", (orig) => JSON.stringify({ ...JSON.parse(orig), protocol_sha256: "e".repeat(64) }, null, 2)],
+  ]) {
+    const sBadManifest = makeConfirmatoryStudy(sb, { studyId: `conf-bad-man-${label}` });
+    addClosedBuild(sBadManifest.archive(0));
+    addQualificationObs(sBadManifest.archive(1), {
+      qualification_id: `qual-bad-man-${label}`,
+      protocol_sha256: sBadManifest.study.protocol_sha256,
+      controls: passingControls(),
+      recorded_at: "2026-01-01T01:00:00.000Z",
+    });
+    const manifestPath1 = path.join(sBadManifest.archive(1), "manifest.json");
+    const origManifest1 = fs.readFileSync(manifestPath1, "utf8");
+    fs.writeFileSync(manifestPath1, typeof corruptManifest === "function" ? corruptManifest(origManifest1) : corruptManifest);
+    addBoundEval(sBadManifest.archive(0), sBadManifest.study, { qualification_id: `qual-bad-man-${label}` });
+    const rBadManifest = analyzeStudyV2(sBadManifest.study, sb.experiments);
+    assert.equal(rBadManifest.confirmatory_eligible, false, label);
+    assert.equal(rBadManifest.episodes[0].confirmatory_eligible, false, label);
+    assert.equal(rBadManifest.episodes[0].verified_delivery, true, label);
+    assert.equal(rBadManifest.episodes[0].confirmed_important_defects, 1, label);
+    assert.ok(rBadManifest.diagnostics.some((d) => (d.error ?? "").includes("manifest")), label);
+  }
 });
