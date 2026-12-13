@@ -214,12 +214,6 @@ test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .c
   assert.deepEqual(rosterJsonl.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 
   // Independent explicit --exposure-log directory before any shared ledger writes
-  const outNoFlagClean = path.join(sb.root, "out-no-flag-clean");
-  const resNoFlagClean = sb.runCompare("assign", "--out", outNoFlagClean, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
-  assert.equal(resNoFlagClean.status, 0, resNoFlagClean.stderr);
-  assert.equal(read(path.join(outNoFlagClean, "roster.json")).corpus_fresh, true);
-  assert.equal(read(path.join(outNoFlagClean, "roster.json")).confirmatory_eligible, true);
-
   const indepEnvelope = {
     schema_version: 1,
     id: "exp-indep-1",
@@ -247,6 +241,12 @@ test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .c
   assert.equal(rosterExplicitDir.corpus_fresh, false);
   assert.equal(rosterExplicitDir.confirmatory_eligible, false);
   assert.deepEqual(rosterExplicitDir.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  const outNoFlagClean = path.join(sb.root, "out-no-flag-clean");
+  const resNoFlagClean = sb.runCompare("assign", "--out", outNoFlagClean, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resNoFlagClean.status, 0, resNoFlagClean.stderr);
+  assert.equal(read(path.join(outNoFlagClean, "roster.json")).corpus_fresh, true);
+  assert.equal(read(path.join(outNoFlagClean, "roster.json")).confirmatory_eligible, true);
 
   // Directory of study.mjs expose JSON observation files + automatic scan when --exposure-log is omitted
   const exposedEvent = recordSharedLedgerExposure(sb, { digest: sb.heldDigest.toUpperCase(), exposedToOptimizer: true });
