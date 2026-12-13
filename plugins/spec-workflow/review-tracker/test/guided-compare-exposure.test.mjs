@@ -1,0 +1,322 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const cli = path.join(here, "guided-compare.mjs");
+const studyCli = path.join(here, "..", "bin", "study.mjs");
+const tuningDir = path.join(here, "mutants");
+const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+
+function digestJsonDir(dir) {
+  const files = fs.readdirSync(dir).filter((file) => file.endsWith(".json")).sort();
+  return sha256(files.map((file) => `${file}\t${sha256(fs.readFileSync(path.join(dir, file)))}\n`).join(""));
+}
+
+function setupSandbox(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "s08-exposure-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const held = path.join(root, "held");
+  fs.mkdirSync(held);
+  const mutant = { ...read(path.join(tuningDir, "impl-no-pause-off.json")), set: "heldout" };
+  fs.writeFileSync(path.join(held, "trial.json"), JSON.stringify(mutant));
+  const heldDigest = digestJsonDir(held);
+  const stateDir = path.join(root, "state");
+  const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: stateDir, REVIEW_TRACKER_NO_FSYNC: "1" };
+  const runCompare = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env, timeout: 30000 });
+  const runStudy = (...args) => spawnSync(process.execPath, [studyCli, ...args], { encoding: "utf8", env, timeout: 30000 });
+  return { root, held, heldDigest, stateDir, env, runCompare, runStudy };
+}
+
+function writeOfflineDriver(root, { cleanFalsePositiveOnGuided = false } = {}) {
+  const driver = path.join(root, "offline-driver.mjs");
+  fs.writeFileSync(
+    driver,
+    `import fs from "node:fs";
+import path from "node:path";
+const arg = (key) => process.argv[process.argv.indexOf(key) + 1];
+const arm = arg("--arm");
+const budget = Number(arg("--budget-calls"));
+const isCandidate = arg("--server").includes("/candidate/");
+const fp = ${Boolean(cleanFalsePositiveOnGuided)} && !isCandidate && arm === "guided";
+fs.writeFileSync(path.join(arg("--work"), "budget-seen.txt"), String(budget));
+const killed = isCandidate || fp;
+fs.writeFileSync(arg("--out"), JSON.stringify({
+  spent_calls: killed ? 2 : budget,
+  detection: killed ? { index: 0, class: fp ? "clean-fp" : "fixture" } : null,
+  coverage: { transitions: arm === "guided" ? { t_guided: 1 } : { t_seeded: 1 } },
+}));
+process.exitCode = killed ? 1 : 0;
+`,
+  );
+  return driver;
+}
+
+function recordSharedLedgerExposure(sb, { digest, exposedToOptimizer, studyId = "dev-prior-study" }) {
+  const inputs = path.join(sb.root, `inputs-${studyId}`);
+  fs.mkdirSync(inputs, { recursive: true });
+  const protocolDoc = path.join(inputs, "protocol.md");
+  fs.writeFileSync(protocolDoc, "prior development study\n");
+  const protocolFile = path.join(inputs, "protocol.json");
+  const tasksFile = path.join(inputs, "tasks.json");
+  fs.writeFileSync(
+    protocolFile,
+    JSON.stringify({
+      study_id: studyId,
+      hypothesis: "prior dev exposure",
+      primary_metric: "detected",
+      evaluation_protocol: "dev-v1",
+      evaluation_protocol_file: protocolDoc,
+      evaluation_window_days: 7,
+      missing_measurement_policy: "count as failure",
+      harness_version: "h-dev-1",
+      held_out: [{ id: "dev-corpus", role: "development", sha256: "f".repeat(64) }],
+      arms: [
+        { arm_id: "arm-alpha", description: "alpha baseline", workflow: { models: { g: "none" }, budgets: { calls: 10 } } },
+        { arm_id: "arm-beta", description: "beta candidate", workflow: { models: { g: "none" }, budgets: { calls: 10 } } },
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    tasksFile,
+    JSON.stringify([
+      { task_id: "task-1", block_id: "b-1", base_sha: "1".repeat(40) },
+      { task_id: "task-2", block_id: "b-1", base_sha: "1".repeat(40) },
+    ]),
+  );
+  const priorStudyDir = path.join(sb.root, `study-${studyId}`);
+  const assigned = sb.runStudy("assign", protocolFile, tasksFile, priorStudyDir);
+  assert.equal(assigned.status, 0, assigned.stderr);
+  const study = read(path.join(priorStudyDir, "study.json"));
+  const epArchive = path.join(sb.stateDir, "experiments", ".episodes-v2", study.episodes[0].episode_id);
+  const exposureFile = path.join(inputs, `exposure-${studyId}.json`);
+  fs.writeFileSync(
+    exposureFile,
+    JSON.stringify({
+      corpus_digest: digest,
+      candidate_digest: "b".repeat(64),
+      purpose: "development",
+      protocol_digest: study.protocol_sha256,
+      evaluation_id: "eval-prior-1",
+      exposed_to_optimizer: exposedToOptimizer,
+    }),
+  );
+  const exposed = sb.runStudy("expose", exposureFile, epArchive);
+  assert.equal(exposed.status, 0, exposed.stderr);
+  return JSON.parse(exposed.stdout);
+}
+
+test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .corpus-exposures, and preserves heldout==tuning disjointness refusal", (t) => {
+  const sb = setupSandbox(t);
+
+  // Default purpose is "validation"
+  const outDefault = path.join(sb.root, "out-default");
+  const resDefault = sb.runCompare("assign", "--out", outDefault, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resDefault.status, 0, resDefault.stderr);
+  const rosterDefault = read(path.join(outDefault, "roster.json"));
+  assert.equal(rosterDefault.purpose, "validation");
+  assert.equal(rosterDefault.corpus_fresh, true);
+  assert.equal(rosterDefault.confirmatory_eligible, false);
+  assert.deepEqual(rosterDefault.confirmatory_reasons, ["purpose is validation, not confirmatory"]);
+  assert.equal(read(path.join(outDefault, "study", "study.json")).held_out[0].role, "held_out");
+
+  // Explicit --purpose development
+  const outDev = path.join(sb.root, "out-dev");
+  const resDev = sb.runCompare("assign", "--out", outDev, "--purpose", "development", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resDev.status, 0, resDev.stderr);
+  const rosterDev = read(path.join(outDev, "roster.json"));
+  assert.equal(rosterDev.purpose, "development");
+  assert.equal(rosterDev.confirmatory_eligible, false);
+  assert.deepEqual(rosterDev.confirmatory_reasons, ["purpose is development, not confirmatory"]);
+  assert.equal(read(path.join(outDev, "study", "study.json")).held_out[0].role, "held_out");
+
+  // Invalid --purpose refused with zero writes
+  for (const badPurpose of ["production", ""]) {
+    const outBad = path.join(sb.root, `out-bad-purpose-${badPurpose || "empty"}`);
+    const res = sb.runCompare("assign", "--out", outBad, "--purpose", badPurpose, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /invalid --purpose/);
+    assert.equal(fs.existsSync(outBad), false);
+  }
+
+  // Malformed --exposure-log refused with zero writes
+  const badLogs = [
+    ["not-json.json", "{not-json"],
+    ["array-bad-digest.json", JSON.stringify([{ corpus_digest: "abc", exposed_to_optimizer: true }])],
+    ["flat-non-bool.json", JSON.stringify({ corpus_digest: sb.heldDigest, exposed_to_optimizer: "true" })],
+    ["bad-envelope-kind.json", JSON.stringify({ kind: "checkpoint", data: { corpus_digest: sb.heldDigest, exposed_to_optimizer: true } })],
+    ["bad-jsonl.jsonl", `${JSON.stringify({ corpus_digest: sb.heldDigest, exposed_to_optimizer: false })}\n{broken-line\n`],
+  ];
+  for (const [name, content] of badLogs) {
+    const logFile = path.join(sb.root, name);
+    fs.writeFileSync(logFile, content);
+    const outBadLog = path.join(sb.root, `out-bad-${name}`);
+    const res = sb.runCompare("assign", "--out", outBadLog, "--purpose", "confirmatory", "--exposure-log", logFile, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+    assert.notEqual(res.status, 0, `expected refusal for ${name}`);
+    assert.equal(fs.existsSync(outBadLog), false);
+  }
+  const missingOut = path.join(sb.root, "out-missing-log");
+  const missingRes = sb.runCompare("assign", "--out", missingOut, "--exposure-log", path.join(sb.root, "does-not-exist.json"), "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.notEqual(missingRes.status, 0);
+  assert.equal(fs.existsSync(missingOut), false);
+
+  // Valid --exposure-log formats: flat JSON array, JSONL, and directory of study.mjs expose envelopes
+  const flatArrayLog = path.join(sb.root, "flat-array.json");
+  fs.writeFileSync(
+    flatArrayLog,
+    JSON.stringify([
+      { corpus_digest: "9".repeat(64), exposed_to_optimizer: true },
+      { corpus_digest: sb.heldDigest.toUpperCase(), exposed_to_optimizer: false },
+    ]),
+  );
+  const outCleanLog = path.join(sb.root, "out-clean-log");
+  const resCleanLog = sb.runCompare("assign", "--out", outCleanLog, "--purpose", "confirmatory", "--exposure-log", flatArrayLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resCleanLog.status, 0, resCleanLog.stderr);
+  assert.equal(read(path.join(outCleanLog, "roster.json")).corpus_fresh, true);
+  assert.equal(read(path.join(outCleanLog, "roster.json")).confirmatory_eligible, true);
+  assert.equal(read(path.join(outCleanLog, "study", "study.json")).held_out[0].role, "confirmatory");
+
+  const jsonlLog = path.join(sb.root, "exposures.jsonl");
+  fs.writeFileSync(
+    jsonlLog,
+    [
+      JSON.stringify({ corpus_digest: "8".repeat(64), exposed_to_optimizer: false }),
+      JSON.stringify({ kind: "corpus_exposure", data: { corpus_digest: sb.heldDigest.toUpperCase(), exposed_to_optimizer: true } }),
+    ].join("\n") + "\n",
+  );
+  const outJsonl = path.join(sb.root, "out-jsonl");
+  const resJsonl = sb.runCompare("assign", "--out", outJsonl, "--purpose", "confirmatory", "--exposure-log", jsonlLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resJsonl.status, 0, resJsonl.stderr);
+  const rosterJsonl = read(path.join(outJsonl, "roster.json"));
+  assert.equal(rosterJsonl.corpus_fresh, false);
+  assert.equal(rosterJsonl.confirmatory_eligible, false);
+  assert.deepEqual(rosterJsonl.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  // Directory of study.mjs expose JSON observation files + automatic scan when --exposure-log is omitted
+  const exposedEvent = recordSharedLedgerExposure(sb, { digest: sb.heldDigest.toUpperCase(), exposedToOptimizer: true });
+  const sharedLedgerDir = path.join(sb.stateDir, "experiments", ".corpus-exposures");
+  assert.ok(fs.existsSync(path.join(sharedLedgerDir, `${exposedEvent.id}.json`)));
+
+  const outExplicitDir = path.join(sb.root, "out-explicit-dir");
+  const resExplicitDir = sb.runCompare("assign", "--out", outExplicitDir, "--purpose", "confirmatory", "--exposure-log", sharedLedgerDir, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resExplicitDir.status, 0, resExplicitDir.stderr);
+  assert.equal(read(path.join(outExplicitDir, "roster.json")).confirmatory_eligible, false);
+  assert.deepEqual(read(path.join(outExplicitDir, "roster.json")).confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  // Omitting --exposure-log still detects the exposure in <stateDir>/experiments/.corpus-exposures/
+  const outAutoScan = path.join(sb.root, "out-auto-scan");
+  const resAutoScan = sb.runCompare("assign", "--out", outAutoScan, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sb.held);
+  assert.equal(resAutoScan.status, 0, resAutoScan.stderr);
+  const rosterAuto = read(path.join(outAutoScan, "roster.json"));
+  assert.equal(rosterAuto.corpus_fresh, false);
+  assert.equal(rosterAuto.confirmatory_eligible, false);
+  assert.deepEqual(rosterAuto.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  // heldout == tuning collision preserves assignStudyV2 disjointness refusal
+  const collidingHeld = path.join(sb.root, "colliding-held");
+  fs.mkdirSync(collidingHeld);
+  for (const name of fs.readdirSync(tuningDir).filter((f) => f.endsWith(".json"))) {
+    fs.copyFileSync(path.join(tuningDir, name), path.join(collidingHeld, name));
+  }
+  const outCollision = path.join(sb.root, "out-collision");
+  const resCollision = sb.runCompare("assign", "--out", outCollision, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", collidingHeld);
+  assert.notEqual(resCollision.status, 0);
+  assert.match(resCollision.stderr, /share sha256/i);
+  assert.equal(fs.existsSync(path.join(outCollision, "study", "study.json")), false);
+  const errRecord = read(path.join(outCollision, "assignment-error.json"));
+  assert.match(errRecord.reason, /share sha256/i);
+  const collisionRoster = read(path.join(outCollision, "roster.json"));
+  assert.equal(collisionRoster.corpus_fresh, false);
+  assert.equal(collisionRoster.confirmatory_eligible, false);
+  assert.ok(collisionRoster.confirmatory_reasons.includes("held-out mutant digest matches tuning digest"));
+  const collisionResult = read(path.join(outCollision, "result.json"));
+  assert.equal(collisionResult.study_id, null);
+  assert.equal(collisionResult.corpus_fresh, false);
+  assert.equal(collisionResult.confirmatory_eligible, false);
+  assert.ok(collisionResult.confirmatory_reasons.includes("held-out mutant digest matches tuning digest"));
+});
+
+test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, corpus_fresh, matched budgets, and clean control rows/false positives into result.json", (t) => {
+  // 1. Fresh unexposed confirmatory run
+  const sbFresh = setupSandbox(t);
+  const driver = writeOfflineDriver(sbFresh.root);
+  const outFresh = path.join(sbFresh.root, "out-fresh");
+  const runFresh = sbFresh.runCompare("run", "--out", outFresh, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "7", "--heldout-dir", sbFresh.held, "--driver", driver);
+  assert.equal(runFresh.status, 0, runFresh.stderr);
+
+  const studyFresh = read(path.join(outFresh, "study", "study.json"));
+  assert.equal(studyFresh.protocol.purpose, "confirmatory");
+  assert.equal(studyFresh.held_out[0].role, "confirmatory");
+
+  const resultFresh = read(path.join(outFresh, "result.json"));
+  assert.equal(resultFresh.purpose, "confirmatory");
+  assert.equal(resultFresh.corpus_fresh, true);
+  assert.equal(resultFresh.confirmatory_eligible, true);
+  assert.deepEqual(resultFresh.confirmatory_reasons, []);
+  assert.match(resultFresh.confirmatory_scope, /study\.mjs analyze/);
+  assert.equal(resultFresh.matched_budgets, true);
+  assert.equal(resultFresh.clean_controls.total, 2);
+  assert.equal(resultFresh.clean_controls.false_positives, 0);
+  for (const arm of ["seeded", "guided"]) {
+    assert.deepEqual(resultFresh.arms[arm].budget, { tool_calls: 7, seq_timeout_sec: 60 });
+    assert.equal(resultFresh.arms[arm].budget_calls, 7);
+    assert.equal(resultFresh.arms[arm].clean_rows, 1);
+    assert.equal(resultFresh.arms[arm].clean_false_positives, 0);
+    assert.equal(resultFresh.arms[arm].heldout_killed, 1);
+  }
+  assert.equal(resultFresh.rows.length, 4);
+  for (const row of resultFresh.rows) {
+    assert.equal(row.outcome, row.mutant === "clean" ? "survived" : "killed");
+    assert.equal(row.commands[row.commands.indexOf("--budget-calls") + 1], "7");
+    const workBudget = fs.readFileSync(path.join(outFresh, "runs", String(row.seed), row.arm, row.mutant, "budget-seen.txt"), "utf8");
+    assert.equal(workBudget, "7");
+  }
+
+  // 2. Confirmatory run with clean-control false positive records clean_false_positives accurately
+  const fpDriver = writeOfflineDriver(sbFresh.root, { cleanFalsePositiveOnGuided: true });
+  const outFp = path.join(sbFresh.root, "out-fp");
+  const runFp = sbFresh.runCompare("run", "--out", outFp, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "6", "--heldout-dir", sbFresh.held, "--driver", fpDriver);
+  assert.equal(runFp.status, 0, runFp.stderr);
+  const resultFp = read(path.join(outFp, "result.json"));
+  assert.equal(resultFp.confirmatory_eligible, true);
+  assert.equal(resultFp.arms.seeded.clean_false_positives, 0);
+  assert.equal(resultFp.arms.guided.clean_false_positives, 1);
+  assert.equal(resultFp.clean_controls.total, 2);
+  assert.equal(resultFp.clean_controls.false_positives, 1);
+
+  // 3. Confirmatory run flagged via flat --exposure-log AND envelope --exposure-log propagates confirmatory_eligible: false
+  for (const [label, payload] of [
+    ["flat", { corpus_digest: sbFresh.heldDigest, exposed_to_optimizer: true }],
+    ["envelope", { kind: "corpus_exposure", source: "harness", data: { corpus_digest: sbFresh.heldDigest.toUpperCase(), exposed_to_optimizer: true } }],
+  ]) {
+    const expLog = path.join(sbFresh.root, `log-${label}.json`);
+    fs.writeFileSync(expLog, JSON.stringify(payload));
+    const outFlagged = path.join(sbFresh.root, `out-flagged-${label}`);
+    const ran = sbFresh.runCompare("run", "--out", outFlagged, "--purpose", "confirmatory", "--exposure-log", expLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbFresh.held, "--driver", driver);
+    assert.equal(ran.status, 0, ran.stderr);
+    const res = read(path.join(outFlagged, "result.json"));
+    assert.equal(res.purpose, "confirmatory");
+    assert.equal(res.corpus_fresh, false);
+    assert.equal(res.confirmatory_eligible, false);
+    assert.deepEqual(res.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+  }
+
+  // 4. Confirmatory run flagged via default shared ledger (.corpus-exposures/) when --exposure-log is omitted
+  const sbLedger = setupSandbox(t);
+  const ledgerDriver = writeOfflineDriver(sbLedger.root);
+  recordSharedLedgerExposure(sbLedger, { digest: sbLedger.heldDigest, exposedToOptimizer: true });
+  const outLedger = path.join(sbLedger.root, "out-ledger");
+  const runLedger = sbLedger.runCompare("run", "--out", outLedger, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbLedger.held, "--driver", ledgerDriver);
+  assert.equal(runLedger.status, 0, runLedger.stderr);
+  const resultLedger = read(path.join(outLedger, "result.json"));
+  assert.equal(resultLedger.purpose, "confirmatory");
+  assert.equal(resultLedger.corpus_fresh, false);
+  assert.equal(resultLedger.confirmatory_eligible, false);
+  assert.deepEqual(resultLedger.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+});
