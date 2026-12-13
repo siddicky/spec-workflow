@@ -1,5 +1,5 @@
 // Pins P-3.1 to P-3.3: three-tier corpus partitions, shared exposure ledger, and cross-study disqualifier.
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,6 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(here, "..", "bin");
 const { assignStudyV2 } = await import("../bin/study-roster.mjs");
 const { blindEpisodeV2 } = await import("../bin/study-packet.mjs");
+const { analyzeStudyV2 } = await import("../bin/study-analyze.mjs");
 
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const ARMS = ["baseline-arm", "candidate-arm"];
@@ -355,4 +356,61 @@ test("P-3.3 cross-study CLI analyze detects case-insensitive optimizer exposure 
   const analysisC = runConfirmatory("study-conf-C", cleanConfDigest.toLowerCase());
   assert.equal(analysisC.confirmatory_eligible, true);
   assert.equal(analysisC.episodes[0].confirmatory_eligible, true);
+
+  // Unreadable recorded exposure in shared .corpus-exposures ledger must fail closed (never confirmatory_eligible: true)
+  const studyC = JSON.parse(fs.readFileSync(path.join(sb.root, "study-study-conf-C", "study.json"), "utf8"));
+  const ledgerDir = path.join(sb.experiments, ".corpus-exposures");
+  const ledgerFiles = fs.readdirSync(ledgerDir).filter((f) => f.endsWith(".json"));
+  assert.ok(ledgerFiles.length > 0);
+  const unreadableTarget = path.join(ledgerDir, ledgerFiles[0]);
+
+  const origReadFileSync = fs.readFileSync;
+  const readMock = mock.method(fs, "readFileSync", function (p, ...rest) {
+    if (path.resolve(String(p)) === path.resolve(unreadableTarget)) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    return origReadFileSync.call(fs, p, ...rest);
+  });
+  let unreadFileAnalysis;
+  try {
+    unreadFileAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  } finally {
+    readMock.mock.restore();
+  }
+  assert.equal(unreadFileAnalysis.confirmatory_eligible, false);
+  assert.equal(unreadFileAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(unreadFileAnalysis.episodes[0].verified_delivery, true);
+  assert.equal(unreadFileAnalysis.episodes[0].confirmed_important_defects, 1);
+  assert.ok(unreadFileAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(unreadFileAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+
+  const origReaddirSync = fs.readdirSync;
+  const readdirMock = mock.method(fs, "readdirSync", function (p, ...rest) {
+    if (path.resolve(String(p)) === path.resolve(ledgerDir)) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    return origReaddirSync.call(fs, p, ...rest);
+  });
+  let unreadDirAnalysis;
+  try {
+    unreadDirAnalysis = analyzeStudyV2(studyC, sb.experiments);
+  } finally {
+    readdirMock.mock.restore();
+  }
+  assert.equal(unreadDirAnalysis.confirmatory_eligible, false);
+  assert.equal(unreadDirAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(unreadDirAnalysis.episodes[0].verified_delivery, true);
+  assert.ok(unreadDirAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(unreadDirAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
+
+  // Corrupt JSON in .corpus-exposures via CLI study.mjs analyze also fails closed
+  fs.writeFileSync(path.join(ledgerDir, "corrupt-entry.json"), "{not-valid-json");
+  const corruptRun = cli(sb, "study.mjs", ["analyze", path.join(sb.root, "study-study-conf-C", "study.json")]);
+  assert.equal(corruptRun.status, 0, corruptRun.stderr);
+  const corruptAnalysis = JSON.parse(corruptRun.stdout);
+  assert.equal(corruptAnalysis.confirmatory_eligible, false);
+  assert.equal(corruptAnalysis.episodes[0].confirmatory_eligible, false);
+  assert.equal(corruptAnalysis.episodes[0].verified_delivery, true);
+  assert.ok(corruptAnalysis.diagnostics.some((d) => (d.error ?? "").includes("corpus exposure ledger unreadable")));
+  assert.ok(corruptAnalysis.episodes[0].departures.includes("corpus exposure ledger unreadable"));
 });

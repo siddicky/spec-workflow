@@ -7,9 +7,20 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 process.env.REVIEW_TRACKER_NO_FSYNC = "1";
-const { canonicalJson, sha256 } = await import("../bin/study-canonical.mjs");
 const { assignStudyV2 } = await import("../bin/study-roster.mjs");
 const { analyzeStudyV2 } = await import("../bin/study-analyze.mjs");
+
+const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+function independentCanonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, (item) => (item === undefined || typeof item === "function" || typeof item === "symbol" ? "null" : independentCanonicalJson(item))).join(",")}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined && typeof value[k] !== "function" && typeof value[k] !== "symbol")
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${independentCanonicalJson(value[k])}`).join(",")}}`;
+}
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "study-treat-"));
 const stateDir = path.join(tmpRoot, "state");
@@ -176,26 +187,37 @@ test("P-5.1 assignStudyV2 and analyzeStudyV2 compute deterministic key-order-inv
   const snapshotArms = structuredClone(arms);
   const { study, dir } = makeStudy(arms, "h-1.0");
 
-  // study.arms and episode manifests remain unmutated
+  // study.arms, study.protocol.arms, study.json on disk, and episode manifests remain unmutated
+  const studyOnDisk = JSON.parse(fs.readFileSync(path.join(dir, "study.json"), "utf8"));
   assert.deepEqual(study.arms, snapshotArms);
+  assert.equal(JSON.stringify(studyOnDisk.arms), JSON.stringify(snapshotArms));
+  assert.equal(JSON.stringify(studyOnDisk.protocol.arms), JSON.stringify(snapshotArms));
+  assert.equal(studyOnDisk.arms.some((a) => "treatment_digest" in a), false);
+  assert.equal(studyOnDisk.protocol.arms.some((a) => "treatment_digest" in a), false);
+  assert.equal(studyOnDisk.episodes.some((e) => "treatment_digest" in e), false);
+  assert.deepEqual(Object.keys(studyOnDisk.arm_treatment_digests).sort(), ["arm-pbt-variant", "arm-seeded"]);
   for (const ep of study.episodes) {
     const manifestPath = path.join(stateDir, "experiments", ".episodes-v2", ep.episode_id, "manifest.json");
     const manifestBytes = fs.readFileSync(manifestPath);
     assert.equal(sha256(manifestBytes), ep.manifest_sha256);
     const manifest = JSON.parse(manifestBytes.toString("utf8"));
     assert.equal("treatment_digest" in manifest, false);
-    assert.deepEqual(manifest.workflow, snapshotArms.find((a) => a.arm_id === ep.arm_id).workflow);
-    assert.equal("treatment_digest" in JSON.parse(fs.readFileSync(path.join(dir, `${ep.episode_id}.experiment.json`), "utf8")), false);
+    assert.equal(JSON.stringify(manifest.workflow), JSON.stringify(snapshotArms.find((a) => a.arm_id === ep.arm_id).workflow));
+    const localManifestPath = path.join(dir, `${ep.episode_id}.experiment.json`);
+    const localManifestBytes = fs.readFileSync(localManifestPath);
+    assert.equal(sha256(localManifestBytes), ep.manifest_sha256);
+    assert.equal("treatment_digest" in JSON.parse(localManifestBytes.toString("utf8")), false);
   }
 
-  // Independent expected digest verification
-  const expectedSeeded = sha256(canonicalJson({ workflow: snapshotArms[0].workflow, harness_version: "h-1.0" }));
-  const expectedPbt = sha256(canonicalJson({ workflow: snapshotArms[1].workflow, harness_version: "h-1.0" }));
+  // Independent expected digest verification (without importing study-canonical.mjs)
+  const expectedSeeded = sha256(independentCanonicalJson({ workflow: snapshotArms[0].workflow, harness_version: "h-1.0" }));
+  const expectedPbt = sha256(independentCanonicalJson({ workflow: snapshotArms[1].workflow, harness_version: "h-1.0" }));
   assert.notEqual(expectedSeeded, expectedPbt, "arms differing only in test_generation must have distinct treatment_digest");
   assert.equal(study.arm_treatment_digests["arm-seeded"], expectedSeeded);
   assert.equal(study.arm_treatment_digests["arm-pbt-variant"], expectedPbt);
+  assert.deepEqual(studyOnDisk.arm_treatment_digests, study.arm_treatment_digests);
 
-  // Key-order invariance: re-ordered keys with identical test_generation produce the exact same digest
+  // Key-order invariance: re-ordered keys with identical test_generation produce the exact same digest in both assignStudyV2 and analyzeStudyV2
   const reorderedSameArm = {
     arm_id: "arm-seeded",
     description: "seeded generator",
@@ -214,21 +236,45 @@ test("P-5.1 assignStudyV2 and analyzeStudyV2 compute deterministic key-order-inv
   };
   const s2 = makeStudy([reorderedSameArm, arms[1]], "h-1.0");
   assert.equal(s2.study.arm_treatment_digests["arm-seeded"], expectedSeeded);
+  const analysis2 = analyzeStudyV2(s2.study, path.join(stateDir, "experiments"));
+  assert.equal(analysis2.arms["arm-seeded"].treatment_digest, expectedSeeded);
 
   // analyzeStudyV2 emits matching treatment_digest on arms[arm_id]
   const analysis = analyzeStudyV2(study, path.join(stateDir, "experiments"));
   assert.equal(analysis.arms["arm-seeded"].treatment_digest, expectedSeeded);
   assert.equal(analysis.arms["arm-pbt-variant"].treatment_digest, expectedPbt);
+  assert.notEqual(analysis.arms["arm-seeded"].treatment_digest, analysis.arms["arm-pbt-variant"].treatment_digest);
+
+  // Arms without workflow.treatment still get unconditional treatment_digest, and changing protocol.harness_version changes it
+  const legacyArms = [
+    { arm_id: "arm-legacy-a", description: "legacy arm a", workflow: { models: { executor_model: "m1" }, budgets: { wave_cap: 4 }, recovery_prompt: "v1" } },
+    { arm_id: "arm-legacy-b", description: "legacy arm b", workflow: { models: { executor_model: "m1" }, budgets: { wave_cap: 4 }, recovery_prompt: "v2" } },
+  ];
+  const sLegacy1 = makeStudy(legacyArms, "h-1.0");
+  const sLegacy2 = makeStudy(legacyArms, "h-2.0");
+  const expectedLegacy1A = sha256(independentCanonicalJson({ workflow: legacyArms[0].workflow, harness_version: "h-1.0" }));
+  const expectedLegacy2A = sha256(independentCanonicalJson({ workflow: legacyArms[0].workflow, harness_version: "h-2.0" }));
+  assert.notEqual(expectedLegacy1A, expectedLegacy2A);
+  assert.equal(sLegacy1.study.arm_treatment_digests["arm-legacy-a"], expectedLegacy1A);
+  assert.equal(sLegacy2.study.arm_treatment_digests["arm-legacy-a"], expectedLegacy2A);
+  assert.notEqual(sLegacy1.study.arm_treatment_digests["arm-legacy-a"], sLegacy1.study.arm_treatment_digests["arm-legacy-b"]);
+  assert.equal(analyzeStudyV2(sLegacy1.study, path.join(stateDir, "experiments")).arms["arm-legacy-a"].treatment_digest, expectedLegacy1A);
+  assert.equal(analyzeStudyV2(sLegacy2.study, path.join(stateDir, "experiments")).arms["arm-legacy-a"].treatment_digest, expectedLegacy2A);
 
   // Refusals for malformed treatment fields
   const invalidTreatments = [
     ["non-object treatment", "not-an-object"],
+    ["null treatment", null],
     ["array treatment", ["anthropic"]],
     ["non-string provider", { provider: 123 }],
+    ["empty provider", { provider: "" }],
     ["non-string harness", { harness: null }],
+    ["whitespace harness", { harness: "   " }],
     ["non-string harness_version", { harness_version: 1 }],
     ["non-string reasoning_effort", { reasoning_effort: false }],
     ["non-object budget", { budget: "high" }],
+    ["null budget", { budget: null }],
+    ["array budget", { budget: [] }],
   ];
   for (const [label, badTreatment] of invalidTreatments) {
     const badDir = path.join(tmpRoot, `bad-treat-${++counter}`);

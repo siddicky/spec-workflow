@@ -268,6 +268,14 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   ])];
   const builds = data?.runs.filter((r) => r.kind === "implement") ?? [];
 
+  const observationsUnreadable = Boolean(
+    data?.diagnostics?.some(
+      (d) => (d.status === "unreadable" || d.status === "corrupt_or_missing")
+        && typeof d.path === "string"
+        && (path.basename(d.path) === "observations" || path.basename(path.dirname(d.path)) === "observations"),
+    ) || rowDiagnostics.some((e) => e.startsWith("observations/") || e.startsWith("observations:")),
+  );
+
   return {
     row: {
       block_id: episode.block_id, task_id: episode.task_id, arm_id: episode.arm_id, episode_id: episode.episode_id, evaluator_id: episode.evaluator_id,
@@ -287,6 +295,7 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
       capture_diagnostics: data?.diagnostics ?? [{ status: "archive_missing" }],
     },
     observations: data?.observations ?? [],
+    observationsUnreadable,
     evaluationData: evaluation?.data ?? null,
   };
 }
@@ -350,24 +359,35 @@ function qualificationFailure(episodeId, qualId, receipts, protocolSha) {
 
 function readSharedExposures(archiveRoot, diagnostics) {
   const dir = path.join(archiveRoot, ".corpus-exposures");
-  if (!fs.existsSync(dir)) return [];
+  if (!fs.existsSync(dir)) return { records: [], unreadable: false };
   const listed = attempt(() => fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort());
   if (listed.error) {
     diagnostics.push({ path: dir, error: listed.error });
-    return [];
+    return { records: [], unreadable: true };
   }
   const records = [];
+  let unreadable = false;
   for (const file of listed.value) {
     const full = path.join(dir, file);
     const parsed = attempt(() => JSON.parse(fs.readFileSync(full, "utf8")));
     if (parsed.error) {
       diagnostics.push({ path: full, error: parsed.error });
+      unreadable = true;
       continue;
     }
-    if (parsed.value?.kind === "corpus_exposure" && isObject(parsed.value.data)) records.push(parsed.value.data);
-    else if (isObject(parsed.value) && typeof parsed.value.corpus_digest === "string") records.push(parsed.value);
+    const rec = parsed.value?.kind === "corpus_exposure" && isObject(parsed.value.data)
+      ? parsed.value.data
+      : isObject(parsed.value) && typeof parsed.value.corpus_digest === "string"
+        ? parsed.value
+        : null;
+    if (!rec || typeof rec.corpus_digest !== "string" || typeof rec.exposed_to_optimizer !== "boolean") {
+      diagnostics.push({ path: full, error: "invalid corpus_exposure record" });
+      unreadable = true;
+      continue;
+    }
+    records.push(rec);
   }
-  return records;
+  return { records, unreadable };
 }
 
 function armSummary(armId, rows, counters) {
@@ -429,25 +449,35 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
         .filter((e) => e && (e.role === "confirmatory" || e.role === "held_out") && typeof e.sha256 === "string")
         .map((e) => e.sha256.toLowerCase()),
     );
-    const archiveExposures = results
+    const archiveExposureObs = results
       .flatMap((r) => r.observations)
-      .filter((o) => o?.kind === "corpus_exposure" && isObject(o.data))
+      .filter((o) => o?.kind === "corpus_exposure");
+    const archiveExposureCorrupt = archiveExposureObs.some(
+      (o) => !isObject(o.data) || typeof o.data.corpus_digest !== "string" || typeof o.data.exposed_to_optimizer !== "boolean",
+    );
+    const archiveExposures = archiveExposureObs
+      .filter((o) => isObject(o.data))
       .map((o) => o.data);
-    const sharedExposures = readSharedExposures(archiveRoot, diagnostics);
+    const { records: sharedExposures, unreadable: sharedLedgerUnreadable } = readSharedExposures(archiveRoot, diagnostics);
+    const episodeObsUnreadable = results.some((r) => r.observationsUnreadable);
+    const ledgerUnreadable = sharedLedgerUnreadable || archiveExposureCorrupt || episodeObsUnreadable;
     const exposedToOptimizer = [...archiveExposures, ...sharedExposures].some(
       (rec) => rec?.exposed_to_optimizer === true
         && typeof rec.corpus_digest === "string"
         && confirmatoryDigests.has(rec.corpus_digest.toLowerCase()),
     );
 
-    if (exposedToOptimizer) {
-      const msg = "confirmatory corpus previously exposed to optimizer";
+    const markIneligible = (msg) => {
       diagnostics.push({ error: msg });
       for (const row of rows) {
         if (!row.departures.includes(msg)) row.departures.push(msg);
         if (row.confirmatory_eligible !== null) row.confirmatory_eligible = false;
       }
-    }
+    };
+
+    if (exposedToOptimizer) markIneligible("confirmatory corpus previously exposed to optimizer");
+    if (sharedLedgerUnreadable || archiveExposureCorrupt) markIneligible("corpus exposure ledger unreadable");
+    if (episodeObsUnreadable) markIneligible("episode observations unreadable");
 
     if (evaluated.length === 0) {
       diagnostics.push({ error: "no bound evaluations recorded" });
@@ -455,7 +485,8 @@ export function analyzeStudyV2(study, archiveRoot = path.join(stateDir(), "exper
 
     confirmatory_eligible = evaluated.length > 0
       && evaluated.every((row) => row.confirmatory_eligible === true)
-      && !exposedToOptimizer;
+      && !exposedToOptimizer
+      && !ledgerUnreadable;
   } else {
     for (const row of rows) row.confirmatory_eligible = null;
   }

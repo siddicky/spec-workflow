@@ -270,10 +270,15 @@ test("P-2.2 analyzeStudyV2 sets confirmatory_eligible true when every evaluated 
 test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible false with named diagnostics for missing/wrong/failing qualifications across all 6 controls", () => {
   const sb = sandbox("p23");
 
-  // 1. Zero bound evaluations
+  // 1. Zero bound evaluations (with a closed build to prove episode data is preserved)
   const sZero = makeConfirmatoryStudy(sb, { studyId: "conf-zero", purpose: "confirmatory", heldOut: [] });
+  addClosedBuild(sZero.archive(0));
   const rZero = analyzeStudyV2(sZero.study, sb.experiments);
   assert.equal(rZero.confirmatory_eligible, false);
+  assert.equal(rZero.episodes.length, 2);
+  assert.equal(rZero.episodes[0].delivered, true);
+  assert.equal(rZero.episodes[0].outcome, "complete");
+  assert.ok(rZero.episodes.every((e) => e.confirmatory_eligible === null));
   assert.ok(rZero.diagnostics.some((d) => (d.error ?? "").includes("no bound evaluations recorded")));
 
   // 2. Two evaluations where only one is qualified -> study confirmatory_eligible: false, episode data preserved
@@ -291,12 +296,16 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
   const rPartial = analyzeStudyV2(sPartial.study, sb.experiments);
   assert.equal(rPartial.confirmatory_eligible, false);
   assert.equal(rPartial.episodes[0].confirmatory_eligible, true);
+  assert.equal(rPartial.episodes[0].verified_delivery, true);
+  assert.equal(rPartial.episodes[0].confirmed_important_defects, 1);
   assert.equal(rPartial.episodes[1].confirmatory_eligible, false);
   assert.equal(rPartial.episodes[1].verified_delivery, true);
   assert.equal(rPartial.episodes[1].confirmed_important_defects, 1);
   assert.ok(rPartial.episodes[1].diagnostics.some((d) => d.includes(sPartial.study.episodes[1].episode_id) && d.includes("qualification_id")));
+  assert.ok(rPartial.episodes[1].departures.some((d) => d.includes(sPartial.study.episodes[1].episode_id) && d.includes("qualification_id")));
+  assert.ok(rPartial.diagnostics.some((d) => d.episode_id === sPartial.study.episodes[1].episode_id && (d.error ?? "").includes("qualification_id")));
 
-  // 3. Missing qualification_id reference & wrong-protocol receipt
+  // 3. Missing qualification_id reference & wrong-protocol receipt, plus mixed qualified + missing/wrong/failing in the same study
   const sRef = makeConfirmatoryStudy(sb, { studyId: "conf-ref-check" });
   addClosedBuild(sRef.archive(0));
   addClosedBuild(sRef.archive(1));
@@ -313,9 +322,66 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
   assert.equal(rRef.episodes[0].confirmatory_eligible, false);
   assert.equal(rRef.episodes[1].confirmatory_eligible, false);
   assert.equal(rRef.episodes[0].verified_delivery, true);
+  assert.equal(rRef.episodes[0].confirmed_important_defects, 1);
   assert.equal(rRef.episodes[1].verified_delivery, true);
+  assert.equal(rRef.episodes[1].confirmed_important_defects, 1);
   assert.ok(rRef.episodes[0].diagnostics.some((d) => d.includes(sRef.study.episodes[0].episode_id) && d.includes("qual-does-not-exist")));
-  assert.ok(rRef.episodes[1].diagnostics.some((d) => d.includes(sRef.study.episodes[1].episode_id) && d.includes("qual-wrong-proto")));
+  assert.ok(rRef.episodes[0].departures.some((d) => d.includes(sRef.study.episodes[0].episode_id) && d.includes("qual-does-not-exist")));
+  assert.ok(rRef.episodes[1].diagnostics.some((d) => d.includes(sRef.study.episodes[1].episode_id) && d.includes("qual-wrong-proto") && d.includes("protocol_sha256")));
+  assert.ok(rRef.episodes[1].departures.some((d) => d.includes(sRef.study.episodes[1].episode_id) && d.includes("qual-wrong-proto") && d.includes("protocol_sha256")));
+
+  const mixedCases = [
+    {
+      label: "missing",
+      qualId: "qual-missing-mix",
+      setup: () => {},
+      expectToken: "qual-missing-mix",
+    },
+    {
+      label: "wrong-protocol",
+      qualId: "qual-wrong-mix",
+      setup: (s) => addQualificationObs(s.archive(1), {
+        qualification_id: "qual-wrong-mix",
+        protocol_sha256: "e".repeat(64),
+        controls: passingControls(),
+        recorded_at: "2026-01-01T01:00:00.000Z",
+      }),
+      expectToken: "protocol_sha256",
+    },
+    {
+      label: "failing",
+      qualId: "qual-fail-mix",
+      setup: (s) => addQualificationObs(s.archive(1), {
+        qualification_id: "qual-fail-mix",
+        protocol_sha256: s.study.protocol_sha256,
+        controls: passingControls().map((c) => (c.kind === "valid_alternative" ? { kind: "valid_alternative", observed: "fail" } : c)),
+        recorded_at: "2026-01-01T01:00:00.000Z",
+      }),
+      expectToken: "valid_alternative",
+    },
+  ];
+  for (const mc of mixedCases) {
+    const sMix = makeConfirmatoryStudy(sb, { studyId: `conf-mix-${mc.label}` });
+    addClosedBuild(sMix.archive(0));
+    addClosedBuild(sMix.archive(1));
+    addQualificationObs(sMix.archive(0), {
+      qualification_id: "qual-ok-mix",
+      protocol_sha256: sMix.study.protocol_sha256,
+      controls: passingControls(),
+      recorded_at: "2026-01-01T01:00:00.000Z",
+    });
+    mc.setup(sMix);
+    addBoundEval(sMix.archive(0), sMix.study, { qualification_id: "qual-ok-mix" });
+    addBoundEval(sMix.archive(1), sMix.study, { qualification_id: mc.qualId });
+    const rMix = analyzeStudyV2(sMix.study, sb.experiments);
+    assert.equal(rMix.confirmatory_eligible, false, mc.label);
+    assert.equal(rMix.episodes[0].confirmatory_eligible, true, mc.label);
+    assert.equal(rMix.episodes[1].confirmatory_eligible, false, mc.label);
+    assert.equal(rMix.episodes[1].verified_delivery, true, mc.label);
+    assert.equal(rMix.episodes[1].confirmed_important_defects, 1, mc.label);
+    assert.ok(rMix.episodes[1].diagnostics.some((d) => d.includes(sMix.study.episodes[1].episode_id) && d.includes(mc.qualId) && d.includes(mc.expectToken)), mc.label);
+    assert.ok(rMix.episodes[1].departures.some((d) => d.includes(sMix.study.episodes[1].episode_id) && d.includes(mc.qualId) && d.includes(mc.expectToken)), mc.label);
+  }
 
   // 4. Every single one of the 6 controls flipped independently from passing matrix
   for (const target of passingControls()) {
@@ -333,33 +399,69 @@ test("P-2.3 analyzeStudyV2 preserves episode data and sets confirmatory_eligible
     assert.equal(rFlip.confirmatory_eligible, false, target.kind);
     assert.equal(rFlip.episodes[0].confirmatory_eligible, false, target.kind);
     assert.equal(rFlip.episodes[0].verified_delivery, true, target.kind);
+    assert.equal(rFlip.episodes[0].confirmed_important_defects, 1, target.kind);
     assert.ok(
       rFlip.episodes[0].diagnostics.some((d) => d.includes(sFlip.study.episodes[0].episode_id) && d.includes(`qual-${target.kind}`) && d.includes(target.kind)),
       `expected diagnostic naming ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].diagnostics)}`,
     );
+    assert.ok(
+      rFlip.episodes[0].departures.some((d) => d.includes(sFlip.study.episodes[0].episode_id) && d.includes(`qual-${target.kind}`) && d.includes(target.kind)),
+      `expected departure naming ${target.kind}, got ${JSON.stringify(rFlip.episodes[0].departures)}`,
+    );
+    assert.ok(
+      rFlip.diagnostics.some((d) => d.episode_id === sFlip.study.episodes[0].episode_id && (d.error ?? "").includes(target.kind)),
+      target.kind,
+    );
   }
 
-  // 5. Pass-then-fail re-qualification under the same qualification_id (with equal timestamp tie-break and newer timestamp)
-  const sPassFail = makeConfirmatoryStudy(sb, { studyId: "conf-pass-fail" });
-  addClosedBuild(sPassFail.archive(0));
-  addQualificationObs(sPassFail.archive(0), {
+  // 5. Pass-then-fail re-qualification under the same qualification_id (equal timestamp tie-break AND strictly newer timestamp)
+  const sPassFailTie = makeConfirmatoryStudy(sb, { studyId: "conf-pass-fail-tie" });
+  addClosedBuild(sPassFailTie.archive(0));
+  addQualificationObs(sPassFailTie.archive(0), {
     id: "0000-pass",
-    qualification_id: "qual-requal",
-    protocol_sha256: sPassFail.study.protocol_sha256,
+    qualification_id: "qual-requal-tie",
+    protocol_sha256: sPassFailTie.study.protocol_sha256,
     controls: passingControls(),
     recorded_at: "2026-01-01T01:00:00.000Z",
   });
-  addQualificationObs(sPassFail.archive(0), {
+  addQualificationObs(sPassFailTie.archive(0), {
     id: "9999-fail",
-    qualification_id: "qual-requal",
-    protocol_sha256: sPassFail.study.protocol_sha256,
+    qualification_id: "qual-requal-tie",
+    protocol_sha256: sPassFailTie.study.protocol_sha256,
     controls: passingControls().map((c) => (c.kind === "over_permissive" ? { kind: "over_permissive", observed: "pass" } : c)),
     recorded_at: "2026-01-01T01:00:00.000Z",
   });
-  addBoundEval(sPassFail.archive(0), sPassFail.study, { qualification_id: "qual-requal" });
-  const rPassFail = analyzeStudyV2(sPassFail.study, sb.experiments);
-  assert.equal(rPassFail.confirmatory_eligible, false);
-  assert.equal(rPassFail.episodes[0].confirmatory_eligible, false);
-  assert.equal(rPassFail.episodes[0].verified_delivery, true);
-  assert.ok(rPassFail.episodes[0].diagnostics.some((d) => d.includes("qual-requal") && d.includes("over_permissive")));
+  addBoundEval(sPassFailTie.archive(0), sPassFailTie.study, { qualification_id: "qual-requal-tie" });
+  const rPassFailTie = analyzeStudyV2(sPassFailTie.study, sb.experiments);
+  assert.equal(rPassFailTie.confirmatory_eligible, false);
+  assert.equal(rPassFailTie.episodes[0].confirmatory_eligible, false);
+  assert.equal(rPassFailTie.episodes[0].verified_delivery, true);
+  assert.equal(rPassFailTie.episodes[0].confirmed_important_defects, 1);
+  assert.ok(rPassFailTie.episodes[0].diagnostics.some((d) => d.includes("qual-requal-tie") && d.includes("over_permissive")));
+  assert.ok(rPassFailTie.episodes[0].departures.some((d) => d.includes("qual-requal-tie") && d.includes("over_permissive")));
+
+  const sPassFailNewer = makeConfirmatoryStudy(sb, { studyId: "conf-pass-fail-newer" });
+  addClosedBuild(sPassFailNewer.archive(0));
+  addQualificationObs(sPassFailNewer.archive(0), {
+    id: "zzzz-pass-earlier",
+    qualification_id: "qual-requal-newer",
+    protocol_sha256: sPassFailNewer.study.protocol_sha256,
+    controls: passingControls(),
+    recorded_at: "2026-01-01T01:00:00.000Z",
+  });
+  addQualificationObs(sPassFailNewer.archive(0), {
+    id: "0000-fail-newer",
+    qualification_id: "qual-requal-newer",
+    protocol_sha256: sPassFailNewer.study.protocol_sha256,
+    controls: passingControls().map((c) => (c.kind === "invalid_state_transition" ? { kind: "invalid_state_transition", observed: "pass" } : c)),
+    recorded_at: "2026-01-01T02:00:00.000Z",
+  });
+  addBoundEval(sPassFailNewer.archive(0), sPassFailNewer.study, { qualification_id: "qual-requal-newer" });
+  const rPassFailNewer = analyzeStudyV2(sPassFailNewer.study, sb.experiments);
+  assert.equal(rPassFailNewer.confirmatory_eligible, false);
+  assert.equal(rPassFailNewer.episodes[0].confirmatory_eligible, false);
+  assert.equal(rPassFailNewer.episodes[0].verified_delivery, true);
+  assert.equal(rPassFailNewer.episodes[0].confirmed_important_defects, 1);
+  assert.ok(rPassFailNewer.episodes[0].diagnostics.some((d) => d.includes("qual-requal-newer") && d.includes("invalid_state_transition")));
+  assert.ok(rPassFailNewer.episodes[0].departures.some((d) => d.includes("qual-requal-newer") && d.includes("invalid_state_transition")));
 });
