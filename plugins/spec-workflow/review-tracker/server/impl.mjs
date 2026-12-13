@@ -743,7 +743,9 @@ function parseWitnessPolarities(cell, { aliases = null, references = null } = {}
       if (repoAliases?.has(tag)) continue;
       const prev = m.index > 0 ? run[m.index - 1] : "";
       const next = m.index + m[0].length < run.length ? run[m.index + m[0].length] : "";
-      if (/[A-Za-z0-9_!-]/.test(prev) || /[A-Za-z0-9_-]/.test(next)) continue;
+      const prevOk = prev === "" || /\s/u.test(prev) || prev === "]";
+      const nextOk = next === "" || /\s/u.test(next) || next === "[" || /^[,;:.]$/.test(next);
+      if (!prevOk || !nextOk) continue;
       if (!found.includes(tag)) found.push(tag);
     }
   }

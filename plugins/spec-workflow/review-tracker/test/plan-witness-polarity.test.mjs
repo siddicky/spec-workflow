@@ -83,6 +83,9 @@ test("P-6.1 parsePlan extracts witness_polarity for single, multiple, and duplic
         "| AC-9 | 1 | ![state-preservation](https://example.com/a.png) <https://example.com/[forbidden-behavior]> `node --version` |",
         '| AC-10 | 1 | [witness guide](docs/witnesses\\(draft\\).md "See [required-behavior]") `node --version` |',
         "| AC-11 | 1 | foo[forbidden-behavior] [forbidden-behavior]bar foo-[required-behavior] [required-behavior]-bar `node --version` |",
+        "| AC-12 | 1 | café[forbidden-behavior] [required-behavior]é [required-behavior]ñ α[forbidden-behavior] `node --version` |",
+        "| AC-13 | 1 | café\u0301[forbidden-behavior] [required-behavior]\u0301 𐐷[forbidden-behavior] [required-behavior]𐐷 `node --version` |",
+        "| AC-14 | 1 | foo([required-behavior]) ![forbidden-behavior] foo_[state-preservation] [state-preservation]_bar `node --version` |",
       ]),
       "[ref]: https://example.com/ref",
       "[required-behavior]: https://example.com/shortcut",
@@ -91,9 +94,15 @@ test("P-6.1 parsePlan extracts witness_polarity for single, multiple, and duplic
     ].join("\n"),
   );
   assert.deepEqual(markdownFalsePositives.problems, []);
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < 14; i++) {
     assert.equal(Object.hasOwn(markdownFalsePositives.acs[i].check, "witness_polarity"), false, `AC-${i + 1}`);
   }
+
+  const trailingPunctuationTags = parse(
+    makePlan(["| AC-1 | 1 | [required-behavior], [forbidden-behavior]; [state-preservation]. `node --version` |"]),
+  );
+  assert.deepEqual(trailingPunctuationTags.problems, []);
+  assert.deepEqual(trailingPunctuationTags.acs[0].check.witness_polarity, ["required-behavior", "forbidden-behavior", "state-preservation"]);
 
   const adjacentTags = parse(
     makePlan([
@@ -346,6 +355,19 @@ test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and p
   assert.deepStrictEqual(legacyWithHtmlBreakInLabel.tasks[0].local_checks, legacy.tasks[0].local_checks);
   assert.deepStrictEqual(legacyWithHtmlBreakInLabel.mergeChecks, legacy.mergeChecks);
 
+  const legacyWithUnicodeIdentifierBoundary = parse(
+    makePlan([
+      "| AC-1 | 1 | [behavioral_test] [new] café[forbidden-behavior] [required-behavior]ñ `node --version` |",
+      "| AC-2 | 2 | [regression_check] [existing] `node --version` |",
+      "| AC-3 | 1, 2 | `node --version` |",
+    ], { steps: 2 }),
+  );
+  assert.deepEqual(legacyWithUnicodeIdentifierBoundary.problems, []);
+  assert.deepEqual(legacyWithUnicodeIdentifierBoundary.warnings, []);
+  assert.deepStrictEqual(legacyWithUnicodeIdentifierBoundary.acs, legacy.acs);
+  assert.deepStrictEqual(legacyWithUnicodeIdentifierBoundary.tasks[0].local_checks, legacy.tasks[0].local_checks);
+  assert.deepStrictEqual(legacyWithUnicodeIdentifierBoundary.mergeChecks, legacy.mergeChecks);
+
   const falsePairingCases = [
     [
       makePlan([
@@ -393,6 +415,22 @@ test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and p
       makePlan([
         "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] `node --version` |",
         "| AC-1 | 1 | [behavioral_test] [required-behavior](https://example.com) `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] café[required-behavior] [required-behavior]é `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] `node --version` |",
+        "| AC-1 | 1 | [behavioral_test] [required-behavior]ñ `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] café\u0301[required-behavior] [required-behavior]𐐷 `node --version` |",
       ]),
     ],
   ];
