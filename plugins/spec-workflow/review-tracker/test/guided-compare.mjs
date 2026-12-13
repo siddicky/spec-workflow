@@ -10,6 +10,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const tracker = path.resolve(here, "..");
 const tuning = path.join(here, "mutants");
 const arms = ["seeded", "guided"];
+const PURPOSES = ["development", "validation", "confirmatory"];
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const write = (file, object) => {
@@ -64,7 +67,336 @@ function positive(value, name, fallback) {
   return n;
 }
 
+function normalizeExposureEntry(entry, label) {
+  if (!isPlainObject(entry)) throw new Error(`malformed exposure entry in ${label}: expected JSON object`);
+  let rec = entry;
+  if (Object.hasOwn(entry, "kind") || entry.kind !== undefined) {
+    if (entry.kind !== "corpus_exposure") throw new Error(`malformed exposure entry in ${label}: unexpected kind ${String(entry.kind)}`);
+    if (!isPlainObject(entry.data)) throw new Error(`malformed exposure entry in ${label}: envelope data must be an object`);
+    rec = entry.data;
+  }
+  if (typeof rec.corpus_digest !== "string" || !HEX64.test(rec.corpus_digest)) {
+    throw new Error(`malformed exposure entry in ${label}: corpus_digest must be a 64-hex string`);
+  }
+  if (typeof rec.exposed_to_optimizer !== "boolean") {
+    throw new Error(`malformed exposure entry in ${label}: exposed_to_optimizer must be a boolean`);
+  }
+  if (rec.candidate_digest !== undefined && (typeof rec.candidate_digest !== "string" || !HEX64.test(rec.candidate_digest))) {
+    throw new Error(`malformed exposure entry in ${label}: candidate_digest must be a 64-hex string`);
+  }
+  if (rec.protocol_digest !== undefined && (typeof rec.protocol_digest !== "string" || !HEX64.test(rec.protocol_digest))) {
+    throw new Error(`malformed exposure entry in ${label}: protocol_digest must be a 64-hex string`);
+  }
+  if (rec.purpose !== undefined && !PURPOSES.includes(rec.purpose)) {
+    throw new Error(`malformed exposure entry in ${label}: invalid purpose ${String(rec.purpose)}`);
+  }
+  if (rec.evaluation_id !== undefined && (typeof rec.evaluation_id !== "string" || !rec.evaluation_id.trim())) {
+    throw new Error(`malformed exposure entry in ${label}: evaluation_id must be a non-empty string`);
+  }
+  return rec;
+}
+
+function parseSingleExposureObject(text, sourceLabel) {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error(`malformed exposure file ${sourceLabel}: empty`);
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`malformed JSON in exposure file ${sourceLabel}: ${err.message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`malformed exposure file ${sourceLabel}: expected single JSON object`);
+  }
+  return normalizeExposureEntry(parsed, sourceLabel);
+}
+
+function parseExposureText(text, sourceLabel) {
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error(`malformed exposure log ${sourceLabel}: empty`);
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return parsed.map((entry, idx) => normalizeExposureEntry(entry, `${sourceLabel}[${idx}]`));
+    if (isPlainObject(parsed)) return [normalizeExposureEntry(parsed, sourceLabel)];
+    throw new Error(`malformed exposure log ${sourceLabel}: expected object, array, or JSONL`);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) throw new Error(`malformed exposure log ${sourceLabel}: empty`);
+  return lines.map((line, idx) => {
+    let parsed;
+    try { parsed = JSON.parse(line); }
+    catch (err) { throw new Error(`malformed JSON in exposure log ${sourceLabel} line ${idx + 1}: ${err.message}`); }
+    return normalizeExposureEntry(parsed, `${sourceLabel}:${idx + 1}`);
+  });
+}
+
+function checkAbsentPath(target, stopAt = null) {
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt ? path.resolve(stopAt) : null;
+  let cur = resolvedTarget;
+  for (;;) {
+    let lstatOk = false;
+    try {
+      fs.lstatSync(cur);
+      lstatOk = true;
+    } catch (lErr) {
+      if (lErr?.code !== "ENOENT") return `unreadable exposure path ${target}: ${lErr.message}`;
+    }
+    if (lstatOk) {
+      if (cur === resolvedTarget) return `unreadable exposure path ${target}: dangling symlink`;
+      try {
+        fs.statSync(cur);
+        return null;
+      } catch (sErr) {
+        if (sErr?.code === "ENOENT") return `unreadable exposure path ${target}: dangling symlink at ${cur}`;
+        return `unreadable exposure path ${target}: ${sErr.message}`;
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur || (resolvedStop && cur === resolvedStop)) return null;
+    cur = parent;
+  }
+}
+
+function scanExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir);
+  } catch (error) {
+    if (error?.code === "ENOENT" && allowMissing) {
+      const absentErr = checkAbsentPath(dir, stopAt);
+      return { records: [], errors: absentErr ? [absentErr] : [] };
+    }
+    return { records: [], errors: [`unreadable exposure directory ${dir}: ${error.message}`] };
+  }
+  const files = entries.filter((file) => file.endsWith(".json")).sort();
+  const records = [];
+  const errors = [];
+  for (const file of files) {
+    const full = path.join(dir, file);
+    let stat;
+    try {
+      stat = fs.statSync(full);
+    } catch (err) {
+      let detail = err.message;
+      if (err?.code === "ENOENT") {
+        try {
+          fs.lstatSync(full);
+          detail = "dangling symlink";
+        } catch {}
+      }
+      errors.push(`unreadable exposure file ${full}: ${detail}`);
+      continue;
+    }
+    if (!stat.isFile()) {
+      errors.push(`unreadable exposure file ${full}: not a regular file`);
+      continue;
+    }
+    let text;
+    try {
+      text = fs.readFileSync(full, "utf8");
+    } catch (err) {
+      errors.push(`unreadable exposure file ${full}: ${err.message}`);
+      continue;
+    }
+    try {
+      records.push(parseSingleExposureObject(text, full));
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+  return { records, errors };
+}
+
+function defaultTrackerStateDir() {
+  return path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "review-tracker");
+}
+
+function exposureLedgerKey(ledgerDir) {
+  let cur = path.resolve(ledgerDir);
+  const tail = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...tail); } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.resolve(ledgerDir);
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+}
+
+function scanExposurePath(targetPath, { allowMissing = false } = {}) {
+  if (typeof targetPath !== "string" || !targetPath.trim()) {
+    return { records: [], errors: ["invalid --exposure-log"] };
+  }
+  const resolved = path.resolve(targetPath);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (error) {
+    if (error?.code === "ENOENT" && allowMissing) {
+      const absentErr = checkAbsentPath(resolved);
+      return { records: [], errors: absentErr ? [absentErr] : [] };
+    }
+    return { records: [], errors: [`unreadable exposure log ${resolved}: ${error.message}`] };
+  }
+  if (stat.isDirectory()) return scanExposureDir(resolved, { allowMissing: false });
+  if (stat.isFile()) {
+    let text;
+    try {
+      text = fs.readFileSync(resolved, "utf8");
+    } catch (err) {
+      return { records: [], errors: [`unreadable exposure log ${resolved}: ${err.message}`] };
+    }
+    try {
+      return { records: parseExposureText(text, resolved), errors: [] };
+    } catch (err) {
+      return { records: [], errors: [err.message] };
+    }
+  }
+  return { records: [], errors: [`--exposure-log must be a file or directory: ${resolved}`] };
+}
+
+function loadExposureLog(targetPath) {
+  const { records, errors } = scanExposurePath(targetPath, { allowMissing: false });
+  if (errors.length) throw new Error(errors[0]);
+  return records;
+}
+
+function readPriorResult(resultPath, expectedPurpose) {
+  try {
+    fs.lstatSync(resultPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { record: null, errors: [] };
+    return { record: null, errors: [`prior result.json is unreadable: ${err.message}`] };
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(resultPath, "utf8");
+  } catch (err) {
+    return { record: null, errors: [`prior result.json is unreadable: ${err.message}`] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return { record: null, errors: [`prior result.json is malformed JSON: ${err.message}`] };
+  }
+  if (!isPlainObject(parsed)) {
+    return { record: null, errors: ["prior result.json is malformed: expected JSON object"] };
+  }
+  const errors = [];
+  if (parsed.purpose !== undefined && parsed.purpose !== expectedPurpose) {
+    errors.push(`prior result.json purpose ${String(parsed.purpose)} does not match roster purpose ${expectedPurpose}`);
+  }
+  if (parsed.corpus_fresh !== undefined && typeof parsed.corpus_fresh !== "boolean") {
+    errors.push("prior result.json is malformed: corpus_fresh must be boolean");
+  }
+  if (parsed.confirmatory_eligible !== undefined && typeof parsed.confirmatory_eligible !== "boolean") {
+    errors.push("prior result.json is malformed: confirmatory_eligible must be boolean");
+  }
+  if (parsed.confirmatory_reasons !== undefined
+    && (!Array.isArray(parsed.confirmatory_reasons) || parsed.confirmatory_reasons.some((r) => typeof r !== "string"))) {
+    errors.push("prior result.json is malformed: confirmatory_reasons must be an array of strings");
+  }
+  return { record: parsed, errors };
+}
+
+function evaluateCorpusExposure({
+  heldoutDigest,
+  tuningDigest,
+  purpose,
+  stateDirs,
+  exposureLogPath = null,
+  strictExposureLog = false,
+  hasCleanRows = true,
+  matchedBudgets = true,
+  priors = [],
+  extraErrors = [],
+}) {
+  const ledgerDirs = [];
+  const seenLedgerDirs = new Set();
+  for (const baseDir of stateDirs) {
+    if (!baseDir) continue;
+    const resolvedBase = path.resolve(baseDir);
+    const ledgerDir = path.join(resolvedBase, "experiments", ".corpus-exposures");
+    const key = exposureLedgerKey(ledgerDir);
+    if (seenLedgerDirs.has(key)) continue;
+    seenLedgerDirs.add(key);
+    ledgerDirs.push({ dir: ledgerDir, stopAt: resolvedBase });
+  }
+
+  const exposureRecords = [];
+  const ledgerErrors = [...extraErrors];
+  for (const { dir: ledgerDir, stopAt } of ledgerDirs) {
+    const scanned = scanExposureDir(ledgerDir, { allowMissing: true, stopAt });
+    exposureRecords.push(...scanned.records);
+    ledgerErrors.push(...scanned.errors);
+  }
+
+  if (exposureLogPath !== null && exposureLogPath !== undefined) {
+    if (strictExposureLog) {
+      exposureRecords.push(...loadExposureLog(exposureLogPath));
+    } else {
+      const scanned = scanExposurePath(exposureLogPath, { allowMissing: false });
+      exposureRecords.push(...scanned.records);
+      ledgerErrors.push(...scanned.errors);
+    }
+  }
+
+  const priorList = (Array.isArray(priors) ? priors : [priors]).filter(Boolean);
+  const heldoutLower = String(heldoutDigest ?? "").toLowerCase();
+  const tuningLower = String(tuningDigest ?? "").toLowerCase();
+  const invalidHeldoutDigest = !HEX64.test(heldoutLower);
+  const tuningCollision = Boolean(heldoutLower && tuningLower && heldoutLower === tuningLower);
+  const exposedInLedgerOrLog = exposureRecords.some(
+    (rec) => rec.exposed_to_optimizer === true && rec.corpus_digest.toLowerCase() === heldoutLower,
+  );
+  const priorUnfresh = priorList.some((p) => p.corpus_fresh === false);
+  const priorIneligible = priorList.some((p) => p.confirmatory_eligible === false);
+  const corpus_fresh = !invalidHeldoutDigest && !priorUnfresh && !tuningCollision && !exposedInLedgerOrLog && ledgerErrors.length === 0;
+
+  let confirmatory_reasons = [];
+  if (purpose !== "confirmatory") {
+    confirmatory_reasons = [`purpose is ${purpose}, not confirmatory`];
+  } else {
+    const seenReasons = new Set();
+    const addReason = (reason) => {
+      if (typeof reason === "string" && reason && !seenReasons.has(reason)) {
+        seenReasons.add(reason);
+        confirmatory_reasons.push(reason);
+      }
+    };
+    for (const p of priorList) {
+      if (Array.isArray(p.confirmatory_reasons)) {
+        for (const reason of p.confirmatory_reasons) addReason(reason);
+      }
+    }
+    if (invalidHeldoutDigest) addReason("held-out mutant digest is missing or malformed");
+    if (tuningCollision) addReason("held-out mutant digest matches tuning digest");
+    if (exposedInLedgerOrLog) addReason("held-out mutant corpus previously exposed to optimizer");
+    for (const err of ledgerErrors) addReason(err);
+    if (!hasCleanRows) addReason("clean control rows missing");
+    if (!matchedBudgets) addReason("arm budgets do not match");
+    if ((priorUnfresh || priorIneligible) && confirmatory_reasons.length === 0) {
+      addReason("prior evaluation marked study ineligible for confirmatory analysis");
+    }
+  }
+
+  const confirmatory_eligible = purpose === "confirmatory"
+    && corpus_fresh
+    && hasCleanRows
+    && matchedBudgets
+    && confirmatory_reasons.length === 0
+    && !priorIneligible;
+
+  return { corpus_fresh, confirmatory_eligible, confirmatory_reasons };
+}
+
 async function assign(out, opts) {
+  const purpose = opts.purpose ?? "validation";
+  if (!PURPOSES.includes(purpose)) throw new Error(`invalid --purpose ${JSON.stringify(purpose)}: expected ${PURPOSES.join(", ")}`);
   const dir = path.resolve(opts["heldout-dir"] ?? path.join(here, "mutants-heldout"));
   const seeds = String(opts.seeds ?? "").split(",").map((s) => positive(s, "seed"));
   if (new Set(seeds).size !== seeds.length || seeds.some((seed) => seed > Math.floor(Number.MAX_SAFE_INTEGER / 100000)))
@@ -72,15 +404,38 @@ async function assign(out, opts) {
   const budget = positive(opts["budget-calls"], "budget-calls");
   const heldout = digestDir(dir);
   if (!heldout.files.length) throw new Error("no held-out mutants");
+  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR ? path.resolve(process.env.REVIEW_TRACKER_STATE_DIR) : path.join(out, "state");
+  let exposureLogPath = null;
+  if (opts["exposure-log"] !== undefined) {
+    if (typeof opts["exposure-log"] !== "string" || !opts["exposure-log"].trim()) throw new Error("invalid --exposure-log");
+    exposureLogPath = path.resolve(opts["exposure-log"]);
+  }
+  const tuningDigest = digestDir(tuning).digest;
+  const rows = seeds.flatMap((seed) => arms.flatMap((arm) => ["clean", ...heldout.files].map((mutant) => ({ row_id: `${seed}/${arm}/${mutant}`, seed, arm, mutant }))));
+  const { corpus_fresh, confirmatory_eligible, confirmatory_reasons } = evaluateCorpusExposure({
+    heldoutDigest: heldout.digest,
+    tuningDigest,
+    purpose,
+    stateDirs: [stateDir, defaultTrackerStateDir()],
+    exposureLogPath,
+    strictExposureLog: true,
+    hasCleanRows: rows.some((r) => r.mutant === "clean"),
+    matchedBudgets: true,
+  });
   const source_digest = sourceDigest(tracker);
   const source = { source_digest, server_sha256: sourceDigest(tracker, ["server"]), bin_sha256: sourceDigest(tracker, ["bin"]), source_dirty: sourceDirty(tracker) };
   const frozen = {
-    dir, seeds, budget, heldout, tuning: digestDir(tuning).digest, ...source,
+    dir, seeds, budget, heldout, tuning: tuningDigest, ...source,
     initial: positive(opts.initial, "initial", 8), rare: positive(opts.rare, "rare", 2),
     seqTimeout: positive(opts["seq-timeout-sec"], "seq-timeout-sec", 60),
     rowTimeout: positive(opts["row-timeout-sec"], "row-timeout-sec", 900),
-    stateDir: process.env.REVIEW_TRACKER_STATE_DIR ?? path.join(out, "state"),
-    rows: seeds.flatMap((seed) => arms.flatMap((arm) => ["clean", ...heldout.files].map((mutant) => ({ row_id: `${seed}/${arm}/${mutant}`, seed, arm, mutant })))),
+    stateDir,
+    ...(exposureLogPath ? { exposure_log: exposureLogPath } : {}),
+    purpose,
+    corpus_fresh,
+    confirmatory_eligible,
+    confirmatory_reasons,
+    rows,
   };
   fs.mkdirSync(out);
   write(path.join(out, "roster.json"), frozen);
@@ -93,8 +448,9 @@ async function assign(out, opts) {
       primary_metric: "held-out mutants detected", evaluation_protocol: "s08-guided-vs-seeded-eval-v1",
       evaluation_protocol_file: path.join(here, "guided-compare-protocol.md"),
       evaluation_window_days: 21, missing_measurement_policy: "Infrastructure failure, incomplete and not_run count as undetected and are listed separately.",
+      purpose,
       harness_version: `s08-guided-${base_sha.slice(0, 12)}-src${source_digest}${source.source_dirty === true ? "-dirty" : ""}`,
-      held_out: [{ id: "s08-heldout-mutants", role: "held_out", sha256: heldout.digest },
+      held_out: [{ id: "s08-heldout-mutants", role: purpose === "confirmatory" ? "confirmatory" : "held_out", sha256: heldout.digest },
         { id: "s08-tuning-mutants", role: "tuning", sha256: frozen.tuning }],
       arms: arms.map((arm) => ({ arm_id: `s08-${arm}`, description: arm === "seeded" ? "Fixed seeded sequences." : "Transition-guided tape search.", workflow: {
         models: { generator: "none" }, budgets: { tool_calls: budget, seq_timeout_sec: frozen.seqTimeout }, test_generation: arm,
@@ -144,8 +500,18 @@ async function report(out, modules) {
   const assigned = !fs.existsSync(failure) && fs.existsSync(path.join(out, "study", "study.json"));
   const archive = assigned ? studyAndManifest(out) : null;
   const { enrollExperiment, exportExperiment, recordObservation } = archive ? modules ?? await trackerModules(tracker) : {};
-  const summary = Object.fromEntries(arms.map((arm) => [arm, { heldout_killed: 0, heldout_survived: 0, clean_false_positives: 0,
-    outcomes: Object.create(null), transitions: [], classes: { cover: {}, calls: {} }, spent_calls: 0, shrink_calls: 0, wall_sec: 0 }]));
+  const archiveArms = new Map((archive?.study.protocol.arms ?? []).map((a) => [a.arm_id, a.workflow?.budgets ?? null]));
+  const summary = Object.fromEntries(arms.map((arm) => {
+    const armBudget = archiveArms.get(`s08-${arm}`) ?? { tool_calls: roster.budget, seq_timeout_sec: roster.seqTimeout };
+    return [arm, {
+      budget: armBudget,
+      budget_calls: armBudget.tool_calls ?? roster.budget,
+      clean_rows: 0,
+      heldout_killed: 0, heldout_survived: 0, clean_false_positives: 0,
+      outcomes: Object.create(null), transitions: [], classes: { cover: {}, calls: {} }, spent_calls: 0, shrink_calls: 0, wall_sec: 0,
+    }];
+  }));
+  const cleanRows = [];
   const rows = roster.rows.map((row) => {
     const start = history.findLast((e) => e.row_id === row.row_id && e.type === "start");
     const end = history.findLast((e) => e.row_id === row.row_id && e.type === "end");
@@ -155,6 +521,10 @@ async function report(out, modules) {
     const value = { ...row, outcome, reason, commands: start?.commands ?? [], driver_result: end?.driver_result ?? null };
     const arm = summary[row.arm];
     arm.outcomes[outcome] = (arm.outcomes[outcome] ?? 0) + 1;
+    if (row.mutant === "clean") {
+      arm.clean_rows++;
+      cleanRows.push({ row_id: row.row_id, seed: row.seed, arm: row.arm, outcome });
+    }
     if (outcome === "killed") arm[row.mutant === "clean" ? "clean_false_positives" : "heldout_killed"]++;
     if (row.mutant !== "clean" && outcome === "survived") arm.heldout_survived++;
     if (value.driver_result && fs.existsSync(value.driver_result)) {
@@ -177,7 +547,43 @@ async function report(out, modules) {
     const other = new Set(summary[arms.find((a) => a !== arm)].transitions);
     summary[arm].only_in = summary[arm].transitions.filter((transition) => !other.has(transition));
   }
-  write(path.join(out, "result.json"), { study_id: archive?.study.protocol.study_id ?? null, heldout_sha256: roster.heldout.digest, tuning_sha256: roster.tuning, arms: summary, rows });
+  const purpose = roster.purpose ?? "validation";
+  const resultPath = path.join(out, "result.json");
+  const priorResult = readPriorResult(resultPath, purpose);
+  const hasCleanRows = cleanRows.length > 0;
+  const matchedBudgets = arms.every((arm) =>
+    summary[arm].budget.tool_calls === summary[arms[0]].budget.tool_calls
+    && summary[arm].budget.seq_timeout_sec === summary[arms[0]].budget.seq_timeout_sec);
+  const { corpus_fresh, confirmatory_eligible, confirmatory_reasons } = evaluateCorpusExposure({
+    heldoutDigest: roster.heldout?.digest,
+    tuningDigest: roster.tuning,
+    purpose,
+    stateDirs: [roster.stateDir, process.env.REVIEW_TRACKER_STATE_DIR, defaultTrackerStateDir()],
+    exposureLogPath: roster.exposure_log ?? null,
+    strictExposureLog: false,
+    hasCleanRows,
+    matchedBudgets,
+    priors: [roster, priorResult.record],
+    extraErrors: priorResult.errors,
+  });
+  write(resultPath, {
+    study_id: archive?.study.protocol.study_id ?? null,
+    purpose,
+    corpus_fresh,
+    confirmatory_eligible,
+    confirmatory_reasons,
+    confirmatory_scope: "S08 harness freshness and clean-control check only; study-level study.mjs analyze still requires bound qualified evaluations for confirmatory_eligible: true",
+    matched_budgets: matchedBudgets,
+    clean_controls: {
+      total: cleanRows.length,
+      false_positives: cleanRows.filter((r) => r.outcome === "killed").length,
+      rows: cleanRows,
+    },
+    heldout_sha256: roster.heldout.digest,
+    tuning_sha256: roster.tuning,
+    arms: summary,
+    rows,
+  });
   console.log(`guided-only transitions: ${summary.guided.only_in.length}`);
 }
 
@@ -335,7 +741,7 @@ async function exportStudy(out) {
 
 async function main() {
   try {
-    const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver"];
+    const keys = ["out", "seeds", "budget-calls", "heldout-dir", "initial", "rare", "seq-timeout-sec", "row-timeout-sec", "study-cli", "driver", "purpose", "exposure-log"];
     const { values, positionals } = parseArgs({ allowPositionals: true, options: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) });
     const [command, directory] = positionals;
     if (!values.out && !directory) throw new Error("give --out <comparison directory>");

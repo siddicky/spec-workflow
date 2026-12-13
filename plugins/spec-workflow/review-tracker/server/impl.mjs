@@ -196,6 +196,9 @@ function stripListMarker(line) {
 // the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
+// Keep text_special separate from text so escaped brackets (\[...\]) never read as plan tags.
+const MD_INLINE_UNESCAPED = new MarkdownIt({ html: true });
+MD_INLINE_UNESCAPED.core.ruler.disable("text_join");
 const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
 // A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
 // copy markdown-it reads, so token line maps index the same lines the readers get.
@@ -203,10 +206,15 @@ const LONE_CR = "";
 // lines (already split on LINE_END_RE) -> {tokens, visible}: the markdown-it block tokens of the text, and the lines with every
 // hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
 // order are kept, so a line index means the same line in both.
+const REF_DEFS = Symbol("references");
+const RAW_LINES = Symbol("rawLines");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
-  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), {});
+  const env = {};
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
+  const raw = [...src];
+  const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
     for (let l = from.l; l < end && l < visible.length; l++) {
@@ -219,7 +227,10 @@ function markdownOf(lines) {
   for (const t of tokens) {
     if (t.type === "tr_open") row = t.map;
     if (HIDDEN_BLOCKS.has(t.type) && t.map) {
-      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) visible[i] = "";
+      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
+        visible[i] = "";
+        raw[i] = "";
+      }
       continue;
     }
     if (t.type !== "inline" || !t.children?.some((c) => c.type === "html_inline")) continue;
@@ -243,6 +254,13 @@ function markdownOf(lines) {
       const first = find(frags[0], at, end);
       if (!first) continue;
       if (frags.length === 1) {
+        const rawC = first.c + shift[first.l];
+        if (frags[0].includes("|") && raw[first.l].slice(rawC, rawC + frags[0].length) === frags[0]) {
+          raw[first.l] = raw[first.l].slice(0, rawC) + "<!-- -->" + raw[first.l].slice(rawC + frags[0].length);
+          shift[first.l] += 8 - frags[0].length;
+        } else {
+          shift[first.l] += frags[0].length;
+        }
         visible[first.l] = visible[first.l].slice(0, first.c) + visible[first.l].slice(first.c + frags[0].length);
         at = first;
         continue;
@@ -252,16 +270,34 @@ function markdownOf(lines) {
       const last = frags[frags.length - 1];
       const j = visible[lastL].indexOf(last);
       if (j < 0) continue;
+      const rawC = first.c + shift[first.l];
+      if (raw[first.l].slice(rawC, rawC + frags[0].length) === frags[0]) {
+        raw[first.l] = raw[first.l].slice(0, rawC) + "<!-- -->";
+      }
       visible[first.l] = visible[first.l].slice(0, first.c);
-      for (let l = first.l + 1; l < lastL; l++) visible[l] = "";
+      for (let l = first.l + 1; l < lastL; l++) {
+        visible[l] = "";
+        raw[l] = "";
+      }
       const prefix = visible[lastL].match(/^[\s>]*/)[0];
+      const rawJ = j + shift[lastL];
+      if (raw[lastL].slice(rawJ, rawJ + last.length) === last) {
+        const rawPrefix = raw[lastL].match(/^[\s>]*/)[0];
+        raw[lastL] = rawPrefix + "<!-- -->" + raw[lastL].slice(rawJ + last.length);
+        shift[lastL] = rawPrefix.length + 8 - prefix.length;
+      }
       visible[lastL] = prefix + visible[lastL].slice(j + last.length);
       at = { l: lastL, c: prefix.length };
     }
     // a line the cut left blank (it held only HTML) is empty, as a hidden block's line is
-    for (let l = start; l < end; l++) if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
+    for (let l = start; l < end; l++) {
+      if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) {
+        visible[l] = "";
+        raw[l] = "";
+      }
+    }
   }
-  return { tokens, visible };
+  return { tokens, visible, raw, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -393,16 +429,20 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible } = markdownOf(lines);
+  const { tokens, visible, raw, references } = markdownOf(lines);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
   heads.forEach((i, k) => {
     const next = heads[k + 1];
-    const sec = visible.slice(tokens[i].map[1], next === undefined ? lines.length : tokens[next].map[0]);
+    const from = tokens[i].map[1];
+    const to = next === undefined ? lines.length : tokens[next].map[0];
+    const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
+    Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
+  Object.defineProperty(out, REF_DEFS, { value: references });
   return out;
 }
 
@@ -634,16 +674,82 @@ function parseStepRefs(cell) {
   return [...set].sort((x, y) => x - y);
 }
 
+function rawTableRow(rawLine, visibleLine) {
+  const firstPipe = rawLine.indexOf("|");
+  if (firstPipe < 0) return rawLine;
+  const end = visibleLine.trimEnd().endsWith("|") ? rawLine.lastIndexOf("|") + 1 : rawLine.length;
+  return rawLine.slice(firstPipe, Math.max(firstPipe, end));
+}
+
 function parseAcTable(lines) {
+  const rawLines = lines?.[RAW_LINES];
   const rows = [];
-  for (const line of lines) {
+  for (let i = 0; i < (lines?.length ?? 0); i++) {
+    const line = lines[i];
     if (!/^\s*\|/.test(line)) continue;
     const cells = splitRow(line);
     if (cells.length < 3 || /^:?-{2,}:?$/.test(cells[0]) || /^ac$/i.test(cells[0])) continue;
     const id = cells[0].replace(/[`*]/g, "").trim().match(/^AC-?\d+/i)?.[0];
-    if (id) rows.push({ ac: id.toUpperCase(), delivering: cells[1], verified: cells[2] });
+    if (!id) continue;
+    const rawLine = rawLines?.[i];
+    const verifiedRaw = rawLine !== undefined && rawLine !== line ? (splitRow(rawTableRow(rawLine, line))[2] ?? cells[2]) : cells[2];
+    rows.push({ ac: id.toUpperCase(), delivering: cells[1], verified: cells[2], verifiedRaw });
   }
   return rows;
+}
+
+const POLARITY_TAG_RE = /\[(required-behavior|forbidden-behavior|state-preservation)\]/g;
+
+function unescapedTextRuns(cell, references) {
+  const src = String(cell ?? "").replaceAll("\r", LONE_CR);
+  const inline = MD_INLINE_UNESCAPED.parseInline(src, { references: { ...(references ?? {}) } })[0];
+  const runs = [];
+  let cur = "";
+  let linkDepth = 0;
+  const flush = () => {
+    if (cur) {
+      runs.push(cur);
+      cur = "";
+    }
+  };
+  for (const tok of inline?.children ?? []) {
+    if (tok.type === "link_open") {
+      flush();
+      linkDepth++;
+      continue;
+    }
+    if (tok.type === "link_close") {
+      flush();
+      if (linkDepth > 0) linkDepth--;
+      continue;
+    }
+    if (linkDepth > 0) continue;
+    if (tok.type === "text") {
+      cur += tok.content;
+    } else {
+      flush();
+    }
+  }
+  flush();
+  return runs;
+}
+
+function parseWitnessPolarities(cell, { aliases = null, references = null } = {}) {
+  const repoAliases = aliases?.length ? new Set(aliases) : null;
+  const found = [];
+  for (const run of unescapedTextRuns(cell, references)) {
+    for (const m of run.matchAll(POLARITY_TAG_RE)) {
+      const tag = m[1];
+      if (repoAliases?.has(tag)) continue;
+      const prev = m.index > 0 ? run[m.index - 1] : "";
+      const next = m.index + m[0].length < run.length ? run[m.index + m[0].length] : "";
+      const prevOk = prev === "" || /\s/u.test(prev) || prev === "]";
+      const nextOk = next === "" || /\s/u.test(next) || next === "[" || /^[,;:.]$/.test(next);
+      if (!prevOk || !nextOk) continue;
+      if (!found.includes(tag)) found.push(tag);
+    }
+  }
+  return found;
 }
 
 // spansOf(cell): the Markdown code spans of a line (CommonMark), defined with codeSpans below (Verification obligations)
@@ -1075,6 +1181,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
     if (digests.length > 1) problems.push(`"## Property files": \`${file}\` is listed with different digests (${digests.map((d) => d.slice(0, 12)).join(", ")})`);
   }
+  const acPolarities = new Map();
   for (const r of rows) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
@@ -1093,7 +1200,33 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     // its own repo's worktree and nothing else
     const stepRepo = refs.length === 1 ? steps.find((s) => s.n === refs[0])?.repo : null;
     const local = refs.length === 1 && check !== null && (!aliases || home === stepRepo);
-    acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: withRepo(aliases && home, check), check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined, behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined } : null, local, ...(aliases && home ? { repo: home } : {}) });
+    const polarities = parseWitnessPolarities(r.verifiedRaw ?? r.verified, { aliases: declared?.aliases, references: secs[REF_DEFS] });
+    if (polarities.length) {
+      const acKey = acNum(r.ac);
+      let entry = acPolarities.get(acKey);
+      if (!entry) acPolarities.set(acKey, (entry = { ac: r.ac, tags: new Set() }));
+      for (const tag of polarities) entry.tags.add(tag);
+    }
+    const witnessPolarity = polarities.length === 1 ? polarities[0] : polarities.length > 1 ? polarities : undefined;
+    acs.push({
+      ac: r.ac,
+      steps: refs,
+      check: check
+        ? {
+            cmd: withRepo(aliases && home, check),
+            check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined,
+            behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined,
+            ...(witnessPolarity !== undefined ? { witness_polarity: witnessPolarity } : {}),
+          }
+        : null,
+      local,
+      ...(aliases && home ? { repo: home } : {}),
+    });
+  }
+  for (const { ac, tags } of acPolarities.values()) {
+    if (tags.has("forbidden-behavior") && !tags.has("required-behavior")) {
+      warnings.push(`${ac}: carries [forbidden-behavior] without a paired [required-behavior] tag, risking an over-restrictive implementation`);
+    }
   }
   // step-order dependencies: route_wave starts a task only once every task it depends on has landed (done and
   // merged into the integration branch, or skipped)
