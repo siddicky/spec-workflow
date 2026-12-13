@@ -234,7 +234,14 @@ The December 8, 2026 comparison ran from the frozen checkout `05783e2547fdea3070
 
 Both arms detected `h03.json` at every seed. All 42 rows completed and all six episode exports were generated. Seeded observed 83 transitions and guided observed 75, five of which appeared only in guided. The equal detection and longer guided runtime provide no evidence to switch the default. This comparison measures detection on the frozen synthetic defects.
 
-The held-out set digest was `197a22a1a06487c7230cb900fd0d5943a9afb8db24a13a1ae60eac8de28a18d1`. The tuning set digest was `92386cc380d0fd885e2c90ac3b7162fc9699b177572e17cdcbfeda55b29801b2`. Reproduce the comparison from the frozen checkout with the commands below, from the review-tracker directory.
+The held-out set digest was `197a22a1a06487c7230cb900fd0d5943a9afb8db24a13a1ae60eac8de28a18d1`. The tuning set digest was `92386cc380d0fd885e2c90ac3b7162fc9699b177572e17cdcbfeda55b29801b2`. Reproduce the comparison from the frozen checkout `05783e2547fdea30700e31e7b57af742ea31c742` with the commands below, from the review-tracker directory (without `--purpose` or `--exposure-log`, which do not exist on `05783e25`):
+
+```sh
+node test/guided-compare.mjs run --out /path/to/new-evidence --seeds 1,2,3 --budget-calls 2000
+node test/guided-compare.mjs export --out /path/to/new-evidence
+```
+
+On the current HEAD checkout, pass `--purpose` and `--exposure-log` to record a confirmatory comparison with explicit exposure accounting:
 
 ```sh
 node test/guided-compare.mjs run --out /path/to/new-evidence --seeds 1,2,3 --budget-calls 2000 --purpose confirmatory --exposure-log /path/to/exposures.json

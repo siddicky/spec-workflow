@@ -14,7 +14,7 @@ const DOCS = [
 ];
 
 function stripHtmlComments(markdown) {
-  return markdown.replace(/<!--[\s\S]*?-->/g, "");
+  return markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
 }
 
 function extractSection(markdown, level, headingPattern) {
@@ -56,7 +56,7 @@ function assertDocHygiene(relPath, raw) {
     const line = lines[i];
     assert.equal(/[ \t]+$/.test(line), false, `${relPath}:${i + 1}: trailing whitespace is forbidden`);
     assert.equal(/^ *\t/.test(line), false, `${relPath}:${i + 1}: space-before-tab indentation is forbidden`);
-    assert.equal(/^(<{7}|={7}|>{7})(?: |$)/.test(line), false, `${relPath}:${i + 1}: merge conflict marker found`);
+    assert.equal(/^(?:<{7}|={7}|>{7})(?:[ \t]|$)/.test(line), false, `${relPath}:${i + 1}: merge conflict marker found`);
   }
 }
 
@@ -206,10 +206,20 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(schema2, /`false_positive_remediation_rate`:\s*`count\(false_positive_remediation === true\) \/ count\(episodes with review_funnel\)`/);
 
   const s08 = extractSection(experiments, 2, /^S08 held-out mutation comparison$/);
-  assert.match(s08, /node test\/guided-compare\.mjs run [^\n]*--purpose confirmatory --exposure-log/);
+  const frozenMatch = /Reproduce the comparison from the frozen checkout `05783e2547fdea30700e31e7b57af742ea31c742`[^\n]*\n\n```sh\n([\s\S]*?)```/.exec(s08);
+  assert.ok(frozenMatch, "S08 must include a frozen 05783e25 checkout sh snippet");
+  const frozenSnippet = frozenMatch[1];
+  assert.match(frozenSnippet, /node test\/guided-compare\.mjs run --out \/path\/to\/new-evidence --seeds 1,2,3 --budget-calls 2000(?:\n|$)/);
+  assert.doesNotMatch(frozenSnippet, /--purpose|--exposure-log/);
+
+  const currentHeadMatch = /current HEAD checkout[^\n]*\n\n```sh\n([\s\S]*?)```/.exec(s08);
+  assert.ok(currentHeadMatch, "S08 must include a separate current-HEAD sh snippet");
+  const currentHeadSnippet = currentHeadMatch[1];
+  assert.match(currentHeadSnippet, /node test\/guided-compare\.mjs run [^\n]*--purpose confirmatory --exposure-log/);
   assert.match(s08, /`--purpose <development\|validation\|confirmatory>`/);
   assert.match(s08, /`--exposure-log <path>`/);
-  assert.match(s08, /\.corpus-exposures/);
+  assert.match(s08, /automatically scans?\s+`<stateDir>\/experiments\/\.corpus-exposures\/\*\.json`/);
+  assert.doesNotMatch(s08, /\b(?:never|does not|do not)\s+(?:automatically\s+)?scans?\b[^\n]*\.corpus-exposures/i);
   assert.match(s08, /heldout\.digest === tuning/);
   assert.match(s08, /assignment-error\.json/);
   assert.match(s08, /confirmatory_eligible/);
@@ -221,7 +231,8 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(accChecks, /`\[forbidden-behavior\]`/);
   assert.match(accChecks, /`\[state-preservation\]`/);
   assert.match(accChecks, /`witness_polarity`/);
-  assert.match(accChecks, /\[forbidden-behavior\][^\n]*without a paired `\[required-behavior\]`[^\n]*non-blocking warning[^\n]*over-restrictive[^\n]*`problems` empty/);
+  assert.match(accChecks, /\[forbidden-behavior\][^\n]*without a paired `\[required-behavior\]`[^\n]*emits a non-blocking warning[^\n]*over-restrictive[^\n]*`problems` empty/);
+  assert.doesNotMatch(accChecks, /\b(?:suppress(?:es|ed)?|skips?|omits?|does not emit|never emits?)\b[^.\n]*non-blocking(?: lint)? warning/i);
 
   // 4. docs/plan-format.md
   const planFormat = stripped.get("docs/plan-format.md");
@@ -231,5 +242,6 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(acTraceSec, /`\[forbidden-behavior\]`/);
   assert.match(acTraceSec, /`\[state-preservation\]`/);
   assert.match(acTraceSec, /`witness_polarity`[^\n]*`acs\[\]\.check`/);
-  assert.match(acTraceSec, /\[forbidden-behavior\][^\n]*without a paired `\[required-behavior\]`[^\n]*non-blocking lint warning[^\n]*over-restrictive[^\n]*`problems` empty/);
+  assert.match(acTraceSec, /\[forbidden-behavior\][^\n]*without a paired `\[required-behavior\]`[^\n]*`parsePlan` emits a non-blocking lint warning in `warnings`[^\n]*over-restrictive[^\n]*`problems` empty/);
+  assert.doesNotMatch(acTraceSec, /\b(?:suppress(?:es|ed)?|skips?|omits?|does not emit|never emits?)\b[^.\n]*non-blocking(?: lint)? warning/i);
 });
