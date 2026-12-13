@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:a243e3b05c0631998e1fa0a2a2db8ac2c3fcc42f6465e3f77956c6b8e34461ef",
+  "pageVersion": "sha256:15e3f22e139a74d6a2073b56a7252c6a6726c80636aaf1a583d0fbc397e39e8b",
   "claims": [
     {
       "id": "claim_7eb3f84bba2a4adc812cefd45b3f61d6",
@@ -328,7 +328,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         }
       ]
     },
@@ -337,15 +337,15 @@
       "statement": "record_lane_iteration assesses modified or deleted existing test hunks against the recorded diff base or wave base. TypeSafe System One scores weakening, removal and disabling with approved step context, tracker policy makes annotations, and the attester answers numbered flags from either assessment path; the flags themselves do not fail the iteration.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5985-L6021",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6118-L6154",
           "version": "repo-lines-v1:sha256:5531143ce12450f44ade71c99aeb118af243ee98d3162de633701b79dc55ba10:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzNzRiYWY3YzI4YzM5ZWMwODNmNzQyZGRlYzU1MmU0MWMwNTE0NGJjM2YyMDEzODUyMWU1N2Q5MDUwMzhkYWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiNmU5NDliZWVkZGQwNDk5ZDJkNjRiNmI3NTY1MTQ3NGI0ZTdiYzZkNzY5MGFhNzIwYjU5Njc2NGQzMzU1NDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMwMDZjNjRiYzU2ZTA3ODg3YTU4NDk0MDdhZDJmMTE3YWVmNTdhYzEwOTA5MGM2NjU3NmE1NGFmMzVjOTRmNjcifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6134-L6171",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6267-L6304",
           "version": "repo-lines-v1:sha256:eff31c117234dacf88fe1c971245433a00eb338ec6c9f5284c8feef8e4042321:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjYjRmOTVhZWFmZjUyYThiNTk1MDYxM2NiM2JhY2MxYTdiM2JhOWNmZTQwZDZmOWVjMWZiNzUzY2QzMjY1NTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ZmIzODQwMTZhNTQ0YTU3NjhlZTZlN2M1YTdhMGQ4NGFiMTY0YmZiODJlMWU0NWMzMGU2ZDVkNzMzMGU4NDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjMDMyMjE0OWUyNTAzMWY0M2ZmMTBkOTBmM2NlNGEzOWY2MGY2MzUyYTVjMDdmZDExOWI4YjNkZDg0Mzg0OWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMxNTE4ZGIzODE3NThjMGE4ZjQwMTdlNzM1MjAwZGFlZmQ1OTkyYmUxZWQ2YTg0MDQ3ZDMzYTlmOWQ4MmVhOTAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6299-L6306",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6432-L6439",
           "version": "repo-lines-v1:sha256:c515f418301a0ac70ad130ca1624f65dcedefe7043e8cdb358143af3b8873c28:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODNkYTRlOGU0YzU1MmI2YmNiNjM4ZjZiMzA5ZDU1NjgzYzA5ZGRmYzA5ZjE3YTRhMjNmY2MzY2FiNmQ3ZDU5NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWYwY2RiOTcyYTdiZmI3ZWQyNDZmOWZmNjcyMzg1ZTU1ZjQ5NjhmYzExMDQzZGM1YjY4NGQ1MWRmYTMxZGJjYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMmYxYzg1MDI5Mjc1NzQ1NDI0OWZkYmRkMzVmNmYyMzA1MTdmNDM3Y2FhZTU4MGJhNzBkOWU0YzE4MWNkNWY2NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjJlNmUzNmQwM2RiMDUzOTI1NTQ0OTFlZmYxNzhiN2UxY2UxMDdkMGJlZDdmMDE5MzE4MmVkMGYyMDMxNjRkNyJ9"
         },
         {
@@ -359,15 +359,15 @@
       "statement": "Build setup reports TypeSafe availability locally from SDK and API-key configuration. With test hunks and no SDK or key, deterministic text rules check the same hunks and record a skip reason; a configured service error refuses recording unless explicitly retried with jev:false and a skip reason, which uses the heuristic and retains that reason.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3188-L3195",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3321-L3328",
           "version": "repo-lines-v1:sha256:242b1f637c2fdcc301225b15016b09ad395f2f5db2ff6a2506ac691c623cd78e:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDA5NjE3ZDkxNjllM2I4OWZkMmE1YWRmMWExZGEzODFjZmZiN2ZhMjQ1NzQ4ZWNlNTQxN2QxYjI5NTgwM2IyYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDJhMmNiMjVhMTIyYjQ0MjIxYTYyMzRlYzY2MGE3YjVmYjdmOWJkZTdiM2I5ZTJiM2M1NTlhMGQ5NmZhYzczOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGMxY2YyODM1MTMzYTBkN2Q4NTI1ZDE3NWNlNGVmYTcyZWNmNTQ4ODhkYjAwYzIyYjg5NTU3YzNjODQ2NDAxYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDY0ODY2ZGFhMWYzNTUzYTU0YTdmYzA0MmY4NmMyOWU1YmE1MGY1M2E3M2FkNjAxMzE5YmY3YjA1NzU5NGZlOCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6002-L6020",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6135-L6153",
           "version": "repo-lines-v1:sha256:fc2567255f7f875876c4e3d1a0ef14b2c11fc74e1fa06c7b61fcb18b10da74b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM4ZDAyY2U4ZWVkYTZkMzhiN2FjZjMyNjU0YjIzYjg4YWJjNTRhZTYyOTM0ODZhNDQ1YzE3ZDBhZWZhZjQ3NWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNWUxODY3Njc0ODRhYTgxYTMwOTQwMjA2NDgzZTliYmYzYjlmZDE0MmEyMjJmNTdiZDE3NTNkNzg5OGZkYzgifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6040-L6058",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6173-L6191",
           "version": "repo-lines-v1:sha256:00fdad91aa434c7514b1e4db5afc881bea59c5eac9004c4b14b5749f3f15c4fe:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjMmY4MzljZDI2M2JhNzczMjkwNTlkODMxYWI2ZWQxZDY5YjljMGJkMjkyNDdiYmQxMzdiNTY5N2Q4ZTg5NGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBmMzMzMTNjYTRhMmI3OGE2MjhkM2ZhNzU2ZTgzNjFjMjIyMTY5Mjc5YWFjMTYyMzQyOGE0N2M2MGY4ZDRhYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3MGU4YjUxMjg2MDUxZWVhMjBmNzUwM2RiNTQ5M2NlMmIzOGY2MzcyZmFiZGE1OGMxOTdkMmU0ZWM2OTA2YjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwZmRmNzVjODgyYzVjZGM4Mzg2NWNmMTNkNDU4NzgzYmE1NDNiZWEzNTQ4MGU0ZTQwYWZjZjMwNjk0Y2Q5MGUifQ"
         },
         {
@@ -398,7 +398,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
@@ -462,7 +462,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         }
       ]
     },
@@ -482,7 +482,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
@@ -527,7 +527,7 @@
       "statement": "Routing failures including invalid input, invalid answers and low confidence normally fall back to fixed settings; a live build attester or plan-review fallback can preserve a prior minimum tier with a valid menu entry. Routing fallback is distinct from test-edit scoring failure.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6004-L6021",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6137-L6154",
           "version": "repo-lines-v1:sha256:49d4e694c09cecb6ed6f1111b056d4391e776063677443b900a0c4f77a998c25:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4ZmVmNTgwNWUyNzQyODhkN2FkM2Y1YWNmOGYzZGY3YjUyMzA2MzgxY2EwYzQyNWI2OTY4ZjQ1YzZhMWRjNWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiNmU5NDliZWVkZGQwNDk5ZDJkNjRiNmI3NTY1MTQ3NGI0ZTdiYzZkNzY5MGFhNzIwYjU5Njc2NGQzMzU1NDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhM2NhYjYwZTZhMmUwZWU2YWJlM2NlYWNmYzhmNmEyY2VmZmNlZDkzNWYxYWEwYWUyOGFmNTZkOWY4OTc5MWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMwMDZjNjRiYzU2ZTA3ODg3YTU4NDk0MDdhZDJmMTE3YWVmNTdhYzEwOTA5MGM2NjU3NmE1NGFmMzVjOTRmNjcifQ"
         },
         {
@@ -542,7 +542,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/router-schema.mjs#L31-L74",
@@ -573,11 +573,11 @@
       "statement": "Build attestation is read-only and tied to the recorded head; assignment and recording enforce a different vendor from the executor. Recording rejects a stale snapshot. Routing tunes model and effort without replacing the attester vendor.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6309-L6320",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6442-L6453",
           "version": "repo-lines-v1:sha256:d3b1db72c1d75a673f949c7c24cd8fdc217dae590e2f934c741381d00b174bf3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNTUyZDI3MTc1ODMxNDY2MzVkNzY4NmFmNDA1Zjc2NDI2ODg1YmY1MzdlZTMzZWEwYWFkNDA2ZWI4MDFjYWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiZGE2NjliZDIzY2ZhZTM3ZTkwY2Y4YzFlYWI4ODViYWY1ZGQ3MzYyMWExMGY5YzBlYzVlYWM3NjA3Mzc3MTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhMzM0MGUzZDNhZDY5NjYwNGY5ZWVkMzFlY2I3YTY4NjNkNjRhNTA2YTgyNGIzMTMyNGM4OGY4NDZkZDhiZjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU5M2ExM2ViYTU5MWUwMDBkYzVlODAxYWQyZTQ1MDUyNjRmZjE1YmFjNmYxOGEwNTE4OGQ2ZTgyNDBjODIyYTYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6435-L6497",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6568-L6630",
           "version": "repo-lines-v1:sha256:d5b642c6f68f8e9d14595c288ee737218b332f45cc4ebb5b7ed16fa91a1fcf36:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMWU3N2JmNTk2NmQ0ODgwZjhlYTQ4MWJmNTZjNTZjNTJiOTA2MDEwN2I0YTIzNWM5YmYyNzJhMGU2NWVkMDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5YTdlNjUwNDc0YWVmNGU5Zjg1MDI0MGY5MzgzMzkwNzNiMWRjOTQxNTg2OTI0NmM5YWM5NmQ3ODdkZDY0ZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZmZTRiNTU3OGU3MDU5YzgyN2U4ZmMzMzIxY2JjN2M0ZjdiNjYyOTRiYTNmYjIyMzE0YjIzYWEwYTgzMTY1YzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg0MTcyOGViOGFkZjAyODYyODU4OTI2NTEzNTlkMTJkMmFjYThiNTlmMjBiY2EzMDQxNWJjNDhjMzgwMzRiNjIifQ"
         }
       ]
@@ -587,7 +587,7 @@
       "statement": "At build attestation a test-integrity PROBLEM answer downgrades FIXED to PARTIAL. Unanswered flags trigger one re-attestation on the same head, after which they can be recorded as unanswered.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6485-L6554",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6618-L6687",
           "version": "repo-lines-v1:sha256:8324f2c42e3ee6e9ffce3f810c227fa37f61fa89d8ab0ce8a698867eff754ef5:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3MDVjNGY4NDc3ODA2MTUxNjMwNTQwMWFlMWI5YjMyNWJlM2I2MGMyMGRlNzc4Y2NhMDBjNTUxYTUyYzU4YjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMGRkNzkzMTNiYTliMWUzYjVhNjc5ZGE3NDIwZWFjODg2NjZjNGMyNzA0OGYwZGQwYjQ0OGM4NTA1NTUxNTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZjlhYTRmZjJhZTllMDRkM2NkNGEzMTk2Mjg4YzhmNzJjYWU2NzQxNWJjOTM0NzEzNDIxNDUxNWRlMzJhNjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNhYzM3NDU3ZGU1ZDNiYzlmNzFhNmMzYWJlYzgzOWJkZDYyYjBhMzZkODYxZTkzNDQyYjBhZWU0MWUwZjg3Y2IifQ"
         }
       ]
@@ -598,7 +598,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:a32b64faa0459b04bcfb9739f938e09f45f85129b0848ac13f4e0903a37299d1"
+          "version": "repo-file-v1:sha256:2b0b328da342ee72887ce2a75b4985ff6db7abb650475c37fa715b8d3d17c5f1"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/router.mjs",
@@ -669,10 +669,58 @@
           "version": "repo-file-v1:sha256:26aabb158a295827def813c633ba22ebb031fe15f5ec1d4860f9d7d98d300d4d"
         }
       ]
+    },
+    {
+      "id": "claim_c5e821cff19348dfa2804de1f4dfaddb",
+      "statement": "Build iteration recording validates the current iteration's runner result.json rather than interpreting executor stdout as the result.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6171-L6178",
+          "version": "repo-lines-v1:sha256:6a7df1fbad15fd5827eaa701ca40b06a491a00f2e2a694a827fc90b9eb81b0bb:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODc2NGFjNTc3ZGFlNjZmM2ViOGU4OTBmMDc5Mjk0ODE5NGM1ZWYxZTg2MjVmMTI3M2UwNmI2NGY3M2Q3MmZlNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDdlNzA1NmMxZThhY2IzMzRlZWNlY2Q3ZjZkOWMyMmIzZTExMTk5OTQ5OGQ5YWU4ZGEwNDQ5YjM3MTY4MzMxMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGNkNjA5NzE1NjE1NjYzMjIyMjk4OTk1Zjc1ZGQ0YWRiMmQzMzcwMTU3ZmExMmVhOTg1NzZiN2JiOGNiYWE5ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODhiZTAzNWM2YThjN2I5YTRjNGU0MTViZTc3ZDkwOTMxNjMyYjQ3NjQ2YTU1MDA2ZmVlYTYyMDhkYTFjZDMzZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_431507283c4d47efb0656ba838b218eb",
+      "statement": "Build attestation has its own generated command and output artifact; the tracker parses the attestation verdict from that artifact.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6578-L6595",
+          "version": "repo-lines-v1:sha256:0fac27532acba3a37a01e09ffd08ed0701e46b45cb0421cc851af698eb168641:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YTZmMGI1ZGQ4MGY1NGFhNjliZDRjZTk5NmFiZDE0ZDY0MDg0ZGI5ZWVmNWZhOGVkZTM5ZjY4NWI1MDdiMmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlYWJjNTVkZmFlMzZhMmExYjI3ODJhODAwM2Q0MGU3NTcxMzJmMDE4ODFhM2FjODU2MDkwMzZhNDVhY2M4NGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYxNDAxOWQ2MTNhZjRkYmJiNWNlNDA4ODcyNTA2NDY1NjE0YTk4ZDE2YjllYjBhODEzMjk5Yzg1YmZjZTFlMjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNjY2Y2MTg0YjI1YjUxOWEwM2U4MTYzNzFiMzA3ZTgzYzI3NDJmZDQ1YWM2OTVjMmMzYWQxOGQ5YjM4MGYwYmMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6624-L6646",
+          "version": "repo-lines-v1:sha256:a46853840191e83b62ee05fe32eed6fe4bb9df6157bbf52b99077236742beabd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5YTlkNGFmZGJhYzc5NWNhMDI5MjJlMmY1NDBlZDc1MzFjNjcxMmE1ZTVjMDljYThkNGE1MGMyNzM3MGUzMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliNjJmNjBkODU5MGE1NzljZjQ2ZjhkNjczNzhjNGM1NzJiOTYyY2VjY2RiOTBjN2E1ZjdiNDJiOTYwNzgyYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYyZTZlMzZkMDNkYjA1MzkyNTU0NDkxZWZmMTc4YjdlMWNlMTA3ZDBiZWQ3ZjAxOTMxODJlZDBmMjAzMTY0ZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBiZGI3MGVhMGEyNzRjMGE0ZWMxZjU2MWQ1ZDE2NzU3ZjhhNjZiZDg5YmIxM2ZhY2Q1YjViYThiZGY2NmMxNmUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c95f6dc0fbe4454ea2ca2acc5574f9a8",
+      "statement": "Offline study analysis checks recorded settings and available call telemetry against the declared treatment; provider mismatch requires a reported provider that differs from the arm.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs#L149-L192",
+          "version": "repo-lines-v1:sha256:faca5bdc2c9f593af4d30a6481758db34f4e2e23eddebf3d2d686c6e46e6bc8a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiZjQ5ODYxYjJjNzUyY2YyMmE4NGMxZGNhMzE2ODM2NDM5YTRhMjBlZWE0ZDQ1MmQ4ZWI2NjJmN2QwNmE3YjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliNjJmNjBkODU5MGE1NzljZjQ2ZjhkNjczNzhjNGM1NzJiOTYyY2VjY2RiOTBjN2E1ZjdiNDJiOTYwNzgyYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiNWQ0YWMyMzAxZWRlMTc2NzcxZmI3ODNlOGMwYTlmYzMwOGVhMzM1ZWJmM2QwNDYyNDczNzdiNmVmOWUyNjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkyMGY2N2Q0ODk1NTE5ZGU3YjE5YjVhNDk2NjdkZTgxMDYzY2RhMjExYjdlZjQyZDNmMDQyZWVkYjBkMmVhYmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b3a088104fa84019aa156d216c635c34",
+      "statement": "Reviewer funnel metrics use episode evaluations rather than live lane verdicts: recognition is conditional on exposure and applicability, evidence generation and adjudication have separate applicable denominators, and exposure and false-positive remediation use all episodes with funnel data. Empty denominators yield null.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs#L601-L615",
+          "version": "repo-lines-v1:sha256:71950b5045bdcface0f1b50e464ee1457812e677ab689e1b37f6c805bc667d63:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZmNDMzZTJhYWM1N2Q4MTJmMjM0Yjg5MTBkM2EyOGNjMTM4YjE1YjBlMTQ3ZTk1ODg3MTUwNDY2OTgyZjY5ZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5NjljMjZmYTM4Y2RkN2U0YjczYTZiM2E5ODRmMzZmOTAwNjI5ODlmOTk3MTI1ZDEwZjVlYmEwMjc0OGU3YmUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs#L239-L246",
+          "version": "repo-lines-v1:sha256:0b1309ae29fa79a366a0c4093b4fb56d0b93b3e707379aca669ed0212dcc8b6b:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTkwNDA5NTA0ZDdmYjdhZTc0NTczZWYwYTFmNDk5YzdmZTFjYzBlYjU5NzdiNmYzMTgxYmQ3YzFmY2Y3ZWRhMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWE0NzM4MGZkNWE1ZWJjYmVmZTE3ODc5MzMwODQ5NGY1ZGMxMmU2YjFlODY5MjI4OTY4MmIzYTNmNDBiYjkzNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjk4YjZhZWIzN2EyYjNjMDk4OGJmMDcwNzI0ODFmNTJmNzkxMGY1NTk0NjI4NmRmOTJhNmVlYTFkY2VlYTYxZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTlhNGY2MGZiZGFmNjhhYjRhOGExNTkzZDBhY2YwMDk1NWFmMjYwMTE5Mzk3OGE2NGY0NjhjOGEzODJmZjE2NSJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-12T01:17:18.676Z"
+    "at": "2026-12-13T23:35:20.817Z"
   }
 }

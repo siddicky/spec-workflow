@@ -1,16 +1,20 @@
 ---
 type: workflow
-title: Plan Format and Review Gates
+title: Plan Format and Review
 description: How an approved spec becomes a reviewed plan, and how the tracker turns plan steps, acceptance criteria, and pins into build tasks and proof obligations.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-13T23:35:20.817Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
+  - id: openwiki-source-5c3b0c63570b03fcee63fd5e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
+  - id: openwiki-source-3d740f1a6105c92219473f2b
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -31,6 +35,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
+  - id: openwiki-source-2af751ec97abca133374c467
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
   - id: openwiki-source-91a502ac9eadb83f475dafd5
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-static-refusal.test.mjs
   - id: openwiki-source-4090646be7d9c0a50b3633d5
@@ -47,10 +53,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-interview/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
 ---
 
-# Plan Format and Review Gates
+# Plan Format and Review
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -60,7 +66,7 @@ The approved spec says **what must be true**. The plan says **which steps delive
 
 Before drafting steps or launching paid review, settle `## Service status` for external services that steps, pins, or checks depend on. Research read-only, then record the operator's dated answer, the evidence, and the dependencies. An unknown status blocks only steps that would differ depending on the answer. A missing row or operator answer is a review must-fix, not a parser error. Retirement does not remove an approved AC: check the replacement behavior or return to the operator for a spec change. If nothing depends on a service, say `None: no step depends on a service.`
 
-Number the top-level steps under `## Steps` (the parser also accepts `### Step n: Title` headings, which take precedence over numbered lists). Each becomes one `T-n` task with one acceptance decision, so split independently testable behaviors rather than putting them in one diff that must be accepted or rejected as a whole. Give shared code one writer and make consumers depend on that step.
+Number the top-level steps under `## Steps` (the parser also accepts `### Step n: Title` headings, which take precedence over numbered lists). Each becomes one `T-n` task with one acceptance decision, so split independently testable behaviors rather than putting them in one diff that must be accepted or rejected as a whole. Give shared code one writer and make consumers depend on that step. State an `Acceptance condition:` and a `Falsifying example:` for each step. For failure handling, add a `Failure invariant:` over observable state and a `Failure sweep:` with a backticked test command that exercises each relevant failure point and a successful control.
 
 | Author in every step | How the tracker uses it |
 |---|---|
@@ -72,11 +78,13 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L431-L480) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4928-L4962) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1264-L1300) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L475-L521) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5063-L5094) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1403-L1437) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
 - **`## AC trace table`** uses `| AC | Delivering step | Verified by |`. Map every spec `AC-n` to its delivering step(s) and an observable check. The parser selects the first eligible backticked command whose program resolves on the login `PATH`; a row with no runnable check is a problem. One delivering step with a check in its own repo gets a local check on each iteration and a rerun at merge once it has landed. A multi-step check waits at merge until its delivering work lands; a check running in a different repo from its sole step is also merge-only. Tag intent (`[behavioral_test]`, `[regression_check]`, `[static_assertion]`) and whether it covers `[new]` or `[existing]` behavior. A regression check can legitimately pass on base. For new behavior, choose a selector that would fail without it, not a bare suite, an existence test, or `true`. For a `[new]` behavioral or regression check, list the named test files in `Files:` for the step that creates them. The preview can warn about missing or misrouted files; the build does not credit exit zero if the runner silently skipped a missing named test.
+- **Witness polarity (optional).** In `Verified by`, add standalone `[required-behavior]`, `[forbidden-behavior]`, or `[state-preservation]` tags alongside the check tags, outside code spans and Markdown links. For example, an export check can show that valid records are exported, malformed records are rejected, and rejection leaves stored records unchanged. `parsePlan` stores `witness_polarity` on `acs[].check` and carries it into the corresponding local or merge check. One unique tag is a string; multiple unique tags form an array in first-appearance order. Untagged checks omit the field entirely. A declared repo alias with the same name takes precedence over a polarity tag.
+- **Pair negative and positive checks.** A `[forbidden-behavior]` tag without `[required-behavior]` on the same AC ID produces a non-blocking warning, not a plan problem: a check that only tests rejection can miss an implementation that rejects valid inputs too. The required tag can be in the same cell or another row for that AC; a state-preservation tag or a required tag on another AC does not satisfy the lint. These tags describe what the plan check should show; they do not add a command or supply proof. [Study evaluation witnesses](../../plugins/spec-workflow/review-tracker/bin/study-packet.mjs#L223-L235) are separate records with a witness ID, AC ID, polarity, pass/fail outcome, and evidence basis; the study analyzer counts their outcomes by polarity, not from the plan tags.
 - **`## Pins`** records concrete assertions, one `- P-<ac>.<n> <behaviour>` per line, or `- AC-<n>: no test: <refactor | absence | docs> — <reason>` when no test can pin the criterion. A pin is required test coverage for the verify lane on the merged head, not a test that a review lane writes first. Make the AC's check run those tests. Pin lint can flag malformed or dangling pins, but the section is not a parser prerequisite. The skill expects each AC to have pins or a `no test:` rationale before lane review. There is no pin-count limit per step: split by independently verifiable behavior, not by merging or dropping pins to meet a quota.
 - **`## Verification`** lists repo-wide checks such as the full suite, type-check, or lint. Preflight probes active commands against the base. Recognized failures become a baseline, so only new failure signatures create repair work. Checks can wait for the unique step that declares a missing script in `Files:`, or for explicit dependencies written as `after step N` after the command. Once their last prerequisite lands, deferred checks run at that merge and subsequent merges and must pass outright, without a baseline. See the [Verification reference](../../docs/plan-format.md#verification) for producer inference and preflight blockers. A unique `[manual:device]`-style bullet instead names a manual claim; its prose is not executed. Supply its procedure in `runtime.manual_checks` and record a receipt on the merged revision. Optional `## Test paths` extends test-file recognition, and `## Protected paths` names globs guarded against undeclared edits.
 
@@ -86,11 +94,11 @@ Before dispatching review lanes, run the [read-only preview](../../docs/plan-for
 node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
 ```
 
-It uses the build's `parsePlan` and reports checks, task dependencies, dependency-free wave-one candidates, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed. The candidates are not a final schedule: actual routing also applies file overlap and the lane limit.
+It does not start a build or deploy an environment, but it is not a sandbox for untrusted plans: AC lint can execute a selected `grep`, `rg`, or `egrep` command in the repo to see whether it already passes. The preview uses the build's `parsePlan` and reports checks, task dependencies, dependency-free wave-one candidates, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed. The candidates are not a final schedule: actual routing also applies file overlap and the lane limit.
 
 ### Property checking is not a new-build gate
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3400-L3450) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3533-L3581) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -140,6 +148,7 @@ For each AC, pin, Verification command (including deferred ones), and open plan 
 
 ## Regression checks for maintainers
 
+- [`plan-witness-polarity.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs) checks tag order and deduplication, local and merge metadata, unchanged output for untagged plans, and same-AC pairing. It also checks that code, links, and colliding repo aliases do not supply a polarity tag.
 - [`builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) contrasts commit-tree hits and transitive `Files:` declarations with untracked paths, unrelated steps, the wrong base, and the wrong repo. The [approval test](../../plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs) guards against replacing refusal with mere disclosure. The [clipped routing test](../../plugins/spec-workflow/review-tracker/test/builds-on-clipped-routing.test.mjs) and [`tamper-builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs) cover routing and tamper behavior independently of prompt clipping.
 - [`no-property-pins.test.mjs`](../../plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs#L56-L112) checks refusal of property syntax and selected checker commands, plus legacy resume. The [criterion prose](../../plugins/spec-workflow/review-tracker/test/property-plan-command-scope.test.mjs), [ordinary pin prose](../../plugins/spec-workflow/review-tracker/test/property-pin-prose-scope.test.mjs), and [manual Verification prose](../../plugins/spec-workflow/review-tracker/test/property-manual-verification-prose.test.mjs) tests check that those mentions do not trigger refusal.
 - The [deployment source table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs) tests review fallback, the strict build path, and refusal rather than discovery when an approved workspace source cannot be assembled.

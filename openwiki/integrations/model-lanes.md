@@ -1,16 +1,20 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
+title: Model Lanes and Companion Runners
 description: Follow a tracker assignment from fixed provider settings or dynamic routing through companion launch and result recording. Distinguish review permissions, executor worktrees, independent attestation, and optional Rex terminals.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-13T23:35:20.817Z
 sources:
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-246cfc81e6d6d16d1827763a
     resource: repo://plugins/spec-workflow/review-tracker/bin/routing.mjs
+  - id: openwiki-source-5c3b0c63570b03fcee63fd5e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
+  - id: openwiki-source-3d740f1a6105c92219473f2b
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
   - id: openwiki-source-44ed5b3da233eeea4837f1ab
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/companion-core.mjs
   - id: openwiki-source-f9d20e79d88fddb5865607f8
@@ -75,7 +79,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-rex.sh
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -167,7 +171,7 @@ For structured results, `record_result` prefers an explicit `review_result`, the
 
 ## Executors and test edits
 
-In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The executor runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. Its environment points Git's `core.hooksPath` to the `no-push` hook; Codex sets those variables explicitly for its filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. Build attestation is a separate read-only assignment against the recorded lane head. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
+In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The executor runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. `record_lane_iteration` reads the runner's `result.json` for the current iteration; it does not infer a result from `executor.out`. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
 
 `record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head; if still unanswered, it is recorded as such. Runnable checks and tamper checks are separate.
 
@@ -178,6 +182,12 @@ Build setup reports TypeSafe availability without making a network call. Install
 The tracker writes lane metadata and passes `SPEC_LANE_META` only after confirming a live `REX_SESSION` (or `REX_BLOCK`); `REVIEW_TRACKER_REX=0` disables it. The companion checks again. Live review lanes share a run tab and build executors use a wave tab; a reused lane key replaces its pane. A terminal helper launches the same vendor with interactive flags and captures the answer via vendor turn-end events or supported transcript fallback, so the generated command still produces the normal output artifacts. `<output>.rex.json` records the block and outcome for the tracker to associate with the result. For agy, the companion installs a user-level `Stop` hook whose lane callback is enabled by the lane environment; the answer comes from that event or its transcript. When a session stays open after answering, Rex cleanup preserves the live CLI and its children but reaps tagged orphans. Run closure closes tracked tabs unless `REVIEW_TRACKER_REX_KEEP=1`.
 
 If Rex is unavailable before a session starts, the companion can run headless. If a launch may already have started, it does **not** start a duplicate headless session. A block that closes before the CLI answers is a failed attempt, not a reason to relaunch transparently.
+
+## Live decisions versus study measurements
+
+Routing decisions and wrapper diagnostics describe what the tracker selected and what the companion resolved. They are not measurements of reviewer effectiveness. The offline study analyzer compares recorded build settings and available call telemetry against the study arm's declared treatment. For example, it flags a provider mismatch when a call reports a different provider; an absent provider field is not evidence that the assigned provider ran.
+
+The reviewer funnel comes from episode evaluations, not from the lane's exit status, verdict, or routing decision. The analyzer measures recognition only among episodes with artifact exposure and an applicable recognition outcome. Evidence generation and adjudication each have their own applicable denominators. Exposure and false-positive remediation use all episodes with funnel data; an empty denominator yields `null`, not zero. See [Experiment Capture](../operations/experiment-capture.md) for the offline workflow.
 
 ## Tests for these boundaries
 

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Multi-Repository Builds
+title: Multi-repository Builds
 description: How workspace scope controls repo claims, recipe approval and preflight, check routing, combined deployments, and the handoff of integration branches.
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-13T23:35:20.817Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -63,7 +63,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
 ---
 
 A workspace build has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
@@ -140,11 +140,11 @@ flowchart TD
 
 When lanes are terminal, `assign_wave_merge` writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
 
-`record_wave_merge` stores per-repo bases and heads. Treat the workspace revision as a vector of commits, not as one Git SHA: a head may be unchanged in one repo while another advances. `open_wave_gate` uses one persistent gate run for the build: the wave snapshot combines the heads in alias order (hashing the combined label when long), and the gate sees the repo diffs together. Reviewers can judge a cross-repo contract on that combined revision. An unchanged wave with no carried finding still records a gate outcome but needn't open a review cycle. A finding's fix and check go in one repo: specify `finding_repos` or a bundle repo, or let the tracker infer it from the finding's workspace-relative file reference or the only repo. If it can't infer an owner, bind the task in `route_wave` before it can run. `resolve_task` cannot hand work to a task in another repo. See [Build Waves](build-waves.md) for routing and gate mechanics.
+`record_wave_merge` stores per-repo bases and heads. Treat the workspace revision as a vector of commits, not as one Git SHA: a head may be unchanged in one repo while another advances. `open_wave_gate` uses one persistent gate run for the build: the wave snapshot joins `alias@<first 12 characters of head>` entries in alias order with `+`. If the label exceeds 300 characters, it becomes `repos@<SHA-256 of the label>`. The gate sees the repo diffs together; use the recorded per-repo heads, not the snapshot label, to identify Git commits. Reviewers can judge a cross-repo contract on that combined revision. An unchanged wave still records a gate outcome. It can skip opening a review cycle when no finding awaits attestation and no discovery is pending, subject to the review policy: reduced and adaptive policies do not skip at completion, and adaptive policy can escalate an empty wave with unresolved risk. A finding's fix and check go in one repo: specify `finding_repos` or a bundle repo, or let the tracker infer it from the finding's workspace-relative file reference or the only repo. If it can't infer an owner, bind the task in `route_wave` before it can run. `resolve_task` cannot hand work to a task in another repo. See [Build Waves](build-waves.md) for routing and gate mechanics.
 
 ## Deploy the approved recipe union
 
-The [recipe union](../../plugins/spec-workflow/review-tracker/server/environment.mjs#L922) puts the repos' Compose models in one project. It rebases supported relative host paths (such as local build contexts, bind sources and `env_file`) under the repo's actual workspace directory. Relative paths that escape the repo, external Compose includes or file-backed `extends`, and duplicate names within services, networks, volumes, secrets or configs are errors, not overrides. The workspace environment hash is SHA-256 over sorted `alias:hash` lines: aliases identify the recipes, while directories locate the files.
+The [recipe union](../../plugins/spec-workflow/review-tracker/server/environment.mjs#L970) puts the repos' Compose models in one project. It rebases supported relative host paths (such as local build contexts, bind sources and `env_file`) under the repo's actual workspace directory. Relative paths that escape the repo, external Compose includes or file-backed `extends`, and duplicate names within services, networks, volumes, secrets or configs are errors, not overrides. The workspace environment hash is SHA-256 over sorted `alias:hash` lines: aliases identify the recipes, while directories locate the files.
 
 - **Standalone review:** Deployment looks up current approvals for the review target's repos, not for a later build. A workspace review with a plan artifact uses its declared aliases when present. Without a repo list, pass `runtime_repo` to `create_run` for a single-repo review whose plan lives at the workspace root. It must resolve to a discovered workspace repo; only that repo enters the saved runtime baseline and deployment target. Without either selection the baseline includes every discovered repo, so snapshot problems in an unrelated checkout can block review creation. For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
 - **Rules-2 build and its wave gate:** The build pins the per-alias recipe hashes; `start_deployment` rechecks approvals at the original checkouts, not in lane worktrees. A wave gate uses its parent build's checkouts and pinned environment even though the gate is a review run. No fallback is allowed. Re-approving different content requires a new build rather than changing the existing one. Runtime receipts count only for the right target revision and approved environment hash.

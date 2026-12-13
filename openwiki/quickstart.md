@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code or Antigravity CLI, verify the
 tags: [Claude Code, Antigravity CLI, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-13T23:35:20.817Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -65,7 +65,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -127,7 +127,7 @@ flowchart LR
 
 **Approval checkpoints.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not approve the spec or plan on your behalf, cover a changed brief, or opt you into unattended continuation. Unattended continuation defaults to no; a separate yes authorizes a dispatcher and paid headless decision sessions.
 
-**Before stage 3.** Start from an approved plan and a clean tracked working tree in each affected repo. Each repo needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. It shows the draft inline Compose recipe before writing, then trials host setup, tools, and a local deployment. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe, and approval does not replace a separate passing build preflight against the same recipe, base commit, login `PATH`, and repo set.
+**Before stage 3.** Start from an approved plan and a clean tracked working tree in each affected repo. Each repo needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. It shows the draft inline Compose recipe before writing, then trials host setup, tools, and a local deployment. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe. Approval is not a build preflight: `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments before `create_impl_run`. The pass must match the recipe hash, base commit, login `PATH`, repo set, and Verification probing policy. Probing is on by default; when enabled, the tracker also checks a digest of the plan, its Verification coverage, and the captured baselines. Fix any `ok: false` item before creation. A successful creation consumes the pass, so run preflight again for the next build.
 
 **Upgrading an old run?** [Plugin 0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and local proof for new builds and moved model checking of known issues into optional `spec-guard`. Builds opened before tracker 1.26.0 resume under their original rules. Plugin 0.23.0 added `/spec-environment` for setup outside a build without changing the tracker version or adding an MCP tool. Use the current skill instructions for today’s requirements.
 
@@ -154,7 +154,7 @@ flowchart LR
 | Resume an interrupted run or clear a hold | [Recovery](operations/recovery.md): use the run’s own tracker and `next_action` for reviews or `impl_status` for builds; an index can lag. |
 | Understand MCP dispatch and state ownership | [Tracker runtime](architecture/tracker-runtime.md) |
 | Configure model lanes or add a visual panel | [Model lanes](integrations/model-lanes.md) or [Orca panel](integrations/orca-panel.md). Use `/spec-settings` for routing defaults and the TypeSafe key; it changes no existing run. The panel reads artifacts and sends Go back to Claude Code, where the stage checkpoint still applies. |
-| Measure a run | [Experiment capture](operations/experiment-capture.md): initialize a manifest before work and pass `--experiment <manifest.json>`. Capture does not change gates or approvals. |
+| Measure a run or compare workflows in a study | [Experiment Capture and Study Evaluation](operations/experiment-capture.md): initialize a manifest before work and pass `--experiment <manifest.json>`. Capture does not change gates or approvals. The guide also covers assigning study arms, preparing blinded packets for independent evaluation, and analyzing results. |
 | Validate a contributor change | [Test suite](testing/test-suite.md) and the focused checks below. |
 
 ## Check a contributor change

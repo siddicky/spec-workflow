@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:940f6ecbf139edde2f2d97b96c3b7eb181702beefb63c90c9f0eca821d8124ed",
+  "pageVersion": "sha256:a00d5936d93fc17c13a6f65ba416094dd441eef3378591b8214fb5ec727f55f1",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -109,7 +109,7 @@
       "statement": "A rules-2 gate run uses the parent build's pinned approved recipe and records receipts with its hash; a changed recipe, even if different content is approved again, gives the gate the same refusal as the build before any Docker command.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2226-L2262",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2359-L2395",
           "version": "repo-lines-v1:sha256:d4fd82562b97b04c6013cfa643e1800fb73f183c8093e80bcfc566efa562ab79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MzNhM2MxOTA1N2U4YTEyZDFlOWY2OTJiMjJkODUwY2VkMDhmYmY5MmNlN2Y4Nzk3ZjQ3OTNiOTQyMGFhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyM2IxMDhlODM0OGZhZTQ4Y2JkZGQ5YTlmZjg0NDdhNmRkYTgwOGE2Njc4M2NlY2JmNTc4N2VlOTJjZDE2NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5ZTY2OGIwZWZhYmUwNTZlMWM3ZThhYjc1ZTQ2ZTMxODA0Njc4ODljYWQyMWNlZDgwMzVhNjA5NDE1MTJiNDAifQ"
         },
         {
@@ -763,10 +763,136 @@
           "version": "repo-file-v1:sha256:5d2ba5220a7696d4d646c820715c2ab08e54a7de0efccb092368b3a61b9e3961"
         }
       ]
+    },
+    {
+      "id": "claim_0976bec8e04041919eb8e3e3d3bad759",
+      "statement": "Plan witness-polarity regressions preserve untagged check output, distinguish real tags from Markdown lookalikes and legacy repo aliases, and require a real required-behavior witness for the same criterion to suppress a one-sided forbidden-behavior warning.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs#L209-L500",
+          "version": "repo-lines-v1:sha256:3f1a6be0654c534c63dd5146444c2b4ca2c32a66c6243c724e415f0f50b1c5bb:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjMGU1MThhYzM4MTMzZDEwMzBiNzUyYzE5YTcxYWQ4Njc4NDg2NmViZmY3NTFhZWI4OGNlN2E2ODRkYTIzOTljIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmY1YjQwYjE1ODQ1N2QxNzg2NGYyMTc5MDc4NmRkNWEyZWNkYjY0YjY2YTY1MWY3ODhkNGUyNWNkMzMwM2QyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMGMzYTU1NDJlZmI1MGViOGFlYjE3MmI2Zjg3YjRiZjkwODQyMDBlOTIyNjY3YzViNDE1NzBhNjYzM2Q1ODU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_16b58a02f3f24ee98562256bb902950e",
+      "statement": "Schema-2 bidirectional evaluation regressions validate witness polarity and outcome counts; analysis pools effects and refusals over their respective opportunities, returns null for empty denominators, and retains all assigned episodes in the verified-delivery denominator.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-bidirectional-witnesses.test.mjs#L123-L355",
+          "version": "repo-lines-v1:sha256:0e7343a5fcdd4527c7c938f4fd4cf75cec5c2823986b8958543f430f2935e3f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4OWE3YjU0MGYyYmM5YTMyYWU0YzYzYTc4ODFhNGJiYmUyYWU4YWQzY2I0NmExODk3NWY0NTBlOTM5YzQwMjY0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmY1YjQwYjE1ODQ1N2QxNzg2NGYyMTc5MDc4NmRkNWEyZWNkYjY0YjY2YTY1MWY3ODhkNGUyNWNkMzMwM2QyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOTRmYzBjMTczZDFlYzNmYzUwMWQ3ZGZhOTI4NTUwMWM1MjdjZmI0NzEyNTgzZGEzY2MzNjE4MDU2NmI0YmUzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_6b66eb9c06e241d5ba1cff739b1d1762",
+      "statement": "The qualification CLI regressions require six controls and a matching archived protocol, refusing malformed or unbound receipts without writes. Confirmatory analysis uses the latest matching qualification and preserves episode measurements when missing, wrong, or failing qualifications make the study ineligible.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-qualification.test.mjs#L161-L551",
+          "version": "repo-lines-v1:sha256:f6dbfdc0559a5f1d5ff03248baedf7c97196cfa3a834334d2623b6873e30c759:eyJzZWxlY3RlZExpbmVDb3VudCI6MzkxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5ZTFiNGQwY2VjNjM1NjQ4ZjFkZmQzM2Y2YmU0ZWZiZDBmOWVhMWM3M2M2OTRiMzIxNTkzZTUzMTY3OGQ1ZGM5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmY1YjQwYjE1ODQ1N2QxNzg2NGYyMTc5MDc4NmRkNWEyZWNkYjY0YjY2YTY1MWY3ODhkNGUyNWNkMzMwM2QyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmNjI4NDYwNGFjNDM2MTcxN2M2YjgxMjgzYThiODZmZTFjOTY3Zjc4ODM3YTUzMzQ3M2JkMzMxYTcwYWRjNzMwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_e484a19cc5ab42c0b20953f50f03aa06",
+      "statement": "Study exposure regressions cover cross-class corpus digest reuse refusal, exposure records in both the episode archive and shared ledger, and case-insensitive matching of prior optimizer exposure across studies without disqualification from unrelated or non-optimizer exposure.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-exposure.test.mjs",
+          "version": "repo-file-v1:sha256:8280b0d9477fbce026034853ebf17d3d3e1cf3d80b5212db25c118be1686dcfc"
+        }
+      ]
+    },
+    {
+      "id": "claim_3e75389bddb14b3c9bd2e4878c270d37",
+      "statement": "Reviewer funnel regression coverage includes enum and boolean validation and distinct denominators for each stage, preserving a measured zero separately from null when a stage has no denominator.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-reviewer-funnel.test.mjs#L123-L308",
+          "version": "repo-lines-v1:sha256:8a68a1ef0f4b6fe4463b37ffeb0e3104cf6f7ba5da88813f2caee4cc8c5acea0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTg2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNDIyMDg5MmI2MTJjNzAyYjRiYmZlYTBhNmNmZjU1YTZhNGFmZjQwYzUxZTAyMzBiNWQxOWIxZWVlOTZiY2NiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmY1YjQwYjE1ODQ1N2QxNzg2NGYyMTc5MDc4NmRkNWEyZWNkYjY0YjY2YTY1MWY3ODhkNGUyNWNkMzMwM2QyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOTRmYzBjMTczZDFlYzNmYzUwMWQ3ZGZhOTI4NTUwMWM1MjdjZmI0NzEyNTgzZGEzY2MzNjE4MDU2NmI0YmUzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_27111600329f4094be8e9dbc482275f6",
+      "statement": "Treatment identity regressions check a key-order-invariant digest that distinguishes changes even outside workflow.treatment, and component-specific departures from frozen treatment without rewriting study inputs.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-treatment-identity.test.mjs#L151-L424",
+          "version": "repo-lines-v1:sha256:6c8eda3d1b273dcd6238afb36799962e602596978481ca7537dcc3b7e2e4786e:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjc0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxY2M3YmIxNWJjNTRiNmNhOTgyMGUwZmU5YmNlNDkxN2M1ZjA0NjFkNTY3YTA5NDk0NDBmMmEyOGI2YjU4NGVlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmY1YjQwYjE1ODQ1N2QxNzg2NGYyMTc5MDc4NmRkNWEyZWNkYjY0YjY2YTY1MWY3ODhkNGUyNWNkMzMwM2QyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOTRmYzBjMTczZDFlYzNmYzUwMWQ3ZGZhOTI4NTUwMWM1MjdjZmI0NzEyNTgzZGEzY2MzNjE4MDU2NmI0YmUzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_7847428af0be42a2a68a4b208d5ad0f7",
+      "statement": "Adding a study CLI module under bin requires registering it for experiment source capture; the registry regression checks every bin/study*.mjs module against the byte hashes in a captured snapshot.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/study-sources-registry.test.mjs#L19-L39",
+          "version": "repo-lines-v1:sha256:07e006c286918184b44ef2d7b5d7e0632331f254b0f96ef7fe32da0730dac42d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBmMjgyMDUwYzk0YWM0ZjIzYTMzZmYxMmI4NTdkY2JmMDY1YjhiYTE4ZjFhMjkzMTljY2I5Nzk2NzFjN2I4MjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5OGM1ZGUzNDBhMmUwMTM3NGRlZGJjMzRkOWVjZjE2NjgxYmU3YTRlYjQ4MzhmYTNhZGYwNTY3MjdmNTJjMTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_138b2ce445b24a53bad7ca31df182871",
+      "statement": "Guided comparison exposure fixtures check purpose, explicit and discovered ledgers, and held-out/tuning digest disjointness; the scripted run checks matched budgets and clean-control false positives and shows that exposure after assignment can make execution ineligible despite an eligible roster.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/guided-compare-exposure.test.mjs",
+          "version": "repo-file-v1:sha256:65db779427943b79c609c73e32c6206569ec60ff6ce8415efcb95cb34a640c67"
+        }
+      ]
+    },
+    {
+      "id": "claim_176ff5aadcc64de1b23552b7c4087025",
+      "statement": "The research documentation contract tests visible schema, CLI, and witness-polarity wording and shell-block formatting, not execution of example commands or reproduction of research findings.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/docs-research-contract.test.mjs",
+          "version": "repo-file-v1:sha256:5f76d4423c8d3e1c2691e627d358da779aec63b5a126a3ff4fe3f16aebcf2f30"
+        }
+      ]
+    },
+    {
+      "id": "claim_4176e6b657ab42a0b1e8104f053dbaae",
+      "statement": "The focused plan polarity, study qualification, exposure, witness, reviewer funnel, treatment, source registry, guided comparison exposure, and research-doc fixtures are in the regression tier, while guided comparison end-to-end, guided sequence, and study CLI lifecycle files are heavy rather than default.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/default-node.txt",
+          "version": "repo-file-v1:sha256:927a7f87fa45896147af0f8cdb9c8d08fd9862ba0d9be9b0e106c3e896efc295"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt",
+          "version": "repo-file-v1:sha256:1eafcd773bb72d5f0debdf4650573faa50ea4c797b1d92c8e6cc61dbafbb0bbc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/node-tests.sh",
+          "version": "repo-file-v1:sha256:5de791b8b3e8d09b500c0dbe3097ac99976c37bf3e1a09b8d35395d1a5bdbcb9"
+        }
+      ]
+    },
+    {
+      "id": "claim_77bb58efd5704d20b97c20dbc64b68c3",
+      "statement": "Property helpers import fast-check from the test package, which pins version 4.11.0 and has its own lockfile; a missing package can be installed with npm ci using the test directory as prefix.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs#L31-L36",
+          "version": "repo-lines-v1:sha256:ab43787e3e020ad19b1821cff9f625bd234c0995f014c43ffc3dcd79bd842ce5:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2VlYzY0YWQ0ZTZkOWJjOGZkNGEyYTUzY2VkMWYzZTM5MmVjNDBiZmM3ZWQ4MmZiYzc5MjVmZjAwY2YyNTU4NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzFjZTA5ZmFlNWJmZTk3NTJmMmRjNWFkYTUyOGIxZWNjNjVkNzAyNGRjMDcwNTZhNDNmYmZkYTA1NjQxYWRkYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzI3NWEzZDFmZGM0NmE3ZGE3NGU2Y2U2NTQ2Y2IzNjQ5MWY4MWZhMTcyYjkzZTBlMjIyYWRiZDEwNzZiMTk2NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDhiM2FhNWQ1MzUyMmIzOGQzZjJiNzM1NjVmMWM2MDdkOGFlOGViMTVlZTk4ODBmNGRlMDFlZmIxNDM4MDUwYiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/package-lock.json",
+          "version": "repo-file-v1:sha256:a5ff527ccd376ad2b15f0aba6af2a071eb3f12e607d9b5b32495acec28cbd0ff"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/package.json",
+          "version": "repo-file-v1:sha256:97686e4b6b75a5edb5bb6fb4d3aa2abc447abfa1ff07c321ac54be47309b230b"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-12T01:17:18.676Z"
+    "at": "2026-12-13T23:35:20.817Z"
   }
 }

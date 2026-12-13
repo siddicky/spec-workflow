@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Change Validation
-description: Choose focused, ordinary, performance, or release checks for a review-tracker or Orca change, and know when live validation is needed.
+title: Test Suite and Regression Boundaries
+description: Choose focused regressions, runner tiers, and release checks for review-tracker, study tooling, or Orca changes. Distinguish offline contracts from checks that need live dependencies.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-13T23:35:20.817Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -39,6 +39,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs
   - id: openwiki-source-a39c7d5805b9542a7e178e01
     resource: repo://plugins/spec-workflow/review-tracker/test/default-node.txt
+  - id: openwiki-source-10b3d280ad4105662b38982f
+    resource: repo://plugins/spec-workflow/review-tracker/test/docs-research-contract.test.mjs
   - id: openwiki-source-9f1851ba66a05bb4dbd928d4
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs
   - id: openwiki-source-039c240340145cf189e8d6ee
@@ -57,6 +59,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
   - id: openwiki-source-98f59f458c0e95498106c89f
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-rooted-output-pin.test.mjs
+  - id: openwiki-source-eadd9c92e7eb19f6685e4b1f
+    resource: repo://plugins/spec-workflow/review-tracker/test/guided-compare-exposure.test.mjs
   - id: openwiki-source-00e8d0d3b271a7cfdaff0b33
     resource: repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt
   - id: openwiki-source-f32183ef284aef4d45032660
@@ -81,6 +85,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs
   - id: openwiki-source-f9a9a37f016cf0c6c13b24eb
     resource: repo://plugins/spec-workflow/review-tracker/test/ordinary-suite.sh
+  - id: openwiki-source-a748d529b08b83fc73a3676c
+    resource: repo://plugins/spec-workflow/review-tracker/test/package-lock.json
+  - id: openwiki-source-69948ecbaa6ac7116142dd12
+    resource: repo://plugins/spec-workflow/review-tracker/test/package.json
   - id: openwiki-source-747d933d6f9c0f9f40f6b1cd
     resource: repo://plugins/spec-workflow/review-tracker/test/perf-impl-status.test.mjs
   - id: openwiki-source-b20ff8ca178c579701a98b3a
@@ -91,6 +99,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs
   - id: openwiki-source-3e57ba38bbb7b26e488fb47f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs
+  - id: openwiki-source-2af751ec97abca133374c467
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
   - id: openwiki-source-d6b02701dfd216b49a020655
     resource: repo://plugins/spec-workflow/review-tracker/test/project-state-gate-deletion.test.mjs
   - id: openwiki-source-a013ab626b658be44cc0c0a2
@@ -119,6 +129,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/skill-text.test.mjs
   - id: openwiki-source-3f8694856b08db2a6cc0ae11
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
+  - id: openwiki-source-ac4db145dc682f046f4d0b8c
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-bidirectional-witnesses.test.mjs
+  - id: openwiki-source-b782868159ea72abae68e92a
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-exposure.test.mjs
+  - id: openwiki-source-a2984c340c2857d20dbb9280
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-qualification.test.mjs
+  - id: openwiki-source-ad4535b5b5550afcfb69349e
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-reviewer-funnel.test.mjs
+  - id: openwiki-source-4ae95904e9053bead22ac861
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-sources-registry.test.mjs
+  - id: openwiki-source-c58419af1d043063d90965d5
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-treatment-identity.test.mjs
   - id: openwiki-source-4090646be7d9c0a50b3633d5
     resource: repo://plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs
   - id: openwiki-source-bd28943f63536f1f6ffc42cf
@@ -135,10 +157,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
   - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
 ---
 
-# Test Suite and Change Validation
+# Test Suite and Regression Boundaries
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -165,6 +187,32 @@ For the underlying rules, see [Plan Review](../workflows/plan-review.md), [Build
 - **Trial approval:** `--trial --expect … --approve` records the trialled hash and excludes `.spec-ralph/`, but still writes no build preflight pass. The tests refuse failed setup, tool, or service checks, a tracked recipe, and edits during the trial. A workspace with a failing repo approves neither in the fixture; once both pass, both approvals appear.
 - **Terminal approval and recipe loading:** [`environment.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) checks byte-level hashes, non-terminal or wrong input, invalid recipes, Git exclusions, workspace path rebasing and union hashes, and absence of approval fields in MCP tool schemas. The narrower [`environment-approval-exact-input.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-exact-input.test.mjs) and [`environment-approval-update.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-update.test.mjs) rule out padded hash input and approval of bytes changed after the prompt. For path validation, use the closest targeted fixture; for example, [`environment-secret-env-file-symlink.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs) proves that a Compose `env_file` referring to a declared secret is refused even via a symlink.
 - **Build preflight:** `env-preflight*.test.mjs` exercise the fake-Docker preflight items, the separate pass record, and cleanup or retry. For example, [`env-preflight-direct-stop-retry.test.mjs`](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) checks that failed teardown leaves preflight not ready but returns deployment IDs that `stop_deployment` can retry under the direct server's default state configuration.
+
+## Study, comparison, and plan compatibility regressions
+
+These offline fixtures check parsing, archive and CLI behavior, and analysis arithmetic. A passing fixture does not qualify a real evaluator, certify a corpus as fresh, or measure reviewer performance. For the operator workflow, see [Experiment Capture](../operations/experiment-capture.md).
+
+| If you changed… | Start here and check… |
+|---|---|
+| Acceptance-witness tags | [`plan-witness-polarity.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs) checks `witness_polarity` alongside existing tags, including adjacent and repeated tags. A forbidden-behavior witness without a required-behavior witness for the **same criterion** warns rather than adding a parser problem. A Markdown link, escaped tag, code span, or comment must not silently satisfy the pairing, and a legacy repo name that looks like a tag must still work. Untagged plans retain their existing check shape. |
+| Bidirectional evaluation and aggregation | [`study-bidirectional-witnesses.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-bidirectional-witnesses.test.mjs) checks schema-2 validation, counts by witness polarity, and separate unauthorized-effect and false-refusal rates. Arm rates pool counts over opportunities, not episode percentages; zero opportunities produce `null`, while verified delivery uses the assigned-episode denominator. |
+| Evaluator qualification | [`study-qualification.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-qualification.test.mjs) exercises `study.mjs qualify` and `experiment.mjs observe` against temporary archives. A receipt must identify the archived protocol and contain all six controls; invalid inputs write nothing. Analysis resolves the latest matching qualification: a later pass can supersede a failure. Missing, mismatched, or failing qualification makes a confirmatory analysis ineligible without erasing the episode measurements. |
+| Corpus roles or exposure | [`study-exposure.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-exposure.test.mjs) checks development, validation, and confirmatory roles alongside legacy roles, refusal of cross-class digest reuse, and the episode observation plus shared `.corpus-exposures` ledger. Cross-study analysis matches optimizer exposure by digest case-insensitively; unrelated and non-optimizer exposure does not disqualify the fixture. |
+| Reviewer funnel | [`study-reviewer-funnel.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-reviewer-funnel.test.mjs) checks enum and boolean validation and stage-specific denominators for exposure, recognition, evidence generation, adjudication, and false-positive remediation. Preserve measured zero versus `null` when a denominator is empty. |
+| Treatment or source identity | [`study-treatment-identity.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-treatment-identity.test.mjs) checks that `treatment_digest` is key-order invariant, distinguishes changes even outside `workflow.treatment`, and reports component-specific treatment drift without rewriting the frozen inputs. When adding a `bin/study*.mjs` file, update the source registry in `server/experiment.mjs`; [`study-sources-registry.test.mjs`](../../plugins/spec-workflow/review-tracker/test/study-sources-registry.test.mjs) checks that a captured snapshot contains the actual byte hash for each such file. |
+| Guided comparison | [`guided-compare-exposure.test.mjs`](../../plugins/spec-workflow/review-tracker/test/guided-compare-exposure.test.mjs) tests `--purpose`, `--exposure-log`, automatic ledger discovery, and refusal when held-out and tuning digests match. Its scripted driver checks matched budgets, clean-control false positives, and propagation of purpose, freshness, and eligibility into `result.json`. Exposure recorded after assignment can make execution ineligible even when the frozen roster was eligible. For full comparison accounting and the archive/export path, use the heavy [`guided-compare.test.mjs`](../../plugins/spec-workflow/review-tracker/test/guided-compare.test.mjs). |
+| Research documentation contracts | [`docs-research-contract.test.mjs`](../../plugins/spec-workflow/review-tracker/test/docs-research-contract.test.mjs) checks the research, experiment, reliability, and plan-format docs for schema and CLI terminology, witness polarity, and formatting. It checks visible text and rejects unquoted placeholders in shell examples; it does not execute those examples or reproduce the research results. |
+
+From the repo root, run the fixture directly, for example:
+
+```sh
+node plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
+node plugins/spec-workflow/review-tracker/test/study-qualification.test.mjs
+node plugins/spec-workflow/review-tracker/test/guided-compare-exposure.test.mjs
+RT_VALIDATE=1 zsh plugins/spec-workflow/review-tracker/test/run-all.sh --regression
+```
+
+The focused files in the table are in `--regression`, except `guided-compare.test.mjs` in `--heavy`. The companion `guided-seq.test.mjs` and the end-to-end `study-cli.test.mjs` are also heavy. The default tier is not a substitute for those focused tests.
 
 ## Performance regressions
 
@@ -194,7 +242,9 @@ flowchart TD
     Closed --> Proof["Assert the opening proof table"]
 ```
 
-The P-25 walkthrough follows one two-criterion build from creation refusals to its final proof report. Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to check this lifecycle without running the rest of the heavy tier.
+P-25 follows one two-criterion build from creation refusals to its final proof report.
+
+Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to check this lifecycle without running the rest of the heavy tier.
 
 - **P-25.1** checks the full approval command in the refusal, no tracker creation on either refusal, and a stored `rules: 2` build with a passing preflight, the approved hash and clean `Builds on:` declarations. The fixture approves through the same module as `approve-environment.mjs`; it runs neither that CLI nor the environment-authoring trial in this walkthrough.
 - **P-25.2** tampers with `AC-2`'s receipt hashes after two gated waves. The rejected close names `AC-2`, not `AC-1`, without closing `complete`; restoring the receipts lets it close. The last merge has an approved-recipe receipt for each criterion.
@@ -251,7 +301,7 @@ The **legacy switch is test-only**. Older shell fixtures start through [`legacy-
 
 ## Replay generated failures and check the harness
 
-- **Properties:** [`helpers/pbt.mjs`](../../plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs) uses pinned seeds and run counts by default. For `zero-test-property.test.mjs` or `preflight-generation-model.test.mjs`, replay a `PBT-REPLAY` diagnostic in a fresh process with its `RT_PBT_SEED`, `RT_PBT_PATH` and `RT_PBT_PROPERTY`. Set `RT_PBT_RUNS` to explore more cases; a replay path is not a substitute for a broad run.
+- **Properties:** If `fast-check` cannot be resolved, install the locked test dependencies from the repository root with `npm ci --prefix plugins/spec-workflow/review-tracker/test`. The [test package](../../plugins/spec-workflow/review-tracker/test/package.json) pins `fast-check` to `4.11.0`; it is not a tracker runtime dependency. [`helpers/pbt.mjs`](../../plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs) uses pinned seeds and run counts by default. For `zero-test-property.test.mjs` or `preflight-generation-model.test.mjs`, replay a `PBT-REPLAY` diagnostic in a fresh process with its `RT_PBT_SEED`, `RT_PBT_PATH` and `RT_PBT_PROPERTY`. Set `RT_PBT_RUNS` to explore more cases; a replay path is not a substitute for a broad run.
 - **Build sequences:** [`impl-seq.mjs`](../../plugins/spec-workflow/review-tracker/test/impl-seq.mjs) prints the full `--tape` replay command on failure; use it rather than guessing which seed and generator produced the failure. The shell shard runs the pinned seeds, generator 2 (which adds pause, unattended and retry operations), and the saved counterexample corpus. `--corpus <dir>` replays the saved cases and rejects an empty corpus. Refusal checks compare authoritative state, excluding only the diagnostic fields; see [Development](../../docs/development.md#refused-calls-and-the-diagnostic-allowlist) for the known post-save refusal window.
 - **Mutations:** Run `node plugins/spec-workflow/review-tracker/test/mutants-run.mjs --clean-only` to check the clean controls. Use `--set tuning|history|heldout|all` or `--only <id>` to narrow the catalog. The harness mutates private tracker copies, not the checkout, and fails when observed outcomes disagree with the catalog. A kill must replay on the mutant and pass on the clean copy; `--artifacts <dir>` keeps the results and generated kill tapes.
 
