@@ -68,6 +68,67 @@ test("P-6.1 parsePlan extracts witness_polarity for single, multiple, and duplic
   assert.equal(parsed.mergeChecks[0].witness_polarity, "required-behavior");
 
   assert.equal(Object.hasOwn(parsed.acs[9].check, "witness_polarity"), false);
+
+  const markdownFalsePositives = parse(
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [required-behavior](https://example.com) `node --version` |",
+        "| AC-2 | 1 | [docs](https://example.com/[forbidden-behavior]) `node --version` |",
+        '| AC-3 | 1 | [docs](https://example.com "see [state-preservation]") `node --version` |',
+        "| AC-4 | 1 | [see [required-behavior]](https://example.com) `node --version` |",
+        "| AC-5 | 1 | [required-behavior][ref] `node --version` |",
+        "| AC-6 | 1 | [docs][forbidden-behavior] [state-preservation][] `node --version` |",
+        "| AC-7 | 1 | [required-behavior] `node --version` |",
+        "| AC-8 | 1 | \\[required-behavior\\] \\[forbidden-behavior] [state-preservation\\] \\\\\\[required-behavior\\] `node --version` |",
+        "| AC-9 | 1 | ![state-preservation](https://example.com/a.png) <https://example.com/[forbidden-behavior]> `node --version` |",
+      ]),
+      "[ref]: https://example.com/ref",
+      "[required-behavior]: https://example.com/shortcut",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(markdownFalsePositives.problems, []);
+  for (let i = 0; i < 9; i++) {
+    assert.equal(Object.hasOwn(markdownFalsePositives.acs[i].check, "witness_polarity"), false, `AC-${i + 1}`);
+  }
+
+  const escapedBackslashBeforeTag = parse(
+    makePlan(["| AC-1 | 1 | \\\\[required-behavior] `node --version` |"]),
+  );
+  assert.deepEqual(escapedBackslashBeforeTag.problems, []);
+  assert.equal(escapedBackslashBeforeTag.acs[0].check.witness_polarity, "required-behavior");
+
+  const multiRepoLegacy = parsePlan(
+    [
+      "## Repos",
+      "- `required-behavior` — legacy repo named required-behavior",
+      "- `state-preservation` — legacy repo named state-preservation",
+      "",
+      "## Steps",
+      "1. Implement part 1.",
+      "   Files: `src/part-1.mjs`",
+      "   Depends on: none",
+      "   Repo: required-behavior",
+      "",
+      "## AC trace table",
+      "| AC | Delivering step | Verified by |",
+      "|---|---|---|",
+      "| AC-1 | 1 | [required-behavior] `node --version` |",
+      "| AC-2 | 1 | [state-preservation] [required-behavior](https://example.com) `node --version` |",
+      "| AC-3 | 1 | [required-behavior] [forbidden-behavior] `node --version` |",
+      "",
+    ].join("\n"),
+    process.env.PATH,
+    null,
+    { repos: { "required-behavior": process.cwd(), "state-preservation": process.cwd() } },
+  );
+  assert.deepEqual(multiRepoLegacy.problems, []);
+  assert.equal(multiRepoLegacy.acs[0].repo, "required-behavior");
+  assert.equal(Object.hasOwn(multiRepoLegacy.acs[0].check, "witness_polarity"), false);
+  assert.equal(multiRepoLegacy.acs[1].repo, "state-preservation");
+  assert.equal(Object.hasOwn(multiRepoLegacy.acs[1].check, "witness_polarity"), false);
+  assert.equal(multiRepoLegacy.acs[2].repo, "required-behavior");
+  assert.equal(multiRepoLegacy.acs[2].check.witness_polarity, "forbidden-behavior");
 });
 
 test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and preserves untagged legacy plans", () => {
@@ -169,4 +230,108 @@ test("P-6.2 parsePlan warns non-blockingly on one-sided forbidden-behavior and p
   assert.deepStrictEqual(legacy.mergeChecks, [
     { ac: "AC-3", cmd: "node --version", check_kind: undefined, behavior: undefined },
   ]);
+
+  const falsePairingCases = [
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] [required-behavior](https://example.com) `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] [required-behavior][ref] `node --version` |",
+      ]),
+      "[ref]: https://example.com/ref",
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] [required-behavior][unlinked] `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] [required-behavior] `node --version` |",
+      ]),
+      "[required-behavior]: https://example.com/req",
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] \\[required-behavior\\] `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] `[required-behavior]` `node --version` |",
+      ]),
+    ],
+    [
+      makePlan([
+        "| AC-1 | 1 | [behavioral_test] [forbidden-behavior] `node --version` |",
+        "| AC-1 | 1 | [behavioral_test] [required-behavior](https://example.com) `node --version` |",
+      ]),
+    ],
+  ];
+  for (const lines of falsePairingCases) {
+    const parsedCase = parse(lines.join("\n"));
+    assert.deepEqual(parsedCase.problems, []);
+    assert.equal(parsedCase.warnings.length, 1, lines.join("\n"));
+    assert.match(parsedCase.warnings[0], /AC-1/);
+    assert.match(parsedCase.warnings[0], /over-restrictive/i);
+  }
+
+  for (const cell of [
+    "[required-behavior] [forbidden-behavior] `node --version`",
+    "[forbidden-behavior] [required-behavior] `node --version`",
+  ]) {
+    const repoCollision = parsePlan(
+      [
+        "## Repos",
+        "- `required-behavior` — legacy repo named required-behavior",
+        "",
+        "## Steps",
+        "1. Implement part 1.",
+        "   Files: `src/part-1.mjs`",
+        "   Depends on: none",
+        "   Repo: required-behavior",
+        "",
+        "## AC trace table",
+        "| AC | Delivering step | Verified by |",
+        "|---|---|---|",
+        `| AC-1 | 1 | ${cell} |`,
+        "",
+      ].join("\n"),
+      process.env.PATH,
+      null,
+      { repos: { "required-behavior": process.cwd() } },
+    );
+    assert.deepEqual(repoCollision.problems, []);
+    assert.equal(repoCollision.warnings.length, 1, cell);
+    assert.match(repoCollision.warnings[0], /AC-1/);
+    assert.match(repoCollision.warnings[0], /over-restrictive/i);
+  }
+
+  const untaggedRepoPlan = parsePlan(
+    [
+      "## Repos",
+      "- `required-behavior` — legacy repo named required-behavior",
+      "",
+      "## Steps",
+      "1. Implement part 1.",
+      "   Files: `src/part-1.mjs`",
+      "   Depends on: none",
+      "   Repo: required-behavior",
+      "",
+      "## AC trace table",
+      "| AC | Delivering step | Verified by |",
+      "|---|---|---|",
+      "| AC-1 | 1 | [required-behavior] [behavioral_test] [new] `node --version` |",
+      "",
+    ].join("\n"),
+    process.env.PATH,
+    null,
+    { repos: { "required-behavior": process.cwd() } },
+  );
+  assert.deepEqual(untaggedRepoPlan.problems, []);
+  assert.deepEqual(untaggedRepoPlan.warnings, []);
+  assert.equal(Object.hasOwn(untaggedRepoPlan.acs[0].check, "witness_polarity"), false);
 });

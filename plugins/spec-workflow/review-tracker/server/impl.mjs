@@ -203,9 +203,11 @@ const LONE_CR = "";
 // lines (already split on LINE_END_RE) -> {tokens, visible}: the markdown-it block tokens of the text, and the lines with every
 // hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
 // order are kept, so a line index means the same line in both.
+const REF_DEFS = Symbol("references");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
-  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), {});
+  const env = {};
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
@@ -261,7 +263,7 @@ function markdownOf(lines) {
     // a line the cut left blank (it held only HTML) is empty, as a hidden block's line is
     for (let l = start; l < end; l++) if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
   }
-  return { tokens, visible };
+  return { tokens, visible, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -393,7 +395,7 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible } = markdownOf(lines);
+  const { tokens, visible, references } = markdownOf(lines);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
@@ -403,6 +405,7 @@ function sections(text) {
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
+  Object.defineProperty(out, REF_DEFS, { value: references });
   return out;
 }
 
@@ -648,22 +651,105 @@ function parseAcTable(lines) {
 
 const POLARITY_TAG_RE = /\[(required-behavior|forbidden-behavior|state-preservation)\]/g;
 
-function stripCodeSpans(text) {
-  const s = String(text ?? "");
-  const spans = codeSpans(s);
-  if (!spans.length) return s;
-  let out = "", at = 0;
-  for (const c of spans) {
-    out += s.slice(at, c.start) + " ";
-    at = c.end;
+function inlineLinkEnd(out, openParen) {
+  let k = openParen + 1;
+  while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
+  const destStart = k;
+  if (out[k] === "<") {
+    k++;
+    while (k < out.length && out[k] !== ">" && out[k] !== "<") k++;
+    if (k >= out.length || out[k] !== ">") return -1;
+    k++;
+  } else {
+    let depth = 0;
+    while (k < out.length) {
+      const ch = out[k];
+      if (ch === " " || ch === "\t") break;
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+      k++;
+    }
   }
-  return out + s.slice(at);
+  const hasDest = k > destStart;
+  const wsStart = k;
+  while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
+  const hadWs = k > wsStart;
+  if (k < out.length && out[k] !== ")" && (!hasDest || hadWs)) {
+    const q = out[k];
+    if (q === '"' || q === "'" || q === "(") {
+      const close = q === "(" ? ")" : q;
+      k++;
+      while (k < out.length && out[k] !== close) k++;
+      if (k >= out.length) return -1;
+      k++;
+      while (k < out.length && (out[k] === " " || out[k] === "\t")) k++;
+    }
+  }
+  return k < out.length && out[k] === ")" ? k : -1;
 }
 
-function parseWitnessPolarities(cell) {
+function maskNonTagMarkdown(text, references = null) {
+  const s = String(text ?? "");
+  const out = s.split("");
+  for (const c of codeSpans(s)) out.fill(" ", c.start, c.end);
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i] === "\\" && /[!-\/:-@[-`{-~]/.test(out[i + 1])) {
+      out[i] = " ";
+      out[i + 1] = " ";
+      i++;
+    }
+  }
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] !== "<") continue;
+    const m = /^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>/.exec(out.slice(i).join(""));
+    if (m) {
+      out.fill(" ", i, i + m[0].length);
+      i += m[0].length - 1;
+    }
+  }
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] !== "[") continue;
+    let depth = 1;
+    let j = i + 1;
+    while (j < out.length && depth > 0) {
+      if (out[j] === "[") depth++;
+      else if (out[j] === "]") depth--;
+      if (depth > 0) j++;
+    }
+    if (depth !== 0) continue;
+    const start = i > 0 && out[i - 1] === "!" ? i - 1 : i;
+    let end = -1;
+    if (out[j + 1] === "(") {
+      end = inlineLinkEnd(out, j + 1);
+    } else if (out[j + 1] === "[") {
+      let k = j + 2;
+      while (k < out.length && out[k] !== "]" && out[k] !== "[") k++;
+      if (k < out.length && out[k] === "]") end = k;
+    } else if (references && Object.hasOwn(references, MD.utils.normalizeReference(s.slice(i + 1, j)))) {
+      end = j;
+    }
+    if (end >= 0) {
+      out.fill(" ", start, end + 1);
+      i = end;
+    }
+  }
+  return out.join("");
+}
+
+function parseWitnessPolarities(cell, { aliases = null, references = null } = {}) {
+  const masked = maskNonTagMarkdown(cell, references);
+  const repoAliases = aliases?.length ? new Set(aliases) : null;
   const found = [];
-  for (const m of stripCodeSpans(cell).matchAll(POLARITY_TAG_RE)) {
-    if (!found.includes(m[1])) found.push(m[1]);
+  for (const m of masked.matchAll(POLARITY_TAG_RE)) {
+    const tag = m[1];
+    if (repoAliases?.has(tag)) continue;
+    const prev = m.index > 0 ? masked[m.index - 1] : "";
+    const next = m.index + m[0].length < masked.length ? masked[m.index + m[0].length] : "";
+    if (/[A-Za-z0-9_!\]-]/.test(prev) || /[A-Za-z0-9_(\[-]/.test(next)) continue;
+    if (!found.includes(tag)) found.push(tag);
   }
   return found;
 }
@@ -1116,7 +1202,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     // its own repo's worktree and nothing else
     const stepRepo = refs.length === 1 ? steps.find((s) => s.n === refs[0])?.repo : null;
     const local = refs.length === 1 && check !== null && (!aliases || home === stepRepo);
-    const polarities = parseWitnessPolarities(r.verified);
+    const polarities = parseWitnessPolarities(r.verified, { aliases: declared?.aliases, references: secs[REF_DEFS] });
     if (polarities.length) {
       const acKey = acNum(r.ac);
       let entry = acPolarities.get(acKey);
