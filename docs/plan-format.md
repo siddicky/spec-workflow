@@ -147,6 +147,8 @@ The check must fail if the AC's behaviour were missing. The plan preview warns a
 
 A `[new]` test check that names test files must name files its step creates, and that step's `Files:` line lists them. Runners such as vitest and `encore test` skip a path that does not exist and exit 0, so on the base the check would pass without testing anything. The preview warns when a `[new]` check names a file that is absent at base and that no step's `Files:` mentions, and a build fails such a check until the files exist.
 
+A `Verified by` cell may also carry optional bidirectional witness polarity tags `[required-behavior]`, `[forbidden-behavior]`, and `[state-preservation]` alongside `[behavioral_test]` / `[regression_check]` / `[static_assertion]` and `[new]` / `[existing]` (outside backticks and markdown links). `parsePlan` stores `witness_polarity` on `acs[].check` (a single string for one unique tag, or an ordered array of unique tags when multiple appear), and omits `witness_polarity` completely on untagged cells so untagged plans keep identical parse output. When an AC carries `[forbidden-behavior]` without a paired `[required-behavior]` tag on the same AC ID (either in the same cell or across another row for that AC ID), `parsePlan` emits a non-blocking lint warning in `warnings` naming the AC and the risk of an over-restrictive implementation, leaving `problems` empty.
+
 ### Pins
 
 The behaviours the tests must cover, one per line:
