@@ -231,6 +231,45 @@ function loadExposureLog(targetPath) {
   return records;
 }
 
+function readPriorResult(resultPath, expectedPurpose) {
+  try {
+    fs.lstatSync(resultPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { record: null, errors: [] };
+    return { record: null, errors: [`prior result.json is unreadable: ${err.message}`] };
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(resultPath, "utf8");
+  } catch (err) {
+    return { record: null, errors: [`prior result.json is unreadable: ${err.message}`] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return { record: null, errors: [`prior result.json is malformed JSON: ${err.message}`] };
+  }
+  if (!isPlainObject(parsed)) {
+    return { record: null, errors: ["prior result.json is malformed: expected JSON object"] };
+  }
+  const errors = [];
+  if (parsed.purpose !== undefined && parsed.purpose !== expectedPurpose) {
+    errors.push(`prior result.json purpose ${String(parsed.purpose)} does not match roster purpose ${expectedPurpose}`);
+  }
+  if (parsed.corpus_fresh !== undefined && typeof parsed.corpus_fresh !== "boolean") {
+    errors.push("prior result.json is malformed: corpus_fresh must be boolean");
+  }
+  if (parsed.confirmatory_eligible !== undefined && typeof parsed.confirmatory_eligible !== "boolean") {
+    errors.push("prior result.json is malformed: confirmatory_eligible must be boolean");
+  }
+  if (parsed.confirmatory_reasons !== undefined
+    && (!Array.isArray(parsed.confirmatory_reasons) || parsed.confirmatory_reasons.some((r) => typeof r !== "string"))) {
+    errors.push("prior result.json is malformed: confirmatory_reasons must be an array of strings");
+  }
+  return { record: parsed, errors };
+}
+
 function evaluateCorpusExposure({
   heldoutDigest,
   tuningDigest,
@@ -240,7 +279,8 @@ function evaluateCorpusExposure({
   strictExposureLog = false,
   hasCleanRows = true,
   matchedBudgets = true,
-  prior = null,
+  priors = [],
+  extraErrors = [],
 }) {
   const ledgerDirs = [];
   const seenLedgerDirs = new Set();
@@ -255,7 +295,7 @@ function evaluateCorpusExposure({
   }
 
   const exposureRecords = [];
-  const ledgerErrors = [];
+  const ledgerErrors = [...extraErrors];
   for (const { dir: ledgerDir, stopAt } of ledgerDirs) {
     const scanned = scanExposureDir(ledgerDir, { allowMissing: true, stopAt });
     exposureRecords.push(...scanned.records);
@@ -266,20 +306,23 @@ function evaluateCorpusExposure({
     if (strictExposureLog) {
       exposureRecords.push(...loadExposureLog(exposureLogPath));
     } else {
-      const scanned = scanExposurePath(exposureLogPath, { allowMissing: true });
+      const scanned = scanExposurePath(exposureLogPath, { allowMissing: false });
       exposureRecords.push(...scanned.records);
       ledgerErrors.push(...scanned.errors);
     }
   }
 
+  const priorList = (Array.isArray(priors) ? priors : [priors]).filter(Boolean);
   const heldoutLower = String(heldoutDigest ?? "").toLowerCase();
   const tuningLower = String(tuningDigest ?? "").toLowerCase();
+  const invalidHeldoutDigest = !HEX64.test(heldoutLower);
   const tuningCollision = Boolean(heldoutLower && tuningLower && heldoutLower === tuningLower);
   const exposedInLedgerOrLog = exposureRecords.some(
     (rec) => rec.exposed_to_optimizer === true && rec.corpus_digest.toLowerCase() === heldoutLower,
   );
-  const priorUnfresh = prior?.corpus_fresh === false;
-  const corpus_fresh = !priorUnfresh && !tuningCollision && !exposedInLedgerOrLog && ledgerErrors.length === 0;
+  const priorUnfresh = priorList.some((p) => p.corpus_fresh === false);
+  const priorIneligible = priorList.some((p) => p.confirmatory_eligible === false);
+  const corpus_fresh = !invalidHeldoutDigest && !priorUnfresh && !tuningCollision && !exposedInLedgerOrLog && ledgerErrors.length === 0;
 
   let confirmatory_reasons = [];
   if (purpose !== "confirmatory") {
@@ -292,16 +335,19 @@ function evaluateCorpusExposure({
         confirmatory_reasons.push(reason);
       }
     };
-    if (Array.isArray(prior?.confirmatory_reasons)) {
-      for (const reason of prior.confirmatory_reasons) addReason(reason);
+    for (const p of priorList) {
+      if (Array.isArray(p.confirmatory_reasons)) {
+        for (const reason of p.confirmatory_reasons) addReason(reason);
+      }
     }
+    if (invalidHeldoutDigest) addReason("held-out mutant digest is missing or malformed");
     if (tuningCollision) addReason("held-out mutant digest matches tuning digest");
     if (exposedInLedgerOrLog) addReason("held-out mutant corpus previously exposed to optimizer");
     for (const err of ledgerErrors) addReason(err);
     if (!hasCleanRows) addReason("clean control rows missing");
     if (!matchedBudgets) addReason("arm budgets do not match");
-    if (prior?.confirmatory_eligible === false && confirmatory_reasons.length === 0) {
-      addReason("prior assignment marked study ineligible for confirmatory analysis");
+    if ((priorUnfresh || priorIneligible) && confirmatory_reasons.length === 0) {
+      addReason("prior evaluation marked study ineligible for confirmatory analysis");
     }
   }
 
@@ -310,7 +356,7 @@ function evaluateCorpusExposure({
     && hasCleanRows
     && matchedBudgets
     && confirmatory_reasons.length === 0
-    && prior?.confirmatory_eligible !== false;
+    && !priorIneligible;
 
   return { corpus_fresh, confirmatory_eligible, confirmatory_reasons };
 }
@@ -469,6 +515,8 @@ async function report(out, modules) {
     summary[arm].only_in = summary[arm].transitions.filter((transition) => !other.has(transition));
   }
   const purpose = roster.purpose ?? "validation";
+  const resultPath = path.join(out, "result.json");
+  const priorResult = readPriorResult(resultPath, purpose);
   const hasCleanRows = cleanRows.length > 0;
   const matchedBudgets = arms.every((arm) =>
     summary[arm].budget.tool_calls === summary[arms[0]].budget.tool_calls
@@ -482,9 +530,10 @@ async function report(out, modules) {
     strictExposureLog: false,
     hasCleanRows,
     matchedBudgets,
-    prior: roster,
+    priors: [roster, priorResult.record],
+    extraErrors: priorResult.errors,
   });
-  write(path.join(out, "result.json"), {
+  write(resultPath, {
     study_id: archive?.study.protocol.study_id ?? null,
     purpose,
     corpus_fresh,

@@ -482,4 +482,53 @@ test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, co
   assert.equal(resultSymlink.corpus_fresh, false);
   assert.equal(resultSymlink.confirmatory_eligible, false);
   assert.ok(resultSymlink.confirmatory_reasons.some((r) => /dangling symlink/i.test(r)));
+
+  const sbRotated = setupSandbox(t);
+  const rotatedLog = path.join(sbRotated.root, "rotated-exposure-log.json");
+  fs.writeFileSync(rotatedLog, JSON.stringify([]));
+  const outRotated = path.join(sbRotated.root, "out-rotated");
+  const assignRotated = sbRotated.runCompare("assign", "--out", outRotated, "--purpose", "confirmatory", "--exposure-log", rotatedLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbRotated.held);
+  assert.equal(assignRotated.status, 0, assignRotated.stderr);
+  assert.equal(read(path.join(outRotated, "roster.json")).confirmatory_eligible, true);
+
+  fs.writeFileSync(rotatedLog, JSON.stringify([{ corpus_digest: sbRotated.heldDigest, exposed_to_optimizer: true }]));
+  const firstReportRotated = sbRotated.runCompare("report", "--out", outRotated);
+  assert.equal(firstReportRotated.status, 0, firstReportRotated.stderr);
+  const firstResultRotated = read(path.join(outRotated, "result.json"));
+  assert.equal(firstResultRotated.corpus_fresh, false);
+  assert.equal(firstResultRotated.confirmatory_eligible, false);
+  assert.deepEqual(firstResultRotated.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  fs.writeFileSync(rotatedLog, JSON.stringify([]));
+  const secondReportRotated = sbRotated.runCompare("report", "--out", outRotated);
+  assert.equal(secondReportRotated.status, 0, secondReportRotated.stderr);
+  const secondResultRotated = read(path.join(outRotated, "result.json"));
+  assert.equal(secondResultRotated.corpus_fresh, false);
+  assert.equal(secondResultRotated.confirmatory_eligible, false);
+  assert.deepEqual(secondResultRotated.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  const missingAfterAssignLog = path.join(sbRotated.root, "vanishing-exposure-log.json");
+  fs.writeFileSync(missingAfterAssignLog, JSON.stringify([]));
+  const outVanishing = path.join(sbRotated.root, "out-vanishing");
+  const assignVanishing = sbRotated.runCompare("assign", "--out", outVanishing, "--purpose", "confirmatory", "--exposure-log", missingAfterAssignLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbRotated.held);
+  assert.equal(assignVanishing.status, 0, assignVanishing.stderr);
+  assert.equal(read(path.join(outVanishing, "roster.json")).confirmatory_eligible, true);
+  fs.rmSync(missingAfterAssignLog);
+  const reportVanishing = sbRotated.runCompare("report", "--out", outVanishing);
+  assert.equal(reportVanishing.status, 0, reportVanishing.stderr);
+  const resultVanishing = read(path.join(outVanishing, "result.json"));
+  assert.equal(resultVanishing.corpus_fresh, false);
+  assert.equal(resultVanishing.confirmatory_eligible, false);
+  assert.ok(resultVanishing.confirmatory_reasons.some((r) => r.includes("vanishing-exposure-log.json")));
+
+  const outCorruptPrior = path.join(sbRotated.root, "out-corrupt-prior");
+  const assignCorruptPrior = sbRotated.runCompare("assign", "--out", outCorruptPrior, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbRotated.held);
+  assert.equal(assignCorruptPrior.status, 0, assignCorruptPrior.stderr);
+  fs.writeFileSync(path.join(outCorruptPrior, "result.json"), "{corrupt-prior");
+  const reportCorruptPrior = sbRotated.runCompare("report", "--out", outCorruptPrior);
+  assert.equal(reportCorruptPrior.status, 0, reportCorruptPrior.stderr);
+  const resultCorruptPrior = read(path.join(outCorruptPrior, "result.json"));
+  assert.equal(resultCorruptPrior.corpus_fresh, false);
+  assert.equal(resultCorruptPrior.confirmatory_eligible, false);
+  assert.ok(resultCorruptPrior.confirmatory_reasons.some((r) => r.includes("prior result.json")));
 });
