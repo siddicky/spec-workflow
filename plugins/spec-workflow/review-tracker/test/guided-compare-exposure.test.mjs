@@ -385,4 +385,101 @@ test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, co
   assert.equal(resultDefaultLedger.corpus_fresh, false);
   assert.equal(resultDefaultLedger.confirmatory_eligible, false);
   assert.deepEqual(resultDefaultLedger.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  // 6. Post-assign / pre-execute exposure recorded into default shared ledger flips result.json live while preserving executed rows
+  const sbPostAssign = setupSandbox(t, { useDefaultLedger: true, useHomeFallback: true });
+  const postAssignDriver = writeOfflineDriver(sbPostAssign.root);
+  const outPostAssign = path.join(sbPostAssign.root, "out-post-assign");
+  const assignPostAssign = sbPostAssign.runCompare("assign", "--out", outPostAssign, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbPostAssign.held);
+  assert.equal(assignPostAssign.status, 0, assignPostAssign.stderr);
+  const rosterPostAssign = read(path.join(outPostAssign, "roster.json"));
+  assert.equal(rosterPostAssign.corpus_fresh, true);
+  assert.equal(rosterPostAssign.confirmatory_eligible, true);
+  assert.deepEqual(rosterPostAssign.confirmatory_reasons, []);
+
+  recordSharedLedgerExposure(sbPostAssign, { digest: sbPostAssign.heldDigest, exposedToOptimizer: true });
+  const execPostAssign = sbPostAssign.runCompare("execute", "--out", outPostAssign, "--driver", postAssignDriver);
+  assert.equal(execPostAssign.status, 0, execPostAssign.stderr);
+  const resultPostAssign = read(path.join(outPostAssign, "result.json"));
+  assert.equal(resultPostAssign.purpose, "confirmatory");
+  assert.equal(resultPostAssign.corpus_fresh, false);
+  assert.equal(resultPostAssign.confirmatory_eligible, false);
+  assert.ok(resultPostAssign.confirmatory_reasons.includes("held-out mutant corpus previously exposed to optimizer"));
+  assert.equal(resultPostAssign.rows.length, 4);
+  assert.equal(resultPostAssign.clean_controls.total, 2);
+  assert.equal(resultPostAssign.clean_controls.false_positives, 0);
+  for (const row of resultPostAssign.rows) {
+    assert.equal(row.outcome, row.mutant === "clean" ? "survived" : "killed");
+  }
+
+  // 7. Re-reading persisted --exposure-log on execute/report catches post-assign exposure, and monotonically preserves prior disqualifications
+  const sbLogUpdate = setupSandbox(t);
+  const logUpdateDriver = writeOfflineDriver(sbLogUpdate.root);
+  const mutableLog = path.join(sbLogUpdate.root, "mutable-exposure-log.json");
+  fs.writeFileSync(mutableLog, JSON.stringify([{ corpus_digest: "7".repeat(64), exposed_to_optimizer: false }]));
+  const outLogUpdate = path.join(sbLogUpdate.root, "out-log-update");
+  const assignLogUpdate = sbLogUpdate.runCompare("assign", "--out", outLogUpdate, "--purpose", "confirmatory", "--exposure-log", mutableLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbLogUpdate.held);
+  assert.equal(assignLogUpdate.status, 0, assignLogUpdate.stderr);
+  const rosterLogUpdate = read(path.join(outLogUpdate, "roster.json"));
+  assert.equal(rosterLogUpdate.confirmatory_eligible, true);
+  assert.equal(rosterLogUpdate.exposure_log, path.resolve(mutableLog));
+
+  fs.writeFileSync(mutableLog, JSON.stringify([{ corpus_digest: sbLogUpdate.heldDigest, exposed_to_optimizer: true }]));
+  const execLogUpdate = sbLogUpdate.runCompare("execute", "--out", outLogUpdate, "--driver", logUpdateDriver);
+  assert.equal(execLogUpdate.status, 0, execLogUpdate.stderr);
+  const resultLogUpdate = read(path.join(outLogUpdate, "result.json"));
+  assert.equal(resultLogUpdate.corpus_fresh, false);
+  assert.equal(resultLogUpdate.confirmatory_eligible, false);
+  assert.ok(resultLogUpdate.confirmatory_reasons.includes("held-out mutant corpus previously exposed to optimizer"));
+  assert.equal(resultLogUpdate.rows.length, 4);
+
+  const removedLog = path.join(sbLogUpdate.root, "removed-exposure-log.json");
+  fs.writeFileSync(removedLog, JSON.stringify([{ corpus_digest: sbLogUpdate.heldDigest, exposed_to_optimizer: true }]));
+  const outRemovedLog = path.join(sbLogUpdate.root, "out-removed-log");
+  const assignRemovedLog = sbLogUpdate.runCompare("assign", "--out", outRemovedLog, "--purpose", "confirmatory", "--exposure-log", removedLog, "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbLogUpdate.held);
+  assert.equal(assignRemovedLog.status, 0, assignRemovedLog.stderr);
+  assert.equal(read(path.join(outRemovedLog, "roster.json")).confirmatory_eligible, false);
+  fs.rmSync(removedLog);
+  const reportRemovedLog = sbLogUpdate.runCompare("report", "--out", outRemovedLog);
+  assert.equal(reportRemovedLog.status, 0, reportRemovedLog.stderr);
+  const resultRemovedLog = read(path.join(outRemovedLog, "result.json"));
+  assert.equal(resultRemovedLog.corpus_fresh, false);
+  assert.equal(resultRemovedLog.confirmatory_eligible, false);
+  assert.ok(resultRemovedLog.confirmatory_reasons.includes("held-out mutant corpus previously exposed to optimizer"));
+
+  // 8. Fail closed on corrupt ledger JSON or dangling symlink in .corpus-exposures
+  const sbCorrupt = setupSandbox(t, { useDefaultLedger: true });
+  const corruptDriver = writeOfflineDriver(sbCorrupt.root);
+  const outCorrupt = path.join(sbCorrupt.root, "out-corrupt");
+  const assignCorrupt = sbCorrupt.runCompare("assign", "--out", outCorrupt, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbCorrupt.held);
+  assert.equal(assignCorrupt.status, 0, assignCorrupt.stderr);
+  assert.equal(read(path.join(outCorrupt, "roster.json")).confirmatory_eligible, true);
+  const defaultExposureDir = path.join(sbCorrupt.defaultStateDir, "experiments", ".corpus-exposures");
+  fs.mkdirSync(defaultExposureDir, { recursive: true });
+  fs.writeFileSync(path.join(defaultExposureDir, "corrupt.json"), "{not-valid-json");
+  const execCorrupt = sbCorrupt.runCompare("execute", "--out", outCorrupt, "--driver", corruptDriver);
+  assert.equal(execCorrupt.status, 0, execCorrupt.stderr);
+  const resultCorrupt = read(path.join(outCorrupt, "result.json"));
+  assert.equal(resultCorrupt.corpus_fresh, false);
+  assert.equal(resultCorrupt.confirmatory_eligible, false);
+  assert.ok(resultCorrupt.confirmatory_reasons.some((r) => r.includes("corrupt.json")));
+  assert.equal(resultCorrupt.rows.length, 4);
+
+  const sbSymlink = setupSandbox(t);
+  const expParent = path.join(sbSymlink.stateDir, "experiments");
+  fs.mkdirSync(expParent, { recursive: true });
+  fs.symlinkSync(path.join(sbSymlink.root, "missing-target"), path.join(expParent, ".corpus-exposures"));
+  const outSymlink = path.join(sbSymlink.root, "out-symlink");
+  const assignSymlink = sbSymlink.runCompare("assign", "--out", outSymlink, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbSymlink.held);
+  assert.equal(assignSymlink.status, 0, assignSymlink.stderr);
+  const rosterSymlink = read(path.join(outSymlink, "roster.json"));
+  assert.equal(rosterSymlink.corpus_fresh, false);
+  assert.equal(rosterSymlink.confirmatory_eligible, false);
+  assert.ok(rosterSymlink.confirmatory_reasons.some((r) => /dangling symlink/i.test(r)));
+  const reportSymlink = sbSymlink.runCompare("report", "--out", outSymlink);
+  assert.equal(reportSymlink.status, 0, reportSymlink.stderr);
+  const resultSymlink = read(path.join(outSymlink, "result.json"));
+  assert.equal(resultSymlink.corpus_fresh, false);
+  assert.equal(resultSymlink.confirmatory_eligible, false);
+  assert.ok(resultSymlink.confirmatory_reasons.some((r) => /dangling symlink/i.test(r)));
 });

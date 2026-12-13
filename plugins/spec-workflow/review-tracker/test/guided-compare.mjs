@@ -117,65 +117,202 @@ function parseExposureText(text, sourceLabel) {
   });
 }
 
-function readExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
+function checkAbsentPath(target, stopAt = null) {
+  const resolvedTarget = path.resolve(target);
+  const resolvedStop = stopAt ? path.resolve(stopAt) : null;
+  let cur = resolvedTarget;
+  for (;;) {
+    let lstatOk = false;
+    try {
+      fs.lstatSync(cur);
+      lstatOk = true;
+    } catch (lErr) {
+      if (lErr?.code !== "ENOENT") return `unreadable exposure path ${target}: ${lErr.message}`;
+    }
+    if (lstatOk) {
+      if (cur === resolvedTarget) return `unreadable exposure path ${target}: dangling symlink`;
+      try {
+        fs.statSync(cur);
+        return null;
+      } catch (sErr) {
+        if (sErr?.code === "ENOENT") return `unreadable exposure path ${target}: dangling symlink at ${cur}`;
+        return `unreadable exposure path ${target}: ${sErr.message}`;
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur || (resolvedStop && cur === resolvedStop)) return null;
+    cur = parent;
+  }
+}
+
+function scanExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
   let entries;
   try {
     entries = fs.readdirSync(dir);
   } catch (error) {
-    if (error?.code !== "ENOENT" || !allowMissing) throw new Error(`unreadable exposure directory ${dir}: ${error.message}`);
-    const resolvedDir = path.resolve(dir);
-    const resolvedStop = stopAt ? path.resolve(stopAt) : null;
-    let cur = resolvedDir;
-    for (;;) {
-      let lstatOk = false;
-      try {
-        fs.lstatSync(cur);
-        lstatOk = true;
-      } catch (lErr) {
-        if (lErr?.code !== "ENOENT") throw new Error(`unreadable exposure directory ${dir}: ${lErr.message}`);
-      }
-      if (lstatOk) {
-        if (cur === resolvedDir) throw new Error(`unreadable exposure directory ${dir}: dangling symlink`);
-        try {
-          fs.statSync(cur);
-          return [];
-        } catch (sErr) {
-          if (sErr?.code === "ENOENT") throw new Error(`unreadable exposure directory ${dir}: dangling symlink at ${cur}`);
-          throw new Error(`unreadable exposure directory ${dir}: ${sErr.message}`);
-        }
-      }
-      const parent = path.dirname(cur);
-      if (parent === cur || (resolvedStop && cur === resolvedStop) || (!resolvedStop && cur !== resolvedDir)) return [];
-      cur = parent;
+    if (error?.code === "ENOENT" && allowMissing) {
+      const absentErr = checkAbsentPath(dir, stopAt);
+      return { records: [], errors: absentErr ? [absentErr] : [] };
     }
+    return { records: [], errors: [`unreadable exposure directory ${dir}: ${error.message}`] };
   }
   const files = entries.filter((file) => file.endsWith(".json")).sort();
   const records = [];
+  const errors = [];
   for (const file of files) {
     const full = path.join(dir, file);
-    records.push(...parseExposureText(fs.readFileSync(full, "utf8"), full));
+    let text;
+    try {
+      text = fs.readFileSync(full, "utf8");
+    } catch (err) {
+      errors.push(`unreadable exposure file ${full}: ${err.message}`);
+      continue;
+    }
+    try {
+      records.push(...parseExposureText(text, full));
+    } catch (err) {
+      errors.push(err.message);
+    }
   }
-  return records;
+  return { records, errors };
 }
 
 function defaultTrackerStateDir() {
   return path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "review-tracker");
 }
 
-function exposureLedgerKey(baseDir, ledgerDir) {
-  for (const [target, tail] of [[ledgerDir, []], [path.dirname(ledgerDir), [".corpus-exposures"]], [baseDir, ["experiments", ".corpus-exposures"]]]) {
-    try { return path.join(fs.realpathSync(target), ...tail); } catch {}
+function exposureLedgerKey(ledgerDir) {
+  let cur = path.resolve(ledgerDir);
+  const tail = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(cur), ...tail); } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.resolve(ledgerDir);
+    tail.unshift(path.basename(cur));
+    cur = parent;
   }
-  return path.resolve(ledgerDir);
+}
+
+function scanExposurePath(targetPath, { allowMissing = false } = {}) {
+  if (typeof targetPath !== "string" || !targetPath.trim()) {
+    return { records: [], errors: ["invalid --exposure-log"] };
+  }
+  const resolved = path.resolve(targetPath);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch (error) {
+    if (error?.code === "ENOENT" && allowMissing) {
+      const absentErr = checkAbsentPath(resolved);
+      return { records: [], errors: absentErr ? [absentErr] : [] };
+    }
+    return { records: [], errors: [`unreadable exposure log ${resolved}: ${error.message}`] };
+  }
+  if (stat.isDirectory()) return scanExposureDir(resolved, { allowMissing: false });
+  if (stat.isFile()) {
+    let text;
+    try {
+      text = fs.readFileSync(resolved, "utf8");
+    } catch (err) {
+      return { records: [], errors: [`unreadable exposure log ${resolved}: ${err.message}`] };
+    }
+    try {
+      return { records: parseExposureText(text, resolved), errors: [] };
+    } catch (err) {
+      return { records: [], errors: [err.message] };
+    }
+  }
+  return { records: [], errors: [`--exposure-log must be a file or directory: ${resolved}`] };
 }
 
 function loadExposureLog(targetPath) {
-  if (typeof targetPath !== "string" || !targetPath.trim()) throw new Error("invalid --exposure-log");
-  const resolved = path.resolve(targetPath);
-  const stat = fs.statSync(resolved);
-  if (stat.isDirectory()) return readExposureDir(resolved, { allowMissing: false });
-  if (stat.isFile()) return parseExposureText(fs.readFileSync(resolved, "utf8"), resolved);
-  throw new Error(`--exposure-log must be a file or directory: ${resolved}`);
+  const { records, errors } = scanExposurePath(targetPath, { allowMissing: false });
+  if (errors.length) throw new Error(errors[0]);
+  return records;
+}
+
+function evaluateCorpusExposure({
+  heldoutDigest,
+  tuningDigest,
+  purpose,
+  stateDirs,
+  exposureLogPath = null,
+  strictExposureLog = false,
+  hasCleanRows = true,
+  matchedBudgets = true,
+  prior = null,
+}) {
+  const ledgerDirs = [];
+  const seenLedgerDirs = new Set();
+  for (const baseDir of stateDirs) {
+    if (!baseDir) continue;
+    const resolvedBase = path.resolve(baseDir);
+    const ledgerDir = path.join(resolvedBase, "experiments", ".corpus-exposures");
+    const key = exposureLedgerKey(ledgerDir);
+    if (seenLedgerDirs.has(key)) continue;
+    seenLedgerDirs.add(key);
+    ledgerDirs.push({ dir: ledgerDir, stopAt: resolvedBase });
+  }
+
+  const exposureRecords = [];
+  const ledgerErrors = [];
+  for (const { dir: ledgerDir, stopAt } of ledgerDirs) {
+    const scanned = scanExposureDir(ledgerDir, { allowMissing: true, stopAt });
+    exposureRecords.push(...scanned.records);
+    ledgerErrors.push(...scanned.errors);
+  }
+
+  if (exposureLogPath !== null && exposureLogPath !== undefined) {
+    if (strictExposureLog) {
+      exposureRecords.push(...loadExposureLog(exposureLogPath));
+    } else {
+      const scanned = scanExposurePath(exposureLogPath, { allowMissing: true });
+      exposureRecords.push(...scanned.records);
+      ledgerErrors.push(...scanned.errors);
+    }
+  }
+
+  const heldoutLower = String(heldoutDigest ?? "").toLowerCase();
+  const tuningLower = String(tuningDigest ?? "").toLowerCase();
+  const tuningCollision = Boolean(heldoutLower && tuningLower && heldoutLower === tuningLower);
+  const exposedInLedgerOrLog = exposureRecords.some(
+    (rec) => rec.exposed_to_optimizer === true && rec.corpus_digest.toLowerCase() === heldoutLower,
+  );
+  const priorUnfresh = prior?.corpus_fresh === false;
+  const corpus_fresh = !priorUnfresh && !tuningCollision && !exposedInLedgerOrLog && ledgerErrors.length === 0;
+
+  let confirmatory_reasons = [];
+  if (purpose !== "confirmatory") {
+    confirmatory_reasons = [`purpose is ${purpose}, not confirmatory`];
+  } else {
+    const seenReasons = new Set();
+    const addReason = (reason) => {
+      if (typeof reason === "string" && reason && !seenReasons.has(reason)) {
+        seenReasons.add(reason);
+        confirmatory_reasons.push(reason);
+      }
+    };
+    if (Array.isArray(prior?.confirmatory_reasons)) {
+      for (const reason of prior.confirmatory_reasons) addReason(reason);
+    }
+    if (tuningCollision) addReason("held-out mutant digest matches tuning digest");
+    if (exposedInLedgerOrLog) addReason("held-out mutant corpus previously exposed to optimizer");
+    for (const err of ledgerErrors) addReason(err);
+    if (!hasCleanRows) addReason("clean control rows missing");
+    if (!matchedBudgets) addReason("arm budgets do not match");
+    if (prior?.confirmatory_eligible === false && confirmatory_reasons.length === 0) {
+      addReason("prior assignment marked study ineligible for confirmatory analysis");
+    }
+  }
+
+  const confirmatory_eligible = purpose === "confirmatory"
+    && corpus_fresh
+    && hasCleanRows
+    && matchedBudgets
+    && confirmatory_reasons.length === 0
+    && prior?.confirmatory_eligible !== false;
+
+  return { corpus_fresh, confirmatory_eligible, confirmatory_reasons };
 }
 
 async function assign(out, opts) {
@@ -188,39 +325,24 @@ async function assign(out, opts) {
   const budget = positive(opts["budget-calls"], "budget-calls");
   const heldout = digestDir(dir);
   if (!heldout.files.length) throw new Error("no held-out mutants");
-  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR || path.join(out, "state");
-  const defaultStateDir = defaultTrackerStateDir();
-  const ledgerDirs = [];
-  const seenLedgerDirs = new Set();
-  for (const baseDir of [stateDir, defaultStateDir]) {
-    const ledgerDir = path.join(baseDir, "experiments", ".corpus-exposures");
-    const key = exposureLedgerKey(baseDir, ledgerDir);
-    if (seenLedgerDirs.has(key)) continue;
-    seenLedgerDirs.add(key);
-    ledgerDirs.push({ dir: ledgerDir, stopAt: baseDir });
+  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR ? path.resolve(process.env.REVIEW_TRACKER_STATE_DIR) : path.join(out, "state");
+  let exposureLogPath = null;
+  if (opts["exposure-log"] !== undefined) {
+    if (typeof opts["exposure-log"] !== "string" || !opts["exposure-log"].trim()) throw new Error("invalid --exposure-log");
+    exposureLogPath = path.resolve(opts["exposure-log"]);
   }
-  const ledgerRecords = ledgerDirs.flatMap(({ dir: ledgerDir, stopAt }) =>
-    readExposureDir(ledgerDir, { allowMissing: true, stopAt }),
-  );
-  const explicitRecords = opts["exposure-log"] !== undefined ? loadExposureLog(opts["exposure-log"]) : [];
-  const exposureRecords = [...ledgerRecords, ...explicitRecords];
   const tuningDigest = digestDir(tuning).digest;
   const rows = seeds.flatMap((seed) => arms.flatMap((arm) => ["clean", ...heldout.files].map((mutant) => ({ row_id: `${seed}/${arm}/${mutant}`, seed, arm, mutant }))));
-  const heldoutLower = heldout.digest.toLowerCase();
-  const tuningCollision = heldoutLower === tuningDigest.toLowerCase();
-  const exposedInLedgerOrLog = exposureRecords.some(
-    (rec) => rec.exposed_to_optimizer === true && rec.corpus_digest.toLowerCase() === heldoutLower,
-  );
-  const corpus_fresh = !tuningCollision && !exposedInLedgerOrLog;
-  const confirmatory_reasons = [];
-  if (purpose !== "confirmatory") {
-    confirmatory_reasons.push(`purpose is ${purpose}, not confirmatory`);
-  } else {
-    if (tuningCollision) confirmatory_reasons.push("held-out mutant digest matches tuning digest");
-    if (exposedInLedgerOrLog) confirmatory_reasons.push("held-out mutant corpus previously exposed to optimizer");
-    if (!rows.some((r) => r.mutant === "clean")) confirmatory_reasons.push("clean control rows missing");
-  }
-  const confirmatory_eligible = purpose === "confirmatory" && confirmatory_reasons.length === 0;
+  const { corpus_fresh, confirmatory_eligible, confirmatory_reasons } = evaluateCorpusExposure({
+    heldoutDigest: heldout.digest,
+    tuningDigest,
+    purpose,
+    stateDirs: [stateDir, defaultTrackerStateDir()],
+    exposureLogPath,
+    strictExposureLog: true,
+    hasCleanRows: rows.some((r) => r.mutant === "clean"),
+    matchedBudgets: true,
+  });
   const source_digest = sourceDigest(tracker);
   const source = { source_digest, server_sha256: sourceDigest(tracker, ["server"]), bin_sha256: sourceDigest(tracker, ["bin"]), source_dirty: sourceDirty(tracker) };
   const frozen = {
@@ -229,6 +351,7 @@ async function assign(out, opts) {
     seqTimeout: positive(opts["seq-timeout-sec"], "seq-timeout-sec", 60),
     rowTimeout: positive(opts["row-timeout-sec"], "row-timeout-sec", 900),
     stateDir,
+    ...(exposureLogPath ? { exposure_log: exposureLogPath } : {}),
     purpose,
     corpus_fresh,
     confirmatory_eligible,
@@ -347,28 +470,20 @@ async function report(out, modules) {
   }
   const purpose = roster.purpose ?? "validation";
   const hasCleanRows = cleanRows.length > 0;
-  const confirmatory_reasons = Array.isArray(roster.confirmatory_reasons)
-    ? [...roster.confirmatory_reasons]
-    : purpose !== "confirmatory"
-      ? [`purpose is ${purpose}, not confirmatory`]
-      : [];
-  if (purpose === "confirmatory" && !hasCleanRows && !confirmatory_reasons.includes("clean control rows missing")) {
-    confirmatory_reasons.push("clean control rows missing");
-  }
   const matchedBudgets = arms.every((arm) =>
     summary[arm].budget.tool_calls === summary[arms[0]].budget.tool_calls
     && summary[arm].budget.seq_timeout_sec === summary[arms[0]].budget.seq_timeout_sec);
-  if (purpose === "confirmatory" && !matchedBudgets && !confirmatory_reasons.includes("arm budgets do not match")) {
-    confirmatory_reasons.push("arm budgets do not match");
-  }
-  const corpus_fresh = typeof roster.corpus_fresh === "boolean"
-    ? roster.corpus_fresh
-    : roster.heldout?.digest?.toLowerCase() !== roster.tuning?.toLowerCase();
-  const confirmatory_eligible = purpose === "confirmatory"
-    && Boolean(roster.confirmatory_eligible)
-    && hasCleanRows
-    && matchedBudgets
-    && confirmatory_reasons.length === 0;
+  const { corpus_fresh, confirmatory_eligible, confirmatory_reasons } = evaluateCorpusExposure({
+    heldoutDigest: roster.heldout?.digest,
+    tuningDigest: roster.tuning,
+    purpose,
+    stateDirs: [roster.stateDir, process.env.REVIEW_TRACKER_STATE_DIR, defaultTrackerStateDir()],
+    exposureLogPath: roster.exposure_log ?? null,
+    strictExposureLog: false,
+    hasCleanRows,
+    matchedBudgets,
+    prior: roster,
+  });
   write(path.join(out, "result.json"), {
     study_id: archive?.study.protocol.study_id ?? null,
     purpose,
