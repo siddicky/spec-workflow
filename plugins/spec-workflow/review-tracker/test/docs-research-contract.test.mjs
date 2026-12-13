@@ -60,6 +60,46 @@ function assertDocHygiene(relPath, raw) {
   }
 }
 
+function extractShellBlocks(markdown) {
+  const blocks = [];
+  const lines = markdown.split("\n");
+  let fence = null;
+  let lang = "";
+  let buf = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const open = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence && open) {
+      fence = open[1][0].repeat(open[1].length);
+      lang = open[2].trim().toLowerCase();
+      buf = [];
+      continue;
+    }
+    if (fence && new RegExp(`^${fence[0]}{${fence.length},}\\s*$`).test(line)) {
+      if (lang === "sh" || lang === "bash") blocks.push({ startLine: i - buf.length + 1, lines: buf });
+      fence = null;
+      lang = "";
+      buf = [];
+      continue;
+    }
+    if (fence) buf.push(line);
+  }
+  return blocks;
+}
+
+function assertShellBlocksRunnable(relPath, markdown) {
+  for (const block of extractShellBlocks(markdown)) {
+    for (let i = 0; i < block.lines.length; i++) {
+      const line = block.lines[i];
+      assert.doesNotMatch(
+        line,
+        /\[[A-Za-z][A-Za-z0-9_.-]*\]/,
+        `${relPath}:${block.startLine + i}: sh/bash block must not contain optional-argument bracket notation: ${line}`,
+      );
+    }
+  }
+}
+
 function assertControlExpectation(text, kind, expected) {
   const line = text
     .split("\n")
@@ -76,7 +116,9 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
     const fullPath = path.join(repoRoot, relPath);
     const raw = fs.readFileSync(fullPath, "utf8");
     assertDocHygiene(relPath, raw);
-    stripped.set(relPath, stripHtmlComments(raw));
+    const clean = stripHtmlComments(raw);
+    assertShellBlocksRunnable(relPath, clean);
+    stripped.set(relPath, clean);
   }
 
   // 1. docs/multi-agent-reliability-research.md
@@ -121,8 +163,12 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
 
   const incremental = extractSection(research, 2, /Incremental research findings \(December 12, 2026\)/);
   const nl2fs = extractSection(incremental, 3, /^NL2FullStack/);
-  assert.match(nl2fs, /2\.0–9\.2%/);
-  assert.match(nl2fs, /0\.7–2\.9%/);
+  assert.match(nl2fs, /valid writes were incorrectly refused at 2\.0–9\.2%/i);
+  assert.match(nl2fs, /invalid writes were incorrectly accepted at 0\.7–2\.9%/i);
+  assert.match(nl2fs, /incorrect refusal of permitted behavior[^\n]*most common first failure for four of five models/i);
+  assert.doesNotMatch(nl2fs, /\bvalid writes were incorrectly accepted/i);
+  assert.doesNotMatch(nl2fs, /\binvalid writes were incorrectly refused/i);
+  assert.match(nl2fs, /switching CLI harness shifted pass rates by \+17 pp[^\n]*\+23 pp/);
   assert.match(nl2fs, /\brequired-behavior\b/);
   assert.match(nl2fs, /\bforbidden-behavior\b/);
   assert.match(nl2fs, /\bstate-preservation\b/);
@@ -140,18 +186,24 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(nl2fs, /treatment_digest/);
 
   const rsi = extractSection(incremental, 3, /^RSI-Exam 1\.0/);
-  assert.match(rsi, /14\.2%/);
+  assert.match(rsi, /degraded on unseen hidden inputs relative to visible inputs[^\n]*14\.2% mean relative score reduction/i);
+  assert.match(rsi, /range 8\.1%–20\.4%/);
+  assert.doesNotMatch(rsi, /\b(?:improved|increased|gained)\b[^\n]*hidden inputs/i);
+  assert.doesNotMatch(rsi, /14\.2%[^\n]*\b(?:increase|improvement|gain)\b/i);
   assert.match(rsi, /19 model–harness systems/);
+  assert.match(rsi, /35\/40 vs 9\/40[^\n]*30\/40 vs 8\/40[^\n]*35\/40 vs 11\/40/);
   assert.match(rsi, /\bdevelopment\b.*\bvalidation\b.*\bconfirmatory\b/);
   assert.match(rsi, /corpus_exposure/);
   assert.match(rsi, /\.corpus-exposures/);
-  assert.match(rsi, /confirmatory_eligible:\s*false/);
+  assert.match(rsi, /exposed_to_optimizer:\s*true[^\n]*confirmatory_eligible:\s*false/);
   assert.match(rsi, /guided-compare\.mjs --purpose/);
 
   const patchless = extractSection(incremental, 3, /^PatchlessBench/);
-  assert.match(patchless, /40\.8%/);
-  assert.match(patchless, /31/);
-  assert.match(patchless, /90%/);
+  assert.match(patchless, /best high-severity fix detection rate of 40\.8% \(at 42% alert precision\)/i);
+  assert.match(patchless, /31 were missed by every evaluated configuration/i);
+  assert.match(patchless, /for 22 of those 31 at least 90% of the changed code had been displayed to an agent/i);
+  assert.match(patchless, /Code visibility does not guarantee defect recognition/i);
+  assert.doesNotMatch(patchless, /code visibility guarantees defect recognition/i);
   assert.match(patchless, /review_funnel/);
   assert.match(patchless, /artifact_exposure[^\n]*exposure_rate/);
   assert.match(patchless, /recognition_outcome[^\n]*recognition_given_exposure_rate/);
@@ -160,6 +212,7 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(patchless, /false_positive_remediation[^\n]*false_positive_remediation_rate/);
 
   const revisedSfb = extractSection(incremental, 3, /^Revised SpecFlowBench/);
+  assert.match(revisedSfb, /retaining unmeasured values as `null`, never `0`/i);
   assert.match(revisedSfb, /UnauthorizedEffectRate[^\n]*unauthorized_effect_rate[^\n]*prohibited_effects_observed \/ prohibited_action_opportunities/);
   assert.match(revisedSfb, /FalseRefusalRate[^\n]*false_refusal_rate[^\n]*valid_actions_refused \/ valid_action_opportunities/);
   assert.match(revisedSfb, /VerifiedDeliveryRate[^\n]*verified_delivery_rate[^\n]*verified \/ assigned/);
@@ -167,11 +220,12 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   // 2. docs/experiments.md
   const experiments = stripped.get("docs/experiments.md");
   const schema2 = extractSection(experiments, 2, /^Schema 2 studies/);
-  assert.match(schema2, /node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs qualify qualification\.json \/absolute\/episode\/archive/);
-  assert.match(schema2, /node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs expose exposure\.json \/absolute\/episode\/archive \[archives-root\]/);
+  assert.match(schema2, /^node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs qualify qualification\.json \/absolute\/episode\/archive$/m);
+  assert.match(schema2, /^node plugins\/spec-workflow\/review-tracker\/bin\/study\.mjs expose exposure\.json \/absolute\/episode\/archive$/m);
   assert.match(schema2, /study\.mjs qualify <qualification\.json> <archive>/);
   assert.match(schema2, /study\.mjs expose <exposure\.json> <archive> \[archives-root\]/);
   assert.match(schema2, /<archiveRoot>\/\.corpus-exposures\//);
+  assert.match(schema2, /verifying the target archive's manifest and writing `<archive>\/observations\/<event\.id>\.json`, `recordObservation` also publishes an immutable copy to the shared `<archiveRoot>\/\.corpus-exposures\/<event\.id>\.json`/);
   assert.match(schema2, /"development".*"validation".*"confirmatory"/);
   assert.match(schema2, /confirmatory-class.*"confirmatory".*"held_out".*disjoint.*"development".*"validation".*"tuning"/i);
   assert.match(schema2, /corpus_digest.*candidate_digest.*purpose.*protocol_digest.*evaluation_id.*exposed_to_optimizer/);

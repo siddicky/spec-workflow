@@ -167,7 +167,7 @@ node plugins/spec-workflow/review-tracker/bin/study.mjs check-candidate ./pilot/
 node plugins/spec-workflow/review-tracker/bin/study.mjs blind /absolute/episode/archive ./pilot/study.json > packet.json
 node plugins/spec-workflow/review-tracker/bin/study.mjs evaluate packet.json evaluation.json /absolute/episode/archive ./pilot/study.json
 node plugins/spec-workflow/review-tracker/bin/study.mjs qualify qualification.json /absolute/episode/archive
-node plugins/spec-workflow/review-tracker/bin/study.mjs expose exposure.json /absolute/episode/archive [archives-root]
+node plugins/spec-workflow/review-tracker/bin/study.mjs expose exposure.json /absolute/episode/archive
 node plugins/spec-workflow/review-tracker/bin/study.mjs analyze ./pilot/study.json > analysis.json
 ```
 
