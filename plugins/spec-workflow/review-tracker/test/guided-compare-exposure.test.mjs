@@ -19,7 +19,7 @@ function digestJsonDir(dir) {
   return sha256(files.map((file) => `${file}\t${sha256(fs.readFileSync(path.join(dir, file)))}\n`).join(""));
 }
 
-function setupSandbox(t) {
+function setupSandbox(t, { useDefaultLedger = false, useHomeFallback = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "s08-exposure-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const held = path.join(root, "held");
@@ -27,11 +27,26 @@ function setupSandbox(t) {
   const mutant = { ...read(path.join(tuningDir, "impl-no-pause-off.json")), set: "heldout" };
   fs.writeFileSync(path.join(held, "trial.json"), JSON.stringify(mutant));
   const heldDigest = digestJsonDir(held);
-  const stateDir = path.join(root, "state");
-  const env = { ...process.env, REVIEW_TRACKER_STATE_DIR: stateDir, REVIEW_TRACKER_NO_FSYNC: "1" };
+  const homeDir = path.join(root, "home");
+  const xdgStateHome = path.join(root, "xdg-state");
+  const defaultStateDir = useHomeFallback
+    ? path.join(homeDir, ".local", "state", "review-tracker")
+    : path.join(xdgStateHome, "review-tracker");
+  const stateDir = useDefaultLedger ? defaultStateDir : path.join(root, "state");
+  const env = { ...process.env, REVIEW_TRACKER_NO_FSYNC: "1" };
+  if (useHomeFallback) {
+    env.HOME = homeDir;
+    delete env.XDG_STATE_HOME;
+  } else {
+    env.XDG_STATE_HOME = xdgStateHome;
+  }
+  if (useDefaultLedger) delete env.REVIEW_TRACKER_STATE_DIR;
+  else env.REVIEW_TRACKER_STATE_DIR = stateDir;
   const runCompare = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env, timeout: 30000 });
+  const runCompareWithEnv = (extraEnv, ...args) =>
+    spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", env: { ...env, ...extraEnv }, timeout: 30000 });
   const runStudy = (...args) => spawnSync(process.execPath, [studyCli, ...args], { encoding: "utf8", env, timeout: 30000 });
-  return { root, held, heldDigest, stateDir, env, runCompare, runStudy };
+  return { root, held, heldDigest, stateDir, defaultStateDir, env, runCompare, runCompareWithEnv, runStudy };
 }
 
 function writeOfflineDriver(root, { cleanFalsePositiveOnGuided = false } = {}) {
@@ -218,6 +233,43 @@ test("P-7.1 assign validates --purpose and --exposure-log formats, auto-scans .c
   assert.equal(rosterAuto.confirmatory_eligible, false);
   assert.deepEqual(rosterAuto.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 
+  // Exposure in the default tracker ledger (HOME/.local/state/review-tracker, REVIEW_TRACKER_STATE_DIR unset)
+  // disqualifies confirmatory runs whether REVIEW_TRACKER_STATE_DIR is unset, pointed elsewhere, or pointed at it.
+  const sbHomeDefault = setupSandbox(t, { useDefaultLedger: true, useHomeFallback: true });
+  recordSharedLedgerExposure(sbHomeDefault, { digest: sbHomeDefault.heldDigest, exposedToOptimizer: true });
+  assert.equal(sbHomeDefault.env.REVIEW_TRACKER_STATE_DIR, undefined);
+
+  const outDefaultUnset = path.join(sbHomeDefault.root, "out-default-unset");
+  const resDefaultUnset = sbHomeDefault.runCompare("assign", "--out", outDefaultUnset, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbHomeDefault.held);
+  assert.equal(resDefaultUnset.status, 0, resDefaultUnset.stderr);
+  const rosterDefaultUnset = read(path.join(outDefaultUnset, "roster.json"));
+  assert.equal(rosterDefaultUnset.stateDir, path.join(outDefaultUnset, "state"));
+  assert.equal(rosterDefaultUnset.corpus_fresh, false);
+  assert.equal(rosterDefaultUnset.confirmatory_eligible, false);
+  assert.deepEqual(rosterDefaultUnset.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  const outOtherState = path.join(sbHomeDefault.root, "out-other-state");
+  const resOtherState = sbHomeDefault.runCompareWithEnv(
+    { REVIEW_TRACKER_STATE_DIR: path.join(sbHomeDefault.root, "separate-state") },
+    "assign", "--out", outOtherState, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbHomeDefault.held,
+  );
+  assert.equal(resOtherState.status, 0, resOtherState.stderr);
+  const rosterOtherState = read(path.join(outOtherState, "roster.json"));
+  assert.equal(rosterOtherState.corpus_fresh, false);
+  assert.equal(rosterOtherState.confirmatory_eligible, false);
+  assert.deepEqual(rosterOtherState.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  const outSameState = path.join(sbHomeDefault.root, "out-same-state");
+  const resSameState = sbHomeDefault.runCompareWithEnv(
+    { REVIEW_TRACKER_STATE_DIR: sbHomeDefault.defaultStateDir },
+    "assign", "--out", outSameState, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbHomeDefault.held,
+  );
+  assert.equal(resSameState.status, 0, resSameState.stderr);
+  const rosterSameState = read(path.join(outSameState, "roster.json"));
+  assert.equal(rosterSameState.corpus_fresh, false);
+  assert.equal(rosterSameState.confirmatory_eligible, false);
+  assert.deepEqual(rosterSameState.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
   // heldout == tuning collision preserves assignStudyV2 disjointness refusal
   const collidingHeld = path.join(sb.root, "colliding-held");
   fs.mkdirSync(collidingHeld);
@@ -307,7 +359,7 @@ test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, co
     assert.deepEqual(res.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
   }
 
-  // 4. Confirmatory run flagged via default shared ledger (.corpus-exposures/) when --exposure-log is omitted
+  // 4. Confirmatory run flagged via configured stateDir ledger (.corpus-exposures/) when --exposure-log is omitted
   const sbLedger = setupSandbox(t);
   const ledgerDriver = writeOfflineDriver(sbLedger.root);
   recordSharedLedgerExposure(sbLedger, { digest: sbLedger.heldDigest, exposedToOptimizer: true });
@@ -319,4 +371,18 @@ test("P-7.2 guided-compare.mjs run propagates purpose, confirmatory_eligible, co
   assert.equal(resultLedger.corpus_fresh, false);
   assert.equal(resultLedger.confirmatory_eligible, false);
   assert.deepEqual(resultLedger.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
+
+  // 5. Confirmatory run flagged via default shared tracker ledger when REVIEW_TRACKER_STATE_DIR is unset and --exposure-log is omitted
+  const sbDefaultLedger = setupSandbox(t, { useDefaultLedger: true });
+  const defaultLedgerDriver = writeOfflineDriver(sbDefaultLedger.root);
+  recordSharedLedgerExposure(sbDefaultLedger, { digest: sbDefaultLedger.heldDigest, exposedToOptimizer: true });
+  assert.equal(sbDefaultLedger.env.REVIEW_TRACKER_STATE_DIR, undefined);
+  const outDefaultLedger = path.join(sbDefaultLedger.root, "out-default-ledger");
+  const runDefaultLedger = sbDefaultLedger.runCompare("run", "--out", outDefaultLedger, "--purpose", "confirmatory", "--seeds", "1", "--budget-calls", "5", "--heldout-dir", sbDefaultLedger.held, "--driver", defaultLedgerDriver);
+  assert.equal(runDefaultLedger.status, 0, runDefaultLedger.stderr);
+  const resultDefaultLedger = read(path.join(outDefaultLedger, "result.json"));
+  assert.equal(resultDefaultLedger.purpose, "confirmatory");
+  assert.equal(resultDefaultLedger.corpus_fresh, false);
+  assert.equal(resultDefaultLedger.confirmatory_eligible, false);
+  assert.deepEqual(resultDefaultLedger.confirmatory_reasons, ["held-out mutant corpus previously exposed to optimizer"]);
 });

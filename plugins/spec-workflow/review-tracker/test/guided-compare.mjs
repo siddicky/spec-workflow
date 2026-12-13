@@ -158,6 +158,17 @@ function readExposureDir(dir, { allowMissing = false, stopAt = null } = {}) {
   return records;
 }
 
+function defaultTrackerStateDir() {
+  return path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"), "review-tracker");
+}
+
+function exposureLedgerKey(baseDir, ledgerDir) {
+  for (const [target, tail] of [[ledgerDir, []], [path.dirname(ledgerDir), [".corpus-exposures"]], [baseDir, ["experiments", ".corpus-exposures"]]]) {
+    try { return path.join(fs.realpathSync(target), ...tail); } catch {}
+  }
+  return path.resolve(ledgerDir);
+}
+
 function loadExposureLog(targetPath) {
   if (typeof targetPath !== "string" || !targetPath.trim()) throw new Error("invalid --exposure-log");
   const resolved = path.resolve(targetPath);
@@ -177,8 +188,20 @@ async function assign(out, opts) {
   const budget = positive(opts["budget-calls"], "budget-calls");
   const heldout = digestDir(dir);
   if (!heldout.files.length) throw new Error("no held-out mutants");
-  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR ?? path.join(out, "state");
-  const ledgerRecords = readExposureDir(path.join(stateDir, "experiments", ".corpus-exposures"), { allowMissing: true, stopAt: stateDir });
+  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR || path.join(out, "state");
+  const defaultStateDir = defaultTrackerStateDir();
+  const ledgerDirs = [];
+  const seenLedgerDirs = new Set();
+  for (const baseDir of [stateDir, defaultStateDir]) {
+    const ledgerDir = path.join(baseDir, "experiments", ".corpus-exposures");
+    const key = exposureLedgerKey(baseDir, ledgerDir);
+    if (seenLedgerDirs.has(key)) continue;
+    seenLedgerDirs.add(key);
+    ledgerDirs.push({ dir: ledgerDir, stopAt: baseDir });
+  }
+  const ledgerRecords = ledgerDirs.flatMap(({ dir: ledgerDir, stopAt }) =>
+    readExposureDir(ledgerDir, { allowMissing: true, stopAt }),
+  );
   const explicitRecords = opts["exposure-log"] !== undefined ? loadExposureLog(opts["exposure-log"]) : [];
   const exposureRecords = [...ledgerRecords, ...explicitRecords];
   const tuningDigest = digestDir(tuning).digest;
