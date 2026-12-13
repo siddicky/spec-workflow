@@ -14,6 +14,7 @@ const BIN = path.join(here, "..", "bin");
 const { assignStudyV2 } = await import("../bin/study-roster.mjs");
 const { blindEpisodeV2 } = await import("../bin/study-packet.mjs");
 const { analyzeStudyV2 } = await import("../bin/study-analyze.mjs");
+const { recordObservation } = await import("../server/experiment.mjs");
 
 const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const ARMS = ["baseline-arm", "candidate-arm"];
@@ -206,22 +207,44 @@ test("P-3.2 study.mjs expose and experiment.mjs observe write both episode obser
   assert.equal(resExpose.status, 0, resExpose.stderr);
   const ev1 = JSON.parse(resExpose.stdout);
   assert.equal(ev1.kind, "corpus_exposure");
-  assert.ok(fs.existsSync(path.join(archive(0), "observations", `${ev1.id}.json`)));
-  assert.ok(fs.existsSync(path.join(sb.experiments, ".corpus-exposures", `${ev1.id}.json`)));
+  const epObs1 = JSON.parse(fs.readFileSync(path.join(archive(0), "observations", `${ev1.id}.json`), "utf8"));
+  const ledger1 = JSON.parse(fs.readFileSync(path.join(sb.experiments, ".corpus-exposures", `${ev1.id}.json`), "utf8"));
+  assert.equal(epObs1.kind, "corpus_exposure");
+  assert.equal(epObs1.id, ev1.id);
+  assert.deepEqual(epObs1.data, validExposure);
+  assert.equal(ledger1.kind, "corpus_exposure");
+  assert.equal(ledger1.id, ev1.id);
+  assert.deepEqual(ledger1.data, validExposure);
+  assert.deepEqual(ledger1, epObs1);
 
   // Also test explicit [archives-root] and bin/experiment.mjs observe
   const customRoot = path.join(sb.root, "custom-archives-root");
   const resExposeCustom = cli(sb, "study.mjs", ["expose", expFile, archive(0), customRoot]);
   assert.equal(resExposeCustom.status, 0, resExposeCustom.stderr);
   const ev2 = JSON.parse(resExposeCustom.stdout);
-  assert.ok(fs.existsSync(path.join(customRoot, ".corpus-exposures", `${ev2.id}.json`)));
+  const epObs2 = JSON.parse(fs.readFileSync(path.join(archive(0), "observations", `${ev2.id}.json`), "utf8"));
+  const ledger2 = JSON.parse(fs.readFileSync(path.join(customRoot, ".corpus-exposures", `${ev2.id}.json`), "utf8"));
+  assert.equal(epObs2.kind, "corpus_exposure");
+  assert.equal(epObs2.id, ev2.id);
+  assert.deepEqual(epObs2.data, validExposure);
+  assert.deepEqual(ledger2, epObs2);
 
-  const obsFile = writeJson("exposure-obs.json", { kind: "corpus_exposure", source: "harness", data: { ...validExposure, exposed_to_optimizer: false } });
+  const obsData = { ...validExposure, exposed_to_optimizer: false };
+  const obsFile = writeJson("exposure-obs.json", { kind: "corpus_exposure", source: "harness", data: obsData });
   const resObs = cli(sb, "experiment.mjs", ["observe", path.join(studyDir, `${study.episodes[1].episode_id}.experiment.json`), obsFile]);
   assert.equal(resObs.status, 0, resObs.stderr);
   const ev3 = JSON.parse(resObs.stdout);
-  assert.ok(fs.existsSync(path.join(archive(1), "observations", `${ev3.id}.json`)));
-  assert.ok(fs.existsSync(path.join(sb.experiments, ".corpus-exposures", `${ev3.id}.json`)));
+  const epObs3 = JSON.parse(fs.readFileSync(path.join(archive(1), "observations", `${ev3.id}.json`), "utf8"));
+  const ledger3 = JSON.parse(fs.readFileSync(path.join(sb.experiments, ".corpus-exposures", `${ev3.id}.json`), "utf8"));
+  assert.equal(ev3.kind, "corpus_exposure");
+  assert.equal(epObs3.kind, "corpus_exposure");
+  assert.equal(epObs3.id, ev3.id);
+  assert.equal(epObs3.source, "harness");
+  assert.deepEqual(epObs3.data, obsData);
+  assert.equal(ledger3.kind, "corpus_exposure");
+  assert.equal(ledger3.id, ev3.id);
+  assert.deepEqual(ledger3.data, obsData);
+  assert.deepEqual(ledger3, epObs3);
 
   // Refusals writing zero files
   const nonArchive = path.join(sb.root, "non-archive");
@@ -229,6 +252,19 @@ test("P-3.2 study.mjs expose and experiment.mjs observe write both episode obser
   refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, path.join(sb.root, "no-such-dir")]);
   refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, nonArchive]);
   refusesWithZeroWrites(sb, sb.root, "experiment.mjs", ["observe", nonArchive, obsFile]);
+
+  const malformedArchive = path.join(sb.root, "malformed-manifest-archive");
+  fs.mkdirSync(malformedArchive);
+  fs.writeFileSync(path.join(malformedArchive, "manifest.json"), "{not-valid-json");
+  refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, malformedArchive]);
+  refusesWithZeroWrites(sb, sb.root, "experiment.mjs", ["observe", malformedArchive, obsFile]);
+
+  const invalidManifestArchive = path.join(sb.root, "invalid-manifest-archive");
+  fs.mkdirSync(invalidManifestArchive);
+  fs.writeFileSync(path.join(invalidManifestArchive, "manifest.json"), JSON.stringify({ schema_version: 1 }));
+  refusesWithZeroWrites(sb, sb.root, "study.mjs", ["expose", expFile, invalidManifestArchive]);
+  refusesWithZeroWrites(sb, sb.root, "experiment.mjs", ["observe", invalidManifestArchive, obsFile]);
+
   const unenrolledManifest = writeJson("unenrolled-expose.experiment.json", {
     ...JSON.parse(fs.readFileSync(path.join(studyDir, `${study.episodes[0].episode_id}.experiment.json`), "utf8")),
     episode_id: "unenrolled-expose-99",
@@ -248,6 +284,49 @@ test("P-3.2 study.mjs expose and experiment.mjs observe write both episode obser
     refusesWithZeroWrites(sb, sb.state, "study.mjs", ["expose", f, archive(0)]);
     const oF = writeJson(`bad-obs-${label}.json`, { kind: "corpus_exposure", source: "harness", data });
     refusesWithZeroWrites(sb, sb.state, "experiment.mjs", ["observe", archive(0), oF]);
+  }
+
+  // Fail-safe write ordering: if shared .corpus-exposures ledger write fails (EACCES), zero episode observation is written
+  const failStudy = assignStudyV2(
+    makeProtocol(sb, { studyId: "expose-fail-study", heldOut: [{ id: "dev-fail", role: "development", sha256: "d".repeat(64) }] }),
+    makeTasks(),
+    path.join(sb.root, "study-expose-fail"),
+    { stateDir: sb.state },
+  );
+  const failArchive = path.join(sb.experiments, ".episodes-v2", failStudy.episodes[0].episode_id);
+  const sharedLedgerDir = path.join(sb.experiments, ".corpus-exposures");
+  const ledgerBeforeMock = snapshot(sharedLedgerDir);
+  const archiveBeforeMock = snapshot(failArchive);
+  const origOpenSync = fs.openSync;
+  const openMock = mock.method(fs, "openSync", function (p, ...rest) {
+    if (String(p).startsWith(sharedLedgerDir + path.sep)) {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    }
+    return origOpenSync.call(fs, p, ...rest);
+  });
+  try {
+    assert.throws(
+      () => recordObservation({ root: failArchive }, { kind: "corpus_exposure", source: "harness", data: validExposure }),
+      /EACCES|cannot be written/,
+    );
+  } finally {
+    openMock.mock.restore();
+  }
+  assert.equal(fs.existsSync(path.join(failArchive, "observations")), false);
+  assert.deepEqual([...snapshot(failArchive)], [...archiveBeforeMock]);
+  assert.deepEqual([...snapshot(sharedLedgerDir)], [...ledgerBeforeMock]);
+
+  if (typeof process.getuid === "function" && process.getuid() !== 0) {
+    fs.chmodSync(sharedLedgerDir, 0o500);
+    try {
+      const failCliObserve = refusesWithZeroWrites(sb, failArchive, "experiment.mjs", ["observe", failArchive, obsFile]);
+      assert.match(failCliObserve.stderr, /EACCES|permission denied|cannot be written/i);
+      const failCliExpose = cli(sb, "study.mjs", ["expose", expFile, failArchive]);
+      assert.notEqual(failCliExpose.status, 0);
+      assert.equal(fs.existsSync(path.join(failArchive, "observations")), false);
+    } finally {
+      fs.chmodSync(sharedLedgerDir, 0o700);
+    }
   }
 });
 
