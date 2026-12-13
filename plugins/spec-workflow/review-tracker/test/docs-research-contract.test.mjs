@@ -291,6 +291,10 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   assert.match(threeTier, /"confirmatory".*"held_out".*confirmatory-class.*"development".*"validation".*"tuning".*non-confirmatory-class.*hard-refuses any `sha256` shared across classes/i);
   assertThreeTierRoles(threeTier, { quoted: true });
   assert.match(threeTier, /corpus_digest.*candidate_digest.*purpose.*protocol_digest.*evaluation_id.*exposed_to_optimizer/);
+  assert.match(
+    threeTier,
+    /`analyzeStudyV2`[^\n]*\bboth\b[^\n]*episode archive[^\n]*\band\b[^\n]*`<archiveRoot>\/\.corpus-exposures\/\*\.json`/,
+  );
   for (const [kind, expected] of [
     ["reference", "pass"],
     ["valid_alternative", "pass"],
@@ -331,7 +335,10 @@ test("P-9.1 research, experiments, reliability, and plan-format docs satisfy sch
   const currentHeadMatch = /current HEAD checkout[^\n]*\n\n```sh\n([\s\S]*?)```/.exec(s08);
   assert.ok(currentHeadMatch, "S08 must include a separate current-HEAD sh snippet");
   const currentHeadSnippet = currentHeadMatch[1];
-  assert.match(currentHeadSnippet, /node test\/guided-compare\.mjs run [^\n]*--purpose confirmatory --exposure-log/);
+  assert.match(
+    currentHeadSnippet,
+    /node test\/guided-compare\.mjs run [^\n]*--purpose confirmatory(?:[ \t]+[^\n]*)?--exposure-log[ \t]+(?!-)\S+/,
+  );
   assert.match(s08, /`--purpose <development\|validation\|confirmatory>`/);
   assert.match(s08, /`--exposure-log <path>`/);
   assert.match(s08, /automatically scans?\s+`<stateDir>\/experiments\/\.corpus-exposures\/\*\.json`/);
