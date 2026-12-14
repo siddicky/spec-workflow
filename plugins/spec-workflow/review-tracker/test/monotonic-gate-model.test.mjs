@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defectViews, defectOf, gateHolds, reviewIssues, discretionaryFindings } from "../server/gate-model.mjs";
+import { localBodyCallSites } from "./monotonic-pins.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(TEST_DIR, "monotonic-pins.mjs");
@@ -123,6 +124,16 @@ function writeFixtures() {
   };
 }
 
+function copyRunner(dir) {
+  const testDir = path.join(dir, "test");
+  fs.mkdirSync(path.join(dir, "server"), { recursive: true });
+  fs.mkdirSync(testDir);
+  fs.symlinkSync(path.join(TEST_DIR, "../server/node_modules"), path.join(dir, "server/node_modules"));
+  const script = path.join(testDir, "monotonic-pins.mjs");
+  fs.copyFileSync(RUNNER, script);
+  return { script, testDir };
+}
+
 function runner(args, script = RUNNER) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -161,13 +172,12 @@ test("P-1.2 monotonic-pins exits 1 on a missing, zero-match, testless, all-skipp
 test("P-1.2 monotonic-pins --verify-family exits 1 when an expected sibling is deleted", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monotonic-family-"));
   try {
-    const script = path.join(dir, "monotonic-pins.mjs");
-    fs.copyFileSync(RUNNER, script);
+    const { script, testDir } = copyRunner(dir);
     for (const name of ["adaptive-empty-wave.test.mjs", "discretionary-budget.test.mjs", "release.test.mjs"])
-      fs.writeFileSync(path.join(dir, name), 'import test from "node:test";\ntest("passes", () => {});\n');
+      fs.writeFileSync(path.join(testDir, name), 'import test from "node:test";\ntest("passes", () => {});\n');
     const whole = runner(["--verify-family", "core"], script);
     assert.equal(whole.status, 0, whole.stderr);
-    fs.rmSync(path.join(dir, "discretionary-budget.test.mjs"));
+    fs.rmSync(path.join(testDir, "discretionary-budget.test.mjs"));
     const deleted = runner(["--verify-family", "core"], script);
     assert.equal(deleted.status, 1);
     assert.match(deleted.stderr, /missing file: .*discretionary-budget\.test\.mjs/);
@@ -491,11 +501,10 @@ test("P-1.2 monotonic-pins credits bare and colon pin titles, ignores a failing 
 test("P-1.2 monotonic-pins --verify-family core also runs a newly added core-*.test.mjs", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monotonic-core-"));
   try {
-    const script = path.join(dir, "monotonic-pins.mjs");
-    fs.copyFileSync(RUNNER, script);
+    const { script, testDir } = copyRunner(dir);
     for (const name of ["adaptive-empty-wave.test.mjs", "discretionary-budget.test.mjs", "release.test.mjs"])
-      fs.writeFileSync(path.join(dir, name), 'import test from "node:test";\ntest("passes", () => {});\n');
-    fs.writeFileSync(path.join(dir, "core-new.test.mjs"), 'import test from "node:test";\ntest("fails", () => { throw new Error("x"); });\n');
+      fs.writeFileSync(path.join(testDir, name), 'import test from "node:test";\ntest("passes", () => {});\n');
+    fs.writeFileSync(path.join(testDir, "core-new.test.mjs"), 'import test from "node:test";\ntest("fails", () => { throw new Error("x"); });\n');
     const r = runner(["--verify-family", "core"], script);
     assert.equal(r.status, 1, r.stdout);
     assert.match(r.stderr, /core-new\.test\.mjs/);
@@ -535,5 +544,32 @@ test("P-1.2 monotonic-pins credits a directory or file only for a genuine leaf d
     assert.equal(borrowed.status, 1, borrowed.stdout + borrowed.stderr);
   } finally {
     fs.rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+test("P-1.2 monotonic-pins credits only test bodies written in the requested file", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monotonic-origin-"));
+  try {
+    const file = path.join(dir, "origin.test.mjs");
+    fs.writeFileSync(file, [
+      'import test from "node:test";',
+      'import { helper } from "./helper.mjs";',
+      "function named() {}",
+      "const arrow = async () => {};",
+      "const bound = helper.bind(null);",
+      'test("inline", async (t) => {',
+      '  await t.test("subtest", () => {});',
+      "});",
+      'test("named", named);',
+      'test("arrow", arrow);',
+      'test("imported", helper);',
+      'test("bound", bound);',
+      'const forward = (named) => test("forwarded", named);',
+      'test("member", { fn() {} }.fn);',
+      "",
+    ].join("\n"));
+    assert.deepEqual([...localBodyCallSites(file)].sort(), ["10:1", "6:1", "7:11", "9:1"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

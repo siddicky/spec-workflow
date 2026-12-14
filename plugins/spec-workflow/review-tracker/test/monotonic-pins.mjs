@@ -9,10 +9,12 @@
 //   node test/monotonic-pins.mjs --verify-family repro|reach|build-loop|routing|core
 //       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs
 //
-// A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, that Node reports
-// from inside the test file's own process and whose definition resolves to the named file (or, for a directory,
-// to a file inside it). Node 26 also reports a file that ran no test (no match for the name pattern, a module with
-// no tests) as a top-level `ok` point named after the file; that point carries no `entryFile` and never credits.
+// A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, whose reported
+// location is a call in the named file (or, for a directory, a file inside it) that registers the test with a body
+// written in that same file, as read from the file's source with acorn. The location is what Node reports on every
+// supported version and isolation mode; `entryFile` is not (Node 22 never sets it, `--test-isolation=none` neither).
+// Node 26 reports a file that ran no test (no match for the name pattern, a module with no tests) as a top-level
+// `ok` point at 1:1 named after the file; no call registers a test there, so it never credits.
 // Exits 1 on a missing file, a failing file, a file with no credited test,
 // or an uncredited pin id; 2 on bad usage.
 
@@ -20,6 +22,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as acorn from "../server/node_modules/acorn/dist/acorn.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -109,8 +112,8 @@ export default async function* eventReporter(source) {
     if (event.type !== "test:pass" && event.type !== "test:fail") continue;
     const d = event.data;
     yield `${EVENT_MARK}${JSON.stringify({
-      passed: event.type === "test:pass", name: d.name, testId: d.testId, parentId: d.parentId,
-      file: d.file ?? null, entryFile: d.entryFile ?? null, type: d.details?.type ?? null,
+      passed: event.type === "test:pass", name: d.name, nesting: d.nesting,
+      file: d.file ?? null, line: d.line ?? null, column: d.column ?? null, type: d.details?.type ?? null,
       skip: d.skip !== undefined && d.skip !== false, todo: d.todo !== undefined && d.todo !== false,
       expectFailure: d.expectFailure !== undefined && d.expectFailure !== false,
     })}\n`;
@@ -127,24 +130,124 @@ function belongsTo(target, file) {
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+const FUNCTION_NODES = new Set(["FunctionExpression", "ArrowFunctionExpression"]);
+
+function parseSource(file) {
+  const text = fs.readFileSync(file, "utf8");
+  const options = { ecmaVersion: "latest", locations: true, allowHashBang: true };
+  try {
+    return acorn.parse(text, { ...options, sourceType: "module" });
+  } catch {
+    return acorn.parse(text, { ...options, sourceType: "script" });
+  }
+}
+
+const FUNCTION_SCOPES = new Set(["Program", "FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
+const BLOCK_SCOPES = new Set(["BlockStatement", "ForStatement", "ForInStatement", "ForOfStatement", "SwitchStatement", "CatchClause", "StaticBlock"]);
+const IMPORT_NODES = new Set(["ImportSpecifier", "ImportDefaultSpecifier", "ImportNamespaceSpecifier"]);
+
+function bindingNames(pattern, out = []) {
+  if (!pattern) return out;
+  if (pattern.type === "Identifier") out.push(pattern.name);
+  else if (pattern.type === "ObjectPattern") for (const p of pattern.properties) bindingNames(p.type === "RestElement" ? p.argument : p.value, out);
+  else if (pattern.type === "ArrayPattern") for (const p of pattern.elements) bindingNames(p, out);
+  else if (pattern.type === "AssignmentPattern") bindingNames(pattern.left, out);
+  else if (pattern.type === "RestElement") bindingNames(pattern.argument, out);
+  return out;
+}
+
+const declare = (scope, name, isLocalFunction) => scope.names.set(name, !scope.names.has(name) && isLocalFunction);
+
+function lookup(scope, name) {
+  for (let s = scope; s; s = s.parent) if (s.names.has(name)) return s;
+  return null;
+}
+
 /**
- * Reporter events of one run -> { credited: [leaf names], failed: [names] }. A pass credits only when it is a
- * leaf test reported from inside a test file's own process (Node's synthetic file-level point has no `entryFile`)
- * and both the file that defines it and the file that ran it resolve to the target file, or lie inside the
- * target directory.
+ * Source file -> Set of "line:column" call sites (as Node reports a test's location: 1-based, at the callee, or at the
+ * property name of a member call) whose last argument is a function written in that file: a function literal, or a
+ * name that resolves, by the file's lexical scopes, to a binding declared only as a function literal and never
+ * reassigned. An imported, bound, computed, member-accessed or parameter-supplied body is not.
+ */
+export function localBodyCallSites(file) {
+  const calls = [];
+  const assignments = [];
+  const walk = (node, scope, fnScope) => {
+    if (!node || typeof node.type !== "string") return;
+    let inner = scope;
+    let innerFn = fnScope;
+    if (FUNCTION_SCOPES.has(node.type)) {
+      if (node.type === "FunctionDeclaration" && node.id) declare(scope, node.id.name, true);
+      inner = innerFn = { parent: node.type === "Program" ? null : scope, names: new Map() };
+      if (node.type === "FunctionExpression" && node.id) declare(inner, node.id.name, true);
+      for (const param of node.params ?? []) for (const name of bindingNames(param)) declare(inner, name, false);
+    } else if (BLOCK_SCOPES.has(node.type)) {
+      inner = { parent: scope, names: new Map() };
+      if (node.type === "CatchClause") for (const name of bindingNames(node.param)) declare(inner, name, false);
+    }
+    if (node.type === "VariableDeclaration") {
+      const target = node.kind === "var" ? fnScope : scope;
+      for (const d of node.declarations) {
+        if (d.id.type === "Identifier") declare(target, d.id.name, FUNCTION_NODES.has(d.init?.type));
+        else for (const name of bindingNames(d.id)) declare(target, name, false);
+      }
+    } else if (node.type === "ClassDeclaration" && node.id) declare(scope, node.id.name, false);
+    else if (IMPORT_NODES.has(node.type)) declare(scope, node.local.name, false);
+    else if (node.type === "AssignmentExpression" || node.type === "UpdateExpression") {
+      for (const name of bindingNames(node.left ?? node.argument)) assignments.push({ name, scope });
+    } else if (node.type === "CallExpression") calls.push({ node, scope });
+    for (const key of Object.keys(node)) {
+      if (key === "loc") continue;
+      const child = node[key];
+      if (Array.isArray(child)) for (const c of child) walk(c, inner, innerFn);
+      else if (child && typeof child === "object") walk(child, inner, innerFn);
+    }
+  };
+  walk(parseSource(file), null, null);
+  for (const { name, scope } of assignments) lookup(scope, name)?.names.set(name, false);
+  const sites = new Set();
+  for (const { node, scope } of calls) {
+    const body = node.arguments.at(-1);
+    if (!body) continue;
+    const local = FUNCTION_NODES.has(body.type) || (body.type === "Identifier" && lookup(scope, body.name)?.names.get(body.name) === true);
+    if (!local) continue;
+    const at = node.callee.type === "MemberExpression" && !node.callee.computed ? node.callee.property : node.callee;
+    sites.add(`${at.loc.start.line}:${at.loc.start.column + 1}`);
+  }
+  return sites;
+}
+
+function cachedSites(cache, file) {
+  const key = canonical(file);
+  if (!cache.has(key)) {
+    try {
+      cache.set(key, localBodyCallSites(key));
+    } catch {
+      cache.set(key, new Set());
+    }
+  }
+  return cache.get(key);
+}
+
+/**
+ * Reporter events of one run -> { credited: [leaf names], failed: [names] }. A pass credits only when it is a leaf
+ * test (no test nested directly under it; Node reports children before their parent) whose reported location is in
+ * the target file, or a file inside the target directory, and that file's own source registers a test there with a
+ * body written in that file. Node's synthetic point for a file that ran no test sits at 1:1, where no such call is.
  */
 export function parseEvents(events, target) {
-  const parents = new Set(events.filter((e) => e.parentId).map((e) => `${e.entryFile}:${e.parentId}`));
+  const sites = new Map();
   const credited = [];
   const failed = [];
-  for (const e of events) {
+  events.forEach((e, i) => {
     const notRun = e.skip || e.todo || e.expectFailure;
     if (!e.passed && !notRun) failed.push(e.name);
-    if (!e.passed || notRun || e.type !== "test" || !e.entryFile) continue;
-    if (parents.has(`${e.entryFile}:${e.testId}`)) continue;
-    if (!belongsTo(target, e.file) || !belongsTo(target, e.entryFile)) continue;
+    if (!e.passed || notRun || e.type !== "test") return;
+    if (i > 0 && events[i - 1].nesting === e.nesting + 1) return;
+    if (!belongsTo(target, e.file) || !Number.isInteger(e.line) || !Number.isInteger(e.column)) return;
+    if (!cachedSites(sites, e.file).has(`${e.line}:${e.column}`)) return;
     credited.push(e.name);
-  }
+  });
   return { credited, failed };
 }
 
