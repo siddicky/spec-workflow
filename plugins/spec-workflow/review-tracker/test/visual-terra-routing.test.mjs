@@ -1009,4 +1009,93 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   const retryLaneNames = retryOpen.gate_lanes.map((l) => l.lane);
   assert.ok(retryLaneNames.includes("codex-visual2"), `retry must adopt existing codex-visual2: ${JSON.stringify(retryLaneNames)}`);
   assert.ok(!retryLaneNames.includes("codex-visual3"), `retry must not allocate duplicate codex-visual3: ${JSON.stringify(retryLaneNames)}`);
+
+  // Simulate crash IMMEDIATELY AFTER reserving auto_visual_gate_lane and BEFORE add_lane & light-gate sit-outs ran
+  const repo3 = path.join(root, "repo3");
+  makeRepo(repo3);
+  const plan3 = path.join(repo3, ".claude", "specs", "interrupted-before-add.plan.md");
+  writePlan(plan3, `# Plan: Interrupted Before Add
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update UI badge
+   Depends on: none
+   Files: \`src/Badge.tsx\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: renders.
+   Falsifying example: blank.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 renders
+
+## Verification
+- \`sh check.sh\`
+`);
+  const run3 = await tools.create_impl_run.run({
+    plan_path: plan3,
+    repo: repo3,
+    path_env: PATH_ENV,
+    routing: "off",
+    light_gate_max_lines: 100000,
+    gate_lanes: [
+      { lane: "codex-visual", role: "verify", effort: "medium" },
+      { lane: "claude-blind", role: "discover", effort: "high" },
+    ],
+  });
+  await tools.route_wave.run({ run_id: run3.run_id, candidates: [{ task_id: "T-1" }] });
+  const l3 = tools.assign_lane_iteration.run({ run_id: run3.run_id, task_id: "T-1" });
+  fs.mkdirSync(l3.qa_dir, { recursive: true });
+  fs.writeFileSync(path.join(l3.qa_dir, "badge.png"), "PNG");
+  git(repo3, ["worktree", "add", "-b", l3.branch, l3.worktree, run3.base_sha]);
+  fs.mkdirSync(path.join(l3.worktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(l3.worktree, "src", "Badge.tsx"), "export const B = 1;\n");
+  git(l3.worktree, ["add", "."]);
+  git(l3.worktree, ["commit", "-q", "-m", "badge"]);
+  const h3 = git(l3.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(l3.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: run3.base_sha, head_sha: h3, diff_base: run3.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["src/Badge.tsx"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: run3.run_id, lane_id: l3.lane_id });
+  const at3 = tools.assign_lane_attest.run({ run_id: run3.run_id, lane_id: l3.lane_id });
+  fs.writeFileSync(at3.output_file, "ATTEST T-1: FIXED — ok.\n");
+  await tools.record_lane_attest.run({ run_id: run3.run_id, lane_id: l3.lane_id });
+  const mg3 = tools.assign_wave_merge.run({ run_id: run3.run_id });
+  git(repo3, ["branch", "-f", run3.integration_branch, h3]);
+  fs.writeFileSync(mg3.result_path, JSON.stringify({
+    wave: 1, head_sha: h3, merged: [{ lane: l3.lane_id, branch: l3.branch, sha: h3 }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: run3.run_id });
+
+  // Open once to obtain the gate tracker, then rewind to the exact post-reservation / pre-add_lane state
+  const open3 = await tools.open_wave_gate.run({ run_id: run3.run_id });
+  const t3Path = path.join(repo3, ".spec-ralph", "tracker.json");
+  const t3 = JSON.parse(fs.readFileSync(t3Path, "utf8"));
+  delete t3.waves[0].gate_cycle;
+  delete t3.waves[0].gate_snapshot;
+  delete t3.waves[0].gate_scope;
+  t3.auto_visual_gate_lane = "codex-visual2";
+  fs.writeFileSync(t3Path, JSON.stringify(t3, null, 2));
+  const g3Path = path.join(run3.output_dir, "gate", "review-run", "tracker.json");
+  const g3 = JSON.parse(fs.readFileSync(g3Path, "utf8"));
+  delete g3.lanes["codex-visual2"];
+  g3.lanes["claude-blind"].status = "unassigned";
+  g3.lanes["claude-blind"].results = [];
+  fs.writeFileSync(g3Path, JSON.stringify(g3, null, 2));
+
+  const resumed3 = await tools.open_wave_gate.run({ run_id: run3.run_id });
+  assert.equal(resumed3.gate_scope.scope, "light", "retry finishes light-gate scope initialization");
+  const r3Names = resumed3.gate_lanes.map((l) => l.lane);
+  assert.ok(r3Names.includes("codex-visual2"), `retry adds reserved codex-visual2 lane: ${JSON.stringify(r3Names)}`);
+  assert.ok(!r3Names.includes("claude-blind"), `retry applies light-gate sit-out on claude-blind: ${JSON.stringify(r3Names)}`);
+  assert.equal(open3.gate_run_id, resumed3.gate_run_id);
 });

@@ -7704,8 +7704,6 @@ export function registerImplTools(tools, H) {
         gs = H.loadRun(s.gate_run_id);
       }
       if (gs.cycle !== expected) throw new ToolError(`gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
-      wave.gate_cycle = expected;
-      wave.gate_snapshot = head;
       // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone, while ensuring every visual wave
       // has an active visual reviewer (matching active verify lane on all-visual waves, else dedicated <visual_provider>-visual)
       const scope = gateScope(s, wave);
@@ -7814,6 +7812,10 @@ export function registerImplTools(tools, H) {
       // assigned without them (a closing gate stays fixed)
       gs.gate_routing = gateRoutingFacts(s, wave, expected, scope);
       H.saveRun(gs);
+      // Mark the wave's gate cycle open only AFTER add_lane, sit-outs, and gate_routing have been persisted on gs,
+      // so an interruption right after reserving auto_visual_gate_lane finishes initialization cleanly on retry.
+      wave.gate_cycle = expected;
+      wave.gate_snapshot = head;
       wave.gate_scope = scope;
       H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);

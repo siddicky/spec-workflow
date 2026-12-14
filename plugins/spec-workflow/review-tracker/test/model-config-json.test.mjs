@@ -374,6 +374,49 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
   assert.equal(provOnlyAssign.execution.model, "claude-provider-only-9");
   assert.match(provOnlyAssign.command, /'?--executor-model'?\s+'?claude-provider-only-9'?/);
   await mod.tools.close_impl_run.run({ run_id: provOnlyRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 8. Saved stage_models.ralph.providers.claude with CLAUDE_COMPANION_MODEL override (non-empty and empty "") matches build CLI & launch
+  const prevClaudeEnv = process.env.CLAUDE_COMPANION_MODEL;
+  t.after(() => {
+    if (prevClaudeEnv === undefined) delete process.env.CLAUDE_COMPANION_MODEL;
+    else process.env.CLAUDE_COMPANION_MODEL = prevClaudeEnv;
+  });
+
+  // 8a. Non-empty env var overrides saved provider setting identically in CLI and build creation
+  const nonEmptyEnv = { SPEC_WORKFLOW_SETTINGS: provOnlySettings, CLAUDE_COMPANION_MODEL: "claude-env-wins-9" };
+  assert.equal(resolveModelConfig("build", "claude", {}, nonEmptyEnv).model, "claude-env-wins-9");
+  assert.equal(resolveStageRoleDefaults(nonEmptyEnv).ralph.executor.model, "claude-env-wins-9");
+  process.env.CLAUDE_COMPANION_MODEL = "claude-env-wins-9";
+  const envWinsRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+  });
+  await mod.tools.route_wave.run({ run_id: envWinsRun.run_id, candidates: [{ task_id: "T-1" }] });
+  const envWinsAssign = mod.tools.assign_lane_iteration.run({ run_id: envWinsRun.run_id, task_id: "T-1" });
+  assert.equal(envWinsAssign.execution.model, "claude-env-wins-9");
+  assert.match(envWinsAssign.command, /'?--executor-model'?\s+'?claude-env-wins-9'?/);
+  await mod.tools.close_impl_run.run({ run_id: envWinsRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 8b. Empty env var ("") yields null (CLI own default) identically in CLI and build creation
+  const emptyEnv = { SPEC_WORKFLOW_SETTINGS: provOnlySettings, CLAUDE_COMPANION_MODEL: "" };
+  assert.equal(resolveModelConfig("build", "claude", {}, emptyEnv).model, null);
+  assert.equal(resolveStageRoleDefaults(emptyEnv).ralph.executor.model, null);
+  assert.equal(resolveStageRoleDefaults(emptyEnv).ralph.executor.explicit_model, false);
+  process.env.CLAUDE_COMPANION_MODEL = "";
+  const emptyEnvRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+  });
+  assert.equal(emptyEnvRun.executor_model ?? null, null);
+  await mod.tools.route_wave.run({ run_id: emptyEnvRun.run_id, candidates: [{ task_id: "T-1" }] });
+  const emptyEnvAssign = mod.tools.assign_lane_iteration.run({ run_id: emptyEnvRun.run_id, task_id: "T-1" });
+  assert.equal(emptyEnvAssign.execution.model, null);
+  assert.doesNotMatch(emptyEnvAssign.command, /--executor-model/);
+  await mod.tools.close_impl_run.run({ run_id: emptyEnvRun.run_id, outcome: "aborted", reason: "done" });
 });
 
 test("malformed settings.json does not break companions or decider while resolveModelConfig respects provider matching", async (t) => {
