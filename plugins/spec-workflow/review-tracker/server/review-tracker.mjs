@@ -806,6 +806,11 @@ function computeGate(state, precomputedViews = null) {
   const allViews = precomputedViews ?? G.defectViews(state);
   const h = G.gateHolds(state, allViews);
   if (state.reachability_rules) out.rating_disagreements = ratingDisagreements(state, allViews);
+  if (h.fix_lock_cycle) out.fix_lock_cycle = true;
+  if (h.capped_non_blocking?.length) {
+    out.capped_non_blocking = h.capped_non_blocking.map((d) => ({ id: d.id, severity: d.severity, severity_uncapped: d.severity_uncapped, capped_reason: d.capped_reason, title: findingTitle(d.root) }));
+    out.warnings.push(`capped non-blocking (file them as known issues; they do not hold the gate): ${out.capped_non_blocking.map((d) => `${d.id}(${d.severity_uncapped}→${d.severity}, ${d.capped_reason})`).join(", ")}`);
+  }
   out.unreconciled_reviews = h.unreconciled;
   out.deferred_review_risks = Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? []).flatMap((r) => (r.review_reconciliation?.findings ?? []).filter((f) => r.review_reconciliation.resolutions?.[f.local_id]?.disposition === "deferred").map((f) => ({ lane, cycle: r.cycle, ...f, resolution: r.review_reconciliation.resolutions[f.local_id] }))));
   if (out.deferred_review_risks.length) out.warnings.push(`retained deferred review risk: ${out.deferred_review_risks.map((r) => `${r.lane}/${r.local_id}: ${r.description}`).join("; ")}`);
@@ -1133,9 +1138,10 @@ function cycleSkeletons(state) {
 }
 
 // Prompt skeleton for a lane in the current cycle: a diff-scoped cycle's discover skeleton carries the diff command.
+const fixLocked = (state, cycle = state.cycle) => state.monotonic_gate === true && Boolean(state.fix_lock_cycles?.[String(cycle)]);
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
-  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true });
+  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, fixOnly: state.monotonic_gate === true && stage === "gate" && fixLocked(state) });
 }
 
 // Every skeleton handed out is also written to <base_dir>/review-run/<run_id>/c<N>/skeletons/<lane>.md, so the caller
@@ -1373,6 +1379,7 @@ function reviewRuntimeStatus(state, defects) {
   return defects.map((d) => {
     const f = d.root;
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
+    if (d.capped_reason) return result("capped_non_blocking", null, `capped non-blocking (${d.capped_reason})`);
     if (!d.disposition) return result("pending", null, "awaiting adjudication");
     if (d.disposition === "ADJUDICATED-INVALID" && f.user_decision) return result("user_decision", null);
     // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
@@ -1517,6 +1524,7 @@ tools.create_run = {
       routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
       routing_policy: { type: "string", enum: Object.keys(Router.ROUTING_POLICIES), description: "the routing policy this run decides under, kept for its whole life. Default: routing-policy-v2 while routing is shadow, routing-policy-v1 otherwise (a gate run gets its build's)" },
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
+      monotonic_gate: { type: "boolean", description: "default false; fixed at creation. Pure test_hardening findings are capped non-blocking, and a fix-locked cycle caps newly surfaced MAJOR coverage, test_hardening or outside_diff findings; CRITICAL, stakes, gate_defect and IN-DIFF regressions keep holding" },
       reachability_rules: { type: "boolean", description: "default false; fixed at creation. On a runtime run, adopting a CRITICAL/MAJOR on a new receipt whose command only inspects code (grep, sed and the like) is refused unless every CRITICAL/MAJOR report of it is a gate_defect or coverage report" },
     },
   },
@@ -1524,6 +1532,7 @@ tools.create_run = {
     requireMinServerVersion(params.min_server_version);
     if (params.auto !== undefined && typeof params.auto !== "boolean") throw new ToolError("auto must be a boolean");
     if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
+    if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
     if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
@@ -1747,6 +1756,7 @@ tools.create_run = {
         require_skeleton: params.require_skeleton === true,
         ...(params.auto !== undefined ? { auto: params.auto } : {}),
         ...(params.reachability_rules === true ? { reachability_rules: true } : {}),
+        ...(params.monotonic_gate === true ? { monotonic_gate: true } : {}),
         revision: 0,
         lanes,
         findings: carried ? carried.findings : [],
@@ -1825,6 +1835,7 @@ tools.create_run = {
         confirmation_scope: confirmationScope,
         ...(state.auto !== undefined ? { auto: state.auto } : {}),
         ...(state.reachability_rules ? { reachability_rules: true } : {}),
+        ...(state.monotonic_gate === true ? { monotonic_gate: true } : {}),
         server_version: SERVER_VERSION,
         cycle: 1,
         cycle_cap: cycleCap,
@@ -1855,7 +1866,7 @@ tools.create_run = {
               ...(l.effort ? { effort: l.effort } : {}),
               prompt_guidance: STANCE_GUIDANCE[l.role],
               ...(() => {
-                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n, reachability: params.reachability_rules === true });
+                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n, reachability: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, fixOnly: false });
                 return { prompt_skeleton: text, prompt_skeleton_file: skeletonFile(baseDir, runId, 1, n, text) };
               })(),
             },
@@ -2001,6 +2012,8 @@ function writeLaneSubmitConfig(state, laneName, lane, attempt, attemptId, target
     run_id: state.run_id, lane: laneName, role: lane.role, stage: state.skeleton_stage ?? "ralplan", cycle: state.cycle,
     attempt_id: attemptId, target: target ?? null, diff_scoped: Boolean(diffScoped), token, spool, mcp_config: mcpConfig, servers: allowed,
     ...(state.reachability_rules ? { reachability_rules: true } : {}),
+    ...(state.monotonic_gate === true ? { monotonic_gate: true } : {}),
+    ...(fixLocked(state) ? { fix_locked: true } : {}),
   }, null, 2) + "\n");
   return { config, spool, mcp_config: mcpConfig, token_sha256: sha256(token) };
 }
@@ -2956,8 +2969,9 @@ function flaggedGateDefects(reviews) {
 }
 const REACHABILITY_REF = /^\S+:\d+(-\d+)?$/;
 const filled = (v) => typeof v === "string" && v.trim() !== "";
-function reachabilityProblem(f) {
+function reachabilityProblem(f, { monotonicGate = false } = {}) {
   if (f?.realism !== "EXPECTED" || f.gate_defect === true || f.coverage === true) return null;
+  if (monotonicGate === true && f.test_hardening === true) return null;
   const id = f.local_id ?? "?";
   const rule = "(entry_point, callers, preconditions with path:line refs); a precondition you cannot show makes it EDGE";
   const r = f.reachability;
@@ -2972,7 +2986,7 @@ function reachabilityProblem(f) {
   });
   return missing.length ? `${id}: reachability required on an EXPECTED finding, ${missing.join(", ")} ${rule}` : null;
 }
-function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false } = {}) {
+function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false, monotonicGate = false } = {}) {
   // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
   let gateDefects = [];
   try {
@@ -3007,7 +3021,12 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
         if (f.realism !== undefined && f.realism !== "EXPECTED") throw new Error(`${f.local_id}: a gate defect is EXPECTED, never EDGE`);
         if (!["requirement", "stakes"].includes(f.scope_kind)) throw new Error(`${f.local_id}: a gate defect has scope_kind requirement (or stakes)`);
       }
-      const unreached = reachability ? reachabilityProblem(f) : null;
+      if (monotonicGate === true) {
+        if (f.test_hardening !== undefined && typeof f.test_hardening !== "boolean") throw new Error(`${f.local_id}: test_hardening must be true or false`);
+        if (f.test_hardening === true && f.gate_defect === true) throw new Error(`${f.local_id}: a test_hardening finding is never a gate defect (a check that runs no test is gate_defect alone)`);
+        if (f.test_hardening === true && ["CRITICAL", "MAJOR"].includes(f.severity)) throw new Error(`${f.local_id}: a test_hardening finding is MINOR or NOTE (a defect in shipped behaviour is not test_hardening)`);
+      }
+      const unreached = reachability ? reachabilityProblem(f, { monotonicGate }) : null;
       if (unreached) throw new Error(unreached);
     }
     const count = value.findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
@@ -3021,6 +3040,53 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
   } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}) }; }
 }
 
+const isStakesEntry = (x) => (x?.claim?.scope_kind ?? x?.scope_kind) === "stakes";
+const isProtected = (x) => x?.gate_defect === true || isStakesEntry(x);
+const isBlockingSeverity = (s) => s === "CRITICAL" || s === "MAJOR";
+
+function fixLockDeferrable(state, f) {
+  return fixLocked(state) && f.severity === "MAJOR" && f.scope_kind !== "stakes" && f.gate_defect !== true &&
+    (f.coverage === true || f.test_hardening === true || f.diff_scope === "OUTSIDE-DIFF");
+}
+
+function newTargetsOf(state, findingId) {
+  return Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? [])
+    .filter((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error)
+    .flatMap((r) => Object.values(r.review_reconciliation.resolutions ?? {})
+      .filter((res) => res.disposition === "new" && res.finding_id === findingId)
+      .map((res) => ({ lane, local_id: res.local_id }))));
+}
+
+function holdsAlone(state, f) {
+  return isProtected(f) || f.severity === "CRITICAL" ||
+    (f.severity === "MAJOR" && f.test_hardening !== true && !(fixLocked(state) && (f.coverage === true || f.diff_scope === "OUTSIDE-DIFF")));
+}
+
+function monotonicNewMapping(state, lane, f, reported, effective) {
+  const id = f.local_id;
+  const other = newTargetsOf(state, reported.id).find((t) => !(t.lane === lane && t.local_id === id));
+  if (other) throw new ToolError(`${reported.id} is already the new ledger entry of ${other.lane}/${other.local_id}: map ${id} to its own entry, or as a duplicate`);
+  const blockingEntry = isBlockingSeverity(reported.severity) || isBlockingSeverity(effective);
+  const blockingFinding = isBlockingSeverity(f.severity) || isProtected(f);
+  if (f.test_hardening === true && (blockingEntry || isProtected(reported)))
+    throw new ToolError(`${id} is test_hardening: it cannot become ${reported.id}, a ${isProtected(reported) ? (reported.gate_defect === true ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
+  if (f.test_hardening !== true && blockingFinding && reported.test_hardening === true)
+    throw new ToolError(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
+  if (f.coverage === true) {
+    const sameProtection = (f.gate_defect === true && reported.gate_defect === true) || (f.scope_kind === "stakes" && isStakesEntry(reported));
+    if (!sameProtection) {
+      if (isProtected(reported)) throw new ToolError(`${id} is a coverage finding: it cannot become ${reported.id}, a ${reported.gate_defect === true ? "gate defect" : "stakes finding"} it does not share`);
+      if ((G.SEV_RANK[effective] ?? -1) > (G.SEV_RANK[f.severity] ?? -1)) throw new ToolError(`${id} is a ${f.severity} coverage finding: it cannot become ${reported.id}, a ${effective} finding (map it to its own entry)`);
+      const fresh = reported.cycle_added === state.cycle && !reported.merged_into && !reported.carried_from &&
+        !(reported.independent_reports ?? []).length && !state.findings.some((m) => m.merged_into === reported.id);
+      if (!fresh) throw new ToolError(`${id} is a coverage finding: ${reported.id} already carries other reports; map it to a fresh entry of its own`);
+    }
+  } else if (blockingFinding && !isProtected(f) && reported.coverage === true && !isProtected(reported)) {
+    throw new ToolError(`${reported.id} is a coverage entry: ${id} is a blocking production finding and needs its own entry`);
+  }
+  if (f.test_hardening === true && (reported.test_hardening === true || (!blockingEntry && !isProtected(reported)))) reported.test_hardening = true;
+}
+
 tools.reconcile_review = {
   description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
   schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" }, user_decision: { type: "string", description: "rejected only: the user's own ruling, quoted, for a finding no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt. Never your own judgment" } } } } } },
@@ -3031,7 +3097,7 @@ tools.reconcile_review = {
     if (!result) throw new ToolError("no returned review to reconcile");
     if (params.count_mismatch_evidence !== undefined) requireString(params.count_mismatch_evidence, "count_mismatch_evidence");
     if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
-      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true });
+      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true });
       if (replacement.error) throw new ToolError(replacement.error);
       // a repair may fix a malformed contract, never strip a gate defect so it can be downgraded or deferred
       const prior = result.review_reconciliation;
@@ -3059,17 +3125,22 @@ tools.reconcile_review = {
         const ledger = liveFinding(state, resolution.finding_id);
         const reported = state.findings.find((x) => x.id === resolution.finding_id) ?? ledger;
         // the defect's severity is the highest any report of it gave (a duplicate_of re-report can raise it)
-        const effective = G.defectOf(state, ledger.id)?.severity ?? ledger.severity;
+        const view = G.defectOf(state, ledger.id);
+        const retry = Object.hasOwn(receipt.resolutions, resolution.local_id) && JSON.stringify(receipt.resolutions[resolution.local_id]) === JSON.stringify(resolution);
+        if (state.monotonic_gate === true && !retry && holdsAlone(state, f) && view?.capped_reason)
+          throw new ToolError(`${f.local_id} holds the gate on its own: it cannot be folded into ${ledger.id}, capped non-blocking (${view.capped_reason}); map it new to its own entry`);
+        const effective = view?.severity_uncapped ?? view?.severity ?? ledger.severity;
         if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
           if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
           if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
           if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
         }
         if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+        if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective);
         if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
         if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
       }
-      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) {
+      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true) && !fixLockDeferrable(state, f)) {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
         if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
         if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
@@ -3231,8 +3302,8 @@ tools.record_result = {
     const reviewSource = params.review_result !== undefined ? "argument" : submission ? "submit_review" : "output";
     const structuredReview = params.review_result ?? submission?.review;
     const reviewHandedIn = structuredReview !== undefined || outputHasStructuredReview(rawOutput);
-    const receiptChecked = state.review_contract_version === 1 || (state.reachability_rules === true && reviewHandedIn);
-    const reconciliation = receiptChecked && !dead ? reviewReceipt(rawOutput, structuredReview, lane.task?.target, parsed?.must_fix ?? mustFix, null, { reachability: state.reachability_rules === true }) : null;
+    const receiptChecked = state.review_contract_version === 1 || ((state.reachability_rules === true || state.monotonic_gate === true) && reviewHandedIn);
+    const reconciliation = receiptChecked && !dead ? reviewReceipt(rawOutput, structuredReview, lane.task?.target, parsed?.must_fix ?? mustFix, null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true }) : null;
     lane.results.push({
       raw_output: rawOutput,
       ...launchSettings(lane, lane.task),
@@ -3516,6 +3587,7 @@ tools.ledger_add = {
       duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
       gate_defect: { type: "boolean", description: "this report is a gate defect: a check meant to run tests can pass having run none, or its result is credited to another revision" },
       coverage: { type: "boolean", description: "this report is about test coverage (a test that does not pin what it should), not the product's behaviour" },
+      test_hardening: { type: "boolean", description: "this report only argues that a wrong implementation could still pass an already-passing, non-vacuous test (never with gate_defect; on a monotonic_gate run never CRITICAL, and capped non-blocking)" },
       repro: {
         type: "string",
         description: "executable evidence: a command that fails while the defect is present, or an exact citation that shows it. Ranks above vote counts: apply_consensus adopts an unrefuted must-fix that has one, and refutations alone cannot invalidate it",
@@ -3533,8 +3605,15 @@ tools.ledger_add = {
     requireOpen(state);
     if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
-    for (const key of ["gate_defect", "coverage"]) if (params[key] !== undefined && typeof params[key] !== "boolean") throw new ToolError(`${key} must be a boolean`);
-    const reportKinds = { ...(params.gate_defect === true ? { gate_defect: true } : {}), ...(params.coverage === true ? { coverage: true } : {}) };
+    for (const key of ["gate_defect", "coverage", "test_hardening"]) if (params[key] !== undefined && typeof params[key] !== "boolean") throw new ToolError(`${key} must be a boolean`);
+    if (params.test_hardening === true && params.gate_defect === true) throw new ToolError("a test_hardening report is never a gate defect (a check that runs no test is gate_defect alone)");
+    if (params.test_hardening === true && state.monotonic_gate === true && params.severity === "CRITICAL") throw new ToolError("a test_hardening report is never CRITICAL (a CRITICAL defect is in shipped behaviour)");
+    const reportKinds = {
+      ...(params.gate_defect === true ? { gate_defect: true } : {}),
+      ...(params.coverage === true ? { coverage: true } : {}),
+      ...(params.test_hardening === true ? { test_hardening: true } : {}),
+      ...(state.monotonic_gate === true && params.scope_kind === "stakes" ? { scope_kind: "stakes" } : {}),
+    };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
       for (const key of ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"]) claim[key] = requireString(params[key], key);
@@ -3550,7 +3629,7 @@ tools.ledger_add = {
       throw new ToolError(
         `cycle ${cycleAdded} reviews the plan diff (confirmation_scope=diff): pass scope — in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch); for an untagged finding decide from the diff (${diff.cmd})`,
       );
-    if (!diff && params.scope !== undefined)
+    if (!diff && params.scope !== undefined && !fixLocked(state, cycleAdded))
       throw new ToolError(
         `scope applies only to findings of a diff-scoped confirmation cycle; cycle ${cycleAdded} of this run ${
           cycleAdded === 1 ? "is the blind full review" : state.confirmation_scope === "diff" ? "re-reviewed the whole plan (no stored snapshot copies to diff)" : "re-reviews the whole artifact (confirmation_scope=full)"
@@ -4076,7 +4155,7 @@ function nextActionsCore(state) {
   if (reviewPending || waiting.length) return { phase: "review", strategy, now, waiting, gate: null };
 
   // 4. adjudication: consensus first, then cross-examination for what consensus left open
-  const unadj = defects.filter((d) => d.disposition === null);
+  const unadj = defects.filter((d) => d.disposition === null && !d.capped_reason);
   if (unadj.length) {
     if (state.runtime) {
       for (const d of unadj) now.push({
@@ -4278,6 +4357,7 @@ tools.status = {
       mode: state.mode,
       gate_rule: state.gate_rule,
       ...(state.reachability_rules ? { reachability_rules: true } : {}),
+      ...(state.monotonic_gate === true ? { monotonic_gate: true } : {}),
       cycle: `${state.cycle}/${state.cycle_cap}`,
       ...(state.cycle_scope === "variant"
         ? {
@@ -6014,6 +6094,7 @@ const FINDING_SCHEMA = {
     diff_scope: { type: "string", enum: ["IN-DIFF", "OUTSIDE-DIFF"], description: "discover lanes in a diff-scoped cycle" },
     gate_defect: { type: "boolean", description: "true when a check meant to run tests can pass having run none, or its result is credited to a revision other than the one it ran against; then MAJOR or CRITICAL, EXPECTED, scope_kind requirement" },
     coverage: { type: "boolean", description: "true when the finding is about test coverage (a test that does not pin what it should), not the product's behaviour" },
+    test_hardening: { type: "boolean", description: "true when the critique only argues that a hypothetical wrong implementation could still pass an already-passing, non-vacuous test, with no defect in shipped behaviour and no gate defect; then MINOR or NOTE, never gate_defect, and no reachability needed" },
     reachability: {
       type: "object",
       description: "every EXPECTED finding (unless gate_defect or coverage) on a run that asks for it: the entry point, who can call it, and each precondition with the code that creates that data state (path:line, or plan:line for behaviour the plan adds). A missing or unproven precondition makes the finding EDGE. A finding about a test, a check or the plan's text is marked coverage: true and needs none. For behaviour that exists today, the evidence calls the entry point as that caller; a grep of the code's shape does not show reachability",
@@ -6067,7 +6148,8 @@ const laneTools = {
 // The tracker's receipt rules (revision, ids, required fields) plus the lane's stance contract, which the prompt states.
 function checkLaneReview(cfg, review) {
   const problems = [];
-  const receipt = reviewReceipt("", review, cfg.target, null);
+  const monotonicGate = cfg.monotonic_gate === true;
+  const receipt = reviewReceipt("", review, cfg.target, null, null, { monotonicGate });
   if (receipt.error) problems.push(receipt.error);
   const findings = Array.isArray(review?.findings) ? review.findings : [];
   const attack = isAttack(cfg.role);
@@ -6080,8 +6162,13 @@ function checkLaneReview(cfg, review) {
     if (f?.realism === "EDGE" && !String(f?.signal ?? "").trim()) problems.push(`${id}: an EDGE finding names the production signal that would show it (signal)`);
     if (attack && !String(f?.experiment ?? "").trim()) problems.push(`${id}: an attack names the cheapest experiment that settles it (experiment)`);
     if (cfg.role === "discover" && cfg.diff_scoped && !["IN-DIFF", "OUTSIDE-DIFF"].includes(f?.diff_scope)) problems.push(`${id}: tag diff_scope IN-DIFF or OUTSIDE-DIFF (this cycle reviews a diff)`);
-    const unreached = cfg.reachability_rules === true ? reachabilityProblem(f) : null;
+    const unreached = cfg.reachability_rules === true ? reachabilityProblem(f, { monotonicGate }) : null;
     if (unreached) problems.push(unreached);
+    if (monotonicGate && cfg.fix_locked === true && f?.severity === "MAJOR" && f?.gate_defect !== true && f?.scope_kind !== "stakes") {
+      if (f?.coverage === true) problems.push(`${id}: this fix-only cycle takes no new MAJOR coverage finding (file it as MINOR, or name the IN-DIFF production regression)`);
+      if (!["IN-DIFF", "OUTSIDE-DIFF"].includes(f?.diff_scope)) problems.push(`${id}: tag diff_scope IN-DIFF or OUTSIDE-DIFF (this fix-only cycle checks the fix diff for regressions)`);
+      else if (f.diff_scope === "OUTSIDE-DIFF") problems.push(`${id}: this fix-only cycle takes no new OUTSIDE-DIFF MAJOR (file it as MINOR; only IN-DIFF regressions, CRITICAL, stakes and gate defects block)`);
+    }
   }
   const mustFix = findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f?.severity)).length;
   const verdict = attack ? null : mustFix ? "FIX-FIRST" : "SHIP";
