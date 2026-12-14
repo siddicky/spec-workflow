@@ -140,6 +140,9 @@ const ZERO_TESTS_NON_RUN = new Set([
   "no tests ran", "zero tests collected", "every test was deselected", "zero tests ran", "no tests to run",
   "no tests were executed", "the test file contains no test", "zero examples ran",
 ]);
+const UNEXPLAINED_ERROR_LINE = /\b\w*(?:Error|Exception)\b|\bTraceback\b|\bE[A-Z]{3,}(?:_[A-Z]+)*\b/;
+const UNEXPLAINED_ERROR_WORD = /\b(?:error|fatal|panic)\b/i;
+const hasUnexplainedErrorLine = (diagnostics) => diagnostics.split("\n").some((line) => UNEXPLAINED_ERROR_LINE.test(line) || UNEXPLAINED_ERROR_WORD.test(line));
 const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
 const MISSING_MODULE_RE = /\bCannot find (?:module|package)\b|\b(?:ERR_)?MODULE_NOT_FOUND\b/;
 const COLLECTION_ERROR_RE = /^ERROR collecting\b|^E\s+(?:ImportError|ModuleNotFoundError)\b|cannot open shared object file|\bcollected \d+ items? \/ \d+ errors?\b|\b\d+ errors? in [\d.]+s\b/m;
@@ -199,8 +202,9 @@ function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, r
     || (Boolean(node && entries) && !cleanTap)
     || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
   if (infra) return "infra";
-  const testShape = Boolean(nodeReporterRefusal(text))
-    || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !node)
+  if (nodeReporterRefusal(text)) return "test_shape";
+  if (hasUnexplainedErrorLine(text)) return "infra";
+  const testShape = (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !node)
     || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap
       && (exit === 0 || onlyNodeSummaryOutput(text)))
     || (resultReason === "test report does not agree with exit status"
