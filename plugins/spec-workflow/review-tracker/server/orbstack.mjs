@@ -1714,14 +1714,16 @@ export function deploymentStore(stateDir) {
       outcome: ["confirmed", "passed"].includes(result.class) ? "verified"
         : result.class === "unresolved" ? "blocked" : "contradicted",
       ...(result.reason ? { reason: result.reason } : {}),
-      repro: { task, id, oracle_path: oracle.path, oracle_sha256: oracle.sha256, phase, attempt, class: result.class, executed: result.executed },
+      repro: { task, id, oracle_path: oracle.path, oracle_sha256: oracle.sha256, phase, attempt, class: result.class, executed: result.executed,
+        ...(input.monotonic_gate === true && result.unresolved_kind ? { unresolved_kind: result.unresolved_kind } : {}) },
       finished_at: new Date().toISOString(),
     };
     fs.mkdirSync(runDir(run), { recursive: true, mode: 0o700 });
     const bytes = write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     return { receipt, receipt_sha256: evidenceDigest(bytes) };
   };
-  const blockedRepro = (run, input) => writeRepro(run, input, { class: "unresolved", reason: input.reason, executed: 0 });
+  const blockedRepro = (run, input) => writeRepro(run, input, { class: "unresolved", reason: input.reason, executed: 0,
+    ...(input.monotonic_gate === true && input.unresolved_kind ? { unresolved_kind: input.unresolved_kind } : {}) });
   const runRepro = async (run, input, ceiling = 120) => {
     const { deployment_id, oracle, service, cmd, phase, log_file } = input;
     const dir = location(run, deployment_id);
@@ -1729,7 +1731,8 @@ export function deploymentStore(stateDir) {
     const model = composeModel(dir);
     if (info.status !== "ready" || !info.environment_sha256 || !Object.hasOwn(info.overlay ?? {}, oracle.path)
       || info.overlay[oracle.path] !== oracle.sha256) throw new Error("deployment has no approved reproduction overlay");
-    const blocked = (reason) => writeRepro(run, input, { class: "unresolved", reason, executed: 0 }, info);
+    const monotonicGate = input.monotonic_gate === true;
+    const blocked = (reason) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info);
     const matching = await services(dir, info).catch(() => []);
     if (matching.filter((row) => row.service === service && healthy(row)).length !== 1
       || matching.filter((row) => row.service === service).length !== 1) return blocked("reproduction service is not uniquely healthy");
@@ -1742,19 +1745,20 @@ export function deploymentStore(stateDir) {
     // the command runs as `sh -c cmd` with Node asked for its machine-readable report (nodeReportContainerScript), read back
     // by its own exec: a Node run is classified from that report only, never from the command's output
     const asked = nodeReportContainerScript(cmd, `/tmp/sr-node-report-${crypto.randomUUID()}`);
-    let output, exit = 0, killed = false, report = null;
+    let output, exit = 0, killed = false, report = null, reportReadError = false;
     try { output = await containerExec(dir, info, service, ["sh", "-c", asked.script], timeout); }
     catch (err) {
       output = err;
       exit = Number.isInteger(err.code) ? err.code : null;
       killed = !!err.killed || exit === null;
     }
-    try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; } catch {}
+    try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; }
+    catch (err) { reportReadError = !(!err.killed && /No such file or directory/i.test(String(err.stderr ?? err.message ?? ""))); }
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text, report });
+    const result = classifyRun({ phase, cmd, exit, killed, text, report, reportReadError, monotonicGate });
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit);
   };

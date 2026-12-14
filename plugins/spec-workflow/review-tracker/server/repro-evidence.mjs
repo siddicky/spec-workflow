@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal } from "../bin/check-delta.mjs";
+import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, outsideTestTitles, runnerOrScriptMissingReason } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
 export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
@@ -130,10 +130,48 @@ export function nodeReportContainerScript(cmd, dir) {
   return { script: lines.join("\n") + "\n", report: plan.report, dir };
 }
 
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+const ZERO_TESTS_NON_RUN = new Set([
+  "no tests ran", "zero tests collected", "every test was deselected", "zero tests ran", "no tests to run",
+  "no tests were executed", "the test file contains no test", "zero examples ran",
+]);
+const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
+
+function isCleanCompleteEmptyNodeTap(report) {
+  const tap = String(report ?? "");
+  if (!/^TAP version \d+/.test(tap)) return false;
+  const plan = tap.match(/^1\.\.(\d+)\s*$/m);
+  if (!plan) return false;
+  const planned = Number(plan[1]);
+  if ((tap.match(/^ok \d+ - /gm) ?? []).length !== planned) return false;
+  if (/(?:^|\n)\s*not ok \d+ - /.test(tap)) return false;
+  return !/\b(?:testTimeoutFailure|hookFailed)\b|failureType:|# cancelled [1-9]/i.test(tap);
+}
+
+function unresolvedKind({ resultReason, exit, timedOut, killed, text, report, reportReadError, node, entries, missingModule, refusal }) {
+  const nr = nonRunReason(text);
+  const nrCategory = nr ? nr.replace(/\s*\("[\s\S]*$/, "") : null;
+  const cleanEmptyTap = isCleanCompleteEmptyNodeTap(report);
+  const infra = timedOut || killed || reportReadError === true || Boolean(entries?.wrappers > 0)
+    || !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128
+    || infrastructureFailure(text) || OS_INFRA_RE.test(outsideTestTitles(String(text ?? "").replace(ANSI, "")))
+    || missingModule || Boolean(runnerOrScriptMissingReason(text))
+    || (Boolean(node && entries && entries.executed === 0) && !cleanEmptyTap)
+    || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
+  if (infra) return "infra";
+  const testShape = Boolean(refusal)
+    || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !(node && !entries))
+    || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanEmptyTap)
+    || (resultReason === "test report does not agree with exit status"
+      && ((node && entries && entries.wrappers === 0 && cleanEmptyTap) || (!node && exit === 0)));
+  return testShape ? "test_shape" : "infra";
+}
+
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it
 // alone: its console text can be imitated by a test's own output or by a wrapper's, so it never credits a run. A Node run
 // without that report (not asked for, Node too old, the file missing or empty) is unresolved.
-export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report }) {
+// With `monotonicGate`, every unresolved result also carries `unresolved_kind`: "infra" | "test_shape" (infra first, fail closed).
+export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report, reportReadError = false, monotonicGate = false }) {
   text = String(text ?? "");
   // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
   const node = Boolean(report) || isNodeRun(cmd);
@@ -148,16 +186,18 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report }
   }
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
   const refusal = nodeReporterRefusal(text);
+  const unresolved = (reason, count) => monotonicGate !== true ? { class: "unresolved", reason, executed: count }
+    : { class: "unresolved", reason, executed: count, unresolved_kind: unresolvedKind({ resultReason: reason, exit, timedOut, killed, text, report, reportReadError, node, entries, missingModule, refusal }) };
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
     : refusal ? refusal
     : node && !entries ? "no machine-readable Node test report"
     : nonRunReason(text) || (infrastructureFailure(text) || missingModule ? "infrastructure failure" : null) || (!(executed > 0) ? "no executed tests reported" : null);
-  if (reason) return { class: "unresolved", reason, executed: executed ?? 0 };
+  if (reason) return unresolved(reason, executed ?? 0);
   const validate = phase === "validate";
   if (exit === 0 && !failed) return { class: validate ? "refuted" : "passed", executed };
   if (exit !== 0 && failed) return { class: validate ? "confirmed" : "failed", executed };
-  return { class: "unresolved", reason: "test report does not agree with exit status", executed };
+  return unresolved("test report does not agree with exit status", executed);
 }
 
 export function cmdProblem(cmd, file, { isTest, exists }) {
