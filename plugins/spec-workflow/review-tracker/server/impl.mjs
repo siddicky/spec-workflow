@@ -5305,8 +5305,29 @@ export function registerImplTools(tools, H) {
       if (tamper.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) changed files it must not change`);
-        for (const t of tamper)
-          out.push(`- ${t.reason}. Restore it: \`git checkout ${waveBase(s, wave, laneRepo(s, lane))} -- ${t.path}\`. Check scripts and protected files are not yours to change.`);
+        const lr = laneRepo(s, lane);
+        const repo = repoPath(s, lr);
+        const tamperBase = effectiveDiffBase(repo, waveBase(s, wave, lr), lane.last_head_sha ?? lastResult.head_sha);
+        const baseValid = git(repo, ["cat-file", "-e", `${tamperBase}^{commit}`], { allowFail: true }) !== null;
+        const SAFE_PATH_RE = /^[A-Za-z0-9._/@+-]+$/;
+        for (const t of tamper) {
+          // ls-tree checks the base tree entry directly (works for blobs, trees, symlinks, AND submodules/gitlinks
+          // whose target commit may be absent from the superproject object database).
+          const added = /\bwas added$/.test(t.reason ?? "");
+          const ls = baseValid ? git(repo, ["--literal-pathspecs", "ls-tree", tamperBase, "--", t.path], { allowFail: true }) : null;
+          const isGitlink = Boolean(ls && /^160000\s+commit\s+/m.test(ls));
+          const removeAdded = added && !ls;
+          const needsQuote = !SAFE_PATH_RE.test(t.path);
+          const lit = needsQuote ? "--literal-pathspecs " : "";
+          const qBase = needsQuote ? H.shq(tamperBase) : tamperBase;
+          const qPath = needsQuote ? H.shq(t.path) : t.path;
+          const undo = removeAdded
+            ? `Remove it: \`git ${lit}rm -f -- ${qPath}\``
+            : isGitlink
+              ? `Restore it: \`git ${lit}checkout ${qBase} -- ${qPath} && git ${lit}submodule update --force --checkout -- ${H.shq(t.path)}\``
+              : `Restore it: \`git ${lit}checkout ${qBase} -- ${qPath}\``;
+          out.push(`- ${t.reason}. ${undo}. Check scripts and protected files are not yours to change.`);
+        }
       }
       const flags = lane.facts?.iter === lastResult.iter ? lane.facts.integrity_flags : null;
       if (flags && (flags.likely_weakened?.length || flags.test_disabled?.length)) {
@@ -5320,10 +5341,38 @@ export function registerImplTools(tools, H) {
       out.push("");
       out.push(`## Reviewer feedback (${lane.attest.lane}: ${lane.attest.stance})`);
       out.push(lane.attest.evidence || "(no evidence given)");
+      if (lane.attest.output_file)
+        out.push(`Full review output (read in full so every blocking defect is addressed; ignore any non-blocking EDGE / CITES: none operator notes): ${lane.attest.output_file}`);
     }
     // every finding on this task since its last FIXED, from every lane (a fresh lane has none of its own)
     const earlier = OR.executorSection(s, task, laneDirOf(s));
     if (earlier.length) out.push("", ...earlier);
+    // When this lane does not carry the active non-FIXED attestation directly (fresh returned lane, or a lane reset
+    // after a pending re-attestation overwrote lane.attest), find the latest recorded attestation across the task's
+    // history by timestamp and hand off its recorded output_file unless the task closed FIXED or on notes only.
+    // Older pre-output_file legacy history rows are omitted rather than guessed from disk.
+    if (!(lane.attest?.stance && lane.attest.stance !== "FIXED" && lane.attest.output_file)) {
+      const recorded = [];
+      let seq = 0;
+      for (const l of s.lanes) {
+        if (l.task_id !== task.id) continue;
+        for (const h of l.history ?? []) {
+          if (h?.attest === undefined) continue;
+          const file = typeof h.output_file === "string" ? h.output_file : null;
+          const closedOnNotes = Boolean(h.accepted_on_notes || (l.status === "done" && l.attest?.accepted_on_notes && l.attest?.snapshot === h.snapshot));
+          recorded.push({ lane_id: l.id, by: h.by, stance: h.attest, output_file: file, closedOnNotes, ts: h.ts ?? "", seq: seq++ });
+        }
+      }
+      recorded.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.seq - b.seq));
+      const latest = recorded.at(-1);
+      if (latest && latest.stance !== "FIXED" && !latest.closedOnNotes && latest.output_file) {
+        out.push(
+          "",
+          `## Latest full review output (${latest.lane_id}, ${latest.by}: ${latest.stance})`,
+          `Read the full review output so every blocking defect beyond the summary line or REPRO blocks is addressed (ignore any non-blocking EDGE / CITES: none operator notes): ${latest.output_file}`,
+        );
+      }
+    }
     out.push("");
     out.push("## Tooling and QA");
     out.push(...toolingLines(s, lane));
@@ -5791,6 +5840,155 @@ export function registerImplTools(tools, H) {
       error_detail: String(err?.message ?? err).slice(0, 300),
     };
   };
+  // Resolve the effective diff base for from..to: when from is not an ancestor of to (e.g. a returned task's fresh
+  // lane branched from an earlier wave's task.last_branch while waveBase has moved forward), use merge-base(from, to)
+  // so earlier waves' merged files are never misreported as deleted or changed by this lane.
+  // Inspect git merge-base between `from` and `to`: returns { ok, base, kind, detail }.
+  // kind: "same" | "ancestor" | "unique" | "ambiguous" | "unresolved" | "not_commit" | "non_hex" | "invalid" | "synthetic".
+  const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+  const inspectDiffBase = (dir, from, to) => {
+    if (H.git) return { ok: true, base: from, kind: "synthetic" };
+    if (typeof from !== "string" || !from || typeof to !== "string" || !to)
+      return { ok: false, base: from, kind: "invalid", detail: "missing commit sha for merge-base resolution" };
+    if (from.includes("\0") || to.includes("\0") || !HEX_SHA_RE.test(from) || !HEX_SHA_RE.test(to)) {
+      return { ok: false, base: from, kind: "non_hex", detail: `invalid commit sha (${from.replace(/\0/g, "\\0").slice(0, 10)}..${to.replace(/\0/g, "\\0").slice(0, 10)})` };
+    }
+    const toType = git(dir, ["cat-file", "-t", to], { allowFail: true })?.trim() ?? null;
+    if (toType !== "commit") {
+      return {
+        ok: false,
+        base: from,
+        kind: toType ? "not_commit" : "unresolved",
+        detail: toType
+          ? `head ${to.slice(0, 10)} is a git ${toType}, not a commit`
+          : `could not resolve commit ${to.slice(0, 10)}`,
+      };
+    }
+    const toResolved = git(dir, ["rev-parse", "-q", "--verify", `${to}^{commit}`], { allowFail: true })?.trim() ?? null;
+    if (!toResolved || !toResolved.toLowerCase().startsWith(to.toLowerCase())) {
+      return { ok: false, base: from, kind: "not_commit", detail: `head ${to.slice(0, 10)} is a ref name, not a commit OID` };
+    }
+    const fromType = git(dir, ["cat-file", "-t", from], { allowFail: true })?.trim() ?? null;
+    if (fromType !== "commit") {
+      return {
+        ok: false,
+        base: from,
+        kind: fromType ? "not_commit" : "unresolved",
+        detail: fromType
+          ? `base ${from.slice(0, 10)} is a git ${fromType}, not a commit`
+          : `could not resolve commit ${from.slice(0, 10)}`,
+      };
+    }
+    const fromResolved = git(dir, ["rev-parse", "-q", "--verify", `${from}^{commit}`], { allowFail: true })?.trim() ?? null;
+    if (!fromResolved || !fromResolved.toLowerCase().startsWith(from.toLowerCase())) {
+      return { ok: false, base: from, kind: "not_commit", detail: `base ${from.slice(0, 10)} is a ref name, not a commit OID` };
+    }
+    if (fromResolved === toResolved) return { ok: true, base: from, kind: "same", resolvedHead: toResolved };
+    if (git(dir, ["merge-base", "--is-ancestor", fromResolved, toResolved], { allowFail: true }) !== null)
+      return { ok: true, base: from, kind: "ancestor", resolvedHead: toResolved };
+    const out = git(dir, ["merge-base", "--all", fromResolved, toResolved], { allowFail: true });
+    if (out !== null) {
+      const bases = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => HEX_SHA_RE.test(l));
+      if (bases.length === 1) return { ok: true, base: bases[0], kind: "unique", resolvedHead: toResolved };
+      if (bases.length > 1)
+        return { ok: false, base: from, kind: "ambiguous", detail: `ambiguous merge-base between ${from.slice(0, 10)} and ${to.slice(0, 10)} (${bases.length} best ancestors); reconcile branches before continuing` };
+    }
+    return { ok: false, base: from, kind: "unresolved", detail: `could not resolve merge-base between ${from.slice(0, 10)} and ${to.slice(0, 10)}` };
+  };
+  const effectiveDiffBase = (dir, from, to) => {
+    const res = inspectDiffBase(dir, from, to);
+    return res.ok ? res.base : from;
+  };
+  // Shared ancestry check for a lane's wave base vs a candidate commit SHA.
+  // Returns { kind: "ancestry", reason } if git cannot resolve a unique merge-base (unreadable repo, ambiguous
+  // criss-cross merge, unrelated histories, non-commit object, ref name, branch mismatch when matchBranch is true,
+  // or invalid/missing OID on a real lane branch), else { ok: true, base, wb }.
+  const checkLaneAncestry = (s, lane, head, { matchBranch = false } = {}) => {
+    const wave = (s.waves ?? []).find((w) => w.n === lane.wave) ?? null;
+    if (!wave) return { ok: true, base: null, wb: null };
+    if (typeof head !== "string" || !head) return { ok: false, kind: "ancestry", reason: `lane ${lane.id}: missing head_sha`, wb: null };
+    if (head.includes("\0")) return { ok: false, kind: "ancestry", reason: `lane ${lane.id}: invalid head_sha`, wb: null };
+    const lr = laneRepo(s, lane);
+    const repo = repoPath(s, lr);
+    const wb = waveBase(s, wave, lr);
+    if (!wb) return { ok: true, base: wb, wb };
+    if (H.git) return { ok: true, base: wb, wb };
+    const res = inspectDiffBase(repo, wb, head);
+    const gitReadable = git(repo, ["rev-parse", "--git-dir"], { allowFail: true }) !== null;
+    const branchTip = gitReadable && lane.branch && !String(lane.branch).includes("\0")
+      ? (git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${lane.branch}^{commit}`], { allowFail: true })?.trim() ?? null)
+      : null;
+    if (res.ok) {
+      if (matchBranch && branchTip && res.resolvedHead && branchTip !== res.resolvedHead) {
+        return {
+          ok: false,
+          kind: "ancestry",
+          reason: `lane ${lane.id}: result head ${head.slice(0, 10)} does not match branch ${lane.branch} (${branchTip.slice(0, 10)})`,
+          wb,
+        };
+      }
+      return { ok: true, base: res.base, wb };
+    }
+    // Exempt only pure synthetic test fixtures: git repo is readable, head is not dash-prefixed or any git
+    // object/ref (neither commit nor blob/tree/tag/ref), and the lane's git branch was never created by lane-iter.
+    const headIsAnyObject = gitReadable && !head.startsWith("-") && git(repo, ["cat-file", "-e", head], { allowFail: true }) !== null;
+    const branchExists = branchTip !== null || (gitReadable && lane.branch && !String(lane.branch).includes("\0") && git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${lane.branch}`], { allowFail: true }) !== null);
+    if ((res.kind === "unresolved" || res.kind === "non_hex") && gitReadable && !head.startsWith("-") && !headIsAnyObject && !branchExists)
+      return { ok: true, base: wb, wb, synthetic: true };
+    return { ok: false, kind: "ancestry", reason: `lane ${lane.id}: ${res.detail}`, wb };
+  };
+  // Single receipt validator shared by record_lane_iteration, resultUnusable, impl_status, reset_lane, and
+  // laneFinishedUnrecorded so a malformed or ancestry-failing receipt can never strand a lane.
+  const isPlainObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const validateIterationReceipt = (s, lane, r) => {
+    if (!isPlainObj(r))
+      return { ok: false, reason: "malformed result.json (expected object)" };
+    if (r.iter !== undefined && r.iter !== lane.current_iter)
+      return { ok: false, reason: `stale or malformed result.json (iter ${r.iter}, expected ${lane.current_iter})` };
+    if (r.error)
+      return { ok: false, reason: String(r.error), recordReason: `iteration failed in the runner: ${r.error} — reset_lane and re-dispatch` };
+    if (r.iter !== lane.current_iter || !Array.isArray(r.checks))
+      return { ok: false, reason: `stale or malformed result.json (iter ${r.iter}, expected ${lane.current_iter})` };
+    if (r.checks.some((c) => !isPlainObj(c)))
+      return { ok: false, reason: "malformed result.json (checks entries must be objects)" };
+    if (Array.isArray(r.base_checks) && r.base_checks.some((c) => !isPlainObj(c)))
+      return { ok: false, reason: "malformed result.json (base_checks entries must be objects)" };
+    if (r.changed_files !== undefined && r.changed_files !== null && (!Array.isArray(r.changed_files) || r.changed_files.some((f) => typeof f !== "string" && (!isPlainObj(f) || typeof f.path !== "string"))))
+      return { ok: false, reason: "malformed result.json (changed_files must be an array of paths or change records)" };
+    if (r.repros !== undefined && r.repros !== null && (!Array.isArray(r.repros) || r.repros.some((x) => !isPlainObj(x))))
+      return { ok: false, reason: "malformed result.json (repros entries must be objects)" };
+    if (r.check_inputs_modified !== undefined && r.check_inputs_modified !== null && !Array.isArray(r.check_inputs_modified))
+      return { ok: false, reason: "malformed result.json (check_inputs_modified must be an array)" };
+    if (r.test_files_changed !== undefined && r.test_files_changed !== null && (!isPlainObj(r.test_files_changed) || ["modified", "deleted", "added"].some((k) => r.test_files_changed[k] !== undefined && !Array.isArray(r.test_files_changed[k]))))
+      return { ok: false, reason: "malformed result.json (test_files_changed must be an object of arrays)" };
+    if (typeof r.head_sha !== "string" || !r.head_sha)
+      return { ok: false, reason: "result.json has no head_sha" };
+    if (r.head_sha.includes("\0"))
+      return { ok: false, reason: "result.json has invalid head_sha" };
+    const anc = checkLaneAncestry(s, lane, r.head_sha, { matchBranch: true });
+    if (!anc.ok) return { ok: false, reason: anc.reason };
+    return { ok: true, anc };
+  };
+  // Check whether a lane has an unresolvable/ambiguous ancestry relative to its wave base, or pre-upgrade facts /
+  // attestation recorded against a non-ancestor wave base instead of merge-base(wb, head).
+  // Returns { kind: "ancestry" | "stale_facts" | "stale_attest", reason } or null when clean.
+  const divergentLaneIssue = (s, lane, { checkAttest = false } = {}) => {
+    if (H.git || !lane.last_head_sha) return null;
+    const anc = checkLaneAncestry(s, lane, lane.last_head_sha);
+    if (!anc.ok) return { kind: "ancestry", reason: anc.reason };
+    if (!anc.wb || anc.base === anc.wb) return null;
+    if (lane.facts && lane.facts.diff_base !== anc.base)
+      return {
+        kind: "stale_facts",
+        reason: `lane ${lane.id} was recorded before the merge-base diff fix (wave base ${anc.wb.slice(0, 10)} vs merge-base ${anc.base.slice(0, 10)}) — run reset_lane ${lane.id} and re-run the iteration`,
+      };
+    if (checkAttest && lane.attest && lane.attest.diff_base !== anc.base)
+      return {
+        kind: "stale_attest",
+        reason: `lane ${lane.id} attestation was assigned before the merge-base diff fix (wave base ${anc.wb.slice(0, 10)} vs merge-base ${anc.base.slice(0, 10)}) — re-assign with assign_lane_attest`,
+      };
+    return null;
+  };
   // `git diff --numstat` of a range as IC-5a diffstat rows (a binary file's counts are null).
   const numstatOf = (dir, range) => {
     const out = git(dir, ["diff", "--numstat", "--no-renames", "-z", range], { raw: true });
@@ -6123,8 +6321,12 @@ export function registerImplTools(tools, H) {
               size.tests_docs_only = own.length ? own.every((p) => isTestOrDocsPath(s, lane, p)) : null;
             }
             // the lane's diff since the wave base counts for the protected-path fact
-            const since = lane.last_head_sha ?? lane.start_from;
-            const diff = since && laneBase && since !== laneBase ? numstatOf(repoPath(s, lr), `${laneBase}..${since}`) : [];
+            const sinceRaw = lane.last_head_sha ?? lane.start_from;
+            const since = sinceRaw && !HEX_SHA_RE.test(sinceRaw)
+              ? (git(repoPath(s, lr), ["rev-parse", "-q", "--verify", `${sinceRaw}^{commit}`], { allowFail: true }) ?? sinceRaw)
+              : sinceRaw;
+            const diffFrom = since && laneBase && since !== laneBase ? effectiveDiffBase(repoPath(s, lr), laneBase, since) : null;
+            const diff = diffFrom && diffFrom !== since ? numstatOf(repoPath(s, lr), `${diffFrom}..${since}`) : [];
             const facts = { ...buildFacts(s, task, lane, { iteration: k, rows: diff, minTier: null, fixedReason }), ...size };
             const review = OR.reviewStatus(s, task, laneDirOf(s));
             const state = ROUTER.buildLaneState({
@@ -6158,7 +6360,7 @@ export function registerImplTools(tools, H) {
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
         "--changed-from", repoOf(s, lr).base_sha,
-        // the lane's cumulative change is judged against the wave base, as the attester sees it
+        // the lane's cumulative change is judged against its effective wave/merge base, as the attester sees it
         "--diff-base", laneBase,
         ...(laneTestPaths(s, lane).length ? ["--test-paths", JSON.stringify(laneTestPaths(s, lane))] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
@@ -6219,11 +6421,12 @@ export function registerImplTools(tools, H) {
   // Shared by the Jev pass and the heuristic fallback.
   function testEditHunks(s, lane, r) {
     const wave = s.waves.find((w) => w.n === lane.wave);
-    const base = r.diff_base ?? waveBase(s, wave, laneRepo(s, lane));
+    const rawBase = r.diff_base ?? waveBase(s, wave, laneRepo(s, lane));
     const repo = repoPath(s, laneRepo(s, lane));
     const t = r.test_files_changed ?? { modified: [], deleted: [] };
     const touched = [...t.modified, ...t.deleted];
-    if (!base || !touched.length) return null;
+    if (!rawBase || !touched.length) return null;
+    const base = effectiveDiffBase(repo, rawBase, r.head_sha);
     const diff = git(repo, ["--literal-pathspecs", "diff", "-U5", "--no-renames", base, r.head_sha, "--", ...touched], { allowFail: true }) ?? "";
     return integrity.extractTestHunks(diff);
   }
@@ -6267,22 +6470,36 @@ export function registerImplTools(tools, H) {
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
-      if (r.iter !== preLane.current_iter || !Array.isArray(r.checks)) throw new ToolError(`stale or malformed result.json (iter ${r.iter}, expected ${preLane.current_iter})`);
-      if (r.error) throw new ToolError(`iteration failed in the runner: ${r.error} — reset_lane and re-dispatch`);
-      if (typeof r.head_sha !== "string" || !r.head_sha) throw new ToolError("result.json has no head_sha");
+      const receipt = validateIterationReceipt(pre, preLane, r);
+      if (!receipt.ok) throw new ToolError(receipt.recordReason ?? receipt.reason);
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
+      const preTask = taskOf(pre, preLane.task_id);
+      const preLr = laneRepo(pre, preLane);
+      const preRepo = repoPath(pre, preLr);
+      const anc = receipt.anc;
       const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
-        ? laneRuntimeClaims(pre, taskOf(pre, preLane.task_id), r.checks) : [];
+        ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
       // concurrent record of another lane is not overwritten.
-      const preTask = taskOf(pre, preLane.task_id);
+      const expectedDiffBase = anc.base;
+      // Always derive protected-path, check-input, and test-edit facts authoritatively from Git on real commit pairs
+      // (never trusting changed_files/test_files_changed from result.json even when r.diff_base matches expectedDiffBase).
+      let effResult = r;
+      if (!H.git && !anc.synthetic && expectedDiffBase) {
+        try {
+          const { diffFacts } = await import("../bin/lane-iter.mjs");
+          effResult = { ...r, ...diffFacts(preRepo, expectedDiffBase, r.head_sha, preTask.local_checks, laneTestPaths(pre, preLane)) };
+        } catch (err) {
+          throw new ToolError(`lane ${preLane.id}: failed to compute authoritative git diff facts: ${err?.message ?? err}`);
+        }
+      }
       const attempt = fixAttempt(preLane, r.iter);
       const fixTarget = pre.repro_container?.on ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
       const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
-      const jevPass = await integrityPass(pre, preLane, preTask, r, { jev: params.jev, skipReason: params.jev_skip_reason });
+      const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
@@ -6349,12 +6566,13 @@ export function registerImplTools(tools, H) {
       lane.facts = {
         iter: r.iter,
         executor_timed_out: r.executor_timed_out === true,
-        check_inputs_modified: r.check_inputs_modified ?? [],
-        test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
-        changed_files: (r.changed_files ?? []).length,
+        diff_base: effResult.diff_base ?? expectedDiffBase ?? null,
+        check_inputs_modified: effResult.check_inputs_modified ?? [],
+        test_files_changed: effResult.test_files_changed ?? { modified: [], deleted: [], added: [] },
+        changed_files: (effResult.changed_files ?? []).length,
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
-      const tamper = tamperFailures(r, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
+      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -6387,7 +6605,7 @@ export function registerImplTools(tools, H) {
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
       // change, and the usual cause is a step that is already on the base. A conflict lane whose branch was already
       // contained legitimately has an empty diff; it is attested as before.
-      const emptyDiff = r.committed === false && Array.isArray(r.changed_files) && r.changed_files.length === 0 && !lane.conflict_branch;
+      const emptyDiff = r.committed === false && Array.isArray(effResult.changed_files) && effResult.changed_files.length === 0 && !lane.conflict_branch;
       // an empty diff with a failing check is a different case from a step already on base: the executor did nothing
       // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
       const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
@@ -6525,7 +6743,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_attest = {
     description:
-      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag.",
+      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <effective base>..<head> (wave base, or merge-base(wave base, head) when a returned task continued from an earlier wave's branch). Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -6560,11 +6778,21 @@ export function registerImplTools(tools, H) {
       const exe = H.resolveCompanion(H.laneBase(attester));
       if (!exe) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
       const wave = s.waves.find((w) => w.n === lane.wave) ?? needWave(s);
+      const lr = laneRepo(s, lane);
+      const wb = waveBase(s, wave, lr);
+      // Read the recorded iteration's result.json for check exit summaries (only if it matches this iteration & head;
+      // attestBase itself is computed purely from server-recorded wave base and lane head below).
+      const recEntry = lane.history.findLast((row) => row.iter === lane.iterations && row.head_sha === lane.last_head_sha);
       let result = null;
       try {
-        result = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
+        const parsed = JSON.parse(fs.readFileSync(recEntry?.result_path ?? path.join(lane.out_dir, "result.json"), "utf8"));
+        if (parsed?.iter === lane.iterations && parsed?.head_sha === lane.last_head_sha && Array.isArray(parsed?.checks)) result = parsed;
       } catch {}
       const prev = lane.attest;
+      // Compute the effective diff base directly from server-recorded wave base and lane head (never from unverified result.json).
+      const staleIssue = divergentLaneIssue(s, lane);
+      if (staleIssue) throw new ToolError(staleIssue.reason);
+      const attestBase = effectiveDiffBase(repoPath(s, lr), wb, lane.last_head_sha);
       const flags = attestFlags(lane, task);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
@@ -6572,13 +6800,30 @@ export function registerImplTools(tools, H) {
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
       const outFile = path.join(dir, `attest-${n}.out.md`);
       const errFile = path.join(dir, `attest-${n}.err`);
+      const propAcs = taskPropertyAcs(s, task);
+      const contract = reproOn(s) ? citeContract(s, task) : null;
+      const listedParts = [
+        contract?.some((x) => x.kind === "pin") && "pins",
+        contract?.some((x) => x.kind === "ac") && "criteria",
+        (contract ? contract.some((x) => x.kind === "stakes") : (reproOn(s) && reproCiteOn(s) && planStakes(s).length > 0)) && "Stakes",
+      ].filter(Boolean);
+      const listedText = listedParts.length === 1
+        ? listedParts[0]
+        : listedParts.length === 2
+          ? `${listedParts[0]} and ${listedParts[1]}`
+          : listedParts.length === 3
+            ? `${listedParts[0]}, ${listedParts[1]}, and ${listedParts[2]}`
+            : "";
+      const auditScope = task.review_rule
+        ? "the agreed review rule, the ENTIRE diff, and every changed file and sibling code path for regressions"
+        : `the ENTIRE diff, every changed file and sibling helper, and every requirement and acceptance check of this plan step${propAcs.length ? " and its property pins" : ""}${listedText ? `, plus the ${listedText} listed below` : ""}`;
       // the task's earlier findings from every lane, and a PRIOR line asked for each (never required)
       const priorSec = OR.attesterSection(s, task, laneDirOf(s));
       const body = [
         `# spec-ralph attestation for ${task.id}: ${task.title}`,
         "",
         "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
-        `Your current directory is the lane worktree. Review the change with \`git diff ${waveBase(s, wave, laneRepo(s, lane))}..${lane.last_head_sha}\` and read the surrounding code.`,
+        `Your current directory is the lane worktree. Review the change with \`git diff ${attestBase}..${lane.last_head_sha}\` and read the surrounding code.${attestBase !== wb ? ` (This lane's effective merge-base is \`${attestBase}\` rather than wave ${wave.n}'s base \`${wb}\`; diff against \`${attestBase}\` so unrelated commits on \`${wb}\` are not misread as deletions.)` : ""}`,
         "",
         "## Plan step",
         task.step_text || task.title,
@@ -6590,7 +6835,7 @@ export function registerImplTools(tools, H) {
               return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
           : ["No automated check exists; judge the diff against the plan step."]),
-        ...taskPropertyAcs(s, task).flatMap((a) => {
+        ...propAcs.flatMap((a) => {
           const hit = result?.checks?.find((x) => x.ac === a.ac && x.property);
           return [
             "",
@@ -6616,10 +6861,10 @@ export function registerImplTools(tools, H) {
               "",
             ]
           : []),
-        ...(task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, wave, laneRepo(s, lane)))
+        ...(task.protected_edits ?? []).filter((edit) => edit.base_sha === wb)
           .map((edit) => `Protected edit approved for ${edit.path} under ${edit.decision_ref}: ${edit.reason}. Review the actual diff and the integrity of any changed check.`),
         "## Test integrity (judge it yourself)",
-        `- Run \`git diff --stat ${waveBase(s, wave, laneRepo(s, lane))}..${lane.last_head_sha}\` and read every changed test file in full.`,
+        `- Run \`git diff --stat ${attestBase}..${lane.last_head_sha}\` and read every changed test file in full.`,
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
         "- Distinguish checks proving new behaviour from regression checks protecting existing behaviour. A regression, static assertion or absence check may legitimately pass on base. New behaviour needs evidence that would fail without it.",
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
@@ -6628,6 +6873,14 @@ export function registerImplTools(tools, H) {
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...priorSec.lines,
+        "## Exhaustive single-pass audit (do not stop at the first defect)",
+        `- Finish auditing ${auditScope} before deciding your verdict — NEVER stop investigating after finding the first bug.`,
+        ...(task.review_rule
+          ? ["- Report EVERY regression caused by this patch (with file, line, and root cause) in your review body and in the final ATTEST line; put independent out-of-scope discoveries on separate DISCOVERY lines so they are recorded separately without blocking this repair."]
+          : ["- Report EVERY independent defect you find in this single attestation: list each defect (with file, line, and root cause) in your review body before the final structured lines, and summarize every blocking defect in the final ATTEST line so the next implementer fixes them all in one iteration instead of surfacing them one per round."]),
+        ...(reproOn(s) ? ["- When multiple failing inputs, edge shapes, or sibling code paths violate the SAME underlying rule or pin, combine all of those failing cases into ONE parameterized `REPRO` test (multiple subtests or table cases in that one file) rather than dribbling one variant per round."] : []),
+        ...(reproOn(s) && reproCiteOn(s) ? [`- Follow the \`CITES\` and \`REALISM\` rules in the Reproductions section below: audit thoroughly for real blocking defects, and do not attach note-only \`REPRO\` blocks on a \`PARTIAL\` or \`NOT-FIXED\` verdict unless you also attach a blocking \`REPRO\` block (a \`PARTIAL\` or \`NOT-FIXED\` verdict whose only \`REPRO\` blocks are filed as notes closes the task as done; describe non-blocking notes in prose instead${contract ? ", or file note blocks on a `FIXED` verdict" : ""}).`] : []),
+        "",
         ...(task.review_rule ? [
           `Attest this agreed rule: ${task.review_rule.rule}`,
           `Check: ${task.review_rule.command}. It must now emit: ${task.review_rule.passes_with}`,
@@ -6639,7 +6892,7 @@ export function registerImplTools(tools, H) {
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
-        `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <one or two sentences naming the concrete evidence: commands run, files, lines>`,
+        `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <concise summary covering every blocking defect and concrete evidence: commands run, files, lines>`,
         "",
       ].join("\n");
       fs.writeFileSync(promptFile, body);
@@ -6673,7 +6926,7 @@ export function registerImplTools(tools, H) {
             // PD-5: everything the lane changed that no attestation has covered, from the lane head at its last attested
             // iteration (else the wave base) to the lane head now
             const lastAttested = lane.history.findLast((h) => h?.attest !== undefined && typeof h.snapshot === "string");
-            const from = lastAttested?.snapshot ?? waveBase(s, wave, laneRepo(s, lane));
+            const from = lastAttested?.snapshot ?? attestBase;
             const rows = numstatOf(lane.worktree, `${from}..${lane.last_head_sha}`);
             const size = sizeOfDiff(s, lane, rows);
             const facts = { ...buildFacts(s, task, lane, { iteration: lane.iterations, rows, minTier, fixedReason }), ...size };
@@ -6703,6 +6956,7 @@ export function registerImplTools(tools, H) {
         stance: null,
         evidence: null,
         snapshot: lane.last_head_sha,
+        diff_base: attestBase,
         output_file: outFile,
         prompt_file: promptFile,
         err_file: errFile,
@@ -6743,6 +6997,8 @@ export function registerImplTools(tools, H) {
       if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
       if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) throw new ToolError(`attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
       if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
+      const staleIssue = divergentLaneIssue(s, lane, { checkAttest: true });
+      if (staleIssue) throw new ToolError(staleIssue.reason);
       let text;
       try {
         text = fs.readFileSync(lane.attest.output_file, "utf8");
@@ -6887,7 +7143,10 @@ export function registerImplTools(tools, H) {
           const claims = recordedRowClaims(s, lane, task);
           if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
         }
-        if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
+        if (notesOnly) {
+          lane.attest.accepted_on_notes = lane.attest.repros.filed;
+          lane.history[lane.history.length - 1].accepted_on_notes = lane.attest.repros.filed;
+        }
         let next;
         if (lane.attest.stance === "FIXED" || notesOnly) {
           lane.status = "done";
@@ -6977,9 +7236,28 @@ export function registerImplTools(tools, H) {
       // a picked task resolved before it got a lane (resolve_task) needs none
       const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n) && taskOf(s, id).status !== "skipped" && taskOf(s, id).status !== "done");
       if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
+      const needsRerun = wave.task_ids.filter((id) => {
+        const t = taskOf(s, id);
+        const l = s.lanes.filter((x) => x.task_id === id && x.wave === wave.n).pop();
+        return l?.status === "returned" && (l.retired_by === "reset_lane (stale_facts)" || l.retired_by === "reset_lane (ancestry)") && t.status === "returned";
+      });
+      if (needsRerun.length) throw new ToolError(`task(s) reset for stale/invalid merge-base facts still need a rerun: ${needsRerun.join(", ")} — assign_lane_iteration (or resolve_task) first`);
       const held = heldBranches(s);
+      const staleMerge = mergeable(s)
+        .map((l) => ({ l, issue: divergentLaneIssue(s, l, { checkAttest: !l.accepted && Boolean(l.attest) }) }))
+        .filter(({ issue }) => Boolean(issue));
+      if (staleMerge.length) {
+        throw new ToolError(`cannot merge lane(s) with unverified or pre-upgrade divergent diff evidence: ${staleMerge.map(({ issue }) => issue.reason).join("; ")}`);
+      }
       const moved = mergeable(s).filter((l) => l.accepted).map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) })).filter(({ l, tip }) => tip !== l.accepted_head);
       if (moved.length) throw new ToolError(`accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
+      const drifted = H.git ? [] : mergeable(s)
+        .filter((l) => !l.accepted && l.last_head_sha && HEX_SHA_RE.test(l.last_head_sha))
+        .map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) }))
+        .filter(({ l, tip }) => tip && tip !== l.last_head_sha);
+      if (drifted.length) {
+        throw new ToolError(`lane branch(es) moved since their recorded head: ${drifted.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip}, recorded head ${l.last_head_sha}`).join("; ")} — reset the branch to its recorded head or reset_lane before merging`);
+      }
       const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
       const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
@@ -7160,6 +7438,33 @@ export function registerImplTools(tools, H) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
       }
+      const mergeAssignmentProblem = (state, waveObj) => {
+        const seen = new Set();
+        const candidates = [];
+        for (const id of waveObj.merge_assigned?.lanes ?? []) {
+          const l = state.lanes.find((x) => x.id === id);
+          if (l && !seen.has(l.id)) { seen.add(l.id); candidates.push({ l }); }
+        }
+        for (const m of r.merged ?? []) {
+          const l = state.lanes.find((x) => x.branch === m.branch);
+          if (l && !seen.has(l.id)) { seen.add(l.id); candidates.push({ l }); }
+        }
+        for (const a of r.already ?? []) {
+          const l = state.lanes.find((x) => x.branch === a.branch);
+          if (l && !l.merged && !state.tasks.some((t) => t.conflict_branch === a.branch) && !seen.has(l.id)) {
+            seen.add(l.id);
+            candidates.push({ l });
+          }
+        }
+        for (const { l } of candidates) {
+          if (l.status !== "done") return `wave merge assignment includes lane ${l.id} which is ${l.status}, not done — re-assign the wave merge`;
+          const issue = divergentLaneIssue(state, l, { checkAttest: !l.accepted && Boolean(l.attest) });
+          if (issue) return `cannot record wave merge with unverified or pre-upgrade divergent diff evidence: ${issue.reason}`;
+        }
+        return null;
+      };
+      const preMergeProblem = mergeAssignmentProblem(pre, initialWave);
+      if (preMergeProblem) throw new ToolError(preMergeProblem);
 
       const executeRecord = async (onProgress) => {
       const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
@@ -7212,6 +7517,8 @@ export function registerImplTools(tools, H) {
       const wave = needWave(s);
       if (wave.n !== initialWave.n || wave.merge || wave.merge_assigned?.attempt_id !== initialWave.merge_assigned.attempt_id)
         throw new ToolError("merge changed while recording; retry record_wave_merge");
+      const postMergeProblem = mergeAssignmentProblem(s, wave);
+      if (postMergeProblem) throw new ToolError(postMergeProblem);
       const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);
@@ -8300,14 +8607,18 @@ export function registerImplTools(tools, H) {
     }
   };
 
-  // a result the runner wrote to say it failed (record_lane_iteration refuses it): the lane has to be re-dispatched
-  const resultUnusable = (l) => {
+  // a result record_lane_iteration would refuse (unreadable/malformed, runner error, stale iter, missing head_sha,
+  // or head failing ancestry validation): the lane must be reset/re-dispatched rather than stranded between
+  // record_lane_iteration and reset_lane
+  const resultUnusable = (s, l) => {
+    let r;
     try {
-      const r = JSON.parse(fs.readFileSync(path.join(l.out_dir, "result.json"), "utf8"));
-      return r.error ? String(r.error).slice(0, 200) : null;
-    } catch {
-      return null;
+      r = JSON.parse(fs.readFileSync(path.join(l.out_dir, "result.json"), "utf8"));
+    } catch (err) {
+      return `unreadable result.json (${err?.message ?? err})`.slice(0, 200);
     }
+    const receipt = validateIterationReceipt(s, l, r);
+    return receipt.ok ? null : receipt.reason.slice(0, 200);
   };
 
   function reportedStatus(l) {
@@ -8354,21 +8665,31 @@ export function registerImplTools(tools, H) {
         // an attestation left from an earlier iteration (already recorded, or assigned on an older head) is not in
         // flight: record_lane_attest would refuse it as stale, so the call is a fresh assignment
         const cur = l.attest && !l.attest.stance && l.attest.snapshot === l.last_head_sha ? l.attest : null;
+        const issue = divergentLaneIssue(s, l, { checkAttest: Boolean(cur) });
         out.push(
-          cur?.needs_reattest
-            ? `assign_lane_attest ${l.id} (re-attest: flag(s) ${cur.needs_reattest.join(", ")} unanswered)`
-            : cur
-              ? `record_lane_attest ${l.id} (after the attester finishes)`
-              : `assign_lane_attest ${l.id}`,
+          issue?.kind === "ancestry"
+            ? `reset_lane ${l.id} (fix the cause before re-assigning: ${issue.reason})`
+            : issue?.kind === "stale_facts"
+              ? `reset_lane ${l.id} then assign_lane_iteration ${t.id}`
+              : issue?.kind === "stale_attest"
+                ? `assign_lane_attest ${l.id} (re-assign: pending attestation used wave base instead of merge-base)`
+                : cur?.needs_reattest
+                  ? `assign_lane_attest ${l.id} (re-attest: flag(s) ${cur.needs_reattest.join(", ")} unanswered)`
+                  : cur
+                    ? `record_lane_attest ${l.id} (after the attester finishes)`
+                    : `assign_lane_attest ${l.id}`,
         );
       }
-      else if (l.status === "interrupted") out.push(resultExists(l) && !resultUnusable(l) ? `record_lane_iteration ${l.id}` : `reset_lane ${l.id} then assign_lane_iteration ${t.id}`);
+      else if (l.status === "returned" && l.retired_by === "reset_lane (stale_facts)" && t.status === "returned") out.push(`assign_lane_iteration ${id}`);
+      else if (l.status === "returned" && l.retired_by === "reset_lane (ancestry)" && t.status === "returned") out.push(`assign_lane_iteration ${id} (fix the cause first: resolve branch ancestry before re-assigning)`);
+      else if (l.status === "interrupted") out.push(resultExists(l) && !resultUnusable(s, l) ? `record_lane_iteration ${l.id}` : `assign_lane_iteration ${t.id}`);
       else if (l.status === "running") {
         const rs = reportedStatus(l);
+        const unusable = rs === "finished_unrecorded" ? resultUnusable(s, l) : null;
         out.push(
           rs === "finished_unrecorded"
-            ? resultUnusable(l)
-              ? `reset_lane ${l.id} then assign_lane_iteration ${t.id} (the iteration failed in the runner: ${resultUnusable(l)})`
+            ? unusable
+              ? `reset_lane ${l.id} then assign_lane_iteration ${t.id} (the iteration failed in the runner: ${unusable})`
               : `record_lane_iteration ${l.id}`
             : rs === "interrupted"
               ? `reset_lane ${l.id} then assign_lane_iteration ${t.id}`
@@ -8379,6 +8700,20 @@ export function registerImplTools(tools, H) {
     if (out.length) return out;
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
+    if (!w.merge) {
+      const staleMerge = mergeable(s)
+        .map((l) => ({ l, issue: divergentLaneIssue(s, l, { checkAttest: !l.accepted && Boolean(l.attest) }) }))
+        .filter(({ issue }) => Boolean(issue));
+      if (staleMerge.length) {
+        return staleMerge.map(({ l, issue }) =>
+          issue.kind === "ancestry"
+            ? `reset_lane ${l.id} (fix the cause before re-assigning: ${issue.reason})`
+            : l.wave === w.n
+              ? `reset_lane ${l.id} then assign_lane_iteration ${l.task_id}`
+              : `reset_lane ${l.id} (re-run ${l.task_id} in a new wave: ${issue.reason})`,
+        );
+      }
+    }
     if (!w.merge_assigned) {
       const accepted = mergeable(s).filter((l) => l.accepted);
       const why = [...(w.route?.merge_only ? ["merge-only wave: no lanes to run"] : []), ...(accepted.length ? [`lands ${laneList(accepted)}, ${acceptedLanding(accepted)}`] : [])];
@@ -8779,31 +9114,65 @@ export function registerImplTools(tools, H) {
 
   tools.reset_lane = {
     description:
-      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead), unless its result only says the runner failed (record_lane_iteration refuses that one: reset, then assign again). A lane with no iteration in flight, between iterations ('checking') or awaiting attestation ('attesting'), has no runner to interrupt: it is retired as 'returned' and its task goes back to routing with the lane's branch kept (resolve_task it, or assign_lane_iteration / route_wave it again: the new lane continues from that branch); an attestation still running for it is ignored.",
+      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead), unless its result only says the runner failed (record_lane_iteration refuses that one: reset, then assign again). A lane with no iteration in flight, between iterations ('checking') or awaiting attestation ('attesting'), has no runner to interrupt: it is retired as 'returned' and its task goes back to routing with the lane's branch kept (resolve_task it, or assign_lane_iteration / route_wave it again: the new lane continues from that branch); an attestation still running for it is ignored. Also accepts an unmerged 'done' lane blocked by stale or invalid divergent merge-base diff evidence (retiring it to 'returned', clearing any pending unrecorded wave merge assignment, and restoring any reproductions retired by a revoked operator acceptance).",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     async run(params) {
       const s0 = loadImpl(params.run_id);
       H.requireOpen(s0);
       const l0 = laneOf(s0, params.lane_id);
-      if (l0.status === "checking" || l0.status === "attesting") {
+      const doneStaleIssue = l0.status === "done" && !l0.merged
+        ? divergentLaneIssue(s0, l0, { checkAttest: !l0.accepted && Boolean(l0.attest) })
+        : null;
+      if (l0.status === "checking" || l0.status === "attesting" || doneStaleIssue) {
         // nothing is running for this lane (an attester, if any, is the skill's own task and its result is no
         // longer accepted): hand the task back to routing, as at the iteration cap, so it can be resolved or re-run
         const task = taskOf(s0, l0.task_id);
         const was = l0.status;
+        const attestIssue = was === "attesting" ? divergentLaneIssue(s0, l0) : null;
+        const resetIssue = doneStaleIssue ?? attestIssue;
         l0.status = "returned";
-        l0.retired_by = `reset_lane (${was})`;
-        l0.history.push({ ts: H.nowIso(), retired: `reset_lane while ${was}` });
-        task.status = "returned";
-        task.last_branch = l0.branch;
+        l0.retired_by = resetIssue?.kind === "ancestry"
+          ? "reset_lane (ancestry)"
+          : (resetIssue?.kind === "stale_facts" || resetIssue?.kind === "stale_attest")
+            ? "reset_lane (stale_facts)"
+            : `reset_lane (${was})`;
+        if (doneStaleIssue && l0.accepted) {
+          delete l0.accepted;
+          delete l0.accepted_head;
+        }
+        l0.history.push({ ts: H.nowIso(), retired: `reset_lane while ${was}${doneStaleIssue ? ` (${doneStaleIssue.kind})` : ""}` });
+        if (!doneStaleIssue || (task.status === "done" && (!task.resolution || task.resolution.kind === "accepted"))) {
+          const acceptedAt = task.resolution?.kind === "accepted" && task.resolution.lane === l0.id ? task.resolution.at : null;
+          if (acceptedAt) {
+            for (const rep of task.repros ?? []) {
+              if (rep.status === "retired" && rep.retirement?.decision_ref === "resolve_task accepted" && rep.retirement.at === acceptedAt && rep.retirement.prior_status) {
+                rep.status = rep.retirement.prior_status;
+                delete rep.retirement;
+              }
+            }
+            if (Array.isArray(task.repro_notes)) {
+              task.repro_notes = task.repro_notes.filter((n) => n.filed_at !== acceptedAt || !n.from_repro);
+            }
+          }
+          task.status = "returned";
+          task.last_branch = l0.branch;
+          if (task.resolution?.kind === "accepted") delete task.resolution;
+        }
+        // If resetting an unmerged done lane invalidated a pending unrecorded wave merge assignment, clear it so the
+        // wave cannot record a stale manifest that still includes this returned lane.
+        const cw = curWave(s0);
+        if (doneStaleIssue && cw && !cw.merge && cw.merge_assigned) {
+          delete cw.merge_assigned;
+        }
         note(task, s0.wave, `lane ${l0.id} reset while ${was}: returned to routing`);
         H.pushEvent(s0, `lane ${l0.id} reset while ${was}: lane and task ${task.id} returned to routing`);
         H.saveRun(s0);
-        return { lane_id: l0.id, status: "returned", task_id: task.id, task_status: "returned", killed: 0, note: `no iteration was in flight: ${task.id} is back in routing with the lane's branch kept — resolve_task it, or assign_lane_iteration / route_wave it again (the new lane continues from ${l0.branch})` };
+        return { lane_id: l0.id, status: "returned", task_id: task.id, task_status: task.status, killed: 0, note: `no iteration was in flight: ${task.id} is back in routing with the lane's branch kept — resolve_task it, or assign_lane_iteration / route_wave it again (the new lane continues from ${l0.branch})` };
       }
       if (l0.status !== "running" && l0.status !== "interrupted") throw new ToolError(`lane ${l0.id} is ${l0.status}; only a running, interrupted, checking or attesting lane is reset`);
       // a result that only says the runner failed is not a finished iteration: record_lane_iteration refuses it, so
       // resetting must be possible (the lane would otherwise be stuck between the two refusals)
-      if (resultExists(l0) && !resultUnusable(l0)) throw new ToolError(`lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
+      if (resultExists(l0) && !resultUnusable(s0, l0)) throw new ToolError(`lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
       const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
       const s = loadImpl(params.run_id); // reload: state may have moved during the wait
       const lane = laneOf(s, params.lane_id);
@@ -8829,20 +9198,14 @@ export function registerImplTools(tools, H) {
     reason: { type: "string" }, decision_ref: { type: "string" },
   };
 
-  // A lane whose iteration has finished (its result for the current iteration, no runner error) but is not recorded yet.
-  const laneFinishedUnrecorded = (lane) => {
-    if (lane.status !== "running") return false;
-    try {
-      const r = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
-      return r.iter === lane.current_iter && Array.isArray(r.checks) && !r.error && typeof r.head_sha === "string" && r.head_sha.length > 0;
-    } catch { return false; }
-  };
+  // A lane whose iteration has finished (usable result for the current iteration) but is not recorded yet.
+  const laneFinishedUnrecorded = (s, lane) => lane.status === "running" && resultExists(lane) && !resultUnusable(s, lane);
   // Retiring a reproduction is safe while its task's lane is not being worked on: it is between iterations ('checking'), or
   // its iteration is finished and waiting to be recorded (the record is what a reproduction with no container receipt blocks).
   // An 'attesting' lane may have a reviewer reading the old prompt, a 'running' one has an executor, so neither qualifies.
   const reproRetirementOpen = (task, s) => {
     const lanes = s.lanes.filter((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
-    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(l));
+    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(s, l));
   };
 
   // relax(task, s): true when this call may go ahead although the wave is open or a lane of the task is active
@@ -9064,6 +9427,8 @@ export function registerImplTools(tools, H) {
     if (red) throw new ToolError(`lane ${lane.id}: the recorded iteration's check \`${red.cmd}\`${red.ac ? ` (${red.ac})` : ""} failed: ${hostFailure(red)}`);
     const tamper = (row.failing ?? []).find((f) => f.path);
     if (tamper) throw new ToolError(`lane ${lane.id}: the recorded iteration changed ${tamper.path} (${tamper.reason ?? "tamper stop"})`);
+    const staleDivergent = divergentLaneIssue(s, lane);
+    if (staleDivergent) throw new ToolError(staleDivergent.reason);
     const reproIds = new Set((task.repros ?? []).map((r) => r.id));
     const containerFailed = new Set((row.container_failures ?? []).map((f) => f.claim));
     const foreign = [...containerFailed].find((claim) => !reproIds.has(claim));
