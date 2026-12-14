@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import child from "node:child_process";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { promisify } from "node:util";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { tmpRoot, makeRepo, git } from "./helpers/realign.mjs";
@@ -411,3 +414,160 @@ test("P-8.2 openRisks lists a converged unresolved repro once, as its note", () 
     repro_notes: [{ id: "N-1", from_lane: "L-1", why: "R-1 converged unresolved" }] }], lanes: [] });
   assert.deepStrictEqual(risks.map((r) => [r.kind, r.id]), [["unresolved", "R-2"], ["not_kept", "N-1"]]);
 });
+
+const node = "node --test tests/repro.test.mjs";
+const pytest = "python -m pytest tests/repro.py";
+const refusal = "--test-reporter must match the number of specified '--test-reporter-destination'";
+const title = "handles EACCES opening cache";
+const tap = [
+  "TAP version 13", "# Subtest: " + title, "ok 1 - " + title + " # SKIP",
+  "  ---", "  duration_ms: 0.2", "  type: 'test'", "  ...",
+  "1..1", "# tests 1", "# suites 0", "# pass 0", "# fail 0",
+  "# cancelled 0", "# skipped 1", "# todo 0", "# duration_ms 8.2", "",
+].join("\n");
+const boundaryCases = [
+  ["complete all-skipped TAP with a normal nonzero wrapper exit",
+    { cmd: node + "; exit 1", exit: 1, text: "", report: tap }, "test_shape"],
+  ["TAP ends after its first summary line", { cmd: node, exit: 0, report: tap.split("# suites")[0] }, "infra"],
+  ["TAP ends before its cancellation and skip totals", { cmd: node, exit: 0, report: tap.split("# cancelled")[0] }, "infra"],
+  ["a skipped spec title quoting EACCES", { cmd: node, exit: 0, report: tap,
+    text: "﹣ " + title + " (0.2ms) # SKIP\nℹ tests 1\nℹ skipped 1" }, "test_shape"],
+  ["a test title quoting a reporter refusal, with no side report", { cmd: node, exit: 1,
+    text: "✖ " + refusal + " (0.2ms)\nℹ tests 1\nℹ fail 1" }, "infra"],
+  ["a CR-delimited missing runner before a zero-test line", { cmd: pytest, exit: 1,
+    text: "collecting tests ... \r/usr/bin/python: No module named pytest\nno tests ran" }, "infra"],
+  ["a CR-delimited missing oracle before a zero-test line", { cmd: pytest, exit: 4,
+    text: "collecting tests ... \rERROR: not found: tests/repro.py::test_missing\nno tests ran" }, "infra"],
+  ["pytest deselection with a collection failure loading a shared library", { cmd: pytest + " -k unmatched", exit: 2,
+    text: "collected 2 items / 1 error / 2 deselected / 0 selected\n"
+      + "ERROR collecting tests/repro.py\n"
+      + "E   ImportError: libfixture.so: cannot open shared object file: No such file or directory\n"
+      + "====== 2 deselected, 1 error in 0.05s ======" }, "infra"],
+];
+for (const [name, input, expected] of boundaryCases) {
+  test("P-7.2 " + name, () => {
+    const result = classifyRun({ phase: "validate", monotonicGate: true, ...input });
+    assert.deepEqual([result.class, result.unresolved_kind], ["unresolved", expected]);
+  });
+}
+
+test("P-7.2 refuses an OCI report-read failure even when it mentions ENOENT", async (t) => {
+  const file = "tests/repro.py";
+  const sha = "a".repeat(64);
+  const deployment = "b".repeat(32);
+  const failure = "OCI runtime exec failed: exec /usr/bin/cat: no such file or directory";
+  const run = "i-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const receipts = new Map();
+  const originalExec = child.execFile;
+
+  t.after(() => {
+    t.mock.restoreAll();
+    child.execFile = originalExec;
+    syncBuiltinESMExports();
+  });
+
+  function execFile() {}
+  execFile[promisify.custom] = async (_bin, args) => {
+    if (args.includes("ps")) return { stdout: '[{"Service":"web","State":"running"}]' };
+    if (args.includes("sha256sum")) return { stdout: sha + "\n" };
+    if (args.includes("cat")) {
+      throw Object.assign(new Error(failure), { code: 127, stderr: failure, killed: false });
+    }
+    if (args.includes("sh")) {
+      throw Object.assign(new Error("pytest exited 5"), { code: 5, stdout: "no tests ran\n" });
+    }
+    return { stdout: "" };
+  };
+  child.execFile = execFile;
+  syncBuiltinESMExports();
+
+  const { deploymentStore: ociStore } = await import("../server/orbstack.mjs?oci-report-read");
+  t.mock.method(fs, "readFileSync", (name) => {
+    if (name.endsWith("deployment.json")) return JSON.stringify({
+      project: "fixture", status: "ready", deployment_id: deployment,
+      environment_sha256: sha, overlay: { [file]: sha },
+    });
+    if (name.endsWith("compose.json")) return "{}";
+    return Buffer.from(receipts.get(name));
+  });
+  t.mock.method(fs, "mkdirSync", () => {});
+  t.mock.method(fs, "writeFileSync", (name, bytes) => receipts.set(name, bytes));
+  t.mock.method(fs, "renameSync", (from, to) => {
+    receipts.set(to, receipts.get(from));
+    receipts.delete(from);
+  });
+
+  const store = ociStore("/unused");
+  const { receipt } = await store.runRepro(run, {
+    deployment_id: deployment,
+    monotonic_gate: true,
+    cmd: "pytest tests/repro.py",
+    oracle: { path: file, sha256: sha },
+    service: "web",
+    phase: "validate",
+    task: "T-3",
+    id: "R-1",
+  });
+  const saved = JSON.parse(store.evidenceBytes(run, receipt.evidence_id));
+  assert.equal(saved.repro.class, "unresolved");
+  assert.equal(saved.repro.unresolved_kind, "infra");
+});
+
+const file = "tests/repro.py";
+const sha = "a".repeat(64);
+const deployment = "b".repeat(32);
+const run = "i-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+const reportReadCases = [
+  ["GNU cat reports the report absent", (report) => Object.assign(new Error("cat failed"),
+    { code: 1, killed: false, stderr: `cat: ${report}: No such file or directory\n` }), "test_shape"],
+  ["BusyBox cat reports the report absent", (report) => Object.assign(new Error("cat failed"),
+    { code: 1, killed: false, stderr: `cat: can't open '${report}': No such file or directory\n` }), "test_shape"],
+  ["the report read times out", () => Object.assign(new Error("cat timed out"),
+    { code: null, killed: true, signal: "SIGKILL", stderr: "" }), "infra"],
+  ["cat reports a different file absent", () => Object.assign(new Error("cat failed"),
+    { code: 1, killed: false, stderr: "cat: /tmp/other/report.tap: No such file or directory\n" }), "infra"],
+];
+
+let readFailure;
+const originalExec = child.execFile;
+function execFile() {}
+execFile[promisify.custom] = async (_bin, args) => {
+  if (args.includes("ps")) return { stdout: '[{"Service":"web","State":"running"}]' };
+  if (args.includes("sha256sum")) return { stdout: sha + "\n" };
+  const cat = args.indexOf("cat");
+  if (cat >= 0) throw readFailure(args[cat + 2]);
+  if (args.includes("sh")) throw Object.assign(new Error("pytest exited 5"), { code: 5, stdout: "no tests ran\n" });
+  return { stdout: "" };
+};
+child.execFile = execFile;
+syncBuiltinESMExports();
+const { deploymentStore: reportReadStore } = await import("../server/orbstack.mjs?report-read");
+child.execFile = originalExec;
+syncBuiltinESMExports();
+
+for (const [name, failure, kind] of reportReadCases) {
+  test(`P-7.2 pytest exit 5 when ${name} persists ${kind}`, async (t) => {
+    readFailure = failure;
+    const receipts = new Map();
+    t.mock.method(fs, "readFileSync", (target) => {
+      if (target.endsWith("deployment.json")) return JSON.stringify({
+        project: "fixture", status: "ready", deployment_id: deployment,
+        environment_sha256: sha, overlay: { [file]: sha },
+      });
+      if (target.endsWith("compose.json")) return "{}";
+      return Buffer.from(receipts.get(target));
+    });
+    t.mock.method(fs, "mkdirSync", () => {});
+    t.mock.method(fs, "writeFileSync", (target, bytes) => receipts.set(target, bytes));
+    t.mock.method(fs, "renameSync", (from, to) => { receipts.set(to, receipts.get(from)); receipts.delete(from); });
+    const store = reportReadStore("/unused");
+    const { receipt } = await store.runRepro(run, {
+      deployment_id: deployment, monotonic_gate: true, cmd: "pytest tests/repro.py",
+      oracle: { path: file, sha256: sha }, service: "web", phase: "validate", task: "T-3", id: "R-1",
+    });
+    const saved = JSON.parse(store.evidenceBytes(run, receipt.evidence_id));
+    assert.equal(saved.repro.class, "unresolved");
+    assert.equal(saved.repro.unresolved_kind, kind);
+  });
+}

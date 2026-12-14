@@ -127,19 +127,6 @@ test("P-5.1 the fix-only scope renders the MAJOR prohibition, the blocker except
       }
 });
 
-const TEST_HARDENING_DIRECTIVE = "- Test hardening: a critique whose only claim is that a hypothetical wrong implementation could still pass a test that already passes and is not vacuous (it runs, and it asserts the behaviour), with no defect in what the shipped production code does and no gate defect, is marked test_hardening: true. It is capped at MINOR (MINOR or NOTE, never CRITICAL or MAJOR): it does not hold the gate and ships as a known issue. It needs no reachability and never carries gate_defect: true.";
-
-test("P-2.1 monotonicGate renders the test_hardening severity ceiling, reachability exemption and gate_defect incompatibility as one directive", () => {
-  for (const stage of STAGES)
-    for (const role of ROLES)
-      for (const reachability of [false, true])
-        for (const fixOnly of [false, true]) {
-          const lines = renderedLines(reviewSkeleton({ stage, role, reachability, monotonicGate: true, fixOnly }));
-          const rules = lines.filter((line) => line.startsWith("- Test hardening:"));
-          assert.deepEqual(rules, [TEST_HARDENING_DIRECTIVE], `${stage}/${role} reachability=${reachability} fixOnly=${fixOnly}`);
-        }
-});
-
 test("P-5.1 fixOnly leaves discover, attack and non-gate skeletons unchanged", () => {
   for (const stage of STAGES)
     for (const role of ROLES) {

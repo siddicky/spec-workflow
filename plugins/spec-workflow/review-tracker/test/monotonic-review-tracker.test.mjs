@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discretionaryFindings } from "../server/gate-model.mjs";
+import { reviewSkeleton } from "../server/prompts.mjs";
 import { makeRepo, installFakeDocker } from "./helpers/realign.mjs";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
@@ -598,4 +599,17 @@ test("P-3.1 a repair of an errored receipt cannot drop a stakes finding's classi
   fs.writeFileSync(p.a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify(review(p.rev, stake))}\nVERDICT: SHIP\n`);
   tools.record_result.run({ run_id: plain.run_id, lane: "codex" });
   reconcile(plain, "codex", [], { review_result: review(p.rev, major()), count_mismatch_evidence: "complete" });
+});
+
+const TEST_HARDENING_DIRECTIVE = "- Test hardening: a critique whose only claim is that a hypothetical wrong implementation could still pass a test that already passes and is not vacuous (it runs, and it asserts the behaviour), with no defect in what the shipped production code does and no gate defect, is marked test_hardening: true. It is capped at MINOR (MINOR or NOTE, never CRITICAL or MAJOR): it does not hold the gate and ships as a known issue. It needs no reachability and never carries gate_defect: true.";
+
+test("P-2.1 monotonicGate renders the test_hardening severity ceiling, reachability exemption and gate_defect incompatibility as one directive", () => {
+  for (const stage of ["ralplan", "gate", "pr"])
+    for (const role of ["verify", "discover", "attack"])
+      for (const reachability of [false, true])
+        for (const fixOnly of [false, true]) {
+          const lines = reviewSkeleton({ stage, role, reachability, monotonicGate: true, fixOnly }).split("\n");
+          const rules = lines.filter((line) => line.startsWith("- Test hardening:"));
+          assert.deepEqual(rules, [TEST_HARDENING_DIRECTIVE], `${stage}/${role} reachability=${reachability} fixOnly=${fixOnly}`);
+        }
 });
