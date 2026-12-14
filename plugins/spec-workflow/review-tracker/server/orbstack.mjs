@@ -1762,7 +1762,7 @@ export function deploymentStore(stateDir) {
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text, report, reportReadError, monotonicGate });
+    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate });
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit);
   };

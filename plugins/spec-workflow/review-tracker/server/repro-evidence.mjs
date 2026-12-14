@@ -143,6 +143,10 @@ const ZERO_TESTS_NON_RUN = new Set([
 const UNEXPLAINED_ERROR_LINE = /\b\w*(?:Error|Exception)\b|\bTraceback\b|\bE[A-Z]{3,}(?:_[A-Z]+)*\b/;
 const UNEXPLAINED_ERROR_WORD = /\b(?:error|fatal|panic)\b/i;
 const hasUnexplainedErrorLine = (diagnostics) => diagnostics.split("\n").some((line) => UNEXPLAINED_ERROR_LINE.test(line) || UNEXPLAINED_ERROR_WORD.test(line));
+const NODE_PROCESS_WARNING_LINE = /^\(node:\d+\) \w*Warning: |^\(Use `node --trace-warnings /;
+const NODE_REPORTER_REFUSAL_LINE = /^node:internal\/\S+$|^\s*throw new ERR_INVALID_ARG_VALUE\($|^\s*\^\s*$|^TypeError \[ERR_INVALID_ARG_VALUE\]: The argument '--test-reporter' must match the number of specified '--test-reporter-destination'\.|^\s+at (?:\S+ \()?node:internal\/\S+\)?(?: \{)?$|^\s+code: 'ERR_INVALID_ARG_VALUE'$|^\}$|^Node\.js v[\d.]+$/;
+const hasUnexplainedStderrLine = (stderr, refusal) => normalizedOutput(stderr).split("\n").some((line) => line.trim() !== ""
+  && !NODE_PROCESS_WARNING_LINE.test(line) && !(refusal && NODE_REPORTER_REFUSAL_LINE.test(line)));
 const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
 const MISSING_MODULE_RE = /\bCannot find (?:module|package)\b|\b(?:ERR_)?MODULE_NOT_FOUND\b/;
 const COLLECTION_ERROR_RE = /^ERROR collecting\b|^E\s+(?:ImportError|ModuleNotFoundError)\b|cannot open shared object file|\bcollected \d+ items? \/ \d+ errors?\b|\b\d+ errors? in [\d.]+s\b/m;
@@ -189,7 +193,7 @@ const hasNodeRunnerFailure = (report) => /(?:^|\n)\s*not ok \d+ - /.test(normali
 
 const isCleanCompleteEmptyNodeTap = (report) => isCompleteNodeTap(report) && !hasNodeRunnerFailure(report);
 
-function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, report, reportReadError, node, entries }) {
+function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, stderr, report, reportReadError, node, entries }) {
   const text = runnerDiagnostics(rawText);
   const nr = nonRunReason(text);
   const nrCategory = nr ? nr.replace(/\s*\("[\s\S]*$/, "") : null;
@@ -202,8 +206,9 @@ function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, r
     || (Boolean(node && entries) && !cleanTap)
     || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
   if (infra) return "infra";
-  if (nodeReporterRefusal(text)) return "test_shape";
-  if (hasUnexplainedErrorLine(text)) return "infra";
+  const refusal = Boolean(nodeReporterRefusal(text));
+  if (typeof stderr === "string" ? hasUnexplainedStderrLine(stderr, refusal) : !refusal && hasUnexplainedErrorLine(text)) return "infra";
+  if (refusal) return "test_shape";
   const testShape = (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !node)
     || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap
       && (exit === 0 || onlyNodeSummaryOutput(text)))
@@ -216,7 +221,9 @@ function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, r
 // alone: its console text can be imitated by a test's own output or by a wrapper's, so it never credits a run. A Node run
 // without that report (not asked for, Node too old, the file missing or empty) is unresolved.
 // With `monotonicGate`, every unresolved result also carries `unresolved_kind`: "infra" | "test_shape" (infra first, fail closed).
-export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report, reportReadError = false, monotonicGate = false }) {
+// `stderr` is the run's stderr alone (`text` stays the combined output): with `monotonicGate`, any stderr line other than a
+// Node process warning or Node's own reporter refusal makes the kind "infra". Without `stderr`, error lines in `text` do.
+export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false }) {
   text = String(text ?? "");
   // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
   const node = Boolean(report) || isNodeRun(cmd);
@@ -232,7 +239,7 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report, 
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
   const refusal = nodeReporterRefusal(text);
   const unresolved = (reason, count) => monotonicGate !== true ? { class: "unresolved", reason, executed: count }
-    : { class: "unresolved", reason, executed: count, unresolved_kind: unresolvedKind({ resultReason: reason, exit, timedOut, killed, text, report, reportReadError, node, entries }) };
+    : { class: "unresolved", reason, executed: count, unresolved_kind: unresolvedKind({ resultReason: reason, exit, timedOut, killed, text, stderr, report, reportReadError, node, entries }) };
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
     : refusal ? refusal
