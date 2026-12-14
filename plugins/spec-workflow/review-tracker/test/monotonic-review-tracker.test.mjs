@@ -613,3 +613,18 @@ test("P-2.1 monotonicGate renders the test_hardening severity ceiling, reachabil
           assert.deepEqual(rules, [TEST_HARDENING_DIRECTIVE], `${stage}/${role} reachability=${reachability} fixOnly=${fixOnly}`);
         }
 });
+
+test("P-2.1 create_run cycle-1 skeletons render the test_hardening severity ceiling, reachability exemption and gate_defect incompatibility", () => {
+  const lanes = [{ lane: "codex", role: "verify" }, { lane: "claude", role: "discover" }];
+  for (const stage of ["ralplan", "gate"])
+    for (const reachability of [false, true]) {
+      const { run } = newRun({ skeleton_stage: stage, reachability, lanes });
+      for (const [name, l] of Object.entries(run.lanes)) {
+        const rules = l.prompt_skeleton.split("\n").filter((line) => line.startsWith("- Test hardening:"));
+        assert.deepEqual(rules, [TEST_HARDENING_DIRECTIVE], `${stage}/${name} reachability=${reachability}`);
+      }
+    }
+  const r = newRun();
+  const skeleton = assign(r).a.prompt_skeleton ?? fs.readFileSync(path.join(r.base, "review-run", r.run_id, "c1", "skeletons", "codex.md"), "utf8");
+  assert.deepEqual(skeleton.split("\n").filter((line) => line.startsWith("- Test hardening:")), [TEST_HARDENING_DIRECTIVE]);
+});
