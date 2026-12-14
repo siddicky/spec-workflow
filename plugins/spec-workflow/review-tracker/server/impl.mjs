@@ -3382,6 +3382,7 @@ export function registerImplTools(tools, H) {
     replan_after: OR.replanAfterOf(s),
     unattended: s.unattended === true,
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
+    ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     ...extra,
   });
 
@@ -3882,6 +3883,7 @@ export function registerImplTools(tools, H) {
     replan_after: cfg.replanAfter,
     unattended: cfg.unattended,
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
+    ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4175,6 +4177,7 @@ export function registerImplTools(tools, H) {
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
+        monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -4257,6 +4260,7 @@ export function registerImplTools(tools, H) {
       if (params.unattended !== undefined && typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
       const unattended = params.unattended === true;
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
+      if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -4338,7 +4342,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -4482,6 +4486,7 @@ export function registerImplTools(tools, H) {
           replan_after: replanAfter,
           unattended,
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
+          ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -7851,15 +7856,77 @@ export function registerImplTools(tools, H) {
   // The adaptive-v1 escalation inputs that come from the wave's affected tasks and its merge: a merge conflict, an
   // unresolved reproduction, a replan, a protected change. The final-completion and integration-boundary reasons are
   // the caller's (gateScope adds them; an empty wave takes neither).
-  function adaptiveEscalation(s, wave) {
-    const affected = new Set([...(wave.task_ids ?? []), ...(wave.merge.merged ?? []).map((id) => s.lanes.find((lane) => lane.id === id)?.task_id)]);
+  function adaptiveEscalation(s, wave, { forFixLock = false } = {}) {
+    const affected = waveTaskIds(s, wave);
     const tasks = s.tasks.filter((task) => affected.has(task.id));
+    const fixLock = s.monotonic_gate === true && forFixLock === true;
+    const settledRepro = (task, rep) =>
+      Boolean(rep.converged_note_id) ||
+      (task.status === "done" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && parseCite(rep.cites).id !== "STAKES");
+    const escalatingRepro = (task, rep) => rep.status === "unresolved" && !(fixLock && settledRepro(task, rep));
+    const replanCounted = (task) => !(fixLock && task.status === "done" && task.accepted_on_unconfirmed === true);
     return {
       conflicts: Boolean(wave.merge.conflicts?.length),
-      unresolvedReproduction: tasks.some((task) => task.repros?.some((rep) => rep.status === "unresolved")),
+      unresolvedReproduction: tasks.some((task) => task.repros?.some((rep) => escalatingRepro(task, rep))),
       replan: OR.replanAfterOf(s) > 0 && tasks.some((task) =>
-        OR.reviewStatus(s, task, laneDirOf(s)).max_streak >= OR.replanAfterOf(s)),
+        replanCounted(task) && OR.reviewStatus(s, task, laneDirOf(s)).max_streak >= OR.replanAfterOf(s)),
       protectedChange: tasks.some((task) => task.protected_edits?.length),
+    };
+  }
+  const waveTaskIds = (s, wave) =>
+    new Set([...(wave.task_ids ?? []), ...(wave.merge?.merged ?? []).map((id) => s.lanes.find((lane) => lane.id === id)?.task_id)].filter(Boolean));
+  const fixOnlyTasks = (s, ids) => ids.size > 0 && [...ids].every((id) => s.tasks.find((t) => t.id === id)?.source === "gate-finding");
+  const isFixOnlyWave = (s, wave) => Boolean(s.gate_run_id) && fixOnlyTasks(s, waveTaskIds(s, wave));
+  function hasPriorFullGateAfterNonFix(s, wave) {
+    const lastFull = (s.waves ?? []).filter((w) => w.n < wave.n && w.gate && w.gate_scope?.scope === "full").sort((a, b) => b.n - a.n)[0];
+    if (!lastFull) return false;
+    return (s.waves ?? [])
+      .filter((w) => w.n > lastFull.n && w.n < wave.n)
+      .every((w) => [...waveTaskIds(s, w)].every((id) => s.tasks.find((t) => t.id === id)?.source === "gate-finding"));
+  }
+  function waveDiffCheck(s, wave) {
+    const files = [];
+    const protectedFiles = [];
+    let lines = 0;
+    for (const id of repoIds(s)) {
+      const ns = git(repoPath(s, id), ["diff", "--numstat", "--no-renames", "-z", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true });
+      if (ns === null || ns === undefined) return { measurable: false, lines, files, protectedFiles, unavailable_in: id };
+      const res = pathsFor(s, s.protected_paths ?? [], id).map(globToRe);
+      for (const row of ns.split("\0").filter(Boolean)) {
+        const [a, d, ...rest] = row.split("\t");
+        const file = rest.join("\t");
+        files.push(file);
+        if (res.some((re) => re.test(file))) protectedFiles.push(`${repoTag(s, id)}${file}`);
+        if (a !== "-" && d !== "-") lines += Number(a) + Number(d);
+      }
+    }
+    return { measurable: true, lines, files, protectedFiles };
+  }
+  // null: the wave landed nothing, and the review policy decides its gate as for any wave
+  function fixLockScope(s, wave) {
+    const full = (why) => ({ scope: "full", why: `fix-only wave: ${why}`, sat_out: [] });
+    const diff = waveDiffCheck(s, wave);
+    if (diff.measurable && !diff.files.length) {
+      const emptyReason = s.review_policy === "adaptive-v1" ? adaptiveEmptyWaveReason(s, wave) : null;
+      return emptyReason ? { scope: "full", why: `adaptive-v1: ${emptyReason}`, sat_out: [] } : null;
+    }
+    const lanes = gateRoster(s);
+    const keep = lanes.find((lane) => lane.role === "verify");
+    if (!keep) return full("no verify lane to keep");
+    if (!hasPriorFullGateAfterNonFix(s, wave)) return full("no completed full gate since the last wave that landed a non-fix task");
+    if (!diff.measurable) return full(`diff unavailable${multi(s) ? ` in ${diff.unavailable_in}` : ""}`);
+    const esc = adaptiveEscalation(s, wave, { forFixLock: true });
+    if (diff.protectedFiles.length || esc.protectedChange) return full("protected files changed");
+    if (esc.conflicts) return full("the merge had conflicts");
+    if (esc.unresolvedReproduction) return full("a task holds an unresolved reproduction");
+    if (esc.replan) return full("a task reached its replan threshold");
+    return {
+      scope: "light",
+      fix_only: true,
+      why: `fix-only wave locked to its fix diff (${diff.files.length} file(s), ${diff.lines} lines)`,
+      lines: diff.lines,
+      files: diff.files.length,
+      sat_out: lanes.filter((lane) => lane.lane !== keep.lane).map((lane) => lane.lane),
     };
   }
   // The adaptive-v1 reason, if any, that keeps an empty nonfinal wave from the no-review shortcut: only the four
@@ -7869,6 +7936,8 @@ export function registerImplTools(tools, H) {
 
   function gateScope(s, wave) {
     const full = (why) => ({ scope: "full", why, sat_out: [] });
+    const locked = s.monotonic_gate === true && isFixOnlyWave(s, wave) ? fixLockScope(s, wave) : null;
+    if (locked) return locked;
     if (s.review_policy === "adaptive-v1") {
       const reason = adaptiveReviewReason({
         final: !openTasks(s).length, wave: wave.n, boundary: s.review_boundary_interval ?? 2,
@@ -8034,7 +8103,7 @@ export function registerImplTools(tools, H) {
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,
@@ -8124,6 +8193,7 @@ export function registerImplTools(tools, H) {
             gate_for: s.run_id,
             ...(s.auto !== undefined ? { auto: s.auto } : {}),
             reachability_rules: s.reachability_rules === true,
+            monotonic_gate: s.monotonic_gate === true,
             // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
             ...(s.routing ? {
               routing: s.routing.mode,
@@ -8256,6 +8326,8 @@ export function registerImplTools(tools, H) {
       // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
       // assigned without them (a closing gate stays fixed)
       gs.gate_routing = gateRoutingFacts(s, wave, expected, scope);
+      if (s.monotonic_gate === true && scope.scope === "light" && scope.fix_only === true) (gs.fix_lock_cycles ??= {})[String(expected)] = { wave: wave.n, scope: "light", fix_only: true, why: scope.why, at: H.nowIso() };
+      else if (gs.fix_lock_cycles) delete gs.fix_lock_cycles[String(expected)];
       H.saveRun(gs);
       // Mark the wave's gate cycle open only AFTER add_lane, sit-outs, and gate_routing have been persisted on gs,
       // so an interruption right after reserving auto_visual_gate_lane finishes initialization cleanly on retry.
@@ -8293,6 +8365,17 @@ export function registerImplTools(tools, H) {
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run({ run_id }) { return saveResumeNote(run_id); },
   };
+
+  function settleCapped(gs, wave) {
+    const settled = [];
+    for (const d of GM.defectViews(gs)) {
+      if (d.capped_reason === null || (d.disposition && d.disposition !== "ADOPTED")) continue;
+      if (!d.capped_settled) d.root.capped_settled = { cycle: gs.cycle, reason: d.capped_reason, settled_at: H.nowIso(), wave: wave.n, settled_report_keys: d.reports.map(GM.reportKey) };
+      settled.push(d.id);
+    }
+    if (settled.length) H.saveRun(gs);
+    return settled;
+  }
 
   tools.record_wave_gate = {
     description:
@@ -8399,8 +8482,9 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`bundles[${i}].ac_refs must be known AC ids (${[...knownAc].join(", ")})`);
       });
       const g = H.computeGate(gs);
-      const mustFix = gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
-      const adopted = mustFix.filter((f) => f.disposition === "ADOPTED").map((f) => f.id);
+      const adopted = s.monotonic_gate === true
+        ? GM.defectViews(gs).filter((d) => d.must_fix && d.disposition === "ADOPTED").map((d) => d.id)
+        : gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR") && f.disposition === "ADOPTED").map((f) => f.id);
       const discoveryMap = params.discovery_findings ?? {};
       if (!isObject(discoveryMap)) throw new ToolError("discovery_findings must map discovery ids to finding ids");
       const pending = pendingDiscoveries(s);
@@ -8412,6 +8496,7 @@ export function registerImplTools(tools, H) {
         const task = taskOf(s, discovery.task_id);
         task.review_discoveries.find((entry) => entry.id === discovery.id).finding_id = discoveryMap[discovery.id];
       }
+      const cappedSettled = s.monotonic_gate === true ? settleCapped(gs, wave) : null;
       const unresolved = (g.unresolved_must_fix ?? []).map((x) => x.match(/^F-\d+/)?.[0]).filter(Boolean);
       const snapshot = gs.snapshots?.[String(gs.cycle)] ?? wave.gate_snapshot;
       const newTasks = [];
@@ -8565,7 +8650,7 @@ export function registerImplTools(tools, H) {
       }
       const scheduledBefore = (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id);
       const recordedDiscretionary = [...scheduledBefore, ...discretionary];
-      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
+      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, ...(cappedSettled ? { capped_settled: cappedSettled } : {}), unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
       H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${noReview ? ` without a review (standing verdict of cycle ${gs.cycle})` : ""}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}${autoClosed.length ? `, closed ${autoClosed.join(", ")} (landed)` : ""}`);
       H.saveRun(s);
       return {
@@ -8949,6 +9034,7 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
+        ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
         visual_provider: s.visual_provider ?? null,
         visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
