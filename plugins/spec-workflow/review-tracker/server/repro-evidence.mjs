@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, outsideTestTitles, runnerOrScriptMissingReason, nonRunCategories } from "../bin/check-delta.mjs";
+import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, runnerOrScriptMissingReason, nonRunCategories } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
 export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
@@ -130,19 +130,38 @@ export function nodeReportContainerScript(cmd, dir) {
   return { script: lines.join("\n") + "\n", report: plan.report, dir };
 }
 
-const TERMINAL_CONTROL = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -\/]*[@-~]|\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
-const normalizedOutput = (text) => String(text ?? "").replace(/\r\n/g, "\n").replace(TERMINAL_CONTROL, "");
+const TERMINAL_CONTROL = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+const normalizedOutput = (text) => String(text ?? "").replace(/\r\n?/g, "\n").replace(TERMINAL_CONTROL, "");
+// A line that names one test in Node's spec reporter (pass, fail, skip, todo marks), TAP (points, subtests) or another
+// runner's mark: the test's title, which a test author controls. Runner diagnostics are read from every other line.
+const TEST_TITLE_LINE = /^\s*(?:(?:not )?ok \d+ - |# Subtest: |[✔✖✓✕×﹣⚠▶] |(?:PASS|FAIL): )/;
+const runnerDiagnostics = (text) => normalizedOutput(text).split("\n").filter((line) => !TEST_TITLE_LINE.test(line)).join("\n");
 const ZERO_TESTS_NON_RUN = new Set([
   "no tests ran", "zero tests collected", "every test was deselected", "zero tests ran", "no tests to run",
   "no tests were executed", "the test file contains no test", "zero examples ran",
 ]);
 const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
 const MISSING_MODULE_RE = /\bCannot find (?:module|package)\b|\b(?:ERR_)?MODULE_NOT_FOUND\b/;
+const COLLECTION_ERROR_RE = /^ERROR collecting\b|^E\s+(?:ImportError|ModuleNotFoundError)\b|cannot open shared object file|\bcollected \d+ items? \/ \d+ errors?\b|\b\d+ errors? in [\d.]+s\b/m;
 
 const NODE_RUNNER_DIAGNOSTIC = /\b(?:testTimeoutFailure|hookFailed)\b|failureType:|^\s*# cancelled [1-9]/im;
+const NODE_TAP_SUMMARY = ["tests", "suites", "pass", "fail", "cancelled", "skipped", "todo", "duration_ms"];
+const NODE_TAP_SUMMARY_LINE = /^# (\w+) \d+(?:\.\d+)?\s*$/;
+const NODE_TAP_SUMMARY_REQUIRED = ["tests", "pass", "fail", "cancelled"];
 
-// Node's TAP reporter closes a run with its final top-level plan, after every top-level point, followed by the "# tests N"
-// summary. A "1..0" a file prints before its own entry, or a stream cut off before the summary, is not that close.
+// The summary lines after the final plan, in Node's order and nothing else. A Node that prints "# suites" prints the whole
+// block through "# duration_ms"; a stream that stops inside it was cut off. A summary without "# suites" must still reach
+// "# cancelled", the count that says whether any test was stopped.
+function isCompleteNodeTapSummary(after) {
+  const keys = after.map((line) => line.match(NODE_TAP_SUMMARY_LINE)?.[1]);
+  if (keys.some((key) => !NODE_TAP_SUMMARY.includes(key))) return false;
+  if (keys.some((key, i) => i > 0 && NODE_TAP_SUMMARY.indexOf(key) <= NODE_TAP_SUMMARY.indexOf(keys[i - 1]))) return false;
+  if (keys.includes("suites")) return keys.length === NODE_TAP_SUMMARY.length;
+  return NODE_TAP_SUMMARY_REQUIRED.every((key) => keys.includes(key));
+}
+
+// Node's TAP reporter closes a run with its final top-level plan, after every top-level point, followed by the summary
+// block. A "1..0" a file prints before its own entry, or a stream cut off before the end of that block, is not that close.
 function isCompleteNodeTap(report) {
   const lines = normalizedOutput(report).split("\n");
   if (!/^TAP version \d+\s*$/.test(lines[0])) return false;
@@ -151,36 +170,41 @@ function isCompleteNodeTap(report) {
   const points = lines.filter((line) => /^(?:not )?ok \d+ - /.test(line)).length;
   const subtests = lines.filter((line) => /^# Subtest: /.test(line)).length;
   const after = lines.slice(planAt + 1);
+  while (after.length && after.at(-1).trim() === "") after.pop();
   return Number(lines[planAt].match(/^1\.\.(\d+)/)[1]) === points
     && points >= subtests
-    && !after.some((line) => /^(?:(?:not )?ok \d+ - |# Subtest: |1\.\.\d+)/.test(line))
-    && after.some((line) => /^# tests \d+\s*$/.test(line));
+    && isCompleteNodeTapSummary(after);
 }
 
+// Console lines Node's own reporters print for a run that executed nothing: blank lines, spec-reporter "ℹ" counts and TAP
+// structure. Anything else beside a nonzero exit is unexplained output, so the run is not deterministic test shape.
+const NODE_SUMMARY_CONSOLE_LINE = /^\s*$|^ℹ |^TAP version \d+\s*$|^1\.\.\d+\s*$|^# \w+ \d+(?:\.\d+)?\s*$/;
+const onlyNodeSummaryOutput = (diagnostics) => diagnostics.split("\n").every((line) => NODE_SUMMARY_CONSOLE_LINE.test(line));
+
 const hasNodeRunnerFailure = (report) => /(?:^|\n)\s*not ok \d+ - /.test(normalizedOutput(report))
-  || NODE_RUNNER_DIAGNOSTIC.test(outsideTestTitles(normalizedOutput(report)));
+  || NODE_RUNNER_DIAGNOSTIC.test(runnerDiagnostics(report));
 
 const isCleanCompleteEmptyNodeTap = (report) => isCompleteNodeTap(report) && !hasNodeRunnerFailure(report);
 
-function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, report, reportReadError, node, entries, missingModule, refusal }) {
-  const text = normalizedOutput(rawText);
-  const visible = outsideTestTitles(text);
+function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, report, reportReadError, node, entries }) {
+  const text = runnerDiagnostics(rawText);
   const nr = nonRunReason(text);
   const nrCategory = nr ? nr.replace(/\s*\("[\s\S]*$/, "") : null;
   const cleanTap = isCleanCompleteEmptyNodeTap(report);
   const infra = timedOut || killed || reportReadError === true || Boolean(entries?.wrappers > 0)
     || !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128
-    || infrastructureFailure(text) || OS_INFRA_RE.test(visible)
-    || missingModule || MISSING_MODULE_RE.test(visible) || Boolean(runnerOrScriptMissingReason(text))
+    || infrastructureFailure(text) || OS_INFRA_RE.test(text) || MISSING_MODULE_RE.test(text) || COLLECTION_ERROR_RE.test(text)
+    || Boolean(runnerOrScriptMissingReason(text))
     || nonRunCategories(text).some((category) => !ZERO_TESTS_NON_RUN.has(category))
     || (Boolean(node && entries) && !cleanTap)
     || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
   if (infra) return "infra";
-  const testShape = Boolean(refusal)
+  const testShape = Boolean(nodeReporterRefusal(text))
     || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !node)
-    || Boolean(node && exit === 0 && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap)
+    || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap
+      && (exit === 0 || onlyNodeSummaryOutput(text)))
     || (resultReason === "test report does not agree with exit status"
-      && ((node && entries && entries.wrappers === 0 && cleanTap) || (!node && exit === 0)));
+      && ((node && entries && entries.wrappers === 0 && cleanTap && onlyNodeSummaryOutput(text)) || (!node && exit === 0)));
   return testShape ? "test_shape" : "infra";
 }
 
@@ -204,7 +228,7 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, report, 
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
   const refusal = nodeReporterRefusal(text);
   const unresolved = (reason, count) => monotonicGate !== true ? { class: "unresolved", reason, executed: count }
-    : { class: "unresolved", reason, executed: count, unresolved_kind: unresolvedKind({ resultReason: reason, exit, timedOut, killed, text, report, reportReadError, node, entries, missingModule, refusal }) };
+    : { class: "unresolved", reason, executed: count, unresolved_kind: unresolvedKind({ resultReason: reason, exit, timedOut, killed, text, report, reportReadError, node, entries }) };
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
     : refusal ? refusal

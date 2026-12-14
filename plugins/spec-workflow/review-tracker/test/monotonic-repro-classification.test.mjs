@@ -104,6 +104,25 @@ not ok 2 - /app/tests/repro.test.mjs
 1..2
 `;
 
+const PASS_TAP = `TAP version 13
+# Subtest: a
+ok 1 - a
+  ---
+  duration_ms: 0.2
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 5.1
+`;
+const LEGACY_SUMMARY_TAP = TODO_TAP.slice(0, TODO_TAP.indexOf("# tests")) + "# tests 2\n# pass 0\n# fail 0\n# cancelled 0\n";
+
 const flagged = (run) => classifyRun({ phase: "validate", monotonicGate: true, ...run });
 
 test("P-1.1 unflagged classifyRun returns the exact legacy shape with no unresolved_kind", () => {
@@ -159,6 +178,13 @@ test("P-1.1 flagged overlap traps classify fail-closed as infra", () => {
     "missing fixture beside clean empty Node TAP, exit 1": { cmd: NODE_CMD, exit: 1, text: "Error: ENOENT: no such file or directory, open '/app/fixture.json'", report: TODO_TAP },
     "zero-test console line beside clean empty Node TAP, exit 1": { cmd: NODE_CMD, exit: 1, text: "no tests ran", report: TODO_TAP },
     "carriage-return progress hiding a missing runner": { cmd: PYTEST_CMD, exit: 1, text: "collecting...\r/usr/bin/python: No module named pytest\nno tests ran" },
+    "Node TAP with # suites cut off before # duration_ms": { cmd: NODE_CMD, exit: 0, text: "", report: TODO_TAP.slice(0, TODO_TAP.indexOf("# duration_ms")) },
+    "Node TAP with a summary line out of order": { cmd: NODE_CMD, exit: 0, text: "", report: TODO_TAP.replace("# pass 0\n# fail 0", "# fail 0\n# pass 0") },
+    "reporter refusal quoted by a failing test title, no report": { cmd: NODE_CMD, exit: 1, text: "✖ --test-reporter must match the number of specified '--test-reporter-destination' (0.2ms)\nℹ fail 1" },
+    "CR progress hiding a missing oracle": { cmd: PYTEST_CMD, exit: 4, text: "collecting...\rERROR: not found: tests/repro.py::test_x\nno tests ran" },
+    "pytest deselection beside a collection error": { cmd: PYTEST_CMD + " -k none", exit: 2, text: "collected 2 items / 1 error / 2 deselected / 0 selected\nERROR collecting tests/repro.py" },
+    "pytest deselection beside a shared-library import failure": { cmd: PYTEST_CMD + " -k none", exit: 2, text: "E   ImportError: libx.so: cannot open shared object file\n2 deselected / 0 selected" },
+    "Node mismatch: passing TAP, exit 1, unexplained stderr": { cmd: NODE_CMD, exit: 1, text: "Error: listen EADDRINUSE: address already in use :::3000", report: PASS_TAP },
   };
   for (const [name, run] of Object.entries(cases)) {
     const result = flagged(run);
@@ -173,11 +199,66 @@ test("P-1.1 flagged affirmative test-shape evidence classifies as test_shape", (
     "pytest exit 5 no tests ran": { cmd: PYTEST_CMD, exit: 5, text: "no tests ran in 0.01s" },
     "pytest every test deselected": { cmd: PYTEST_CMD, exit: 5, text: "collected 3 items / 3 deselected / 0 selected" },
     "non-Node mismatch with exit 0": { cmd: PYTEST_CMD, exit: 0, text: "1 passed, 1 failed in 0.12s" },
+    "clean all-skipped Node TAP, nonzero wrapper exit, no other output": { cmd: NODE_CMD + "; exit 1", exit: 1, text: "", report: TODO_TAP },
+    "clean all-skipped Node TAP beside a skipped title quoting EACCES": { cmd: NODE_CMD, exit: 1, text: "﹣ handles EACCES (0.2ms) # SKIP\nℹ tests 2\nℹ skipped 1\nℹ todo 1", report: TODO_TAP },
+    "Node TAP summary without # suites that reaches # cancelled": { cmd: NODE_CMD, exit: 0, text: "", report: LEGACY_SUMMARY_TAP },
+    "Node mismatch: passing TAP, exit 1, no other output": { cmd: NODE_CMD, exit: 1, text: "", report: PASS_TAP },
   };
   for (const [name, run] of Object.entries(cases)) {
     const result = flagged(run);
     assert.equal(result.class, "unresolved", name);
     assert.equal(result.unresolved_kind, "test_shape", `${name}: ${JSON.stringify(result)}`);
+  }
+});
+
+const NODE26_SUITE_TEXT = `▶ suite EACCES
+  ﹣ a (0.196042ms) # SKIP
+  ﹣ b (0.030042ms) # SKIP
+✔ suite EACCES (0.568083ms)
+ℹ tests 2
+ℹ suites 1
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 46.656041
+`;
+const NODE26_SUITE_TAP = `TAP version 13
+# Subtest: suite EACCES
+    # Subtest: a
+    ok 1 - a # SKIP
+      ---
+      duration_ms: 0.196042
+      type: 'test'
+      ...
+    # Subtest: b
+    ok 2 - b # SKIP
+      ---
+      duration_ms: 0.030042
+      type: 'test'
+      ...
+    1..2
+ok 1 - suite EACCES
+  ---
+  duration_ms: 0.568083
+  type: 'suite'
+  ...
+1..1
+# tests 2
+# suites 1
+# pass 0
+# fail 0
+# cancelled 0
+# skipped 2
+# todo 0
+# duration_ms 46.656041
+`;
+
+test("P-7.2 Node 26 all-skipped describe output: a suite title quoting EACCES is not a diagnostic", () => {
+  for (const exit of [0, 1]) {
+    const result = flagged({ cmd: NODE_CMD, exit, text: NODE26_SUITE_TEXT, report: NODE26_SUITE_TAP });
+    assert.deepStrictEqual([result.class, result.unresolved_kind], ["unresolved", "test_shape"], `exit ${exit}`);
   }
 });
 
