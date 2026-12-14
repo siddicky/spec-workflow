@@ -9,7 +9,9 @@
 //   node test/monotonic-pins.mjs --verify-family repro|reach|build-loop|routing|core
 //       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs;
 //       a baseline file that runs its tests in a nested test process (so its own run reports only the file point)
-//       is credited from the nested run's `# ✔` leaf lines when it exits 0 and prints no `# ✖` line
+//       is run again in the runner's own process (`--test-isolation=none`, `--experimental-test-isolation=none`
+//       before Node 23.6) and credited from that run's leaf
+//       events by the same rule; its stdout never credits, and neither does a suite or wrapper whose children all skip
 //
 // A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, whose reported
 // location is a call in the named file (or, for a directory, a file inside it) that registers the test with a body
@@ -283,11 +285,18 @@ function splitStderr(stderr) {
   return { events, stderr: rest.join("\n") };
 }
 
-function runFile(file, pattern) {
+/** Node version string -> the CLI flag that sets test isolation to `mode` (renamed from the experimental flag in 23.6). */
+export function testIsolationFlag(mode, version = process.versions.node) {
+  const [major, minor] = version.split(".").map(Number);
+  const experimental = major < 23 || (major === 23 && minor < 6);
+  return `--${experimental ? "experimental-" : ""}test-isolation=${mode}`;
+}
+
+function runFile(file, pattern, isolation = null) {
   const env = { ...process.env, SPEC_ROUTING: process.env.SPEC_ROUTING ?? "off" };
   delete env.NODE_TEST_CONTEXT;
   const args = [
-    "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
+    "--test", ...(isolation ? [testIsolationFlag(isolation)] : []), "--test-reporter=tap", "--test-reporter-destination=stdout",
     `--test-reporter=${RUNNER_FILE}`, "--test-reporter-destination=stderr",
     ...(pattern ? [`--test-name-pattern=${pattern}`] : []), file,
   ];
@@ -353,10 +362,11 @@ async function main(argv) {
   let bad = false;
   let passed = 0;
   let failedCount = 0;
-  for (const run of runs) {
-    const { credited: direct, failed } = parseEvents(run.events, run.file);
-    const nestedBaseline = direct.length === 0 && run.status === 0 && failed.length === 0 && baselineFiles.has(run.file);
-    const credited = nestedBaseline ? nestedLeafPasses(run.tap) : direct;
+  for (let run of runs) {
+    const direct = parseEvents(run.events, run.file);
+    const nestedBaseline = direct.credited.length === 0 && run.status === 0 && direct.failed.length === 0 && baselineFiles.has(run.file);
+    if (nestedBaseline) run = await runFile(run.file, null, "none");
+    const { credited, failed } = nestedBaseline ? parseEvents(run.events, run.file) : direct;
     const matching = group ? credited.filter((n) => idOf(n) !== null) : credited;
     for (const n of matching) covered.add(idOf(n));
     passed += matching.length;
