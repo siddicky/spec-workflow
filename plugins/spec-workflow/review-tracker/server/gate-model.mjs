@@ -291,20 +291,22 @@ function capOf(state, root, members, reports, live, severity) {
   const isGateDefect = live.some((r) => r.gate_defect) || members.some((m) => m.gate_defect === true);
   const isStakes = live.some((r) => r.scope_kind === "stakes") || members.some((m) => (m.claim?.scope_kind ?? m.scope_kind) === "stakes");
   const hasCarried = reports.some((r) => r.carried);
-  const none = { fixLockCapped: false, testHardeningOnly: false, settledCap: false, reason: null };
+  const none = { fixLockCapped: false, testHardeningOnly: false, settledCap: false, settlement: null, reason: null };
   if (!live.length || isGateDefect || isStakes || hasCarried || severity === "CRITICAL") return none;
   const currentCycleLocked = Boolean(state.fix_lock_cycles?.[String(state.cycle)]);
   const fixLockCapped = currentCycleLocked && severity === "MAJOR" &&
     reports.every((r) => r.cycle === state.cycle) &&
-    live.every((r) => r.coverage || r.test_hardening || r.scope === "outside_diff");
+    live.every((r) => r.coverage || r.test_hardening || r.outside);
   const testHardeningOnly = live.every((r) => r.test_hardening);
-  const settlements = settlementsOf(root, members);
-  const settledKeys = new Set(settlements.flatMap((x) => (Array.isArray(x.settled_report_keys) ? x.settled_report_keys : [])));
-  const settledCycle = Math.min(...settlements.map((x) => num(x.cycle, Infinity)));
-  const settledCap = settlements.length > 0 && reports.every((r) =>
-    settledKeys.has(reportKey(r)) || (r.cycle > settledCycle && isCappableReport(r)));
-  const reason = fixLockCapped ? "fix_lock" : testHardeningOnly ? "test_hardening" : settledCap ? (settlements[0].reason ?? "fix_lock") : null;
-  return { fixLockCapped, testHardeningOnly, settledCap, reason };
+  const covers = (settlement) => {
+    const keys = Array.isArray(settlement.settled_report_keys) ? settlement.settled_report_keys : [];
+    const cycle = num(settlement.cycle, Infinity);
+    return reports.every((r) => (r.cycle <= cycle ? keys.includes(reportKey(r)) : isCappableReport(r)));
+  };
+  const settlement = settlementsOf(root, members).find(covers) ?? null;
+  const settledCap = settlement !== null;
+  const reason = fixLockCapped ? "fix_lock" : testHardeningOnly ? "test_hardening" : settledCap ? (settlement.reason ?? "fix_lock") : null;
+  return { fixLockCapped, testHardeningOnly, settledCap, settlement, reason };
 }
 
 // Returned reviews by voting lanes, with what each was pointed at and since when.
@@ -400,7 +402,7 @@ function buildDefect(state, root, members, chains, reviews) {
           severity_uncapped: severityUncapped,
           test_hardening_only: cap.testHardeningOnly,
           fix_lock_capped: cap.fixLockCapped,
-          capped_settled: settlementsOf(root, members)[0] ?? null,
+          capped_settled: cap.settlement,
           capped_reason: capped,
         }
       : {}),
@@ -498,7 +500,6 @@ export function ratingDisagreement(state, d) {
 export function discretionaryFindings(state, limit, owned = new Set(), unavailable = new Set()) {
   const eligible = defectViews(state).filter((finding) =>
     finding.disposition === "ADOPTED" && !finding.resolved && !finding.must_fix &&
-    !(finding.capped_reason && isMustFixSev(finding.severity_uncapped)) &&
     !owned.has(finding.id) && !finding.root.gate_defect &&
     !["requirement", "stakes"].includes(finding.root.scope_kind));
   eligible.sort((a, b) => {

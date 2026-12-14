@@ -131,7 +131,9 @@ const unescapeName = (name) => name.replace(/\\(.)/g, "$1");
 
 /** TAP of one file's run -> { credited: [leaf names], failed: [names] }, synthetic file-level points excluded. */
 export function parseTap(tap, file) {
-  const fileNames = new Set([file, path.resolve(file), ...(fs.existsSync(file) ? [fs.realpathSync(file)] : [])]);
+  const realOf = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p));
+  const fileReal = realOf(file);
+  const namesFile = (name) => name === file || path.resolve(name) === path.resolve(file) || realOf(name) === fileReal;
   const lines = tap.split("\n");
   const results = [];
   let pending = [];
@@ -156,10 +158,10 @@ export function parseTap(tap, file) {
   const credited = [];
   const failed = [];
   for (const r of results) {
-    const synthetic = r.indent === 0 && r.descendants.length === 0 && fileNames.has(unescapeName(r.name));
-    if (r.failed) failed.push(r.name);
-    if (synthetic || r.failed || r.type !== "test" || r.descendants.length > 0) continue;
-    if (/^(SKIP|TODO|EXPECTED FAILURE)( |$)/.test(r.directive)) continue;
+    const synthetic = r.indent === 0 && r.descendants.length === 0 && namesFile(unescapeName(r.name));
+    const notRun = /^(SKIP|TODO|EXPECTED FAILURE)( |$)/i.test(r.directive);
+    if (r.failed && !notRun) failed.push(r.name);
+    if (synthetic || notRun || r.failed || r.type !== "test" || r.descendants.length > 0) continue;
     credited.push(r.name);
   }
   return { credited, failed };
@@ -194,7 +196,7 @@ async function runAll(files, pattern, concurrency = 4) {
 
 export function familyFiles(family) {
   const onDisk = fs.readdirSync(TEST_DIR).filter((f) => f.startsWith(`${family}-`) && f.endsWith(".test.mjs"));
-  const names = family === "core" ? BASELINE.core : [...new Set([...BASELINE[family], ...onDisk])].filter((f) => !KNOWN_RED.includes(f));
+  const names = [...new Set([...BASELINE[family], ...onDisk])].filter((f) => !KNOWN_RED.includes(f));
   return names.sort().map((f) => path.join(TEST_DIR, f));
 }
 
@@ -223,14 +225,18 @@ async function main(argv) {
     return 1;
   }
 
-  const idPattern = group ? new RegExp(`^${group.replace(/[-.]/g, "\\$&")}\\.\\d+ `) : null;
+  const idOf = (name) => (group ? new RegExp(`^${group.replace(/[-.]/g, "\\$&")}\\.\\d+(?=$|\\D)`).exec(name)?.[0] ?? null : null);
   const runs = await runAll(files, group ? `^${group}\\.` : null);
   const covered = new Set();
   let bad = false;
+  let passed = 0;
+  let failedCount = 0;
   for (const run of runs) {
     const { credited, failed } = parseTap(run.tap, run.file);
-    const matching = idPattern ? credited.filter((n) => idPattern.test(n)) : credited;
-    for (const n of matching) for (const id of PINS[group] ?? []) if (n.startsWith(`${id} `)) covered.add(id);
+    const matching = group ? credited.filter((n) => idOf(n) !== null) : credited;
+    for (const n of matching) covered.add(idOf(n));
+    passed += matching.length;
+    failedCount += failed.length + (run.status !== 0 && failed.length === 0 ? 1 : 0);
     const problems = [];
     if (run.status !== 0) problems.push(`exit ${run.status}`);
     if (failed.length) problems.push(`not ok: ${failed.join("; ")}`);
@@ -249,6 +255,8 @@ async function main(argv) {
       fail(`no passing test for ${uncovered.join(", ")}`);
     }
   }
+  if (bad && failedCount === 0) failedCount = 1;
+  process.stdout.write(`# tests ${passed + failedCount}\n# pass ${passed}\n# fail ${failedCount}\n`);
   return bad ? 1 : 0;
 }
 

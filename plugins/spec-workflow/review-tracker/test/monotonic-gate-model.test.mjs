@@ -403,7 +403,7 @@ test("P-6.1 linking a later MINOR finding keeps the settled cap in both merge di
   }
 });
 
-test("P-6.1 capped findings are not discretionary work while an eligible MINOR control stays scheduled", () => {
+test("P-6.1 adopted capped findings keep discretionary eligibility beside an eligible MINOR control", () => {
   const { l, f } = settledLedger();
   l.adopt(f);
   const control = l.add("F-003", { cycle_added: 3, severity: "MINOR" });
@@ -413,6 +413,93 @@ test("P-6.1 capped findings are not discretionary work while an eligible MINOR c
   const minorHardening = l.add("F-005", { cycle_added: 3, severity: "MINOR", test_hardening: true });
   l.adopt(minorHardening);
   const out = discretionaryFindings(l.state, 5);
-  assert.deepEqual(out.map((x) => [x.finding_id, x.disposition]), [["F-003", "scheduled"], ["F-005", "scheduled"]]);
+  assert.deepEqual(out.map((x) => [x.finding_id, x.disposition]).sort(),
+    [["F-002", "scheduled"], ["F-003", "scheduled"], ["F-004", "scheduled"], ["F-005", "scheduled"]]);
+  assert.deepEqual(discretionaryFindings(l.state, 0).map((x) => x.disposition), ["deferred", "deferred", "deferred", "deferred"]);
   assert.equal(gateHolds(l.state).open, true);
+});
+
+test("P-6.1 two separate settlements never pool their report keys across a merge, either direction", () => {
+  for (const reverse of [false, true]) {
+    const l = ledger({ cycle: 2, locked: [2, 3] });
+    const earlier = l.add("F-001", { cycle_added: 2, lane: "L1", coverage: true });
+    earlier.capped_settled = { cycle: 2, reason: "fix_lock", settled_report_keys: [planKey(2, "L1", earlier.seq, "MAJOR")] };
+    l.state.cycle = 3;
+    const later = l.add("F-002", { cycle_added: 3, lane: "L2", scope: "outside_diff" });
+    later.capped_settled = { cycle: 3, reason: "fix_lock", settled_report_keys: [planKey(3, "L2", later.seq, "MAJOR")] };
+    l.state.cycle = 4;
+    assert.equal(gateHolds(l.state).open, true, `reverse=${reverse}`);
+    if (reverse) l.merge(later, earlier);
+    else l.merge(earlier, later);
+    const [d] = defectViews(l.state);
+    assert.equal(d.must_fix, true, `reverse=${reverse}`);
+    assert.equal(d.capped_reason, null, `reverse=${reverse}`);
+    assert.equal(gateHolds(l.state).open, false, `reverse=${reverse}`);
+  }
+});
+
+test("P-5.3 an outside_diff tag given before the cycle's target was redeclared no longer caps", () => {
+  const l = ledger({ cycle: 2, locked: [2] });
+  l.state.review_targets = { 2: { from: "base", to: "first-fix", seq: ++l.state.event_seq } };
+  l.add("F-001", { cycle_added: 2, scope: "outside_diff" });
+  assert.equal(view(l.state, "F-001").capped_reason, "fix_lock");
+  l.state.review_targets = { 2: { from: "base", to: "replacement-fix", seq: ++l.state.event_seq } };
+  const v = view(l.state, "F-001");
+  assert.equal(v.scope, "in_diff");
+  assert.equal(v.severity, "MAJOR");
+  assert.equal(v.capped_reason, null);
+  assert.equal(gateHolds(l.state).open, false);
+});
+
+test("P-1.2 monotonic-pins rejects a testless module however its path is spelled", () => {
+  const cwd = path.join(TEST_DIR, "..");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  for (const file of ["./server/gate-model.mjs", "test/../server/gate-model.mjs", "server//gate-model.mjs"]) {
+    const r = spawnSync(process.execPath, [RUNNER, "--verify-files", file], { cwd, env, encoding: "utf8" });
+    assert.equal(r.status, 1, `${file}\n${r.stdout}${r.stderr}`);
+  }
+});
+
+test("P-1.2 monotonic-pins credits bare and colon pin titles, ignores a failing TODO, and reports a TAP summary", () => {
+  const fx = writeFixtures();
+  try {
+    const titles = path.join(fx.dir, "titles.test.mjs");
+    fs.writeFileSync(titles, 'import test from "node:test";\ntest("P-1.1", () => {});\ntest("P-1.2: check", () => {});\ntest("P-1.2(b)", () => {});\n');
+    const ok = runner(["P-1", titles]);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /^# pass 3$/m);
+    assert.match(ok.stdout, /^# fail 0$/m);
+    const lookalike = path.join(fx.dir, "lookalike.test.mjs");
+    fs.writeFileSync(lookalike, 'import test from "node:test";\ntest("P-1.2 real", () => {});\ntest("P-10.1 other", () => {});\n');
+    const notP1 = runner(["P-1", lookalike]);
+    assert.equal(notP1.status, 1);
+    assert.match(notP1.stderr, /no passing test for P-1\.1$/m);
+    const todo = path.join(fx.dir, "todo.test.mjs");
+    fs.writeFileSync(todo, 'import test from "node:test";\ntest("passes", () => {});\ntest("later", { todo: true }, () => { throw new Error("not yet"); });\n');
+    const withTodo = runner(["--verify-files", todo]);
+    assert.equal(withTodo.status, 0, withTodo.stderr);
+    assert.match(withTodo.stdout, /^# pass 1$/m);
+    const bad = runner(["--verify-files", fx.goodToo, fx.failing]);
+    assert.equal(bad.status, 1);
+    assert.doesNotMatch(bad.stdout, /^# fail 0$/m);
+  } finally {
+    fs.rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+test("P-1.2 monotonic-pins --verify-family core also runs a newly added core-*.test.mjs", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monotonic-core-"));
+  try {
+    const script = path.join(dir, "monotonic-pins.mjs");
+    fs.copyFileSync(RUNNER, script);
+    for (const name of ["adaptive-empty-wave.test.mjs", "discretionary-budget.test.mjs", "release.test.mjs"])
+      fs.writeFileSync(path.join(dir, name), 'import test from "node:test";\ntest("passes", () => {});\n');
+    fs.writeFileSync(path.join(dir, "core-new.test.mjs"), 'import test from "node:test";\ntest("fails", () => { throw new Error("x"); });\n');
+    const r = runner(["--verify-family", "core"], script);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /core-new\.test\.mjs/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
