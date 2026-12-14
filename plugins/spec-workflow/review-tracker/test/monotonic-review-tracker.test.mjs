@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { discretionaryFindings } from "../server/gate-model.mjs";
+import { defectOf, discretionaryFindings } from "../server/gate-model.mjs";
 import { reviewSkeleton } from "../server/prompts.mjs";
 import { makeRepo, installFakeDocker } from "./helpers/realign.mjs";
 
@@ -662,8 +662,11 @@ test("P-3.2 link_duplicate of a test_hardening or coverage report and a blocking
     const kindRoot = add(r, { lane: "codex", ...CLAIM, ...kind, description: "kind report, critical merged in" });
     const prodMember = add(r, { severity: "CRITICAL", lane: "claude", ...CLAIM, description: "critical production defect merged into kind" });
     tools.link_duplicate.run({ run_id: r.run_id, finding_id: prodMember.id, duplicate_of: kindRoot.id });
+    assert.equal(findingOf(r, kindMember.id).merged_into, prodRoot.id, where);
+    assert.equal(findingOf(r, prodMember.id).merged_into, kindRoot.id, where);
     const g = gate(r);
     for (const id of [prodRoot.id, kindRoot.id]) {
+      assert.equal(defectOf(stateOf(r), id).severity, "CRITICAL", `${where}: ${id} keeps the CRITICAL severity`);
       assert.ok(g.unadjudicated_must_fix.includes(id), `${where}: ${id} stays must-fix`);
       assert.ok(!(g.capped_non_blocking ?? []).some((d) => d.id === id), `${where}: ${id} is not capped`);
     }
@@ -706,14 +709,31 @@ test("P-3.1 a test_hardening or coverage local finding never maps as new onto a 
   for (const locked of [false, true]) {
     const r = newRun();
     if (locked) lock(r);
-    reviewIn(r, "codex", [minorTH({ local_id: "TH" }), minorCov({ local_id: "COV" }), major({ local_id: "MCOV", coverage: true, description: "a MAJOR coverage gap" })]);
+    const { receipt } = reviewIn(r, "codex", [
+      minorTH({ local_id: "TH" }),
+      minorTH({ local_id: "THN", severity: "NOTE" }),
+      minorCov({ local_id: "COV" }),
+      minorCov({ local_id: "COVN", severity: "NOTE" }),
+      major({ local_id: "MCOV", coverage: true, description: "a MAJOR coverage gap" }),
+    ]);
+    assert.ok(receipt, `locked=${locked}: the review is receipt-checked`);
+    assert.equal(receipt.error, undefined, `locked=${locked}`);
+    assert.deepEqual(receipt.findings.map((x) => x.local_id), ["TH", "THN", "COV", "COVN", "MCOV"], `locked=${locked}`);
     const critical = (extra) => add(r, { severity: "CRITICAL", lane: "codex", ...CLAIM, ...(locked ? { scope: "in_diff" } : {}), ...extra });
     const prod = critical({ description: "critical production defect" });
     const gd = critical({ gate_defect: true, description: "the check ran no test" });
     const stakes = critical({ scope_kind: "stakes", description: "a critical stake" });
-    for (const local of ["TH", "COV", "MCOV"]) for (const target of [prod, gd, stakes]) {
-      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect" }]));
-      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect", downgrade_evidence: "EDGE" }]));
+    const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const targets = [[prod, "a CRITICAL finding"], [gd, "a gate defect"], [stakes, "a stakes finding"]];
+    const refusal = (local, target, label) => {
+      if (local.startsWith("TH")) return new RegExp(`\\b${literal(`${local} is test_hardening: it cannot become ${target.id}, ${label} `)}`);
+      if (target === prod) return new RegExp(`\\b${literal(`${local} is a ${{ COV: "MINOR", COVN: "NOTE", MCOV: "MAJOR" }[local]} coverage finding: it cannot become ${target.id}, a CRITICAL finding `)}`);
+      return new RegExp(`\\b${literal(`${local} is a coverage finding: it cannot become ${target.id}, ${label} it does not share`)}$`);
+    };
+    for (const local of ["TH", "THN", "COV", "COVN", "MCOV"]) for (const [target, label] of targets) {
+      const refused = refusal(local, target, label);
+      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect" }]), refused);
+      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect", downgrade_evidence: "EDGE" }]), refused);
     }
     const g = gate(r);
     for (const target of [prod, gd, stakes]) {
