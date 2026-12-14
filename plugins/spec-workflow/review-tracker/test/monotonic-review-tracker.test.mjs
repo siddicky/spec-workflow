@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { discretionaryFindings } from "../server/gate-model.mjs";
+import { defectOf, discretionaryFindings } from "../server/gate-model.mjs";
 import { reviewSkeleton } from "../server/prompts.mjs";
 import { makeRepo, installFakeDocker } from "./helpers/realign.mjs";
 
@@ -627,4 +627,121 @@ test("P-2.1 create_run cycle-1 skeletons render the test_hardening severity ceil
   const r = newRun();
   const skeleton = assign(r).a.prompt_skeleton ?? fs.readFileSync(path.join(r.base, "review-run", r.run_id, "c1", "skeletons", "codex.md"), "utf8");
   assert.deepEqual(skeleton.split("\n").filter((line) => line.startsWith("- Test hardening:")), [TEST_HARDENING_DIRECTIVE]);
+});
+
+test("P-3.2 link_duplicate of a test_hardening or coverage report and a blocking MAJOR keeps the defect must-fix in either direction", () => {
+  for (const kind of [{ test_hardening: true }, { coverage: true }]) for (const locked of [false, true]) {
+    const where = `${JSON.stringify(kind)} locked=${locked}`;
+    const r = newRun();
+    if (locked) lock(r);
+    const inDiff = locked ? { scope: "in_diff" } : {};
+    const prodRoot = addMajor(r, { ...inDiff, description: "production defect, kind merged in" });
+    const kindMember = addMajor(r, { lane: "claude", ...kind, description: "kind report merged into production" });
+    tools.link_duplicate.run({ run_id: r.run_id, finding_id: kindMember.id, duplicate_of: prodRoot.id });
+    const kindRoot = addMajor(r, { ...kind, description: "kind report, production merged in" });
+    const prodMember = addMajor(r, { lane: "claude", ...inDiff, description: "production defect merged into kind" });
+    tools.link_duplicate.run({ run_id: r.run_id, finding_id: prodMember.id, duplicate_of: kindRoot.id });
+    assert.equal(findingOf(r, kindMember.id).merged_into, prodRoot.id, where);
+    assert.equal(findingOf(r, prodMember.id).merged_into, kindRoot.id, where);
+    const g = gate(r);
+    for (const id of [prodRoot.id, kindRoot.id]) {
+      assert.ok(g.unadjudicated_must_fix.includes(id), `${where}: ${id} stays must-fix`);
+      assert.ok(!(g.capped_non_blocking ?? []).some((d) => d.id === id), `${where}: ${id} is not capped`);
+    }
+    assert.equal(g.gate, "HELD", where);
+  }
+});
+
+test("P-3.2 link_duplicate of a test_hardening or coverage report and a blocking CRITICAL keeps the defect must-fix in either direction", () => {
+  for (const kind of [{ test_hardening: true, severity: "MINOR" }, { coverage: true, severity: "MAJOR" }]) {
+    const where = JSON.stringify(kind);
+    const r = newRun();
+    const prodRoot = add(r, { severity: "CRITICAL", lane: "codex", ...CLAIM, description: "critical production defect, kind merged in" });
+    const kindMember = add(r, { lane: "claude", ...CLAIM, ...kind, description: "kind report merged into critical" });
+    tools.link_duplicate.run({ run_id: r.run_id, finding_id: kindMember.id, duplicate_of: prodRoot.id });
+    const kindRoot = add(r, { lane: "codex", ...CLAIM, ...kind, description: "kind report, critical merged in" });
+    const prodMember = add(r, { severity: "CRITICAL", lane: "claude", ...CLAIM, description: "critical production defect merged into kind" });
+    tools.link_duplicate.run({ run_id: r.run_id, finding_id: prodMember.id, duplicate_of: kindRoot.id });
+    assert.equal(findingOf(r, kindMember.id).merged_into, prodRoot.id, where);
+    assert.equal(findingOf(r, prodMember.id).merged_into, kindRoot.id, where);
+    const g = gate(r);
+    for (const id of [prodRoot.id, kindRoot.id]) {
+      assert.equal(defectOf(stateOf(r), id).severity, "CRITICAL", `${where}: ${id} keeps the CRITICAL severity`);
+      assert.ok(g.unadjudicated_must_fix.includes(id), `${where}: ${id} stays must-fix`);
+      assert.ok(!(g.capped_non_blocking ?? []).some((d) => d.id === id), `${where}: ${id} is not capped`);
+    }
+    assert.equal(g.gate, "HELD", where);
+  }
+});
+
+test("P-2.1 the SPEC_FLOW_REVIEW fallback persists a NOTE test_hardening receipt and repairs an errored receipt to NOTE on v1 and v0", () => {
+  for (const review_contract_version of [1, 0]) for (const reachability of [false, true]) {
+    const where = `v${review_contract_version} reachability=${reachability}`;
+    const ok = newRun({ reachability, review_contract_version });
+    const { receipt: note } = reviewIn(ok, "codex", [minorTH({ severity: "NOTE" })]);
+    assert.ok(note, `${where}: a handed-in NOTE review is receipt-checked`);
+    assert.equal(note.error, undefined, where);
+    assert.equal(note.findings.length, 1, where);
+    assert.equal(note.findings[0].severity, "NOTE", where);
+    assert.equal(note.findings[0].test_hardening, true, where);
+    const persisted = stateOf(ok).lanes.codex.results.at(-1).review_reconciliation;
+    assert.equal(persisted.error, undefined, where);
+    assert.equal(persisted.findings[0].severity, "NOTE", where);
+    assert.equal(persisted.findings[0].test_hardening, true, where);
+
+    const bad = newRun({ reachability, review_contract_version });
+    const { receipt, rev } = reviewIn(bad, "codex", [minorTH({ severity: "MAJOR", ...CLAIM })]);
+    assert.match(receipt?.error ?? "", /test_hardening finding is MINOR or NOTE/, where);
+    const entry = add(bad, { severity: "NOTE", lane: "codex", test_hardening: true });
+    const resolutions = [{ local_id: "D1", disposition: "new", finding_id: entry.id, evidence: "new" }];
+    const repaired = reconcile(bad, "codex", resolutions, { review_result: review(rev, minorTH({ severity: "NOTE" })), count_mismatch_evidence: "the hardening note is NOTE" });
+    assert.deepEqual(repaired.pending, [], where);
+    const fixed = stateOf(bad).lanes.codex.results.at(-1).review_reconciliation;
+    assert.equal(fixed.error, undefined, where);
+    assert.equal(fixed.findings[0].severity, "NOTE", where);
+    assert.equal(fixed.findings[0].test_hardening, true, where);
+    assert.equal(fixed.resolutions.D1.finding_id, entry.id, where);
+    assert.equal(findingOf(bad, entry.id).test_hardening, true, where);
+  }
+});
+
+test("P-3.1 a test_hardening or coverage local finding never maps as new onto a CRITICAL entry, open or fix-locked", () => {
+  for (const locked of [false, true]) {
+    const r = newRun();
+    if (locked) lock(r);
+    const { receipt } = reviewIn(r, "codex", [
+      minorTH({ local_id: "TH" }),
+      minorTH({ local_id: "THN", severity: "NOTE" }),
+      minorCov({ local_id: "COV" }),
+      minorCov({ local_id: "COVN", severity: "NOTE" }),
+      major({ local_id: "MCOV", coverage: true, description: "a MAJOR coverage gap" }),
+    ]);
+    assert.ok(receipt, `locked=${locked}: the review is receipt-checked`);
+    assert.equal(receipt.error, undefined, `locked=${locked}`);
+    assert.deepEqual(receipt.findings.map((x) => x.local_id), ["TH", "THN", "COV", "COVN", "MCOV"], `locked=${locked}`);
+    const critical = (extra) => add(r, { severity: "CRITICAL", lane: "codex", ...CLAIM, ...(locked ? { scope: "in_diff" } : {}), ...extra });
+    const prod = critical({ description: "critical production defect" });
+    const gd = critical({ gate_defect: true, description: "the check ran no test" });
+    const stakes = critical({ scope_kind: "stakes", description: "a critical stake" });
+    const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const targets = [[prod, "a CRITICAL finding"], [gd, "a gate defect"], [stakes, "a stakes finding"]];
+    const refusal = (local, target, label) => {
+      if (local.startsWith("TH")) return new RegExp(`\\b${literal(`${local} is test_hardening: it cannot become ${target.id}, ${label} `)}`);
+      if (target === prod) return new RegExp(`\\b${literal(`${local} is a ${{ COV: "MINOR", COVN: "NOTE", MCOV: "MAJOR" }[local]} coverage finding: it cannot become ${target.id}, a CRITICAL finding `)}`);
+      return new RegExp(`\\b${literal(`${local} is a coverage finding: it cannot become ${target.id}, ${label} it does not share`)}$`);
+    };
+    for (const local of ["TH", "THN", "COV", "COVN", "MCOV"]) for (const [target, label] of targets) {
+      const refused = refusal(local, target, label);
+      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect" }]), refused);
+      unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: target.id, evidence: "same defect", downgrade_evidence: "EDGE" }]), refused);
+    }
+    const g = gate(r);
+    for (const target of [prod, gd, stakes]) {
+      assert.equal(findingOf(r, target.id).test_hardening, undefined, `locked=${locked} ${target.id}`);
+      assert.notEqual(findingOf(r, target.id).coverage, true, `locked=${locked} ${target.id}`);
+      assert.ok(g.unadjudicated_must_fix.includes(target.id), `locked=${locked}: ${target.id} stays must-fix`);
+      assert.ok(!(g.capped_non_blocking ?? []).some((d) => d.id === target.id), `locked=${locked}: ${target.id} is not capped`);
+    }
+    assert.equal(g.gate, "HELD");
+  }
 });
