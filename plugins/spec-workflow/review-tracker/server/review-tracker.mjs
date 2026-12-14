@@ -2967,6 +2967,15 @@ function flaggedGateDefects(reviews) {
   }
   return [...out.values()];
 }
+function flaggedStakes(reviews) {
+  const out = new Map();
+  for (const r of reviews) for (const f of Array.isArray(r?.findings) ? r.findings : []) {
+    if (f?.scope_kind !== "stakes" || !validLocalId(f.local_id) || !SEVERITIES.includes(f.severity)) continue;
+    const prev = out.get(f.local_id);
+    if (!prev || SEVERITIES.indexOf(f.severity) < SEVERITIES.indexOf(prev.severity)) out.set(f.local_id, { local_id: f.local_id, severity: f.severity });
+  }
+  return [...out.values()];
+}
 const REACHABILITY_REF = /^\S+:\d+(-\d+)?$/;
 const filled = (v) => typeof v === "string" && v.trim() !== "";
 function reachabilityProblem(f, { monotonicGate = false } = {}) {
@@ -2989,12 +2998,18 @@ function reachabilityProblem(f, { monotonicGate = false } = {}) {
 function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false, monotonicGate = false } = {}) {
   // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
   let gateDefects = [];
+  let stakes = [];
   try {
     let value;
-    try { value = structured ?? extractStructuredReview(raw); } catch (e) { gateDefects = flaggedGateDefects(e.candidates ?? []); throw e; }
+    try { value = structured ?? extractStructuredReview(raw); } catch (e) {
+      gateDefects = flaggedGateDefects(e.candidates ?? []);
+      if (monotonicGate === true) stakes = flaggedStakes(e.candidates ?? []);
+      throw e;
+    }
     // before any other check: a malformed sibling or version must not drop the flag from the errored receipt. The floor
     // is the flagged severity when it is CRITICAL, else MAJOR; an ID the receipt rules would refuse cannot be matched.
     gateDefects = flaggedGateDefects([value]);
+    if (monotonicGate === true) stakes = flaggedStakes([value]);
     if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
     if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
     if (target?.snapshot && value.reviewed_revision.trim() !== target.snapshot) {
@@ -3037,7 +3052,7 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       countMismatch = { declared: mustFix, structured: count, evidence: countMismatchEvidence };
     }
     return { ...value, ...(countMismatch ? { count_mismatch: countMismatch } : {}), review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
-  } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}) }; }
+  } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}), ...(stakes.length ? { stakes_findings: stakes } : {}) }; }
 }
 
 const isStakesEntry = (x) => (x?.claim?.scope_kind ?? x?.scope_kind) === "stakes";
@@ -3062,14 +3077,28 @@ function holdsAlone(state, f) {
     (f.severity === "MAJOR" && f.test_hardening !== true && !(fixLocked(state) && (f.coverage === true || f.diff_scope === "OUTSIDE-DIFF")));
 }
 
-function monotonicNewMapping(state, lane, f, reported, effective) {
+const reportsOfView = (view) => view?.reports ?? [];
+const viewIsStakes = (view) => reportsOfView(view).some((r) => r.scope_kind === "stakes");
+const viewIsGateDefect = (view) => reportsOfView(view).some((r) => r.gate_defect === true);
+const freshEntry = (state, reported) => reported.cycle_added === state.cycle && !reported.merged_into && !reported.carried_from &&
+  !(reported.independent_reports ?? []).length && !state.findings.some((m) => m.merged_into === reported.id);
+
+function monotonicProtectionKept(f, ledger, view, disposition) {
+  if (f.scope_kind === "stakes" && !viewIsStakes(view))
+    throw new ToolError(`${f.local_id} is a stakes finding: ${ledger.id} carries no stakes report, so the mapping would drop its protection (ledger_add it with scope_kind stakes, as its own entry or with duplicate_of)`);
+  if (disposition === "duplicate" && f.gate_defect === true && !viewIsGateDefect(view))
+    throw new ToolError(`${f.local_id} is a gate defect: ${ledger.id} carries no gate_defect report, so the mapping would drop its protection (ledger_add it with gate_defect)`);
+}
+
+function monotonicNewMapping(state, lane, f, reported, effective, view) {
   const id = f.local_id;
   const other = newTargetsOf(state, reported.id).find((t) => !(t.lane === lane && t.local_id === id));
   if (other) throw new ToolError(`${reported.id} is already the new ledger entry of ${other.lane}/${other.local_id}: map ${id} to its own entry, or as a duplicate`);
   const blockingEntry = isBlockingSeverity(reported.severity) || isBlockingSeverity(effective);
   const blockingFinding = isBlockingSeverity(f.severity) || isProtected(f);
-  if (f.test_hardening === true && (blockingEntry || isProtected(reported)))
-    throw new ToolError(`${id} is test_hardening: it cannot become ${reported.id}, a ${isProtected(reported) ? (reported.gate_defect === true ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
+  const protectedDefect = isProtected(reported) || viewIsStakes(view) || viewIsGateDefect(view);
+  if (f.test_hardening === true && (blockingEntry || protectedDefect))
+    throw new ToolError(`${id} is test_hardening: it cannot become ${reported.id}, a ${protectedDefect ? (reported.gate_defect === true || viewIsGateDefect(view) ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
   if (f.test_hardening !== true && blockingFinding && reported.test_hardening === true)
     throw new ToolError(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
   if (f.coverage === true) {
@@ -3077,14 +3106,12 @@ function monotonicNewMapping(state, lane, f, reported, effective) {
     if (!sameProtection) {
       if (isProtected(reported)) throw new ToolError(`${id} is a coverage finding: it cannot become ${reported.id}, a ${reported.gate_defect === true ? "gate defect" : "stakes finding"} it does not share`);
       if ((G.SEV_RANK[effective] ?? -1) > (G.SEV_RANK[f.severity] ?? -1)) throw new ToolError(`${id} is a ${f.severity} coverage finding: it cannot become ${reported.id}, a ${effective} finding (map it to its own entry)`);
-      const fresh = reported.cycle_added === state.cycle && !reported.merged_into && !reported.carried_from &&
-        !(reported.independent_reports ?? []).length && !state.findings.some((m) => m.merged_into === reported.id);
-      if (!fresh) throw new ToolError(`${id} is a coverage finding: ${reported.id} already carries other reports; map it to a fresh entry of its own`);
+      if (!freshEntry(state, reported)) throw new ToolError(`${id} is a coverage finding: ${reported.id} already carries other reports; map it to a fresh entry of its own`);
     }
   } else if (blockingFinding && !isProtected(f) && reported.coverage === true && !isProtected(reported)) {
     throw new ToolError(`${reported.id} is a coverage entry: ${id} is a blocking production finding and needs its own entry`);
   }
-  if (f.test_hardening === true && (reported.test_hardening === true || (!blockingEntry && !isProtected(reported)))) reported.test_hardening = true;
+  if (f.test_hardening === true && reported.test_hardening !== true && freshEntry(state, reported)) reported.test_hardening = true;
 }
 
 tools.reconcile_review = {
@@ -3106,6 +3133,14 @@ tools.reconcile_review = {
         const now = replacement.findings.find((f) => f.local_id === old.local_id);
         if (!now || now.gate_defect !== true || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
           throw new ToolError(`${old.local_id} is a gate defect in the returned review: a replacement review_result keeps it, flagged, at ${old.severity} or above`);
+      }
+      if (state.monotonic_gate === true) {
+        const priorStakes = !prior ? [] : prior.error ? prior.stakes_findings ?? [] : flaggedStakes([prior]);
+        for (const old of priorStakes) {
+          const now = replacement.findings.find((f) => f.local_id === old.local_id);
+          if (!now || now.scope_kind !== "stakes" || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
+            throw new ToolError(`${old.local_id} is a stakes finding in the returned review: a replacement review_result keeps it scope_kind stakes at ${old.severity} or above`);
+        }
       }
       if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
         (result.review_reconciliation_history ??= []).push(result.review_reconciliation ?? null);
@@ -3136,9 +3171,19 @@ tools.reconcile_review = {
           if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
         }
         if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
-        if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective);
+        if (state.monotonic_gate === true && !retry) monotonicProtectionKept(f, ledger, view, resolution.disposition);
+        const kindsBefore = { gate_defect: reported.gate_defect, coverage: reported.coverage, test_hardening: reported.test_hardening };
+        if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective, view);
         if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
         if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
+        if (state.monotonic_gate === true && !retry && view?.must_fix && !view.capped_reason && G.defectOf(state, ledger.id)?.capped_reason) {
+          for (const [key, value] of Object.entries(kindsBefore)) if (value === undefined) delete reported[key]; else reported[key] = value;
+          throw new ToolError(`${f.local_id} would cap ${ledger.id}, which holds the gate now: map it to an entry of its own (ledger_add it with the same coverage/test_hardening classification)`);
+        }
+      }
+      if (resolution.disposition === "deferred" && state.monotonic_gate === true) {
+        if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred at any severity`);
+        if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
       }
       if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true) && !fixLockDeferrable(state, f)) {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);

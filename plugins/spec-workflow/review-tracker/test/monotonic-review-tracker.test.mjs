@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { discretionaryFindings } from "../server/gate-model.mjs";
+import { makeRepo, installFakeDocker } from "./helpers/realign.mjs";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(TD, "../server/review-tracker.mjs");
@@ -169,6 +170,12 @@ test("P-2.1 the SPEC_FLOW_REVIEW fallback at record_result checks test_hardening
     assert.ok(okReceipt, `${where}: a handed-in review is receipt-checked`);
     assert.equal(okReceipt.error, undefined, where);
     assert.equal(okReceipt.findings[0].test_hardening, true);
+    const note = reviewIn(newRun({ reachability, review_contract_version }), "codex", [minorTH({ severity: "NOTE" })]).receipt;
+    assert.equal(note?.error, undefined, `${where} NOTE`);
+    for (const [finding, pattern] of [
+      [minorTH({ severity: "CRITICAL", ...CLAIM }), /test_hardening finding is MINOR or NOTE/],
+      [minorTH({ test_hardening: "yes" }), /test_hardening must be true or false/],
+    ]) assert.match(reviewIn(newRun({ reachability, review_contract_version }), "codex", [finding]).receipt?.error ?? "", pattern, where);
 
     const bad = newRun({ reachability, review_contract_version });
     const { receipt, rev } = reviewIn(bad, "codex", [minorTH({ severity: "MAJOR", ...CLAIM })]);
@@ -176,6 +183,7 @@ test("P-2.1 the SPEC_FLOW_REVIEW fallback at record_result checks test_hardening
     const entry = add(bad, { severity: "MINOR", lane: "codex", test_hardening: true });
     const resolutions = [{ local_id: "D1", disposition: "new", finding_id: entry.id, evidence: "new" }];
     assert.throws(() => reconcile(bad, "codex", resolutions, { review_result: review(rev, minorTH({ gate_defect: true, severity: "MAJOR", ...CLAIM })) }), /test_hardening/, where);
+    assert.throws(() => reconcile(bad, "codex", resolutions, { review_result: review(rev, minorTH({ severity: "CRITICAL", ...CLAIM })), count_mismatch_evidence: "x" }), /MINOR or NOTE/, where);
     const repaired = reconcile(bad, "codex", resolutions, { review_result: review(rev, minorTH()), count_mismatch_evidence: "the hardening note is MINOR" });
     assert.deepEqual(repaired.pending, [], where);
     assert.equal(stateOf(bad).lanes.codex.results.at(-1).review_reconciliation.error, undefined, where);
@@ -455,4 +463,139 @@ test("P-6.1 capped findings skip adjudicate: next_action hands off to close_run,
     tools.adjudicate.run({ run_id: r.run_id, finding_id: eligible.id, disposition: "ADOPTED", evidence: "checked" });
     assert.ok(discretionaryFindings(stateOf(r), 5).some((d) => d.finding_id === eligible.id && d.disposition === "scheduled"));
   }
+});
+
+function argumentIn(r, findings) {
+  const { a, rev } = assign(r, "codex");
+  const mustFix = findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
+  fs.writeFileSync(a.output_file, mustFix ? `VERDICT: FIX-FIRST (${mustFix} must-fix)\n` : "VERDICT: SHIP\n");
+  tools.record_result.run({ run_id: r.run_id, lane: "codex", review_result: review(rev, ...findings) });
+  return stateOf(r).lanes.codex.results.at(-1).review_reconciliation;
+}
+
+test("P-2.1 record_result with review_result checks test_hardening on v1 and v0, with and without reachability_rules", () => {
+  for (const review_contract_version of [1, 0]) for (const reachability of [false, true]) {
+    const where = `v${review_contract_version} reachability=${reachability}`;
+    for (const severity of ["MINOR", "NOTE"]) {
+      const receipt = argumentIn(newRun({ reachability, review_contract_version }), [minorTH({ severity })]);
+      assert.ok(receipt, `${where}: a review_result argument is receipt-checked`);
+      assert.equal(receipt.error, undefined, `${where} ${severity}`);
+      assert.equal(receipt.findings[0].test_hardening, true);
+    }
+    for (const [finding, pattern] of [
+      [minorTH({ severity: "MAJOR", ...CLAIM }), /test_hardening finding is MINOR or NOTE/],
+      [minorTH({ severity: "CRITICAL", ...CLAIM }), /test_hardening finding is MINOR or NOTE/],
+      [minorTH({ severity: "MAJOR", gate_defect: true, ...CLAIM }), /never a gate defect/],
+      [minorTH({ test_hardening: "yes" }), /test_hardening must be true or false/],
+    ]) assert.match(argumentIn(newRun({ reachability, review_contract_version }), [finding])?.error ?? "", pattern, where);
+    if (reachability) {
+      const plain = argumentIn(newRun({ monotonic: false, reachability, review_contract_version }), [minorTH()]);
+      assert.match(plain?.error ?? "", /D1: reachability required/, `${where}: no exemption without monotonic_gate`);
+    }
+  }
+});
+
+let runtimeRoot = null;
+function runtimeRun(name, lanes = [{ lane: "codex", role: "verify" }, { lane: "claude", role: "verify" }]) {
+  if (!runtimeRoot) {
+    runtimeRoot = path.join(root, "runtime");
+    fs.mkdirSync(runtimeRoot, { recursive: true });
+    installFakeDocker(runtimeRoot, { exec: [{ when: "echo hardening: observed", stdout: "hardening: observed\n" }] });
+  }
+  const repo = makeRepo(runtimeRoot, `${name}-${++runs}`, { stateDir: process.env.REVIEW_TRACKER_STATE_DIR });
+  const run = tools.create_run.run({ name, base_dir: repo, lanes, runtime: {}, confirmation_scope: "full", monotonic_gate: true });
+  const prompt = path.join(runtimeRoot, `${path.basename(repo)}.prompt.md`);
+  fs.writeFileSync(prompt, "review this\n");
+  return { run, run_id: run.run_id, base: repo, prompt };
+}
+async function verifiedReceipt(run_id, claim) {
+  const dep = await tools.start_deployment.run({ run_id });
+  try {
+    const got = await tools.run_claim_check.run({ run_id, deployment_id: dep.deployment_id, claim, service: "web", argv: ["echo", "hardening: observed"], expected: "hardening: observed", observation: "the check runs" });
+    assert.equal(got.outcome, "verified");
+    return got.evidence_id;
+  } finally {
+    await tools.stop_deployment.run({ run_id, deployment_id: dep.deployment_id });
+  }
+}
+
+test("P-2.2 on a runtime run, unadjudicated and ADOPTED-on-a-verified-receipt capped findings report capped_non_blocking and leave the gate to the uncapped control", async () => {
+  const r = runtimeRun("mono-runtime-status");
+  const open = addMajor(r, { test_hardening: true, description: "open hardening" });
+  const adopted = addMajor(r, { test_hardening: true, description: "adopted hardening" });
+  const control = addMajor(r, { description: "production defect" });
+  const adoptedReceipt = await verifiedReceipt(r.run_id, adopted.id);
+  tools.adjudicate.run({ run_id: r.run_id, finding_id: adopted.id, disposition: "ADOPTED", evidence: adoptedReceipt });
+  assert.equal(findingOf(r, adopted.id).runtime_disposition, adoptedReceipt);
+
+  const g = tools.gate_status.run({ run_id: r.run_id });
+  const claims = Object.fromEntries(g.runtime_claims.map((c) => [c.claim, c.status]));
+  assert.equal(claims[open.id], "capped_non_blocking");
+  assert.equal(claims[adopted.id], "capped_non_blocking");
+  assert.equal(claims[control.id], "pending");
+  assert.ok(!g.reasons.some((x) => x.includes(open.id) || x.includes(adopted.id)), g.reasons.join("; "));
+  assert.ok(g.reasons.some((x) => x.includes(control.id)), "the uncapped control holds the gate");
+});
+
+test("P-6.1 on a runtime run next_action asks for no adjudication of a capped finding, only of the uncapped control", async () => {
+  const r = runtimeRun("mono-runtime-next", [{ lane: "codex", role: "verify" }]);
+  reviewIn(r, "codex", []);
+  const capped = addMajor(r, { test_hardening: true });
+  const steps = () => tools.next_action.run({ run_id: r.run_id }).now ?? [];
+  const mentions = (id) => steps().some((s) => JSON.stringify(s.args ?? {}).includes(id));
+  assert.ok(!mentions(capped.id), JSON.stringify(steps()));
+  assert.ok(!steps().some((s) => s.tool === "adjudicate"), JSON.stringify(steps()));
+  const control = addMajor(r, { description: "production defect" });
+  assert.ok(mentions(control.id), JSON.stringify(steps()));
+  assert.ok(!mentions(capped.id), JSON.stringify(steps()));
+});
+
+test("P-3.1 on a fix-locked cycle no coverage or test_hardening finding maps as new onto an IN-DIFF MAJOR, in either order", () => {
+  const r = newRun();
+  lock(r);
+  reviewIn(r, "codex", [
+    major({ local_id: "COV", coverage: true, diff_scope: "OUTSIDE-DIFF" }),
+    minorCov({ local_id: "MCOV" }),
+    minorTH({ local_id: "TH" }),
+    major({ local_id: "P1", description: "a production regression", diff_scope: "IN-DIFF" }),
+  ]);
+  const prod = addMajor(r, { scope: "in_diff" });
+  for (const local of ["COV", "MCOV", "TH"])
+    unchanged(r, () => reconcile(r, "codex", [{ local_id: local, disposition: "new", finding_id: prod.id, evidence: "same", ...(local === "COV" ? {} : { downgrade_evidence: "EDGE" }) }]));
+  const covEntry = addMajor(r, { coverage: true, scope: "outside_diff", description: "a coverage entry" });
+  unchanged(r, () => reconcile(r, "codex", [{ local_id: "P1", disposition: "new", finding_id: covEntry.id, evidence: "same" }]));
+  const g = gate(r);
+  assert.ok(g.unadjudicated_must_fix.includes(prod.id));
+  assert.equal(g.gate, "HELD");
+});
+
+test("P-3.1 test_hardening is never copied onto an entry from an earlier cycle", () => {
+  const r = newRun({ lanes: [{ lane: "codex", role: "verify" }] });
+  reviewIn(r, "codex", []);
+  const old = add(r, { severity: "MINOR", lane: "codex", description: "an earlier MINOR" });
+  tools.next_cycle.run({ run_id: r.run_id, force: true });
+  assert.equal(stateOf(r).cycle, 2);
+  reviewIn(r, "codex", [minorTH()]);
+  reconcile(r, "codex", [{ local_id: "D1", disposition: "new", finding_id: old.id, evidence: "hardening" }]);
+  assert.notEqual(findingOf(r, old.id).test_hardening, true);
+});
+
+test("P-3.1 a repair of an errored receipt cannot drop a stakes finding's classification", () => {
+  const r = newRun();
+  const { a, rev } = assign(r, "codex");
+  const stake = major({ scope_kind: "stakes" });
+  fs.writeFileSync(a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify(review(rev, stake))}\nVERDICT: SHIP\n`);
+  tools.record_result.run({ run_id: r.run_id, lane: "codex" });
+  const errored = stateOf(r).lanes.codex.results.at(-1).review_reconciliation;
+  assert.match(errored.error, /differs from structured finding count/);
+  assert.deepEqual(errored.stakes_findings, [{ local_id: "D1", severity: "MAJOR" }]);
+  for (const replacement of [major({ scope_kind: "requirement" }), major({ scope_kind: "stakes", severity: "MINOR" }), major({ local_id: "D2", scope_kind: "stakes" })])
+    unchanged(r, () => reconcile(r, "codex", [], { review_result: review(rev, replacement), count_mismatch_evidence: "the structured list is complete" }), /stakes finding in the returned review/);
+  reconcile(r, "codex", [], { review_result: review(rev, stake), count_mismatch_evidence: "the structured list is complete" });
+  assert.equal(stateOf(r).lanes.codex.results.at(-1).review_reconciliation.error, undefined);
+  const plain = newRun({ monotonic: false });
+  const p = assign(plain, "codex");
+  fs.writeFileSync(p.a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify(review(p.rev, stake))}\nVERDICT: SHIP\n`);
+  tools.record_result.run({ run_id: plain.run_id, lane: "codex" });
+  reconcile(plain, "codex", [], { review_result: review(p.rev, major()), count_mismatch_evidence: "complete" });
 });
