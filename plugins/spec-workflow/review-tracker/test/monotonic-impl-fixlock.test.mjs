@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, drivers, read, write, refused } from "./helpers/realign.mjs";
@@ -23,18 +24,19 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const CLAIMS = ["AC-1", "AC-2", "AC-3"];
 const RECEIPT = { argv: ["echo", "finding: ok"], line: "finding: ok" };
+const FIXED_LINE = "finding: fixed";
 let n = 0;
 async function build(params = {}) {
   const dir = path.join(root, `b${++n}`);
   fs.mkdirSync(dir);
-  installFakeDocker(dir, { exec: [...execRules(CLAIMS), { when: "echo finding: ok", stdout: "finding: ok\n" }] });
+  const docker = installFakeDocker(dir, { exec: [...execRules(CLAIMS), { when: "echo finding: ok", stdout: "finding: ok\n" }] });
   const repo = makeRepo(dir, "repo", { stateDir, files: { "README.md": "fixture\n" } });
   const plan = path.join(dir, "build.plan.md");
   write(plan, planText({ steps: 3 }));
   const all = { repro_citations: false, lane_iter_cap: 1, ...params };
   const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts: { steps: 3 }, runtime: runtimeFor(CLAIMS), params: all });
   const call = { plan_path: plan, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(CLAIMS), ...all };
-  return { run, repo, call, state: () => read(run.state_file) };
+  return { run, repo, call, docker, state: () => read(run.state_file) };
 }
 
 const fill = (i, lines) => `mkdir -p src && echo ok > src/f${i}.txt && seq 1 ${lines} > src/app${i}.mjs && git add -A && git commit -qm f${i}`;
@@ -79,11 +81,11 @@ async function voteClean(gate) {
   }
 }
 const openGate = (b) => d.call("open_wave_gate", { run_id: b.run.run_id });
-async function receipt(gateId, claim) {
+async function receipt(gateId, claim, verdict = "verified", line = RECEIPT.line) {
   const dep = await tools.start_deployment.run({ run_id: gateId });
   try {
-    const got = await tools.run_claim_check.run({ run_id: gateId, deployment_id: dep.deployment_id, claim, service: "web", argv: RECEIPT.argv, expected: RECEIPT.line, observation: "fixture check", level: "unit" });
-    assert.equal(got.outcome, "verified", JSON.stringify(got));
+    const got = await tools.run_claim_check.run({ run_id: gateId, deployment_id: dep.deployment_id, claim, service: "web", argv: RECEIPT.argv, expected: line, verdict, observation: "fixture check", level: "unit" });
+    assert.equal(got.outcome, verdict, JSON.stringify(got));
     return got.evidence_id;
   } finally {
     await tools.stop_deployment.run({ run_id: gateId, deployment_id: dep.deployment_id });
@@ -481,4 +483,94 @@ test("P-6.1 on a monotonic build adopted lists ADOPTED must-fix defects only, ne
   const gs = gateState(b);
   assert.equal(gs.findings.find((x) => x.id === blocking.id).capped_settled, undefined);
   assert.equal(gs.findings.find((x) => x.id === capped.id).disposition, "ADOPTED");
+});
+
+async function runFixLane(b, task) {
+  const lane = await d.call("assign_lane_iteration", { run_id: b.run.run_id, task_id: task });
+  const env = { ...process.env, SPEC_RALPH_EXECUTOR_CMD: "seq 1 45 > src/app1.mjs && git add -A && git commit -qm fix" };
+  delete env.NODE_TEST_CONTEXT;
+  const ran = spawnSync("/bin/sh", ["-c", lane.command], { encoding: "utf8", timeout: 120000, env });
+  assert.equal(ran.status, 0, ran.stderr);
+  const dep = await tools.start_deployment.run({ run_id: b.run.run_id, lane_id: lane.lane_id });
+  try {
+    const got = await tools.run_claim_check.run({ run_id: b.run.run_id, deployment_id: dep.deployment_id, claim: task, service: "web", argv: RECEIPT.argv, expected: RECEIPT.line, observation: "the fix holds", level: "unit" });
+    assert.equal(got.outcome, "verified", JSON.stringify(got));
+  } finally {
+    await tools.stop_deployment.run({ run_id: b.run.run_id, deployment_id: dep.deployment_id });
+  }
+  const rec = await d.call("record_lane_iteration", { run_id: b.run.run_id, lane_id: lane.lane_id });
+  assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
+  await d.attest(b.run, lane.lane_id, task);
+}
+
+async function finalFixWave(params) {
+  const b = await build({ monotonic_gate: true, review_boundary_interval: 5, ...params });
+  await landWave(b, ["T-1", "T-2", "T-3"]);
+  const g1 = await openGate(b);
+  assert.equal(g1.gate_scope.scope, "full", JSON.stringify(g1.gate_scope));
+  const gateId = g1.gate_run_id;
+  await voteClean(g1);
+  const reporter = g1.gate_lanes.find((l) => l.role !== "verify").lane;
+  const defect = await addFinding(gateId, { severity: "MAJOR", lane: reporter, ...CLAIM, description: "src/app1.mjs:1 the sync drops the change" });
+  const defectReceipt = await receipt(gateId, defect.id);
+  await d.call("adjudicate", { run_id: gateId, finding_id: defect.id, disposition: "ADOPTED", evidence: defectReceipt });
+  const rec1 = await d.call("record_wave_gate", { run_id: b.run.run_id });
+  assert.equal(rec1.gate, "HELD", JSON.stringify(rec1.reasons));
+  assert.deepEqual(rec1.adopted, [defect.id]);
+  assert.equal(rec1.new_tasks.length, 1);
+  const fixTask = rec1.new_tasks[0];
+  assert.equal(taskIn(b.state(), fixTask).source, "gate-finding");
+  await route(b, fixTask);
+  await runFixLane(b, fixTask);
+  await d.merge(b.run);
+  assert.ok(b.state().tasks.every((t) => t.status === "done"), JSON.stringify(b.state().tasks.map((t) => [t.id, t.status])));
+  const g2 = await openGate(b);
+  return { b, gateId, defect, defectReceipt, fixTask, g2 };
+}
+
+for (const policy of ["reduced", "adaptive-v1"]) {
+  test(`P-4.1 ${policy}: a real gate-finding task landed as the final wave gets the light lock, not the final-completion full gate, and the run closes complete`, async () => {
+    const { b, gateId, defect, defectReceipt, fixTask, g2 } = await finalFixWave({ review_policy: policy });
+    assertLocked(b, g2);
+    assert.equal(gateState(b).gate_routing.closing, true);
+    assert.deepEqual(g2.carried_findings.map((f) => [f.finding_id, f.task_id]), [[defect.id, fixTask]]);
+    b.docker.setControl({ exec: [...execRules(CLAIMS), { when: "echo finding: ok", stdout: `${FIXED_LINE}\n` }] });
+    const fixed = await receipt(gateId, defect.id, "contradicted", FIXED_LINE);
+    await d.call("adjudicate", { run_id: gateId, finding_id: defect.id, disposition: "ADOPTED", force: true, cycle_fixed: g2.cycle, evidence: defectReceipt, note: `${fixTask} landed the fix` });
+    await voteClean(g2);
+    const verify = g2.gate_lanes.find((l) => l.role === "verify").lane;
+    await d.call("attest", { run_id: gateId, lane: verify, attestations: [{ finding_id: defect.id, stance: "FIXED", evidence: fixed }] });
+    const rec2 = await d.call("record_wave_gate", { run_id: b.run.run_id });
+    assert.equal(rec2.gate, "OPEN", JSON.stringify(rec2.reasons));
+    assert.deepEqual(rec2.new_tasks, []);
+    assert.equal(b.state().waves.at(-1).gate_scope.fix_only, true);
+    assert.deepEqual(d.call("impl_status", { run_id: b.run.run_id }).completion_blockers, []);
+    const closed = await d.call("close_impl_run", { run_id: b.run.run_id, outcome: "complete" });
+    assert.equal(closed.outcome, "complete", JSON.stringify(closed));
+  });
+}
+
+test("P-6.1 on a runtime locked gate whose only open findings are capped, gate_status is OPEN and next_action hands off record_wave_gate, which records OPEN", async () => {
+  const { b, g2 } = await fixWave({ light_gate_max_lines: 0 });
+  assertLocked(b, g2);
+  const gateId = g2.gate_run_id;
+  assert.ok(gateState(b).runtime, "the gate run is a runtime run");
+  await voteClean(g2);
+  const capped = await addFinding(gateId, { severity: "MAJOR", coverage: true, ...CLAIM, description: "src/app2.mjs:3 the retry count is not pinned" });
+  const status = d.call("gate_status", { run_id: gateId });
+  assert.equal(status.gate, "OPEN", JSON.stringify(status.reasons));
+  assert.ok(status.capped_non_blocking.some((x) => x.id === capped.id && x.capped_reason === "fix_lock"), JSON.stringify(status.capped_non_blocking));
+  const next = d.call("next_action", { run_id: gateId });
+  assert.equal(next.phase, "handoff", JSON.stringify(next));
+  assert.equal(next.gate.gate, "OPEN", JSON.stringify(next.gate));
+  assert.ok(!next.now.some((s) => s.tool === "adjudicate"), JSON.stringify(next.now));
+  assert.equal(next.now.length, 1, JSON.stringify(next.now));
+  const [handoff] = next.now;
+  assert.equal(handoff.tool, "record_wave_gate");
+  assert.deepEqual(handoff.args, { run_id: b.run.run_id });
+  const rec = await d.call(handoff.tool, handoff.args);
+  assert.equal(rec.gate, "OPEN", JSON.stringify(rec.reasons));
+  assert.deepEqual(rec.new_tasks, []);
+  assert.deepEqual(rec.adopted, []);
+  assert.deepEqual(b.state().waves.at(-1).gate.capped_settled, [capped.id]);
 });
