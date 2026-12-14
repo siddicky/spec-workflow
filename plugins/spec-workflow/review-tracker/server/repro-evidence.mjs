@@ -130,43 +130,55 @@ export function nodeReportContainerScript(cmd, dir) {
   return { script: lines.join("\n") + "\n", report: plan.report, dir };
 }
 
-const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+const TERMINAL_CONTROL = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -\/]*[@-~]|\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+const normalizedOutput = (text) => String(text ?? "").replace(/\r\n/g, "\n").replace(TERMINAL_CONTROL, "");
 const ZERO_TESTS_NON_RUN = new Set([
   "no tests ran", "zero tests collected", "every test was deselected", "zero tests ran", "no tests to run",
   "no tests were executed", "the test file contains no test", "zero examples ran",
 ]);
 const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
+const MISSING_MODULE_RE = /\bCannot find (?:module|package)\b|\b(?:ERR_)?MODULE_NOT_FOUND\b/;
 
 const NODE_RUNNER_DIAGNOSTIC = /\b(?:testTimeoutFailure|hookFailed)\b|failureType:|^\s*# cancelled [1-9]/im;
 
+// Node's TAP reporter closes a run with its final top-level plan, after every top-level point, followed by the "# tests N"
+// summary. A "1..0" a file prints before its own entry, or a stream cut off before the summary, is not that close.
 function isCompleteNodeTap(report) {
-  const tap = String(report ?? "");
-  if (!/^TAP version \d+/.test(tap)) return false;
-  const plans = [...tap.matchAll(/^1\.\.(\d+)\s*$/gm)];
-  if (!plans.length) return false;
-  return (tap.match(/^(?:not )?ok \d+ - /gm) ?? []).length === Number(plans.at(-1)[1]);
+  const lines = normalizedOutput(report).split("\n");
+  if (!/^TAP version \d+\s*$/.test(lines[0])) return false;
+  const planAt = lines.findLastIndex((line) => /^1\.\.\d+\s*$/.test(line));
+  if (planAt < 0) return false;
+  const points = lines.filter((line) => /^(?:not )?ok \d+ - /.test(line)).length;
+  const subtests = lines.filter((line) => /^# Subtest: /.test(line)).length;
+  const after = lines.slice(planAt + 1);
+  return Number(lines[planAt].match(/^1\.\.(\d+)/)[1]) === points
+    && points >= subtests
+    && !after.some((line) => /^(?:(?:not )?ok \d+ - |# Subtest: |1\.\.\d+)/.test(line))
+    && after.some((line) => /^# tests \d+\s*$/.test(line));
 }
 
-const hasNodeRunnerFailure = (report) => /(?:^|\n)\s*not ok \d+ - /.test(String(report ?? ""))
-  || NODE_RUNNER_DIAGNOSTIC.test(outsideTestTitles(String(report ?? "")));
+const hasNodeRunnerFailure = (report) => /(?:^|\n)\s*not ok \d+ - /.test(normalizedOutput(report))
+  || NODE_RUNNER_DIAGNOSTIC.test(outsideTestTitles(normalizedOutput(report)));
 
 const isCleanCompleteEmptyNodeTap = (report) => isCompleteNodeTap(report) && !hasNodeRunnerFailure(report);
 
-function unresolvedKind({ resultReason, exit, timedOut, killed, text, report, reportReadError, node, entries, missingModule, refusal }) {
+function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, report, reportReadError, node, entries, missingModule, refusal }) {
+  const text = normalizedOutput(rawText);
+  const visible = outsideTestTitles(text);
   const nr = nonRunReason(text);
   const nrCategory = nr ? nr.replace(/\s*\("[\s\S]*$/, "") : null;
   const cleanTap = isCleanCompleteEmptyNodeTap(report);
   const infra = timedOut || killed || reportReadError === true || Boolean(entries?.wrappers > 0)
     || !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128
-    || infrastructureFailure(text) || OS_INFRA_RE.test(outsideTestTitles(String(text ?? "").replace(ANSI, "")))
-    || missingModule || Boolean(runnerOrScriptMissingReason(text))
+    || infrastructureFailure(text) || OS_INFRA_RE.test(visible)
+    || missingModule || MISSING_MODULE_RE.test(visible) || Boolean(runnerOrScriptMissingReason(text))
     || nonRunCategories(text).some((category) => !ZERO_TESTS_NON_RUN.has(category))
     || (Boolean(node && entries) && !cleanTap)
     || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
   if (infra) return "infra";
   const testShape = Boolean(refusal)
-    || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !(node && !entries))
-    || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap)
+    || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !node)
+    || Boolean(node && exit === 0 && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap)
     || (resultReason === "test report does not agree with exit status"
       && ((node && entries && entries.wrappers === 0 && cleanTap) || (!node && exit === 0)));
   return testShape ? "test_shape" : "infra";

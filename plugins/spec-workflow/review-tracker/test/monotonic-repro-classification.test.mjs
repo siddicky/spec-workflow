@@ -151,6 +151,14 @@ test("P-1.1 flagged overlap traps classify fail-closed as infra", () => {
     "missing package script": { cmd: "npm run repro tests/repro.test.mjs", exit: 1, text: 'npm error Missing script: "repro"' },
     "timed out": { cmd: PYTEST_CMD, exit: null, killed: true, text: "no tests ran" },
     "exit 137": { cmd: PYTEST_CMD, exit: 137, text: "no tests ran" },
+    "Node TAP cut off before the summary": { cmd: NODE_CMD, exit: 0, text: "", report: TODO_TAP.slice(0, TODO_TAP.indexOf("# tests")) },
+    "Node TAP with an unresolved file subtest": { cmd: NODE_CMD, exit: 1, text: "", report: "TAP version 13\n1..0\n# Subtest: tests/repro.test.mjs\n" },
+    "OSC-styled missing module beside clean TAP": { cmd: NODE_CMD, exit: 1, text: "\x1b]8;;file:///app\x07Error: Cannot find module 'left-pad'\x1b]8;;\x07", report: TODO_TAP },
+    "colored ECONNREFUSED beside clean TAP": { cmd: NODE_CMD, exit: 1, text: "\x1b[1;31mError: connect \x1b[0mECONNREFUSED 127.0.0.1:5432", report: TODO_TAP },
+    "unknown error code beside clean empty Node TAP, exit 1": { cmd: NODE_CMD, exit: 1, text: "Error: listen EADDRINUSE: address already in use :::3000", report: TODO_TAP },
+    "missing fixture beside clean empty Node TAP, exit 1": { cmd: NODE_CMD, exit: 1, text: "Error: ENOENT: no such file or directory, open '/app/fixture.json'", report: TODO_TAP },
+    "zero-test console line beside clean empty Node TAP, exit 1": { cmd: NODE_CMD, exit: 1, text: "no tests ran", report: TODO_TAP },
+    "carriage-return progress hiding a missing runner": { cmd: PYTEST_CMD, exit: 1, text: "collecting...\r/usr/bin/python: No module named pytest\nno tests ran" },
   };
   for (const [name, run] of Object.entries(cases)) {
     const result = flagged(run);
