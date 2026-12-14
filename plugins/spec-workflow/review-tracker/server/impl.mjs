@@ -18,7 +18,7 @@ import * as Orb from "./orbstack.mjs";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import * as RE from "./repro-container.mjs";
-import { advisorModelFor, buildEffortMap, lightConfig, modelDefaults, resolveModelForEffort, resolveStageRoleDefaults } from "./model-config.mjs";
+import { advisorModelFor, buildEffortMap, lightConfig, loadModelsCatalog, modelDefaults, resolveModelForEffort, resolveStageRoleDefaults, validateGateLanesList } from "./model-config.mjs";
 import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
 import { adaptiveReviewReason, engineeringProfiles, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
@@ -359,10 +359,23 @@ export function declaredPaths(text) {
 const MAX_CANDIDATES = 16;
 const buildEffortFor = (vendor) => buildEffortMap()[vendor] ?? null;
 // Old imported runs without a saved roster retain their original gate contract (loaded from server/models.json).
-const defaultGateLanes = () => resolveStageRoleDefaults().ralph.gate_lanes.map((g) => {
-  const eff = g.effort ?? buildEffortFor(String(g.lane).split("-")[0]);
-  return { ...g, ...(eff ? { effort: eff } : {}) };
-});
+const defaultGateLanes = (lightCfg = null) => {
+  if (lightCfg) {
+    const roles = resolveStageRoleDefaults();
+    const discoverLane = lightCfg.provider === "claude" ? "codex" : "claude-blind";
+    const discoverProv = discoverLane.split("-")[0];
+    const discoverEff = buildEffortFor(discoverProv);
+    const discoverModel = roles.ralph.providers?.[discoverProv];
+    return [
+      { lane: lightCfg.provider, role: "verify", lens: "plan ACs vs merged diff", model: lightCfg.model, effort: lightCfg.effort, light_effort: lightCfg.effort },
+      { lane: discoverLane, role: "discover", ...(discoverModel ? { model: discoverModel } : {}), ...(discoverEff ? { effort: discoverEff } : {}) },
+    ];
+  }
+  return resolveStageRoleDefaults().ralph.gate_lanes.map((g) => {
+    const eff = g.effort ?? buildEffortFor(String(g.lane).split("-")[0]);
+    return { ...g, ...(eff ? { effort: eff } : {}) };
+  });
+};
 const legacyGateLanes = () => resolveStageRoleDefaults().ralph.legacy_gate_lanes;
 const gateRoster = (s) => s.gate_lanes ?? legacyGateLanes();
 const gateMode = (lanes) => lanes.some((g) => g.role === "attack") ? "combo" : "adversary";
@@ -4099,12 +4112,17 @@ export function registerImplTools(tools, H) {
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
+      const lightCfg = params.light === true ? lightConfig() : null;
       const executor = params.executor ?? roles.ralph.executor?.provider ?? DEFAULTS.executor;
       let attester = params.attester;
       if (attester === undefined) {
-        const cfgAtt = roles.ralph.attester?.provider;
-        if (cfgAtt && cfgAtt !== executor) attester = cfgAtt;
-        else attester = roles.ralph.cross_vendor_fallback_order.find((v) => ATTESTERS.includes(v) && v !== executor) ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
+        if (lightCfg && ATTESTERS.includes(lightCfg.provider) && lightCfg.provider !== executor) {
+          attester = lightCfg.provider;
+        } else {
+          const cfgAtt = roles.ralph.attester?.provider;
+          if (cfgAtt && cfgAtt !== executor) attester = cfgAtt;
+          else attester = roles.ralph.cross_vendor_fallback_order.find((v) => ATTESTERS.includes(v) && v !== executor) ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
+        }
       }
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
@@ -4114,8 +4132,7 @@ export function registerImplTools(tools, H) {
         ?? (params.visual_provider && params.visual_provider !== roles.ralph.visual?.provider
           ? (roles.ralph.providers?.[visualProvider] ?? null)
           : (roles.ralph.visual?.model ?? null));
-      const lightCfg = params.light === true ? lightConfig() : null;
-      const attesterEffort = params.attester_effort ?? buildEffortFor(attester);
+      const attesterEffort = params.attester_effort ?? (lightCfg && attester === lightCfg.provider ? lightCfg.effort : buildEffortFor(attester));
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
       const attesterModel = modelParam(params.attester_model, "attester_model")
         ?? (lightCfg && attester === lightCfg.provider ? lightCfg.model : undefined)
@@ -4142,27 +4159,13 @@ export function registerImplTools(tools, H) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
         if (!ok) throw new ToolError(`setup_cmds must be an array of non-empty shell command strings${wsIn ? ", or {alias: [commands]}" : ""}`);
       }
-      const rawGateLanes = params.gate_lanes !== undefined ? params.gate_lanes : defaultGateLanes();
-      if (!Array.isArray(rawGateLanes) || rawGateLanes.length < 2) throw new ToolError("gate_lanes must be an array of at least 2 {lane, role} objects");
-      const seenLane = new Set();
-      const gateLanes = rawGateLanes.map((g) => {
-        if (!g || typeof g.lane !== "string" || !GATE_LANE_RE.test(g.lane)) throw new ToolError(`gate_lanes: invalid lane id "${g?.lane}" (<cli> or <cli>-<tag>, cli in claude|codex|muse|grok|agy)`);
-        if (!GATE_ROLES.includes(g.role)) throw new ToolError(`gate_lanes: ${g.lane} needs a role of ${GATE_ROLES.join("|")}`);
-        if (seenLane.has(g.lane)) throw new ToolError(`gate_lanes: lane "${g.lane}" listed twice`);
-        seenLane.add(g.lane);
-        if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
-        if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`);
-        if (g.model !== undefined) gateModelCheck(g);
-        if (g.light_effort !== undefined) {
-          if (g.role !== "verify") throw new ToolError("gate_lanes light_effort applies only to verify lanes");
-          const err = effortError(g.lane, g.light_effort);
-          if (err) throw new ToolError(`gate_lanes: ${err}`);
-        }
-        if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
-        return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.model ? { model: g.model } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
-      });
-      if (!gateLanes.some((g) => g.role !== "attack"))
-        throw new ToolError("gate_lanes needs at least one voting lane (verify/discover)");
+      const rawGateLanes = params.gate_lanes !== undefined ? params.gate_lanes : defaultGateLanes(lightCfg);
+      let gateLanes;
+      try {
+        gateLanes = validateGateLanesList(rawGateLanes, loadModelsCatalog(), "gate_lanes", { requireModelEffort: true });
+      } catch (err) {
+        throw new ToolError(err.message);
+      }
       const qaServers = { ...DEFAULT_QA_SERVERS };
       if (params.qa_mcp_servers !== undefined) {
         if (!params.qa_mcp_servers || typeof params.qa_mcp_servers !== "object" || Array.isArray(params.qa_mcp_servers)) throw new ToolError("qa_mcp_servers must be an object");
@@ -7694,12 +7697,15 @@ export function registerImplTools(tools, H) {
       const anyVisual = landedLanes.some((l) => needsVisualAttest(s, taskOf(s, l.task_id), l));
       const allVisual = landedLanes.length > 0 && landedLanes.every((l) => isDedicatedVisualTask(s, taskOf(s, l.task_id)));
       const satOutSet = new Set(scope.sat_out ?? []);
+      const roster = gateRoster(s);
+      const rosterNames = new Set(roster.map((g) => g.lane));
+      const runLightCfg = s.light === true ? lightConfig() : null;
       const matchingActiveVerify = s.visual_provider && s.visual_model
-        ? gateRoster(s).find((g) => g.role === "verify" && !satOutSet.has(g.lane) && H.laneBase(g.lane) === H.laneBase(s.visual_provider))
+        ? roster.find((g) => g.role === "verify" && !satOutSet.has(g.lane) && H.laneBase(g.lane) === H.laneBase(s.visual_provider))
         : null;
       const useExistingVerifyForVisual = allVisual && Boolean(matchingActiveVerify);
       const needDedicatedVisualLane = anyVisual && !useExistingVerifyForVisual && Boolean(s.visual_provider && s.visual_model);
-      for (const g of gateRoster(s)) {
+      for (const g of roster) {
         const lane = gs.lanes[g.lane];
         if (!lane) continue;
         if (g.light_effort) {
@@ -7715,18 +7721,25 @@ export function registerImplTools(tools, H) {
             lane.effort = lane.effort ?? buildEffortFor(s.visual_provider) ?? "medium";
           } else if (g.model) {
             lane.model = g.model;
+          } else if (runLightCfg && H.laneBase(g.lane) === runLightCfg.provider) {
+            lane.model = s.attester_model ?? runLightCfg.model;
+            lane.effort = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
           } else {
             delete lane.model;
           }
+        } else if (runLightCfg && g.role === "verify" && H.laneBase(g.lane) === runLightCfg.provider && !g.model) {
+          lane.model = s.attester_model ?? runLightCfg.model;
+          lane.effort = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
         }
       }
-      const visLaneName = s.visual_provider ? `${s.visual_provider}-visual` : null;
-      if (needDedicatedVisualLane && visLaneName) {
-        if (!Object.hasOwn(gs.lanes, visLaneName)) {
+      const autoVisLaneName = s.auto_visual_gate_lane
+        ?? (s.visual_provider ? (!rosterNames.has(`${s.visual_provider}-visual`) ? `${s.visual_provider}-visual` : `${s.visual_provider}-visual-auto`) : null);
+      if (needDedicatedVisualLane && autoVisLaneName) {
+        if (!Object.hasOwn(gs.lanes, autoVisLaneName)) {
           H.saveRun(gs);
           tools.add_lane.run({
             run_id: s.gate_run_id,
-            lane: visLaneName,
+            lane: autoVisLaneName,
             role: "verify",
             lens: "browser & visual verification of landed UI changes",
             model: s.visual_model,
@@ -7734,15 +7747,22 @@ export function registerImplTools(tools, H) {
           });
           gs = H.loadRun(s.gate_run_id);
         } else {
-          gs.lanes[visLaneName].model = s.visual_model;
-          gs.lanes[visLaneName].effort = gs.lanes[visLaneName].effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+          gs.lanes[autoVisLaneName].model = s.visual_model;
+          gs.lanes[autoVisLaneName].effort = gs.lanes[autoVisLaneName].effort ?? buildEffortFor(s.visual_provider) ?? "medium";
         }
-      } else if (visLaneName && Object.hasOwn(gs.lanes, visLaneName)) {
-        H.sitOutLane(gs, visLaneName, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
+        s.auto_visual_gate_lane = autoVisLaneName;
+      } else if (s.auto_visual_gate_lane && !rosterNames.has(s.auto_visual_gate_lane) && Object.hasOwn(gs.lanes, s.auto_visual_gate_lane)) {
+        H.sitOutLane(gs, s.auto_visual_gate_lane, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
+      } else if (!s.auto_visual_gate_lane && s.visual_provider && !rosterNames.has(`${s.visual_provider}-visual`) && Object.hasOwn(gs.lanes, `${s.visual_provider}-visual`)) {
+        H.sitOutLane(gs, `${s.visual_provider}-visual`, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
       }
       if (scope.scope === "light") {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
         H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
+      }
+      const activeVoting = Object.entries(gs.lanes).filter(([name, l]) => (l.role === "verify" || l.role === "discover") && !isSatOutInCycle(gs, name));
+      if (activeVoting.length === 0) {
+        throw new ToolError(`wave ${wave.n} gate has no active voting lane (verify/discover) after sit-outs`);
       }
       // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
       // assigned without them (a closing gate stays fixed)

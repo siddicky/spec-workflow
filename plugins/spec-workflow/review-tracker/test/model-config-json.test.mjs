@@ -253,9 +253,9 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
   await mod.tools.close_impl_run.run({ run_id: created.run_id, outcome: "aborted", reason: "done" });
   spawnSync("git", ["worktree", "remove", "--force", assigned.worktree], { cwd: repo });
 
-  // 3. light: true build resolves attester_model from stages.light.model when not passed explicitly
+  // 3. light: true build resolves provider, model, effort, and light gate roster from stages.light in models.json
   const customCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
-  customCat.stages.light.model = "gpt-custom-light-runtime-9";
+  customCat.stages.light = { provider: "agy", model: "gemini-4-neon", effort: "xhigh" };
   const catPath = path.join(dir, "light-models.json");
   fs.writeFileSync(catPath, JSON.stringify(customCat, null, 2));
   process.env.SPEC_WORKFLOW_MODELS = catPath;
@@ -268,7 +268,14 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
     routing: "off",
     light: true,
   });
-  assert.equal(lightRun.attester_model, "gpt-custom-light-runtime-9");
+  assert.equal(lightRun.attester, "agy");
+  assert.equal(lightRun.attester_model, "gemini-4-neon");
+  assert.equal(lightRun.attester_effort, "xhigh");
+  const savedLight = JSON.parse(fs.readFileSync(path.join(repo, ".spec-ralph", "tracker.json"), "utf8"));
+  const lightVerify = savedLight.gate_lanes.find((l) => l.role === "verify");
+  assert.equal(lightVerify.lane, "agy");
+  assert.equal(lightVerify.model, "gemini-4-neon");
+  assert.equal(lightVerify.effort, "xhigh");
   await mod.tools.close_impl_run.run({ run_id: lightRun.run_id, outcome: "aborted", reason: "done" });
 });
 
@@ -310,6 +317,19 @@ test("runtime catalog/settings validation rejects malformed models.json, invalid
     },
   }));
   assert.throws(() => resolveStageRoleDefaults({ SPEC_WORKFLOW_SETTINGS: attackOnlySettings }), /voting lane \(verify\/discover\)/);
+
+  // Invalid gate_lanes backup configurations rejected at settings read time (before build creation)
+  const badBackupCases = [
+    ["unknown backup lane", [{ lane: "codex", role: "verify", backup: "bogus-lane" }, { lane: "claude-blind", role: "discover" }], /unknown or invalid/],
+    ["self backup", [{ lane: "codex", role: "verify", backup: "codex" }, { lane: "claude-blind", role: "discover" }], /cannot be the lane itself/],
+    ["colliding backup", [{ lane: "codex", role: "verify", backup: "claude-blind" }, { lane: "claude-blind", role: "discover" }], /already a lane in this roster/],
+    ["primary model without backup model", [{ lane: "codex", role: "verify", model: "gpt-6.2-sol", effort: "medium", backup: { lane: "muse-verify", effort: "high" } }, { lane: "claude-blind", role: "discover" }], /requires an explicit model and effort/],
+  ];
+  for (const [label, gateLanes, pattern] of badBackupCases) {
+    const sf = path.join(dir, `bad-backup-${label.replaceAll(" ", "-")}.json`);
+    fs.writeFileSync(sf, JSON.stringify({ stage_models: { ralph: { gate_lanes: gateLanes } } }));
+    assert.throws(() => resolveStageRoleDefaults({ SPEC_WORKFLOW_SETTINGS: sf }), pattern, label);
+  }
 
   // Malformed decider.model with shell metacharacters is rejected at catalog validation
   const metaCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));

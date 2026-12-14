@@ -470,3 +470,85 @@ test("multi-wave visual -> non-visual transition sits out codex-visual and filte
   assert.ok(g2Lanes.includes("codex") && g2Lanes.includes("claude-blind"), `wave 2 keeps normal roster, got ${JSON.stringify(g2Lanes)}`);
   assert.notEqual(g2.gate_lanes.find((l) => l.lane === "codex").model, "gpt-6.1-terra", "codex gate lane model restored from visual override");
 });
+
+test("custom gate roster using codex-visual as sole verify lane stays active on a small nonvisual light gate", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visual-roster-collision-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  makeRepo(repo);
+
+  const planPath = path.join(repo, ".claude", "specs", "nonvisual-custom.plan.md");
+  writePlan(planPath, `# Plan: Nonvisual Custom Roster
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update backend helper
+   Depends on: none
+   Files: \`app.mjs\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: check passes.
+   Falsifying example: check fails.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 check exits 0
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const { tools } = await loadServer({
+    REVIEW_TRACKER_STATE_DIR: stateDir,
+    REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
+    REVIEW_TRACKER_NO_FSYNC: "1",
+    REVIEW_TRACKER_JEV_FAKE: "1",
+    SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
+  });
+  const created = await tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: PATH_ENV,
+    routing: "off",
+    light_gate_max_lines: 100000,
+    gate_lanes: [
+      { lane: "codex-visual", role: "verify", effort: "medium" },
+      { lane: "claude-blind", role: "discover", effort: "high" },
+    ],
+  });
+
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const assigned = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  git(repo, ["worktree", "add", "-b", assigned.branch, assigned.worktree, created.base_sha]);
+  fs.writeFileSync(path.join(assigned.worktree, "app.mjs"), "export const ok = 2;\n");
+  git(assigned.worktree, ["add", "."]);
+  git(assigned.worktree, ["commit", "-q", "-m", "edit"]);
+  const head = git(assigned.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(assigned.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: head, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["app.mjs"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const att = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  fs.writeFileSync(att.output_file, "ATTEST T-1: FIXED — ok.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, head]);
+  fs.writeFileSync(merge.result_path, JSON.stringify({
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const gate = await tools.open_wave_gate.run({ run_id: created.run_id });
+  assert.equal(gate.gate_scope.scope, "light");
+  const laneNames = gate.gate_lanes.map((l) => l.lane);
+  assert.deepEqual(laneNames, ["codex-visual"], `operator-configured codex-visual verify lane must remain active on light nonvisual gate, got ${JSON.stringify(laneNames)}`);
+});

@@ -119,7 +119,7 @@ A plan that builds on a service nobody runs any more pays for reviews of behavio
 | adversary | `codex` verify, lens AC trace + check strength, and `claude-blind` discover |
 | combo | The adversary roster plus `codex-attack` attack in a separate call |
 | advisory | `codex-attack` attack |
-| light | `codex` verify, lens AC trace + check strength, effort `high`, model `gpt-6-luna`; tracker mode `adversary` |
+| light | resolve `{provider, model, effort}` via `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/model-config.mjs light` (default `codex` verify, lens AC trace + check strength, model `gpt-6-luna`, effort `high`); tracker mode `adversary` |
 
 Before `create_run`, check each chosen lane's CLI and each backup's CLI resolves on the login PATH (`zsh -lc 'command -v codex claude'`, only the ones you use). A backup whose CLI is missing is dropped from that lane (it would fail at failover). A missing CLI: propose its backup in its place (same role and lens), or dropping it if it has none, and confirm with the user before `create_run`. Never start a run with a lane that cannot launch.
 

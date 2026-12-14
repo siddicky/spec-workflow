@@ -47,7 +47,35 @@ function assertProviderEffort(cat, laneId, effort, where) {
   return effort;
 }
 
-export function validateGateLanesList(raw, cat, where = "gate_lanes") {
+function validateGateBackup(raw, primary, primaryHasModel, cat, where) {
+  const item = typeof raw === "string" ? { lane: raw } : raw;
+  if (!isObj(item)) throw new Error(`${where}: backup for ${primary} must be a lane id or {lane, ...}`);
+  const knownProviders = Object.keys(cat.providers);
+  if (typeof item.lane !== "string" || !/^[a-z]+(-[a-z0-9]{1,24})?$/.test(item.lane) || !knownProviders.includes(laneBase(item.lane))) {
+    throw new Error(`${where}: backup lane ${JSON.stringify(item.lane)} for ${primary} is unknown or invalid`);
+  }
+  if (item.lane === primary) throw new Error(`${where}: backup for ${primary} cannot be the lane itself`);
+  const out = { lane: item.lane };
+  if (item.model !== undefined) {
+    out.model = assertModelId(item.model, `${where}.model`);
+    if (item.effort === undefined) throw new Error(`${where}: backup model for ${item.lane} requires explicit effort`);
+  }
+  if (item.effort !== undefined) out.effort = assertProviderEffort(cat, item.lane, item.effort, `${where}.effort`);
+  if (item.timeout_sec !== undefined) {
+    if (!Number.isInteger(item.timeout_sec) || item.timeout_sec < 60) throw new Error(`${where}.timeout_sec must be an integer >= 60`);
+    out.timeout_sec = item.timeout_sec;
+  }
+  if (item.idle_timeout_sec !== undefined) {
+    if (!Number.isInteger(item.idle_timeout_sec) || item.idle_timeout_sec < 60) throw new Error(`${where}.idle_timeout_sec must be an integer >= 60`);
+    out.idle_timeout_sec = item.idle_timeout_sec;
+  }
+  if (primaryHasModel && !out.model) {
+    throw new Error(`${where}: backup for ${primary} requires an explicit model and effort`);
+  }
+  return out;
+}
+
+export function validateGateLanesList(raw, cat, where = "gate_lanes", { requireModelEffort = false } = {}) {
   if (!Array.isArray(raw) || raw.length < 2) {
     throw new Error(`${where} must be an array of at least two lanes`);
   }
@@ -66,10 +94,15 @@ export function validateGateLanesList(raw, cat, where = "gate_lanes") {
     }
     const entry = { lane: g.lane, role: g.role };
     if (g.lens !== undefined) {
-      if (typeof g.lens !== "string" || !g.lens.trim()) throw new Error(`${p}.lens must be a non-empty string`);
+      if (typeof g.lens !== "string" || !g.lens.trim() || g.lens.length > 300) throw new Error(`${p}.lens must be a non-empty string (<= 300 chars)`);
       entry.lens = g.lens;
     }
-    if (g.model !== undefined) entry.model = assertModelId(g.model, `${p}.model`);
+    if (g.model !== undefined) {
+      entry.model = assertModelId(g.model, `${p}.model (${g.lane})`);
+      if (requireModelEffort && g.effort === undefined) {
+        throw new Error(`${where}: model for ${g.lane} requires explicit effort`);
+      }
+    }
     if (g.effort !== undefined) entry.effort = assertProviderEffort(cat, g.lane, g.effort, `${p}.effort`);
     if (g.light_effort !== undefined) {
       if (g.role !== "verify") throw new Error(`${p}.light_effort applies only to verify lanes`);
@@ -79,9 +112,20 @@ export function validateGateLanesList(raw, cat, where = "gate_lanes") {
       if (!Number.isInteger(g.timeout_sec) || g.timeout_sec < 60) throw new Error(`${p}.timeout_sec must be an integer >= 60`);
       entry.timeout_sec = g.timeout_sec;
     }
-    if (g.backup !== undefined) entry.backup = structuredClone(g.backup);
+    if (g.idle_timeout_sec !== undefined) {
+      if (!Number.isInteger(g.idle_timeout_sec) || g.idle_timeout_sec < 60) throw new Error(`${p}.idle_timeout_sec must be an integer >= 60`);
+      entry.idle_timeout_sec = g.idle_timeout_sec;
+    }
+    if (g.backup !== undefined) {
+      entry.backup = validateGateBackup(g.backup, g.lane, entry.model !== undefined, cat, `${p}.backup`);
+    }
     return entry;
   });
+  for (const entry of out) {
+    if (entry.backup && seen.has(entry.backup.lane)) {
+      throw new Error(`${where}: backup ${entry.backup.lane} for ${entry.lane} is already a lane in this roster`);
+    }
+  }
   if (!out.some((g) => g.role !== "attack")) {
     throw new Error(`${where} needs at least one voting lane (verify/discover)`);
   }
@@ -120,6 +164,9 @@ export function validateModelsCatalog(parsed, file) {
   }
   if (parsed.stages.build?.gate_lanes !== undefined) {
     validateGateLanesList(parsed.stages.build.gate_lanes, parsed, "models.json stages.build.gate_lanes");
+  }
+  if (parsed.stages.build?.legacy_gate_lanes !== undefined) {
+    validateGateLanesList(parsed.stages.build.legacy_gate_lanes, parsed, "models.json stages.build.legacy_gate_lanes");
   }
   for (const key of ["decider", "light"]) {
     const st = parsed.stages[key];
@@ -296,12 +343,19 @@ function clampEffortToAllowed(requested, allowed) {
   const reqIdx = EFFORT_ORDER.indexOf(requested);
   if (reqIdx < 0) return allowed[0];
   let bestBelow = null;
+  let bestBelowIdx = -1;
   let bestAbove = null;
+  let bestAboveIdx = Infinity;
   for (const a of allowed) {
     const idx = EFFORT_ORDER.indexOf(a);
     if (idx < 0) continue;
-    if (idx <= reqIdx) bestBelow = a;
-    else if (bestAbove === null) bestAbove = a;
+    if (idx <= reqIdx && idx > bestBelowIdx) {
+      bestBelow = a;
+      bestBelowIdx = idx;
+    } else if (idx > reqIdx && idx < bestAboveIdx) {
+      bestAbove = a;
+      bestAboveIdx = idx;
+    }
   }
   return bestBelow ?? bestAbove ?? allowed[0];
 }

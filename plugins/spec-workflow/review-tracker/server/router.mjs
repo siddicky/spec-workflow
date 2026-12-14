@@ -120,6 +120,24 @@ export function validateMenu(menu, opts = {}) {
       out.models = modelsOut;
     }
     for (const v of reach) if (!out[v]) return { ok: false, error: `routing_menu.${v}: missing tier list (${v} can be reached)` };
+    // Validate effective ladders for bound models that fall back to their provider ladder (no explicit models[fam] entry)
+    for (const [fam, bvSet] of boundVendors.entries()) {
+      if (out.models && Object.hasOwn(out.models, fam)) continue;
+      for (const bv of bvSet) {
+        const providerLadder = out[bv];
+        if (!providerLadder) continue;
+        const effLevels = providerLadder.map((x) => {
+          const eff = resolveModelForEffort(bv, fam, x.effort).effort ?? x.effort;
+          const bErr = typeof ee === "function" ? ee(bv, eff) : providerEffortError(bv, eff);
+          if (bErr) throw Object.assign(new Error(`routing_menu.${bv}.${x.tier}.effort (${fam}): ${show(eff)} ${bErr}`), { menuError: true });
+          return eff;
+        });
+        const ranks = effLevels.map((ef) => effortRank(ef));
+        if (ranks.some((rk) => rk < 0) || ranks[0] > ranks[1] || ranks[1] > ranks[2]) {
+          return { ok: false, error: `routing_menu.${bv} (${fam}): effective efforts must be nondecreasing across quick/standard/high (${effLevels.join(" -> ")})` };
+        }
+      }
+    }
     return { ok: true, menu: out };
   } catch (err) {
     return { ok: false, error: err?.menuError ? err.message : `routing_menu could not be read: ${errText(err)}` };
@@ -802,8 +820,11 @@ function replayInner(d, policy, ctx, fixedChoice) {
   const menu = mr.ok ? mr.menu : null;
   const topRole = rd(d, "role");
   const stateRole = rd(rd(d, "state"), "role");
-  const resolvedRole = (typeof topRole === "string" && topRole) ? topRole : (typeof stateRole === "string" && stateRole) ? stateRole : point;
-  const role = legacy ? point : resolvedRole;
+  // Newly written decisions (including aux turns on resumed legacy-menu runs) persist top-level `role`;
+  // older pre-PR legacy corpus records omit top-level `role` and keep their historical point-based semantics.
+  const role = (typeof topRole === "string" && topRole)
+    ? topRole
+    : (legacy ? point : ((typeof stateRole === "string" && stateRole) ? stateRole : point));
   const p = withPolicy(policy);
   const stored = rd(d, "fallback");
   let out;

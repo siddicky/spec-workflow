@@ -19,7 +19,8 @@ import {
   replayDifferences,
   validateMenu,
 } from "../server/router.mjs";
-import { validAnswers, validRequest } from "./routing-fixtures.mjs";
+import { MODELS_JSON_PATH, resolveModelForEffort } from "../server/model-config.mjs";
+import { resetRouting, setFake, validAnswers, validRequest } from "./routing-fixtures.mjs";
 
 const RT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PATH_ENV = process.env.PATH || "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
@@ -166,9 +167,35 @@ test("MAJOR #1: pre-PR open build run with legacy routing.menu keeps routing and
   assert.equal(validateMenu(migrated).ok, true, "migrated legacy menu passes strict effort-only validation");
 });
 
-test("MAJOR #4: redacted snapshots (state: null) preserve role and replay identically for attest and propose turns", () => {
+test("MAJOR #4: redacted snapshots (state: null) preserve role and replay identically for new and resumed legacy-menu attest/propose turns", (t) => {
+  const savedEnv = {
+    SPEC_ROUTING: process.env.SPEC_ROUTING,
+    REVIEW_TRACKER_JEV_FAKE: process.env.REVIEW_TRACKER_JEV_FAKE,
+    REVIEW_TRACKER_ROUTING_FAKE: process.env.REVIEW_TRACKER_ROUTING_FAKE,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  resetRouting();
+  setFake({ raw_answers: validAnswers({ complexity: { score: 0 }, capability_deserved: { score: 0 }, needs_deep_reasoning: { noul: 0.05 }, touches_stakes: { noul: 0.05 } }) });
+
   const menu = defaultMenu();
-  const fakeJev = () => ({ ok: true, latency_ms: 1, answers: validAnswers({ complexity: { score: 0 }, capability_deserved: { score: 0 }, needs_deep_reasoning: { noul: 0.05 }, touches_stakes: { noul: 0.05 } }) });
+  const legacyMenu = {
+    claude: [
+      { tier: "quick", model: "claude-haiku-4-5", effort: "low" },
+      { tier: "standard", model: "claude-sonnet-4-6", effort: "medium" },
+      { tier: "high", model: "claude-opus-4-7", effort: "high" },
+    ],
+    codex: [
+      { tier: "quick", model: "gpt-5.4-mini", effort: "low" },
+      { tier: "standard", model: "gpt-5.4", effort: "medium" },
+      { tier: "high", model: "gpt-5.4", effort: "high" },
+    ],
+    executor_vendor: { quick: "claude", standard: "claude", high: "claude" },
+  };
 
   for (const point of ["plan_review", "gate"]) {
     for (const role of ["attest", "propose", "verify"]) {
@@ -179,7 +206,7 @@ test("MAJOR #4: redacted snapshots (state: null) preserve role and replay identi
         menu,
         ceiling: "high",
       });
-      const dec = decide({ ...req, request: fakeJev });
+      const dec = decide(req);
       assert.equal(dec.fallback ?? null, null, `${point}/${role}: ${dec.fallback} (${dec.invalid_field})`);
       assert.equal(dec.role, role);
       if (role === "attest") {
@@ -197,6 +224,30 @@ test("MAJOR #4: redacted snapshots (state: null) preserve role and replay identi
       assert.deepEqual(replayed.ran, dec.ran, `${point}/${role} ran matches after snapshot redaction`);
       assert.equal(replayed.fallback ?? null, dec.fallback ?? null, `${point}/${role} fallback matches after snapshot redaction`);
     }
+
+    // Resumed legacy-menu aux attestation persists top-level role and replays identically (even after snapshot redaction)
+    const legReq = validRequest(point, {
+      role: "attest",
+      state: { role: "attest" },
+      fixed: { vendor: "codex", model: "gpt-5.4", effort: "high", tier: null },
+      menu: legacyMenu,
+      ceiling: "high",
+      legacy_saved_run: true,
+    });
+    const legDec = decide(legReq);
+    assert.equal(legDec.fallback ?? null, null, `legacy ${point}/attest: ${legDec.fallback} (${legDec.invalid_field})`);
+    assert.equal(legDec.role, "attest");
+    assert.equal(legDec.routed?.tier, "quick");
+    const legRedacted = { ...legDec, state: null };
+    const legReplayed = replayDecision(legRedacted, null, { menu: legacyMenu, ceiling: "high" });
+    assert.deepEqual(replayDifferences(legRedacted, legReplayed), [], `legacy ${point}/attest must replay identically`);
+    assert.equal(legReplayed.routed?.tier, "quick");
+
+    // Older pre-PR legacy record without top-level `role` retains historical point-based replay floor (standard)
+    const historical = { ...legRedacted };
+    delete historical.role;
+    const histReplayed = replayDecision(historical, null, { menu: legacyMenu, ceiling: "high" });
+    assert.equal(histReplayed.routed?.tier, "standard");
   }
 });
 
@@ -283,4 +334,12 @@ test("MAJOR #5: validateMenu rejects descending ladders and unsupported bound-ve
     }),
     /effort for codex must be one of/,
   );
+
+  // 4. Unordered AGY effort_suffixed_families clamps by rank (never drops to array-last "low")
+  const unorderedCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  unorderedCat.providers.agy.effort_suffixed_families["gemini-4-unordered"] = ["high", "xhigh", "low"];
+  const unorderedPath = path.join(root, "unordered-models.json");
+  fs.writeFileSync(unorderedPath, JSON.stringify(unorderedCat, null, 2));
+  const clamped = resolveModelForEffort("agy", "gemini-4-unordered", "max", { SPEC_WORKFLOW_MODELS: unorderedPath });
+  assert.deepEqual(clamped, { model: "gemini-4-unordered-xhigh", effort: "xhigh" });
 });
