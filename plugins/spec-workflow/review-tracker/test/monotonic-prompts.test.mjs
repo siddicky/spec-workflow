@@ -107,6 +107,26 @@ test("P-5.1 FIX_ONLY_SCOPE and the fix-only verify body appear on a gate verify 
     }
 });
 
+const renderedLines = (text) => text.split("\n");
+const FIX_ONLY_DIRECTIVES = [
+  '- Tag every MAJOR finding, other than one with gate_defect: true or scope_kind: "stakes", with diff_scope: "IN-DIFF" (in a changed hunk of the fix diff, or a defect the fix caused) or diff_scope: "OUTSIDE-DIFF" (in code the fix diff does not touch).',
+  '- Do not submit a new MAJOR finding with coverage: true or with diff_scope: "OUTSIDE-DIFF". Report such a concern as MINOR or NOTE; it ships as a known issue.',
+  '- These remain valid blockers: CRITICAL findings, findings with scope_kind: "stakes", gate defects (gate_defect: true), and IN-DIFF production regressions.',
+];
+
+test("P-5.1 the fix-only scope renders the MAJOR prohibition, the blocker exceptions and the diff_scope tag as directives", () => {
+  for (const monotonicGate of [false, true])
+    for (const workspace of [false, true])
+      for (const reachability of [false, true]) {
+        const lines = renderedLines(reviewSkeleton({ stage: "gate", role: "verify", fixOnly: true, monotonicGate, workspace, reachability }));
+        const start = lines.indexOf(FIX_ONLY_HEADING);
+        assert.ok(start >= 0, "scope heading rendered");
+        const section = lines.slice(start, lines.indexOf("", start));
+        for (const directive of FIX_ONLY_DIRECTIVES) assert.ok(section.includes(directive), `scope section directs: ${directive}`);
+        assert.ok(!lines.some((line) => /^- Submit .*MAJOR/.test(line)), "no line invites a new MAJOR");
+      }
+});
+
 test("P-5.1 fixOnly leaves discover, attack and non-gate skeletons unchanged", () => {
   for (const stage of STAGES)
     for (const role of ROLES) {

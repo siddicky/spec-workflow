@@ -289,6 +289,26 @@ test("P-3.3 a stakes report blocks fix_lock and test_hardening caps in both merg
   assert.equal(view(l.state, "F-001").must_fix, true);
 });
 
+test("P-3.3 an independent MINOR stakes re-report keeps a locked coverage MAJOR uncapped and held, v0 top-level and v1 claim", () => {
+  const stakesShapes = {
+    "v0 top-level scope_kind": { review_contract_version: 0, report: { scope_kind: "stakes" } },
+    "v1 nested claim scope_kind": { review_contract_version: 1, report: { claim: { scope_kind: "stakes" } } },
+  };
+  for (const [shape, { review_contract_version, report }] of Object.entries(stakesShapes)) {
+    const l = ledger({ cycle: 2, locked: [2], review_contract_version });
+    const cov = l.add("F-001", { cycle_added: 2, coverage: true });
+    l.report(cov, { severity: "MINOR", coverage: true, ...report });
+    const [d] = defectViews(l.state);
+    assert.equal(d.must_fix, true, shape);
+    assert.equal(d.severity, "MAJOR", shape);
+    assert.equal(d.capped_reason, null, shape);
+    assert.equal(d.fix_lock_capped, false, shape);
+    const holds = gateHolds(l.state);
+    assert.equal(holds.open, false, shape);
+    assert.deepEqual(holds.capped_non_blocking, [], shape);
+  }
+});
+
 test("P-5.3 a locked cycle caps new coverage, test_hardening and outside_diff MAJORs as fix_lock", () => {
   const l = ledger({ cycle: 2, locked: [2] });
   l.add("F-001", { cycle_added: 2, coverage: true });
