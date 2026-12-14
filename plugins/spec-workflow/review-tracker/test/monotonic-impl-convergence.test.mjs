@@ -6,8 +6,9 @@ import crypto from "node:crypto";
 import { block, reproCode } from "./helpers/repro-build.mjs";
 import { tmpRoot, makeRepo, createNewRulesBuild, drivers, read, write, receiptsOf } from "./helpers/realign.mjs";
 import { installVmapDocker } from "./helpers/verification-map-fixture.mjs";
-import { REPRO_PROMPT, reproPrompt, reproCitePrompt, reproStakesPrompt, reproFactLines } from "../server/impl.mjs";
+import { REPRO_PROMPT, reproPrompt, reproCitePrompt, reproStakesPrompt, reproFactLines, registerImplTools } from "../server/impl.mjs";
 import { openRisks } from "../server/repro-container.mjs";
+import { cmdProblem } from "../server/repro-evidence.mjs";
 
 const stateDir = process.env.REVIEW_TRACKER_STATE_DIR;
 const STAKE = "A build must never stay blocked by reviewer findings that no container run can confirm";
@@ -142,6 +143,11 @@ test("P-1.1 an unflagged container build stores no unresolved_kind, cites_stakes
   assert.equal(Object.hasOwn(rep, "cites"), false);
   assert.equal(Object.hasOwn(rep, "converged_note_id"), false);
   assert.deepEqual(Object.keys(h.lane().attest.repros).sort(), ["notes", "stored"]);
+  assert.deepEqual(Object.keys(rep), ["id", "from_lane", "from_iter", "reviewed_sha", "by", "behaviour", "file", "cmd", "content_sha256", "content_file", "status", "proposed_at", "runs", "unresolved_reason"]);
+  assert.deepEqual(rep.runs.map((r) => Object.keys(r)), [["id", "evidence_id", "receipt_sha256", "oracle_sha256", "heads", "attempt", "phase", "class", "reason"]]);
+  assert.deepEqual(h.lane().attest.repros, { stored: ["R-1"], notes: [] });
+  assert.deepEqual(Object.keys(h.lane().history.at(-1)), ["attest", "by", "ts", "snapshot", "reviewed_iter", "summary", "output_file", "execution", "finished_at", "prior", "repros"]);
+  assert.deepEqual(Object.keys(h.task()), ["id", "title", "plan_step", "step_text", "names_text", "files", "depends_on", "ac_refs", "local_checks", "attest_only", "status", "source", "history", "exec_runs", "attest_runs", "repros"]);
   assertOpen(h, result);
   assert.ok(!/could not be confirmed or refuted/.test(fs.readFileSync((await h.state()).lanes[0].attest.prompt_file, "utf8")));
 });
@@ -171,6 +177,19 @@ test("P-7.1 flagged plain, cite and stakes prompts keep the CMD line and qualify
   assert.ok(prompts.stakes.includes("- STAKES: builds never block forever"));
   assert.equal(REPRO_PROMPT.includes(LEGACY_START_RULE), true);
   assert.equal(REPRO_PROMPT.some((l) => DIRECT_RULE.test(l)), false);
+});
+
+test("P-7.1 every single-file command a flagged prompt shows names its file and nothing else", () => {
+  const contract = [{ id: "AC-1", kind: "ac", texts: ["the value is two"] }];
+  for (const lines of [reproPrompt({ monotonicGate: true }), reproCitePrompt(contract, { monotonicGate: true }), reproStakesPrompt(["x"], { monotonicGate: true })]) {
+    const examples = lines.filter((l) => DIRECT_RULE.test(l)).flatMap((l) => [...l.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
+    assert.ok(examples.length > 0);
+    for (const cmd of examples) {
+      const oracle = cmd.split(/\s+/).find((tok) => /\//.test(tok));
+      assert.ok(oracle, cmd);
+      assert.equal(cmdProblem(cmd, oracle, { isTest: (tok) => tok !== oracle && /[._]test|test_/.test(tok), exists: (tok) => tok.includes("/") && tok !== oracle }), null, cmd);
+    }
+  }
 });
 
 test("P-7.1 the assigned attester prompt of a flagged build carries the wrapper rule; an unflagged one the legacy rule", async (t) => {
@@ -371,6 +390,7 @@ for (const [name, scenario] of Object.entries(infraCases)) {
   });
 }
 
+function stakesShapeBody() { return block("R-1", { suffix: STAKES_CITE, command: "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap tests/R-1.test.mjs tests/existing.test.mjs" }); }
 const stakesShape = block("R-1", { suffix: STAKES_CITE, command: "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap tests/R-1.test.mjs tests/existing.test.mjs" });
 const stakesCases = {
   "with repro_citations false": {},
@@ -481,6 +501,121 @@ test("P-8.3 a verified reproduction whose fix receipt is gone keeps the task ope
     assert.equal(fix.class, "passed");
     fs.rmSync(receiptFile(hh, fix.evidence_id));
   } });
+  assertOpen(h, result);
+});
+
+async function recordInMemory(t, carried, output) {
+  const outputFile = "/virtual/attest.out.md";
+  const task = { id: "T-1", status: "assigned", local_checks: [], ac_refs: ["AC-1"], history: [], repros: [{ id: "R-1", status: "unresolved", ...carried }] };
+  const lane = {
+    id: "L-1", task_id: "T-1", wave: 1, executor: "claude", status: "attesting", iterations: 2, worktree: "/virtual/worktree", last_head_sha: "b",
+    history: [{ attest: "PARTIAL", reviewed_iter: 1, ts: "2026-01-01T00:00:00Z" }, { iter: 2, head_sha: "b" }],
+    attest: { lane: "codex", snapshot: "b", iteration: 2, flags: [], output_file: outputFile },
+  };
+  const state = {
+    handover: 1, rules: 2, runtime: {}, proof_reasons: { "T-1": "fixture claim exempt" }, repo: "/virtual/repo", monotonic_gate: true, repro_cite: true,
+    repro_container: { on: true }, acs: [{ ac: "AC-1" }], tasks: [task], lanes: [lane], wave: 1, waves: [{ n: 1 }], lane_iter_cap: 5,
+  };
+  let saved;
+  const tools = {};
+  registerImplTools(tools, {
+    ToolError: Error, git() {}, loadRun: () => state, requireOpen() {}, laneBase: (vendor) => vendor, nowIso: () => "2026-01-02T00:00:00Z",
+    pushEvent() {}, saveRun: (value) => { saved = structuredClone(value); },
+  });
+  const readFile = fs.readFileSync.bind(fs);
+  t.mock.method(fs, "readFileSync", (file, ...rest) => (file === outputFile ? output : readFile(file, ...rest)));
+  t.mock.method(fs, "mkdirSync", () => {});
+  t.mock.method(fs, "writeFileSync", () => {});
+  const result = await tools.record_lane_attest.run({ run_id: "fixture", lane_id: "L-1" });
+  return { result, saved };
+}
+
+const answeredFixed = "PRIOR L-1#1: FIXED — repaired\nATTEST T-1: PARTIAL — concern remains\n";
+const noteBlock = "REPRO R-2: a follow-up\nFILE: tests/follow-up.test.mjs\nCMD: node --test tests/follow-up.test.mjs\nCITES: none\n```js\nthrow new Error('x');\n```\n\n";
+const carriedKinds = {
+  infra: { unresolved_kind: "infra" },
+  "with no unresolved_kind": {},
+  "citing STAKES": { unresolved_kind: "command_shape", cites_stakes: true, cites: 'STAKES — "a production blocker"' },
+  proposed: { status: "proposed" },
+};
+for (const [kind, carried] of Object.entries(carriedKinds)) {
+  for (const [branch, output] of Object.entries({ "zero-reproduction": answeredFixed, "notes-only": noteBlock + answeredFixed })) {
+    test(`P-8.3 a ${branch} PARTIAL cannot close over an earlier unresolved reproduction ${kind}`, async (t) => {
+      const { result, saved } = await recordInMemory(t, carried, output);
+      if (branch === "notes-only") assert.deepEqual(saved.lanes[0].attest.repros.filed, ["N-1"]);
+      assert.equal(result.lane_status, "checking");
+      assert.equal(saved.lanes[0].status, "checking");
+      assert.equal(saved.tasks[0].status, "assigned");
+      assert.equal(saved.tasks[0].accepted_on_unconfirmed, undefined);
+      assert.equal(saved.tasks[0].repros[0].converged_note_id, undefined);
+    });
+  }
+}
+
+test("P-8.2 a notes-only PARTIAL closes over an earlier command_shape reproduction and files it as a note", async (t) => {
+  const { result, saved } = await recordInMemory(t, { unresolved_kind: "command_shape" }, noteBlock + answeredFixed);
+  assert.equal(result.lane_status, "done");
+  assert.equal(saved.tasks[0].status, "done");
+  const rep = saved.tasks[0].repros[0];
+  assert.ok(rep.converged_note_id);
+  assert.deepEqual(saved.lanes[0].attest.accepted_on_notes, ["N-1", rep.converged_note_id]);
+  assert.equal(saved.tasks[0].repro_notes.find((n) => n.id === rep.converged_note_id).from_repro, "R-1");
+  assert.equal(openRisks(saved).some((r) => r.kind === "unresolved" && r.id === "R-1"), false);
+});
+
+test("P-8.2 a zero-reproduction PARTIAL closes over an earlier command_shape reproduction (in-memory control)", async (t) => {
+  const { result, saved } = await recordInMemory(t, { unresolved_kind: "command_shape" }, answeredFixed);
+  assert.equal(result.lane_status, "done");
+  assert.equal(saved.tasks[0].accepted_on_unconfirmed, true);
+  assert.ok(saved.tasks[0].repros[0].converged_note_id);
+});
+
+for (const [name, firstBody, before] of [
+  ["an infra timeout", block("R-1", { code: SLOW }), shortTimeout],
+  ["a STAKES-cited command_shape", stakesShapeBody(), null],
+]) {
+  test(`P-8.3 an earlier ${name} reproduction keeps a later zero-reproduction PARTIAL open`, async (t) => {
+    const h = await build(t);
+    if (before) before(h);
+    assert.equal((await h.attest(firstBody)).result.lane_status, "checking");
+    const [rep] = h.reps();
+    assert.equal(rep.status, "unresolved");
+    await h.iterate();
+    const at = await h.assign();
+    write(at.output_file, priorLines(earlierIds(fs.readFileSync(at.prompt_file, "utf8"))) + "ATTEST T-1: PARTIAL — fixture finding\n");
+    const result = await h.record();
+    assertOpen(h, result);
+    assert.equal(h.reps()[0].converged_note_id, undefined);
+  });
+}
+
+const rewriteFixRun = (h, change) => h.edit((st) => {
+  const run = st.tasks[0].repros[0].runs.findLast((r) => r.phase === "fix");
+  assert.equal(run.class, "passed");
+  const receipt = read(receiptFile(h, run.evidence_id));
+  change(receipt, run);
+  const bytes = JSON.stringify(receipt);
+  fs.writeFileSync(receiptFile(h, run.evidence_id), bytes);
+  run.receipt_sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+});
+
+test("P-8.3 a verified reproduction whose fix run on the current head failed keeps the task open", async (t) => {
+  const { h, result } = await second(t, { firstBody: block("R-1"), next: FIX, before: (hh) => rewriteFixRun(hh, (receipt, run) => {
+    receipt.outcome = "confirmed";
+    receipt.repro.class = "failed";
+    run.class = "failed";
+  }) });
+  assert.equal(h.reps()[0].status, "verified");
+  assertOpen(h, result);
+});
+
+test("P-8.3 a verified reproduction whose passing fix run belongs to an earlier attempt keeps the task open", async (t) => {
+  const { h, result } = await second(t, { firstBody: block("R-1"), next: FIX, before: (hh) => rewriteFixRun(hh, (receipt, run) => {
+    const stale = { ...run.attempt, iter: run.attempt.iter - 1 };
+    receipt.repro.attempt = stale;
+    run.attempt = stale;
+  }) });
+  assert.equal(h.reps()[0].status, "verified");
   assertOpen(h, result);
 });
 

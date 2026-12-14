@@ -1694,9 +1694,8 @@ export const REPRO_PROMPT = [
   "",
 ];
 
-// The same section on a monotonic_gate build: a wrapper script runs more than the one file, so CMD calls the runner directly.
 const REPRO_WRAPPER_RULE = "- CMD must start the same way the step's own check commands do, run from the repo root, except when they go through a repository wrapper script (`npm test`, `make test`, `./scripts/test.sh` and the like): then CMD calls the test runner that wrapper calls. A command whose program cannot start (exit 126 or 127) is dropped with its test.";
-const REPRO_DIRECT_RUNNER_RULE = "- Run the one file with the test runner directly, as a single-file command (`node --test tests/x.test.mjs`, `python -m pytest tests/test_x.py`, `npx vitest run tests/x.test.ts`, `go test ./pkg -run TestX`): a wrapper runs the whole suite or picks its own files, so its result says nothing about this one.";
+const REPRO_DIRECT_RUNNER_RULE = "- Run the one file with the test runner directly, as a single-file command (`node --test tests/x.test.mjs`, `python -m pytest tests/test_x.py`, `npx vitest run tests/x.test.ts`): a wrapper runs the whole suite or picks its own files, so its result says nothing about this one.";
 const REPRO_MONOTONIC_PROMPT = REPRO_PROMPT.flatMap((line) => (line === "- CMD must start the same way the step's own check commands do, run from the repo root. A command whose program cannot start (exit 126 or 127) is dropped with its test." ? [REPRO_WRAPPER_RULE, REPRO_DIRECT_RUNNER_RULE] : [line]));
 export const reproPrompt = ({ monotonicGate = false } = {}) => (monotonicGate ? REPRO_MONOTONIC_PROMPT : REPRO_PROMPT);
 
@@ -5426,8 +5425,6 @@ export function registerImplTools(tools, H) {
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
   const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
     (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
-  // record_lane_attest on a monotonic_gate container build: every reproduction verified before this attestation has a
-  // credited container pass on the lane head, and the runtime claims of the recorded iteration hold receipts. Never throws.
   const priorVerifiedPass = (s, lane, task, fresh) => {
     try {
       const target = implRuntimeTarget(s, lane.id);
@@ -5435,6 +5432,9 @@ export function registerImplTools(tools, H) {
       return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every((rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter)));
     } catch { return false; }
   };
+  const carriedConvergeable = (task, fresh) =>
+    (task.repros ?? []).filter((rep) => !fresh.has(rep) && !["verified", "rejected", "retired"].includes(rep.status))
+      .every((rep) => rep.status === "unresolved" && isConvergeableUnconfirmed(rep));
   const runtimeClaimsReady = (s, lane, task) => {
     if (!s.runtime) return true;
     try {
@@ -7184,53 +7184,52 @@ export function registerImplTools(tools, H) {
         // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
         // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
         // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
-        // A monotonic_gate container build closes so only on a PARTIAL whose earlier findings are all answered FIXED and whose
-        // verified reproductions and runtime claims hold on this head; an unconfirmed PARTIAL closes on the same terms when
-        // every reproduction it stored was refuted or could not run for the shape of its command or test.
         const monotonicContainer = s.monotonic_gate === true && Boolean(s.repro_container?.on);
-        const streak = OR.reviewStatus(s, task, laneDirOf(s));
-        const priorHist = monotonicContainer ? OR.priorHistoryStatus(s, task, laneDirOf(s), streak) : null;
+        const priorHist = monotonicContainer ? OR.priorHistoryStatus(s, task, laneDirOf(s), OR.reviewStatus(s, task, laneDirOf(s))) : null;
         const fresh = new Set(ro?.stored ?? []);
         const allVerifiedPass = monotonicContainer && priorVerifiedPass(s, lane, task, fresh);
         const runtimeReady = monotonicContainer && runtimeClaimsReady(s, lane, task);
         const blockedConvergence = ro?.blocked_convergence ?? [];
+        const carriedReady = monotonicContainer && carriedConvergeable(task, fresh);
         const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
           (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
           !(lane.attest.repros?.malformed ?? []).length &&
-          (!monotonicContainer || (lane.attest.stance === "PARTIAL" && allVerifiedPass && runtimeReady && !blockedConvergence.length &&
+          (!monotonicContainer || (lane.attest.stance === "PARTIAL" && allVerifiedPass && runtimeReady && carriedReady && !blockedConvergence.length &&
             (priorHist.earlier_count === 0 || priorHist.all_fixed)));
         if (notesOnly && s.runtime && !monotonicContainer) {
           const claims = recordedRowClaims(s, lane, task);
           if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
         }
+        const convergedAt = H.nowIso();
+        const fileNote = (fields) => {
+          task.repro_notes ??= [];
+          const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+          const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: convergedAt };
+          task.repro_notes.push(entry);
+          return entry;
+        };
+        const fileRepro = (rep) => {
+          const entry = fileNote({
+            from_repro: rep.id, behaviour: rep.behaviour,
+            why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
+            ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
+          });
+          rep.converged_note_id = entry.id;
+          return entry.id;
+        };
+        const fileCarried = () => (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved").map(fileRepro);
         if (notesOnly) {
-          lane.attest.accepted_on_notes = lane.attest.repros.filed;
-          lane.history[lane.history.length - 1].accepted_on_notes = lane.attest.repros.filed;
+          const accepted = [...lane.attest.repros.filed, ...(monotonicContainer ? fileCarried() : [])];
+          lane.attest.accepted_on_notes = accepted;
+          lane.history[lane.history.length - 1].accepted_on_notes = accepted;
         }
         const stored = ro?.stored ?? [];
         const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&
           !unanswered.length && !(lane.attest.repros?.malformed ?? []).length && !blockedConvergence.length && priorHist.all_fixed &&
-          allVerifiedPass && runtimeReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
+          allVerifiedPass && runtimeReady && carriedReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
         if (unconfirmedPartial) {
-          const at = H.nowIso();
-          const fileNote = (fields) => {
-            task.repro_notes ??= [];
-            const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
-            const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: at };
-            task.repro_notes.push(entry);
-            return entry;
-          };
-          const fileRepro = (rep) => {
-            const entry = fileNote({
-              from_repro: rep.id, behaviour: rep.behaviour,
-              why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
-              ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
-            });
-            rep.converged_note_id = entry.id;
-            return entry.id;
-          };
           const current = stored.filter((rep) => rep.status === "unresolved").map(fileRepro);
-          const earlier = (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved").map(fileRepro);
+          const earlier = fileCarried();
           const summary = current.length ? [] : [fileNote({
             behaviour: `${lane.attest.stance} without a confirmed reproduction`,
             why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
@@ -7266,6 +7265,7 @@ export function registerImplTools(tools, H) {
         }
         // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
         // attested event, so the lane's own event stays last)
+        const streak = OR.reviewStatus(s, task, laneDirOf(s));
         const replan = OR.replanFor(s, task, laneDirOf(s));
         if (replan) H.pushEvent(s, OR.replanEvent(task, streak));
         H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
