@@ -136,3 +136,191 @@ test("SPEC_WORKFLOW_MODELS and SPEC_WORKFLOW_SETTINGS hot-swap models across sta
   assert.equal(parsed.provider, "codex");
   assert.equal(parsed.model, "gpt-custom-vision-9");
 });
+
+test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isolation, and lightConfig() stay aligned at runtime", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "models-runtime-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. CODEX_COMPANION_MODEL must NOT hijack visual target (gpt-6.1-terra)
+  const isoEnv = {
+    SPEC_WORKFLOW_SETTINGS: path.join(dir, "none.json"),
+    CODEX_COMPANION_MODEL: "gpt-companion-override-9",
+  };
+  assert.equal(resolveModelConfig("visual", undefined, {}, isoEnv).model, "gpt-6.1-terra");
+  assert.equal(resolveModelConfig("visual", "codex", {}, isoEnv).model, "gpt-6.1-terra");
+  const cliVis = spawnSync(process.execPath, [path.join(RT, "bin", "model-config.mjs"), "visual"], {
+    env: { ...process.env, ...isoEnv },
+    encoding: "utf8",
+  });
+  assert.equal(cliVis.status, 0, cliVis.stderr);
+  assert.equal(JSON.parse(cliVis.stdout).model, "gpt-6.1-terra");
+
+  // 2. Role-specific executor/attester models in settings.json are both echoed and launched
+  const settingsFile = path.join(dir, "settings.json");
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    stage_models: {
+      ralph: {
+        providers: { claude: "claude-provider-default-9", codex: "gpt-provider-default-9" },
+        executor: { provider: "claude", model: "claude-role-exec-9" },
+        attester: { provider: "codex", model: "gpt-role-attest-9" },
+      },
+    },
+  }, null, 2));
+
+  const repo = path.join(dir, "repo");
+  fs.mkdirSync(repo, { recursive: true });
+  spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+  spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+  spawnSync("git", ["config", "user.name", "Test"], { cwd: repo });
+  fs.writeFileSync(path.join(repo, "app.mjs"), "export const v = 1;\n");
+  fs.writeFileSync(path.join(repo, "check.sh"), "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(path.join(repo, "check.sh"), 0o755);
+  spawnSync("git", ["add", "."], { cwd: repo });
+  spawnSync("git", ["commit", "-q", "-m", "base"], { cwd: repo });
+
+  const planPath = path.join(repo, ".claude", "specs", "role-models.plan.md");
+  fs.mkdirSync(path.dirname(planPath), { recursive: true });
+  fs.writeFileSync(planPath, `# Plan: Role Models
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update app
+   Depends on: none
+   Files: \`app.mjs\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: check passes.
+   Falsifying example: check fails.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 app check exits 0
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const savedEnv = { ...process.env };
+  t.after(() => {
+    for (const k of ["SPEC_WORKFLOW_SETTINGS", "SPEC_WORKFLOW_MODELS", "REVIEW_TRACKER_STATE_DIR", "REVIEW_TRACKER_COMPANION_ROOT", "REVIEW_TRACKER_NO_STDIO", "REVIEW_TRACKER_REX", "REVIEW_TRACKER_NO_FSYNC", "REVIEW_TRACKER_JEV_FAKE"]) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  process.env.SPEC_WORKFLOW_SETTINGS = settingsFile;
+  process.env.REVIEW_TRACKER_STATE_DIR = path.join(dir, "state");
+  process.env.REVIEW_TRACKER_COMPANION_ROOT = path.join(RT, "companions");
+  process.env.REVIEW_TRACKER_NO_STDIO = "1";
+  process.env.REVIEW_TRACKER_REX = "0";
+  process.env.REVIEW_TRACKER_NO_FSYNC = "1";
+  process.env.REVIEW_TRACKER_JEV_FAKE = "1";
+  const mod = await import(`../server/review-tracker.mjs?rolemodels=${Date.now()}`);
+  mod.setLegacyRules(true);
+
+  const created = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+  });
+  assert.equal(created.executor_model, "claude-role-exec-9");
+  assert.equal(created.attester_model, "gpt-role-attest-9");
+
+  await mod.tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const assigned = mod.tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  assert.equal(assigned.execution.model, "claude-role-exec-9");
+  assert.match(assigned.command, /'?--executor-model'?\s+'?claude-role-exec-9'?/);
+
+  // Simulate lane commit and check attester launches gpt-role-attest-9
+  spawnSync("git", ["worktree", "add", "-b", assigned.branch, assigned.worktree, created.base_sha], { cwd: repo });
+  fs.writeFileSync(path.join(assigned.worktree, "app.mjs"), "export const v = 2;\n");
+  spawnSync("git", ["add", "."], { cwd: assigned.worktree });
+  spawnSync("git", ["commit", "-q", "-m", "edit"], { cwd: assigned.worktree });
+  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: assigned.worktree, encoding: "utf8" }).stdout.trim();
+  fs.writeFileSync(path.join(assigned.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: head, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["app.mjs"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await mod.tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const att = mod.tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  assert.match(att.command, /--model '?gpt-role-attest-9'?/);
+  await mod.tools.close_impl_run.run({ run_id: created.run_id, outcome: "aborted", reason: "done" });
+  spawnSync("git", ["worktree", "remove", "--force", assigned.worktree], { cwd: repo });
+
+  // 3. light: true build resolves attester_model from stages.light.model when not passed explicitly
+  const customCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  customCat.stages.light.model = "gpt-custom-light-runtime-9";
+  const catPath = path.join(dir, "light-models.json");
+  fs.writeFileSync(catPath, JSON.stringify(customCat, null, 2));
+  process.env.SPEC_WORKFLOW_MODELS = catPath;
+  process.env.SPEC_WORKFLOW_SETTINGS = path.join(dir, "no-settings.json");
+
+  const lightRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+    light: true,
+  });
+  assert.equal(lightRun.attester_model, "gpt-custom-light-runtime-9");
+  await mod.tools.close_impl_run.run({ run_id: lightRun.run_id, outcome: "aborted", reason: "done" });
+});
+
+test("runtime catalog/settings validation rejects malformed models.json, invalid gate_lanes, and quotes decider shell args", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "models-validate-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Malformed models.json
+  const badCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  badCat.stages.decider.effort = "turbo-invalid";
+  const badCatPath = path.join(dir, "bad-models.json");
+  fs.writeFileSync(badCatPath, JSON.stringify(badCat, null, 2));
+  assert.throws(() => loadModelsCatalog({ SPEC_WORKFLOW_MODELS: badCatPath }), /stages\.decider\.effort/);
+
+  // Invalid gate_lanes in settings.json (duplicate lane)
+  const dupGateSettings = path.join(dir, "dup-gate.json");
+  fs.writeFileSync(dupGateSettings, JSON.stringify({
+    stage_models: {
+      ralph: {
+        gate_lanes: [
+          { lane: "codex", role: "verify" },
+          { lane: "codex", role: "discover" },
+        ],
+      },
+    },
+  }));
+  assert.throws(() => resolveStageRoleDefaults({ SPEC_WORKFLOW_SETTINGS: dupGateSettings }), /listed twice/);
+
+  // Invalid gate_lanes in settings.json (all-attack roster)
+  const attackOnlySettings = path.join(dir, "attack-only.json");
+  fs.writeFileSync(attackOnlySettings, JSON.stringify({
+    stage_models: {
+      ralph: {
+        gate_lanes: [
+          { lane: "codex-attack", role: "attack" },
+          { lane: "grok-attack", role: "attack" },
+        ],
+      },
+    },
+  }));
+  assert.throws(() => resolveStageRoleDefaults({ SPEC_WORKFLOW_SETTINGS: attackOnlySettings }), /voting lane \(verify\/discover\)/);
+
+  // Malformed decider.model with shell metacharacters is rejected at catalog validation
+  const metaCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  metaCat.stages.decider.model = "claude-meta;touch /tmp/pwn";
+  const metaCatPath = path.join(dir, "meta-models.json");
+  fs.writeFileSync(metaCatPath, JSON.stringify(metaCat, null, 2));
+  assert.throws(() => loadModelsCatalog({ SPEC_WORKFLOW_MODELS: metaCatPath }), /must be a valid model id/);
+
+  // Defense-in-depth: decider.defaultTemplate shell-quotes dynamic args (such as budgetUsd) via shq
+  const { defaultTemplate, shq } = await import(`../bin/decider.mjs?shellquote=${Date.now()}`);
+  assert.equal(shq("claude-meta;touch /tmp/pwn"), "'claude-meta;touch /tmp/pwn'");
+  const tmpl = defaultTemplate({ budgetUsd: "5;touch /tmp/pwn" });
+  assert.match(tmpl, /--max-budget-usd '5;touch \/tmp\/pwn'/);
+});

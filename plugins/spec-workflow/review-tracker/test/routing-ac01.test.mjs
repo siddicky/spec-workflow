@@ -124,7 +124,7 @@ const DEFAULT_MENU = {
   },
 };
 const menuWith = (mutate) => {
-  const m = structuredClone(DEFAULT_MENU);
+  const m = JSON.parse(JSON.stringify(DEFAULT_MENU));
   mutate(m);
   return m;
 };
@@ -186,7 +186,7 @@ test("P-1.2 create_impl_run is refused, naming the entry, for each invalid routi
     ["executor_vendor refused", { routing_menu: menuWith((m) => (m.executor_vendor = { quick: "run", standard: "run", high: "run" })) }, "is not allowed here"],
     ["models key default", { routing_menu: menuWith((m) => (m.models.default = structuredClone(TIER_LMH))) }, "default"],
     ["models key bad model", { routing_menu: menuWith((m) => (m.models["bad model"] = structuredClone(TIER_LMH))) }, "bad model"],
-    ["models gemini-4-carbon unsupported xhigh", { routing_menu: menuWith((m) => (m.models["gemini-4-carbon"][0].effort = "xhigh")) }, '"xhigh"'],
+    ["models gemini-4-carbon unsupported xhigh", { routing_menu: menuWith((m) => (m.models["gemini-4-carbon"][2].effort = "xhigh")) }, '"xhigh"'],
     ["routing_ceiling top", { routing_ceiling: "top" }, '"top"'],
     ["reachable attester codex missing tier list", { routing_menu: menuWith((m) => { delete m.codex; }) }, "codex"],
   ];

@@ -309,8 +309,8 @@ test("P-5.12 every IC-4 violation is an invalid answer, from the fake and from H
 const entryOf = (tier, effort) => ({ tier, effort });
 const LONGEST_MODEL = "A" + "b0._:/-".repeat(14) + "z"; // 100 characters, the longest the pattern allows
 const LEGAL_CLAUDE = [
-  [entryOf("quick", "low"), entryOf("standard", "max"), entryOf("high", "xhigh")],
-  [entryOf("high", "medium"), entryOf("standard", "high"), entryOf("quick", "low")],
+  [entryOf("quick", "low"), entryOf("standard", "xhigh"), entryOf("high", "max")],
+  [entryOf("high", "high"), entryOf("standard", "medium"), entryOf("quick", "low")],
 ];
 const LEGAL_CODEX = [
   [entryOf("quick", "none"), entryOf("standard", "minimal"), entryOf("high", "max")],
@@ -373,11 +373,18 @@ function requestWith(point, section, key, value) {
   } else if (section === "routing_menu.entry") {
     if (value === undefined) delete menu.claude[0][key];
     else menu.claude[0][key] = value;
-    // a legal tier on entry 0 keeps the list valid: the other two entries take the two tiers left
+    // a legal tier on entry 0 keeps the list valid and nondecreasing: the other two entries take the two tiers left
     if (key === "tier" && ["quick", "standard", "high"].includes(value)) {
       const rest = ["quick", "standard", "high"].filter((x) => x !== value);
+      const effByTier = { quick: "low", standard: "medium", high: "high" };
+      menu.claude[0].effort = effByTier[value];
       menu.claude[1].tier = rest[0];
+      menu.claude[1].effort = effByTier[rest[0]];
       menu.claude[2].tier = rest[1];
+      menu.claude[2].effort = effByTier[rest[1]];
+    } else if (key === "effort" && ["low", "medium", "high", "xhigh", "max"].includes(value)) {
+      menu.claude[1].effort = value;
+      menu.claude[2].effort = value;
     }
   }
   return validRequest(point, { menu });
@@ -683,15 +690,15 @@ test("core validateMenu accepts the shipped menu and refuses by entry", () => {
     assert.equal(r.ok, false, quoted);
     assert.ok(r.error.includes(quoted), `${r.error} does not contain ${quoted}`);
   };
-  assert.equal(validateMenu(mutate((m) => (m.codex[0].effort = "max")), { effortError }).ok, true, "codex accepts max effort");
-  refused(mutate((m) => (m.codex[0].effort = "ultra")), '"ultra"');
+  assert.equal(validateMenu(mutate((m) => (m.codex[2].effort = "max")), { effortError }).ok, true, "codex accepts max effort");
+  refused(mutate((m) => (m.codex[2].effort = "ultra")), '"ultra"');
   refused(mutate((m) => (m.claude = {})), "{}");
   refused(mutate((m) => (m.claude = [])), "claude");
   refused(mutate((m) => (m.claude[0].model = "claude-haiku-5-5")), "is not allowed here");
   refused(mutate((m) => (m.executor_vendor = { quick: "run", standard: "run", high: "run" })), "is not allowed here");
   refused(mutate((m) => (m.models.default = m.claude)), "default");
   refused(mutate((m) => (m.models["bad model"] = m.claude)), "bad model");
-  refused(mutate((m) => (m.models["gemini-4-carbon"][0].effort = "xhigh")), '"xhigh"');
+  refused(mutate((m) => (m.models["gemini-4-carbon"][2].effort = "xhigh")), '"xhigh"');
   refused(defaultMenu(), '"top"', { ceiling: "top" });
   refused(mutate((m) => delete m.codex), "codex", { vendors: ["codex"] });
   refused(mutate((m) => m.claude.pop()), '"high"');

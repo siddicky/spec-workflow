@@ -141,9 +141,15 @@ test("create_run and create_impl_run persist and echo auto: boolean without bypa
   const closed = await tools.close_impl_run.run({ run_id: impl.run_id, outcome: "aborted", reason: "audit test" });
   const report = fs.readFileSync(closed.report, "utf8");
   assert.match(report, /- auto: true/);
+  // list_runs advertises capabilities so skills detect stale servers lacking PR #77 features
+  const listed = tools.list_runs.run({});
+  assert.ok(Array.isArray(listed.capabilities), "list_runs exposes capabilities array");
+  for (const cap of ["json_model_catalog", "effort_only_routing", "visual_verification_routing", "auto_mode_audit"]) {
+    assert.ok(listed.capabilities.includes(cap), `list_runs.capabilities includes ${cap}`);
+  }
 });
 
-test("skill contracts enforce --auto post-interview, include spec-environment trial approval, and keep spec-interview human-only", () => {
+test("skill contracts enforce --auto/--no-auto forwarding, unified environment preconditions, and capability guards", () => {
   const flow = fs.readFileSync(path.join(SKILLS, "spec-flow", "SKILL.md"), "utf8");
   const envSkill = fs.readFileSync(path.join(SKILLS, "spec-environment", "SKILL.md"), "utf8");
   const ralplan = fs.readFileSync(path.join(SKILLS, "spec-ralplan", "SKILL.md"), "utf8");
@@ -151,22 +157,31 @@ test("skill contracts enforce --auto post-interview, include spec-environment tr
   const interview = fs.readFileSync(path.join(SKILLS, "spec-interview", "SKILL.md"), "utf8");
 
   assert.match(flow, /\[--auto \| --no-auto\]/);
+  assert.match(flow, /Always forward the resolved flag .*--no-auto/);
   assert.match(flow, /Stage 1 \(`spec-interview`\) are always interactive with the human/);
   assert.match(flow, /Create the recipe \(Recommended\)/);
   assert.match(flow, /\/spec-environment .* --auto/);
+  assert.match(flow, /only when.*sole blocker/s);
   assert.match(flow, /HELD`-gate overrides/);
+  assert.match(flow, /capabilities.*effort_only_routing.*visual_verification_routing.*auto_mode_audit/s);
 
   assert.match(envSkill, /\[--auto \| --no-auto\]/);
+  assert.match(envSkill, /--no-auto.*overrides a saved `auto: true`/);
   assert.match(envSkill, /Write it \(Recommended\)/);
   assert.match(envSkill, /spec-settings\.mjs args --stage environment/);
   assert.match(envSkill, /check --trial --expect <sha8> --approve/);
   assert.match(envSkill, /never run `approve-environment\.mjs`/i);
 
   assert.match(ralplan, /\[--auto \| --no-auto\]/);
+  assert.match(ralplan, /--no-auto.*overrides a saved `auto: true`/);
+  assert.match(ralplan, /capabilities.*effort_only_routing.*auto_mode_audit/s);
   assert.match(ralplan, /auto-approved via --auto; gate OPEN/);
   assert.match(ralplan, /always pause and ask the operator even under `--auto`/);
 
   assert.match(ralph, /\[--auto \| --no-auto\]/);
+  assert.match(ralph, /--no-auto.*overrides a saved `auto: true`/);
+  assert.match(ralph, /capabilities.*effort_only_routing.*visual_verification_routing.*auto_mode_audit/s);
+  assert.match(ralph, /does not echo `reachability_rules: true`, `visual_provider`, `visual_model`/);
   assert.match(ralph, /model-config\.mjs visual/);
   assert.match(ralph, /Never fabricate `unprovable`/);
 

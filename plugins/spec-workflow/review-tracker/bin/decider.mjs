@@ -50,15 +50,15 @@ export const DECIDER_SUBAGENT_MODEL = _decider.subagent_model;
 export function defaultTemplate({ budgetUsd = null } = {}) {
   const cfg = deciderConfig();
   return [
-    `CLAUDE_CODE_SUBAGENT_MODEL=${cfg.subagent_model} claude -p`,
-    `--model ${cfg.model} --effort ${cfg.effort}`,
+    `CLAUDE_CODE_SUBAGENT_MODEL=${shq(cfg.subagent_model)} claude -p`,
+    `--model ${shq(cfg.model)} --effort ${shq(cfg.effort)}`,
     "--plugin-dir {plugin_dir}",
     "--permission-mode dontAsk --permission-prompts none",
     `--allowedTools ${ALLOWED_TOOLS.map(shq).join(" ")}`,
     `--disallowedTools ${DENIED_TOOLS.map(shq).join(" ")}`,
     "--add-dir {output_dir} {plan_dir}",
     "--output-format stream-json --verbose",
-    budgetUsd ? `--max-budget-usd ${budgetUsd}` : "",
+    budgetUsd ? `--max-budget-usd ${shq(budgetUsd)}` : "",
     "< {prompt_file}",
   ].filter(Boolean).join(" ");
 }

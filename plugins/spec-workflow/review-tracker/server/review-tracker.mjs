@@ -2164,7 +2164,18 @@ function resolveRunRouting(params) {
       throw new ToolError(`routing_menu: the default menu could not be read: ${err.message}`);
     }
   }
-  const checked = Router.validateMenu(supplied, { effortError, ceiling });
+  const modelBindings = Array.isArray(params.lanes)
+    ? params.lanes.flatMap((item) => {
+        if (!item || typeof item !== "object" || typeof item.lane !== "string") return [];
+        const out = [];
+        if (typeof item.model === "string" && item.model) out.push({ vendor: laneBase(item.lane), model: item.model });
+        if (item.backup && typeof item.backup === "object" && typeof item.backup.lane === "string" && typeof item.backup.model === "string" && item.backup.model) {
+          out.push({ vendor: laneBase(item.backup.lane), model: item.backup.model });
+        }
+        return out;
+      })
+    : [];
+  const checked = Router.validateMenu(supplied, { effortError, ceiling, modelBindings });
   if (!checked.ok) throw new ToolError(`routing_menu refused: ${checked.error}`);
   return { ...mode, menu: checked.menu, ceiling, policy_version: Router.policyVersionFor({ mode: mode.mode, requested }) };
 }
@@ -2268,7 +2279,7 @@ const reviewPoint = (state) => (state.gate_for ? "gate" : "plan_review");
 // decision (routing off, the kill switch on the attempt that ran) ran its fixed settings.
 function reviewTierRan(state, laneName, cycle) {
   const closedUnrun = new Set((state.lanes?.[laneName]?.results ?? []).filter((r) => r.cycle === cycle && (r.abandoned || r.dead) && r.task?.attempt_id).map((r) => r.task.attempt_id));
-  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === reviewPoint(state) && d.fixed !== "aux task" && d.state?.role !== "attest" && d.state?.role !== "propose" && !closedUnrun.has(d.task_id));
+  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === reviewPoint(state) && d.fixed !== "aux task" && d.role !== "attest" && d.role !== "propose" && d.state?.role !== "attest" && d.state?.role !== "propose" && !closedUnrun.has(d.task_id));
   const tier = ds.at(-1)?.ran?.tier;
   return TIER_LIST.includes(tier) ? tier : null;
 }
@@ -2360,9 +2371,10 @@ function reviewInputs(state, laneName, lane, { diff = true, pre }) {
 
 // The decision of the outer catch: the routing block threw before decide returned. Built from the pre-block reads alone.
 function caughtDecision(state, laneName, eff, pre, fixed, extra) {
+  const legacy = Router.isLegacyMenu(state.routing?.menu);
   const base = {
-    id: `d-${crypto.randomUUID()}`, point: extra.point, lane: laneName, cycle: state.cycle, ...(extra.task_id ? { task_id: extra.task_id } : {}),
-    mode: eff.mode, effort_only: true, state: null, state_sha256: null,
+    id: `d-${crypto.randomUUID()}`, point: extra.point, ...(extra.role ? { role: extra.role } : {}), lane: laneName, cycle: state.cycle, ...(extra.task_id ? { task_id: extra.task_id } : {}),
+    mode: eff.mode, ...(legacy ? {} : { effort_only: true }), state: null, state_sha256: null,
     facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: pre.min_tier, fixed_reason: pre.fixed_reason, locked_vendor: null, tests_docs_only: null, changed_lines: null },
     qset: Router.ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null,
     policy_version: (Router.policyFor(state.routing?.policy_version) ?? Router.ROUTING_POLICY).version, trace: { demand: null, tier: null, guards: [] },
@@ -2370,8 +2382,12 @@ function caughtDecision(state, laneName, eff, pre, fixed, extra) {
   };
   if (pre.fixed_reason) return { ...base, fixed: pre.fixed_reason, rules_only: null };
   const out = { ...base, fallback: "error", error_detail: String(extra.err?.message ?? extra.err).slice(0, 300), rules_only: { tier: "fixed", label: "routing error", model: fixed.model, effort: fixed.effort } };
-  // spec D7 as amended: a live plan-review fallback keeps the minimum tier an earlier defect set (effort-only)
-  const entry = eff.mode === "live" && TIER_LIST.includes(pre.min_tier) ? Router.effortOf(state.routing?.menu, fixed.vendor, fixed.model, pre.min_tier) : null;
+  // spec D7 as amended: a live plan-review fallback keeps the minimum tier an earlier defect set
+  const entry = eff.mode === "live" && TIER_LIST.includes(pre.min_tier)
+    ? (legacy
+        ? (state.routing?.menu?.[fixed.vendor] ?? []).find((e) => e?.tier === pre.min_tier)
+        : Router.effortOf(state.routing?.menu, fixed.vendor, fixed.model, pre.min_tier))
+    : null;
   if (entry) {
     out.ran = { vendor: fixed.vendor, model: entry.model, effort: entry.effort, tier: pre.min_tier };
     out.trace = { ...out.trace, guards: [{ guard: "monotonic", from: null, to: pre.min_tier, why: `an earlier defect set the minimum tier ${pre.min_tier}; a fallback never runs below it` }] };
@@ -2402,6 +2418,7 @@ function routeReviewAssignment(state, laneName, lane, taskId) {
       state: Router.buildReviewState(built.input, point),
       facts: built.facts,
       menu: state.routing.menu,
+      legacy_saved_run: Router.isLegacyMenu(state.routing.menu),
       ceiling: state.routing.ceiling ?? null,
       fixed,
       mode: state.routing,
@@ -2414,7 +2431,7 @@ function routeReviewAssignment(state, laneName, lane, taskId) {
     if (routingBlockHook() === "after_facts") throw new Error("routing block failed after its facts (test hook)");
     if (!decision) return null;
   } catch (err) {
-    decision = caughtDecision(state, laneName, eff, pre, fixed, { point, task_id: taskId, err });
+    decision = caughtDecision(state, laneName, eff, pre, fixed, { point, role: lane.role, task_id: taskId, err });
   }
   (state.routing.decisions ??= []).push(decision);
   return decision;
@@ -2457,6 +2474,7 @@ function routeAuxAssignment(state, laneName, lane, taskId, kind, findings) {
       state: Router.buildReviewState(built.input, point),
       facts: built.facts,
       menu: state.routing.menu,
+      legacy_saved_run: Router.isLegacyMenu(state.routing.menu),
       ceiling: state.routing.ceiling ?? null,
       fixed,
       mode: state.routing,
@@ -2468,7 +2486,7 @@ function routeAuxAssignment(state, laneName, lane, taskId, kind, findings) {
     });
     if (!decision) return null;
   } catch (err) {
-    decision = caughtDecision(state, laneName, eff, pre, fixed, { point, task_id: taskId, err });
+    decision = caughtDecision(state, laneName, eff, pre, fixed, { point, role: kind, task_id: taskId, err });
   }
   (state.routing.decisions ??= []).push(decision);
   return decision;
@@ -5017,6 +5035,13 @@ function runWasEmpty(state) {
   return Object.values(state.lanes ?? {}).every((l) => !l.task && !(l.results ?? []).length && !(l.aux_tasks ?? []).length && !l.aux && !(l.aux_results ?? []).length);
 }
 
+const SERVER_CAPABILITIES = Object.freeze([
+  "json_model_catalog",
+  "effort_only_routing",
+  "visual_verification_routing",
+  "auto_mode_audit",
+]);
+
 tools.list_runs = {
   description:
     'List known runs (id, name, mode, status) from the index, and the running server\'s `server_version`: a skill checks it before create_run / create_impl_run, because a server older than 1.10.0 silently ignores min_server_version and carry_from (it reports no server_version at all: an absent field means older than 1.10.0). Hidden by default: runs tagged "smoke" and closed runs that never assigned any work (include_hidden=true shows them).',
@@ -5056,7 +5081,7 @@ tools.list_runs = {
       });
     }
     runs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-    return { server_version: SERVER_VERSION, runs, ...(hidden ? { hidden, note: `${hidden} smoke/empty run(s) hidden; include_hidden=true lists them` } : {}) };
+    return { server_version: SERVER_VERSION, capabilities: [...SERVER_CAPABILITIES], runs, ...(hidden ? { hidden, note: `${hidden} smoke/empty run(s) hidden; include_hidden=true lists them` } : {}) };
   },
 };
 

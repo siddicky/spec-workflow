@@ -10,13 +10,13 @@ import {
   MODELS_JSON_PATH,
   loadModelsCatalog,
   modelFamilyEffortError,
-  providerEffortError,
   resolveStageRoleDefaults,
   settingsPath,
+  validateStageModels,
 } from "../server/model-config.mjs";
 import { effortError } from "../server/prompts.mjs";
 import { MODEL_ID_RE, REVIEW_VENDORS, VENDORS, show } from "../server/router-schema.mjs";
-import { MODES, TIERS, defaultMenu, effectiveMode, resolveMode, validateMenu } from "../server/router.mjs";
+import { MODES, TIERS, defaultMenu, effectiveMode, migrateLegacyMenu, resolveMode, validateMenu } from "../server/router.mjs";
 
 const SETTINGS = {
   auto: "auto",
@@ -113,108 +113,7 @@ function validModelId(v, where) {
 }
 
 function checkStageModels(raw) {
-  if (!isObj(raw)) throw new Error("stage_models must be a JSON object");
-  const cat = loadModelsCatalog();
-  const knownProviders = Object.keys(cat.providers);
-  const allowedTop = ["ralplan", "ralph", "decider", "light"];
-  for (const k of Object.keys(raw)) {
-    if (!allowedTop.includes(k)) throw new Error(`stage_models.${k}: is not allowed (expected ${allowedTop.join("|")})`);
-  }
-  const out = {};
-  if (raw.ralplan !== undefined) {
-    if (!isObj(raw.ralplan)) throw new Error("stage_models.ralplan must be a JSON object");
-    out.ralplan = {};
-    for (const [prov, model] of Object.entries(raw.ralplan)) {
-      if (!knownProviders.includes(prov)) throw new Error(`stage_models.ralplan.${prov}: unknown provider (expected ${knownProviders.join("|")})`);
-      out.ralplan[prov] = validModelId(model, `stage_models.ralplan.${prov}`);
-    }
-  }
-  if (raw.ralph !== undefined) {
-    if (!isObj(raw.ralph)) throw new Error("stage_models.ralph must be a JSON object");
-    const allowedRalph = ["providers", "executor", "attester", "visual", "gate_lanes"];
-    for (const k of Object.keys(raw.ralph)) {
-      if (!allowedRalph.includes(k)) throw new Error(`stage_models.ralph.${k}: is not allowed (expected ${allowedRalph.join("|")})`);
-    }
-    const r = {};
-    if (raw.ralph.providers !== undefined) {
-      if (!isObj(raw.ralph.providers)) throw new Error("stage_models.ralph.providers must be a JSON object");
-      r.providers = {};
-      for (const [prov, model] of Object.entries(raw.ralph.providers)) {
-        if (!knownProviders.includes(prov)) throw new Error(`stage_models.ralph.providers.${prov}: unknown provider`);
-        r.providers[prov] = validModelId(model, `stage_models.ralph.providers.${prov}`);
-      }
-    }
-    for (const role of ["executor", "attester", "visual"]) {
-      if (raw.ralph[role] === undefined) continue;
-      const spec = raw.ralph[role];
-      if (!isObj(spec)) throw new Error(`stage_models.ralph.${role} must be { provider, model }`);
-      for (const k of Object.keys(spec)) {
-        if (k !== "provider" && k !== "model") throw new Error(`stage_models.ralph.${role}.${k}: is not allowed`);
-      }
-      if (!VENDORS.includes(spec.provider)) {
-        throw new Error(`stage_models.ralph.${role}.provider: ${show(spec.provider)} must be one of ${VENDORS.join("|")}`);
-      }
-      const fallbackModel = cat.stages?.build?.providers?.[spec.provider] ?? cat.providers[spec.provider]?.default_model;
-      const model = spec.model !== undefined ? validModelId(spec.model, `stage_models.ralph.${role}.model`) : fallbackModel;
-      r[role] = { provider: spec.provider, model };
-    }
-    if (raw.ralph.gate_lanes !== undefined) {
-      if (!Array.isArray(raw.ralph.gate_lanes) || raw.ralph.gate_lanes.length < 2) {
-        throw new Error("stage_models.ralph.gate_lanes must be an array of at least two lanes");
-      }
-      r.gate_lanes = raw.ralph.gate_lanes.map((g, i) => {
-        if (!isObj(g)) throw new Error(`stage_models.ralph.gate_lanes[${i}] must be an object`);
-        if (typeof g.lane !== "string" || !g.lane || !knownProviders.includes(laneBase(g.lane))) {
-          throw new Error(`stage_models.ralph.gate_lanes[${i}].lane: unknown provider in ${show(g.lane)}`);
-        }
-        if (!GATE_ROLES.includes(g.role)) {
-          throw new Error(`stage_models.ralph.gate_lanes[${i}].role: ${show(g.role)} must be one of ${GATE_ROLES.join("|")}`);
-        }
-        const entry = { lane: g.lane, role: g.role };
-        if (g.lens !== undefined) {
-          if (typeof g.lens !== "string" || !g.lens.trim()) throw new Error(`stage_models.ralph.gate_lanes[${i}].lens must be a non-empty string`);
-          entry.lens = g.lens;
-        }
-        if (g.model !== undefined) entry.model = validModelId(g.model, `stage_models.ralph.gate_lanes[${i}].model`);
-        if (g.light_effort !== undefined) {
-          const err = providerEffortError(g.lane, g.light_effort);
-          if (err) throw new Error(`stage_models.ralph.gate_lanes[${i}].light_effort: ${err}`);
-          entry.light_effort = g.light_effort;
-        }
-        if (g.effort !== undefined) {
-          const err = providerEffortError(g.lane, g.effort);
-          if (err) throw new Error(`stage_models.ralph.gate_lanes[${i}].effort: ${err}`);
-          entry.effort = g.effort;
-        }
-        return entry;
-      });
-    }
-    out.ralph = r;
-  }
-  for (const key of ["decider", "light"]) {
-    if (raw[key] === undefined) continue;
-    const spec = raw[key];
-    if (!isObj(spec)) throw new Error(`stage_models.${key} must be an object`);
-    const allowed = key === "decider" ? ["provider", "model", "effort", "subagent_model"] : ["provider", "model", "effort"];
-    for (const k of Object.keys(spec)) {
-      if (!allowed.includes(k)) throw new Error(`stage_models.${key}.${k}: is not allowed`);
-    }
-    const entry = {};
-    const prov = spec.provider ?? cat.stages?.[key]?.provider;
-    if (spec.provider !== undefined) {
-      if (!knownProviders.includes(spec.provider)) throw new Error(`stage_models.${key}.provider: unknown provider ${show(spec.provider)}`);
-      entry.provider = spec.provider;
-    }
-    if (spec.model !== undefined) entry.model = validModelId(spec.model, `stage_models.${key}.model`);
-    if (spec.effort !== undefined) {
-      const err = providerEffortError(prov, spec.effort);
-      if (err) throw new Error(`stage_models.${key}.effort: ${err}`);
-      entry.effort = spec.effort;
-    }
-    if (spec.subagent_model !== undefined) entry.subagent_model = validModelId(spec.subagent_model, `stage_models.${key}.subagent_model`);
-    out[key] = entry;
-  }
-  return out;
+  return validateStageModels(raw, loadModelsCatalog());
 }
 
 // Auto-migrate legacy saved settings containing executor_vendor or per-tier model entries in routing_menu.
@@ -228,15 +127,7 @@ function migrateLegacySettings(raw) {
 
   const notes = [];
   const next = structuredClone(raw);
-  const nextMenu = {};
-  for (const v of REVIEW_VENDORS) {
-    if (!Array.isArray(rm[v])) continue;
-    nextMenu[v] = rm[v].map((e) => (isObj(e) ? { tier: e.tier, effort: e.effort } : e));
-  }
-  const shipped = defaultMenu();
-  if (isObj(rm.models)) nextMenu.models = structuredClone(rm.models);
-  else if (shipped.models) nextMenu.models = structuredClone(shipped.models);
-  next.routing_menu = nextMenu;
+  next.routing_menu = migrateLegacyMenu(rm);
   if (hasLegacyModel) notes.push("stripped per-tier model fields from routing_menu");
 
   if (hasLegacyVendor) {

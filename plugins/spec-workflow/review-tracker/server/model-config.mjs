@@ -8,8 +8,18 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const MODELS_JSON_PATH = path.join(HERE, "models.json");
-const MODEL_ID_RE = /^[a-z0-9_.:/-]{1,100}$/i;
-const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
+export const EFFORT_ORDER = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const GATE_ROLES = Object.freeze(["verify", "discover", "attack"]);
+const EXECUTOR_PROVIDERS = Object.freeze(["claude", "codex", "agy"]);
+const ENV_VAR_RE = /^[A-Z][A-Z0-9_]{0,80}$/;
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const laneBase = (name) => String(name).split("-")[0];
+
+export function effortRank(effort) {
+  return EFFORT_ORDER.indexOf(effort);
+}
 
 let cachedCatalog = null;
 let cachedCatalogPath = null;
@@ -20,14 +30,189 @@ function catalogPath(env = process.env) {
   return override ? path.resolve(override) : MODELS_JSON_PATH;
 }
 
+function assertModelId(v, where) {
+  if (typeof v !== "string" || !MODEL_ID_RE.test(v) || v === "default") {
+    throw new Error(`${where}: ${JSON.stringify(v)} must be a valid model id (not "default")`);
+  }
+  return v;
+}
+
+function assertProviderEffort(cat, laneId, effort, where) {
+  const cli = laneBase(laneId);
+  const ok = cat.providers?.[cli]?.efforts;
+  if (!Array.isArray(ok)) throw new Error(`${where}: unknown lane CLI "${cli}"`);
+  if (typeof effort !== "string" || !ok.includes(effort)) {
+    throw new Error(`${where}: effort for ${laneId} must be one of ${ok.join("|")}`);
+  }
+  return effort;
+}
+
+export function validateGateLanesList(raw, cat, where = "gate_lanes") {
+  if (!Array.isArray(raw) || raw.length < 2) {
+    throw new Error(`${where} must be an array of at least two lanes`);
+  }
+  const knownProviders = Object.keys(cat.providers);
+  const seen = new Set();
+  const out = raw.map((g, i) => {
+    const p = `${where}[${i}]`;
+    if (!isObj(g)) throw new Error(`${p} must be an object`);
+    if (typeof g.lane !== "string" || !/^[a-z]+(-[a-z0-9]{1,24})?$/.test(g.lane) || !knownProviders.includes(laneBase(g.lane))) {
+      throw new Error(`${p}.lane: unknown or invalid lane id ${JSON.stringify(g.lane)}`);
+    }
+    if (seen.has(g.lane)) throw new Error(`${where}: lane "${g.lane}" listed twice`);
+    seen.add(g.lane);
+    if (!GATE_ROLES.includes(g.role)) {
+      throw new Error(`${p}.role: ${JSON.stringify(g.role)} must be one of ${GATE_ROLES.join("|")}`);
+    }
+    const entry = { lane: g.lane, role: g.role };
+    if (g.lens !== undefined) {
+      if (typeof g.lens !== "string" || !g.lens.trim()) throw new Error(`${p}.lens must be a non-empty string`);
+      entry.lens = g.lens;
+    }
+    if (g.model !== undefined) entry.model = assertModelId(g.model, `${p}.model`);
+    if (g.effort !== undefined) entry.effort = assertProviderEffort(cat, g.lane, g.effort, `${p}.effort`);
+    if (g.light_effort !== undefined) {
+      if (g.role !== "verify") throw new Error(`${p}.light_effort applies only to verify lanes`);
+      entry.light_effort = assertProviderEffort(cat, g.lane, g.light_effort, `${p}.light_effort`);
+    }
+    if (g.timeout_sec !== undefined) {
+      if (!Number.isInteger(g.timeout_sec) || g.timeout_sec < 60) throw new Error(`${p}.timeout_sec must be an integer >= 60`);
+      entry.timeout_sec = g.timeout_sec;
+    }
+    if (g.backup !== undefined) entry.backup = structuredClone(g.backup);
+    return entry;
+  });
+  if (!out.some((g) => g.role !== "attack")) {
+    throw new Error(`${where} needs at least one voting lane (verify/discover)`);
+  }
+  return out;
+}
+
+export function validateModelsCatalog(parsed, file) {
+  if (!isObj(parsed) || !isObj(parsed.providers) || !isObj(parsed.stages)) {
+    throw new Error(`invalid models catalog at ${file}: providers and stages objects are required`);
+  }
+  const providerNames = Object.keys(parsed.providers);
+  if (!providerNames.length) throw new Error(`invalid models catalog at ${file}: providers must not be empty`);
+  for (const [prov, cfg] of Object.entries(parsed.providers)) {
+    const p = `models.json providers.${prov}`;
+    if (!isObj(cfg)) throw new Error(`${p} must be an object`);
+    if (typeof cfg.env_var !== "string" || !ENV_VAR_RE.test(cfg.env_var)) throw new Error(`${p}.env_var must be a valid env var name`);
+    assertModelId(cfg.default_model, `${p}.default_model`);
+    if (!Array.isArray(cfg.efforts) || !cfg.efforts.length || !cfg.efforts.every((e) => typeof e === "string" && EFFORT_ORDER.includes(e))) {
+      throw new Error(`${p}.efforts must be a non-empty list of valid effort levels`);
+    }
+    if (typeof cfg.default_build_effort !== "string" || !cfg.efforts.includes(cfg.default_build_effort)) {
+      throw new Error(`${p}.default_build_effort must be in ${p}.efforts`);
+    }
+    if (cfg.advisor_model !== undefined && cfg.advisor_model !== null) {
+      assertModelId(cfg.advisor_model, `${p}.advisor_model`);
+    }
+    if (cfg.effort_suffixed_families !== undefined) {
+      if (!isObj(cfg.effort_suffixed_families)) throw new Error(`${p}.effort_suffixed_families must be an object`);
+      for (const [fam, allowed] of Object.entries(cfg.effort_suffixed_families)) {
+        assertModelId(fam, `${p}.effort_suffixed_families key`);
+        if (!Array.isArray(allowed) || !allowed.length || !allowed.every((e) => cfg.efforts.includes(e))) {
+          throw new Error(`${p}.effort_suffixed_families.${fam} must list efforts supported by ${prov}`);
+        }
+      }
+    }
+  }
+  if (parsed.stages.build?.gate_lanes !== undefined) {
+    validateGateLanesList(parsed.stages.build.gate_lanes, parsed, "models.json stages.build.gate_lanes");
+  }
+  for (const key of ["decider", "light"]) {
+    const st = parsed.stages[key];
+    if (!st) continue;
+    if (!isObj(st)) throw new Error(`models.json stages.${key} must be an object`);
+    if (!providerNames.includes(st.provider)) throw new Error(`models.json stages.${key}.provider unknown`);
+    assertModelId(st.model, `models.json stages.${key}.model`);
+    assertProviderEffort(parsed, st.provider, st.effort, `models.json stages.${key}.effort`);
+    if (st.subagent_model !== undefined) assertModelId(st.subagent_model, `models.json stages.${key}.subagent_model`);
+  }
+  return parsed;
+}
+
+export function validateStageModels(raw, cat) {
+  if (!isObj(raw)) throw new Error("stage_models must be a JSON object");
+  const knownProviders = Object.keys(cat.providers);
+  const allowedTop = ["ralplan", "ralph", "decider", "light"];
+  for (const k of Object.keys(raw)) {
+    if (!allowedTop.includes(k)) throw new Error(`stage_models.${k}: is not allowed (expected ${allowedTop.join("|")})`);
+  }
+  const out = {};
+  if (raw.ralplan !== undefined) {
+    if (!isObj(raw.ralplan)) throw new Error("stage_models.ralplan must be a JSON object");
+    out.ralplan = {};
+    for (const [prov, model] of Object.entries(raw.ralplan)) {
+      if (!knownProviders.includes(prov)) throw new Error(`stage_models.ralplan.${prov}: unknown provider (expected ${knownProviders.join("|")})`);
+      out.ralplan[prov] = assertModelId(model, `stage_models.ralplan.${prov}`);
+    }
+  }
+  if (raw.ralph !== undefined) {
+    if (!isObj(raw.ralph)) throw new Error("stage_models.ralph must be a JSON object");
+    const allowedRalph = ["providers", "executor", "attester", "visual", "gate_lanes"];
+    for (const k of Object.keys(raw.ralph)) {
+      if (!allowedRalph.includes(k)) throw new Error(`stage_models.ralph.${k}: is not allowed (expected ${allowedRalph.join("|")})`);
+    }
+    const r = {};
+    if (raw.ralph.providers !== undefined) {
+      if (!isObj(raw.ralph.providers)) throw new Error("stage_models.ralph.providers must be a JSON object");
+      r.providers = {};
+      for (const [prov, model] of Object.entries(raw.ralph.providers)) {
+        if (!knownProviders.includes(prov)) throw new Error(`stage_models.ralph.providers.${prov}: unknown provider`);
+        r.providers[prov] = assertModelId(model, `stage_models.ralph.providers.${prov}`);
+      }
+    }
+    for (const role of ["executor", "attester", "visual"]) {
+      if (raw.ralph[role] === undefined) continue;
+      const spec = raw.ralph[role];
+      if (!isObj(spec)) throw new Error(`stage_models.ralph.${role} must be { provider, model }`);
+      for (const k of Object.keys(spec)) {
+        if (k !== "provider" && k !== "model") throw new Error(`stage_models.ralph.${role}.${k}: is not allowed`);
+      }
+      if (!EXECUTOR_PROVIDERS.includes(spec.provider)) {
+        throw new Error(`stage_models.ralph.${role}.provider: ${JSON.stringify(spec.provider)} must be one of ${EXECUTOR_PROVIDERS.join("|")}`);
+      }
+      const fallbackModel = role === "visual"
+        ? (cat.stages?.visual?.providers?.[spec.provider] ?? cat.stages?.build?.providers?.[spec.provider] ?? cat.providers[spec.provider]?.default_model)
+        : (cat.stages?.build?.providers?.[spec.provider] ?? cat.providers[spec.provider]?.default_model);
+      const model = spec.model !== undefined ? assertModelId(spec.model, `stage_models.ralph.${role}.model`) : fallbackModel;
+      r[role] = { provider: spec.provider, model };
+    }
+    if (raw.ralph.gate_lanes !== undefined) {
+      r.gate_lanes = validateGateLanesList(raw.ralph.gate_lanes, cat, "stage_models.ralph.gate_lanes");
+    }
+    out.ralph = r;
+  }
+  for (const key of ["decider", "light"]) {
+    if (raw[key] === undefined) continue;
+    const spec = raw[key];
+    if (!isObj(spec)) throw new Error(`stage_models.${key} must be an object`);
+    const allowed = key === "decider" ? ["provider", "model", "effort", "subagent_model"] : ["provider", "model", "effort"];
+    for (const k of Object.keys(spec)) {
+      if (!allowed.includes(k)) throw new Error(`stage_models.${key}.${k}: is not allowed`);
+    }
+    const entry = {};
+    const prov = spec.provider ?? cat.stages?.[key]?.provider;
+    if (spec.provider !== undefined) {
+      if (!knownProviders.includes(spec.provider)) throw new Error(`stage_models.${key}.provider: unknown provider ${JSON.stringify(spec.provider)}`);
+      entry.provider = spec.provider;
+    }
+    if (spec.model !== undefined) entry.model = assertModelId(spec.model, `stage_models.${key}.model`);
+    if (spec.effort !== undefined) entry.effort = assertProviderEffort(cat, prov, spec.effort, `stage_models.${key}.effort`);
+    if (spec.subagent_model !== undefined) entry.subagent_model = assertModelId(spec.subagent_model, `stage_models.${key}.subagent_model`);
+    out[key] = entry;
+  }
+  return out;
+}
+
 export function loadModelsCatalog(env = process.env) {
   const file = catalogPath(env);
   const mtime = fs.statSync(file).mtimeMs;
   if (cachedCatalog && cachedCatalogPath === file && cachedCatalogMtime === mtime) return cachedCatalog;
   const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.providers || !parsed.stages) {
-    throw new Error(`invalid models catalog at ${file}`);
-  }
+  validateModelsCatalog(parsed, file);
   cachedCatalog = parsed;
   cachedCatalogPath = file;
   cachedCatalogMtime = mtime;
@@ -41,13 +226,27 @@ export function settingsPath(env = process.env) {
   return path.join(base, "spec-workflow", "settings.json");
 }
 
-function readOperatorSettings(env = process.env) {
+function readOperatorSettings(env = process.env, cat = null) {
+  const file = settingsPath(env);
+  let text;
   try {
-    const raw = JSON.parse(fs.readFileSync(settingsPath(env), "utf8"));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch {
-    return {};
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return {};
+    throw new Error(`settings file ${file} cannot be read (${e?.code ?? e?.message})`);
   }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`settings file ${file} is not valid JSON (${e?.message ?? e})`);
+  }
+  if (!isObj(raw)) throw new Error(`settings file ${file} must hold a JSON object`);
+  if (raw.stage_models !== undefined) {
+    const resolvedCat = cat ?? loadModelsCatalog(env);
+    return { ...raw, stage_models: validateStageModels(raw.stage_models, resolvedCat) };
+  }
+  return raw;
 }
 
 export function vendorEfforts(env = process.env) {
@@ -58,7 +257,7 @@ export function vendorEfforts(env = process.env) {
 }
 
 export function providerEffortError(laneId, effort, env = process.env) {
-  const cli = String(laneId).split("-")[0];
+  const cli = laneBase(laneId);
   const ok = loadModelsCatalog(env).providers?.[cli]?.efforts;
   if (!Array.isArray(ok)) return `unknown lane CLI "${cli}"`;
   if (typeof effort !== "string" || !ok.includes(effort)) return `effort for ${laneId} must be one of ${ok.join("|")}`;
@@ -96,7 +295,6 @@ function clampEffortToAllowed(requested, allowed) {
   if (allowed.includes(requested)) return requested;
   const reqIdx = EFFORT_ORDER.indexOf(requested);
   if (reqIdx < 0) return allowed[0];
-  // Prefer the closest supported effort at or below requested; if requested is lower than all allowed, pick the lowest allowed.
   let bestBelow = null;
   let bestAbove = null;
   for (const a of allowed) {
@@ -124,7 +322,7 @@ export function resolveModelForEffort(vendor, model, effort = null, env = proces
   };
 }
 
-export function modelFamilyEffortError(modelKey, effort, env = process.env) {
+export function modelFamilyEffortError(modelKey, effort, env = process.env, explicitVendor = null) {
   const cat = loadModelsCatalog(env);
   for (const [provider, cfg] of Object.entries(cat.providers)) {
     const fams = cfg.effort_suffixed_families ?? {};
@@ -136,9 +334,9 @@ export function modelFamilyEffortError(modelKey, effort, env = process.env) {
       return null;
     }
   }
-  // Check whether any provider prefix in models.json matches; otherwise validate against all known efforts.
-  const inferred = inferVendorForModel(modelKey, env);
-  if (inferred) return providerEffortError(inferred, effort, env);
+  const vendor = explicitVendor || inferVendorForModel(modelKey, env);
+  if (vendor) return providerEffortError(vendor, effort, env);
+  // Unrecognized model ID without a bound provider: allow only efforts supported across all providers.
   const all = new Set(Object.values(cat.providers).flatMap((p) => p.efforts ?? []));
   if (typeof effort !== "string" || !all.has(effort)) {
     return `effort for ${modelKey} must be a valid effort level`;
@@ -185,25 +383,23 @@ export function advisorModelFor(vendor, env = process.env) {
 
 export function deciderConfig(env = process.env) {
   const cat = loadModelsCatalog(env);
-  const op = readOperatorSettings(env)?.stage_models?.decider ?? {};
+  const op = readOperatorSettings(env, cat)?.stage_models?.decider ?? {};
   const base = cat.stages.decider ?? {};
-  return {
-    provider: op.provider ?? base.provider,
-    model: op.model ?? base.model,
-    effort: op.effort ?? base.effort,
-    subagent_model: op.subagent_model ?? base.subagent_model,
-  };
+  const provider = op.provider ?? base.provider;
+  const model = assertModelId(op.model ?? base.model, "decider.model");
+  const effort = assertProviderEffort(cat, provider, op.effort ?? base.effort, "decider.effort");
+  const subagent_model = assertModelId(op.subagent_model ?? base.subagent_model, "decider.subagent_model");
+  return { provider, model, effort, subagent_model };
 }
 
 export function lightConfig(env = process.env) {
   const cat = loadModelsCatalog(env);
-  const op = readOperatorSettings(env)?.stage_models?.light ?? {};
+  const op = readOperatorSettings(env, cat)?.stage_models?.light ?? {};
   const base = cat.stages.light ?? {};
-  return {
-    provider: op.provider ?? base.provider,
-    model: op.model ?? base.model,
-    effort: op.effort ?? base.effort,
-  };
+  const provider = op.provider ?? base.provider;
+  const model = assertModelId(op.model ?? base.model, "light.model");
+  const effort = assertProviderEffort(cat, provider, op.effort ?? base.effort, "light.effort");
+  return { provider, model, effort };
 }
 
 export function guidanceProfileFor(vendor, model, env = process.env) {
@@ -219,7 +415,7 @@ export function companionProviderConfig(provider, env = process.env) {
   const cat = loadModelsCatalog(env);
   const cfg = cat.providers?.[provider];
   if (!cfg) throw new Error(`unknown provider ${provider}`);
-  const op = readOperatorSettings(env)?.stage_models;
+  const op = readOperatorSettings(env, cat)?.stage_models;
   const stageFallback = op?.ralph?.providers?.[provider] ?? cat.stages?.build?.providers?.[provider] ?? cfg.default_model;
   const envVal = env?.[cfg.env_var];
   const rawModel = envVal === "" ? "" : (envVal?.trim() || stageFallback);
@@ -232,8 +428,6 @@ export function companionProviderConfig(provider, env = process.env) {
   };
 }
 
-// A build's model for a provider: an env value that is exactly "" means the companion CLI's own default (null, so the
-// executor launch carries no --model); unset or whitespace-only means the JSON fallback.
 function buildModel(env, provider, fallback) {
   const key = loadModelsCatalog(env).providers?.[provider]?.env_var;
   if (key && env[key] === "") return null;
@@ -243,7 +437,7 @@ function buildModel(env, provider, fallback) {
 
 export function resolveStageRoleDefaults(env = process.env) {
   const cat = loadModelsCatalog(env);
-  const op = readOperatorSettings(env)?.stage_models ?? {};
+  const op = readOperatorSettings(env, cat)?.stage_models ?? {};
   const planProviders = {
     ...(cat.stages?.plan?.providers ?? {}),
     ...(op.ralplan ?? {}),
@@ -254,17 +448,36 @@ export function resolveStageRoleDefaults(env = process.env) {
     ...(buildBase.providers ?? {}),
     ...(buildOp.providers ?? {}),
   };
+  const exeProvider = buildOp.executor?.provider ?? buildBase.executor?.provider;
+  const exeModel = buildOp.executor?.model
+    ?? (buildOp.executor?.provider ? buildProviders[buildOp.executor.provider] : buildBase.executor?.model)
+    ?? buildProviders[exeProvider];
   const executor = {
-    provider: buildOp.executor?.provider ?? buildBase.executor?.provider,
-    model: buildOp.executor?.model ?? (buildOp.executor?.provider ? buildProviders[buildOp.executor.provider] : buildBase.executor?.model),
+    provider: exeProvider,
+    model: exeModel,
+    explicit_model: Boolean(buildOp.executor?.model) || (Boolean(buildBase.executor?.model) && buildBase.executor.model !== buildProviders[exeProvider]),
   };
+  const attProvider = buildOp.attester?.provider ?? buildBase.attester?.provider;
+  const attModel = buildOp.attester?.model
+    ?? (buildOp.attester?.provider ? buildProviders[buildOp.attester.provider] : buildBase.attester?.model)
+    ?? buildProviders[attProvider];
   const attester = {
-    provider: buildOp.attester?.provider ?? buildBase.attester?.provider,
-    model: buildOp.attester?.model ?? (buildOp.attester?.provider ? buildProviders[buildOp.attester.provider] : buildBase.attester?.model),
+    provider: attProvider,
+    model: attModel,
+    explicit_model: Boolean(buildOp.attester?.model) || (Boolean(buildBase.attester?.model) && buildBase.attester.model !== buildProviders[attProvider]),
   };
+  const visProvider = buildOp.visual?.provider ?? buildBase.visual?.provider ?? cat.stages?.visual?.default_provider;
+  const visEnv = env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim() || null;
+  if (visEnv) assertModelId(visEnv, "SPEC_WORKFLOW_VISUAL_MODEL");
+  const visModel = visEnv
+    ?? buildOp.visual?.model
+    ?? (buildOp.visual?.provider ? (cat.stages?.visual?.providers?.[buildOp.visual.provider] ?? buildProviders[buildOp.visual.provider]) : null)
+    ?? buildBase.visual?.model
+    ?? cat.stages?.visual?.providers?.[visProvider]
+    ?? buildProviders[visProvider];
   const visual = {
-    provider: buildOp.visual?.provider ?? buildBase.visual?.provider ?? cat.stages?.visual?.default_provider,
-    model: buildOp.visual?.model ?? buildBase.visual?.model ?? cat.stages?.visual?.providers?.[buildOp.visual?.provider ?? buildBase.visual?.provider ?? cat.stages?.visual?.default_provider],
+    provider: visProvider,
+    model: visModel,
   };
   const gateLanes = Array.isArray(buildOp.gate_lanes) && buildOp.gate_lanes.length >= 2
     ? structuredClone(buildOp.gate_lanes)
@@ -282,6 +495,8 @@ export function resolveStageRoleDefaults(env = process.env) {
       legacy_gate_lanes: legacyGateLanes,
       cross_vendor_fallback_order: crossVendorOrder,
     },
+    light: lightConfig(env),
+    decider: deciderConfig(env),
   };
 }
 
@@ -300,23 +515,37 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   const cat = loadModelsCatalog(env);
   if (!Object.hasOwn(cat.stages, stage)) throw new Error(`unknown model stage ${stage}`);
   const stageCfg = cat.stages[stage];
-  const resolvedProvider = provider ?? stageCfg.default_provider ?? stageCfg.provider;
+  const roles = resolveStageRoleDefaults(env);
+  const resolvedProvider = provider
+    ?? (stage === "visual" ? roles.ralph.visual.provider : null)
+    ?? (stage === "light" ? roles.light.provider : null)
+    ?? (stage === "decider" ? roles.decider.provider : null)
+    ?? stageCfg.default_provider
+    ?? stageCfg.provider;
   if (!resolvedProvider || !Object.hasOwn(cat.providers, resolvedProvider)) {
     throw new Error(`unknown provider ${resolvedProvider}`);
   }
   const provCfg = cat.providers[resolvedProvider];
-  const op = readOperatorSettings(env)?.stage_models ?? {};
   let stageModel = null;
-  if (stage === "plan") stageModel = op.ralplan?.[resolvedProvider] ?? stageCfg.providers?.[resolvedProvider];
-  else if (stage === "build") stageModel = op.ralph?.providers?.[resolvedProvider] ?? stageCfg.providers?.[resolvedProvider];
+  if (stage === "plan") stageModel = roles.ralplan[resolvedProvider] ?? stageCfg.providers?.[resolvedProvider];
+  else if (stage === "build") stageModel = roles.ralph.providers[resolvedProvider] ?? stageCfg.providers?.[resolvedProvider];
   else if (stage === "visual") {
-    stageModel = (op.ralph?.visual?.provider === resolvedProvider ? op.ralph.visual.model : null) ?? stageCfg.providers?.[resolvedProvider];
-  } else if (stage === "light") stageModel = stageCfg.model;
-  else if (stage === "decider") stageModel = op.decider?.model ?? stageCfg.model;
+    stageModel = (resolvedProvider === roles.ralph.visual.provider ? roles.ralph.visual.model : null)
+      ?? stageCfg.providers?.[resolvedProvider];
+  } else if (stage === "light") stageModel = roles.light.model;
+  else if (stage === "decider") stageModel = roles.decider.model;
   else stageModel = stageCfg.providers?.[resolvedProvider];
 
   const fallback = stageModel || provCfg.default_model;
-  const effort = overrides.effort ?? (stage === "build" ? null : (stageCfg.default_effort ?? stageCfg.effort ?? "high"));
+  const effort = overrides.effort ?? (
+    stage === "build"
+      ? null
+      : stage === "light"
+        ? roles.light.effort
+        : stage === "decider"
+          ? roles.decider.effort
+          : (stageCfg.default_effort ?? stageCfg.effort ?? "high")
+  );
   if (effort !== null) {
     const err = providerEffortError(resolvedProvider, effort, env);
     if (err) throw new Error(err);
@@ -325,12 +554,19 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   let rawModel;
   if (overrides.model !== undefined) {
     rawModel = overrides.model;
+  } else if (stage === "visual") {
+    // Visual verification uses SPEC_WORKFLOW_VISUAL_MODEL / stage_models.ralph.visual / models.json visual target,
+    // never the general provider companion env var (CODEX_COMPANION_MODEL), so CLI and tracker always agree.
+    const visEnv = env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim();
+    rawModel = visEnv || fallback;
+  } else if (stage === "light" || stage === "decider") {
+    rawModel = fallback;
   } else if (stage === "build") {
     rawModel = env[key] === "" ? null : env[key]?.trim() || fallback;
   } else {
     rawModel = env[key]?.trim() || fallback;
   }
-  if (!(stage === "build" && rawModel === null) && (typeof rawModel !== "string" || !MODEL_ID_RE.test(rawModel))) {
+  if (!(stage === "build" && rawModel === null) && (typeof rawModel !== "string" || !MODEL_ID_RE.test(rawModel) || rawModel === "default")) {
     throw new Error(`invalid ${resolvedProvider} model id`);
   }
   const synced = rawModel === null ? { model: null, effort } : resolveModelForEffort(resolvedProvider, rawModel, effort, env);

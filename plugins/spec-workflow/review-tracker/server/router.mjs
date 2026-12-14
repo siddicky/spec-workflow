@@ -15,7 +15,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { jevAvailability } from "./jev.mjs";
-import { modelFamilyEffortError, normalizeModelFamily, resolveModelForEffort } from "./model-config.mjs";
+import { effortRank, inferVendorForModel, modelFamilyEffortError, normalizeModelFamily, providerEffortError, resolveModelForEffort } from "./model-config.mjs";
 import { effortError } from "./prompts.mjs";
 import {
   ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEGACY_MENU_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, REVIEW_VENDORS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
@@ -55,12 +55,20 @@ export function defaultMenu() {
 // tier list for: configured executor, attester, visual provider, or review lane CLIs).
 export function validateMenu(menu, opts = {}) {
   try {
-    const { effortError: ee, ceiling, vendors = [] } = opts;
+    const { effortError: ee, ceiling, vendors = [], modelBindings = [] } = opts;
     if (ceiling !== undefined && ceiling !== null && !isTier(ceiling)) return { ok: false, error: `routing_ceiling: ${show(ceiling)} must be one of ${TIERS.join("|")}` };
     const r = validate(MENU_SCHEMA, menu);
     if (!r.ok) return { ok: false, error: r.errors[0] };
     const m = r.value;
     const reach = new Set(vendors.filter(Boolean));
+    const boundVendors = new Map();
+    for (const b of Array.isArray(modelBindings) ? modelBindings : []) {
+      if (!b?.vendor || !b?.model) continue;
+      const fam = normalizeModelFamily(b.vendor, b.model);
+      if (!fam) continue;
+      if (!boundVendors.has(fam)) boundVendors.set(fam, new Set());
+      boundVendors.get(fam).add(b.vendor);
+    }
     const out = {};
     for (const v of REVIEW_VENDORS) {
       const list = m[v];
@@ -77,6 +85,10 @@ export function validateMenu(menu, opts = {}) {
         if (err) throw Object.assign(new Error(`routing_menu.${v}.${t}.effort: ${show(e.effort)} ${err}`), { menuError: true });
         return { tier: t, effort: e.effort };
       });
+      const ranks = out[v].map((x) => effortRank(x.effort));
+      if (ranks.some((rk) => rk < 0) || ranks[0] > ranks[1] || ranks[1] > ranks[2]) {
+        return { ok: false, error: `routing_menu.${v}: efforts must be nondecreasing across quick/standard/high (${out[v].map((x) => x.effort).join(" -> ")})` };
+      }
     }
     if (m.models !== null) {
       const modelsOut = {};
@@ -87,12 +99,23 @@ export function validateMenu(menu, opts = {}) {
           byTier[e.tier] = e;
         }
         for (const t of TIERS) if (!byTier[t]) return { ok: false, error: `routing_menu.models.${modelKey}: ${list.length ? "" : "empty tier list, "}missing tier ${show(t)} (a tier list has exactly quick, standard and high)` };
+        const bound = [...(boundVendors.get(modelKey) ?? [])];
         modelsOut[modelKey] = TIERS.map((t) => {
           const e = byTier[t];
           const err = modelFamilyEffortError(modelKey, e.effort);
           if (err) throw Object.assign(new Error(`routing_menu.models.${modelKey}.${t}.effort: ${show(e.effort)} ${err}`), { menuError: true });
+          for (const bv of bound) {
+            const bErr = typeof ee === "function" ? ee(bv, e.effort) : providerEffortError(bv, e.effort);
+            if (bErr) throw Object.assign(new Error(`routing_menu.models.${modelKey}.${t}.effort: ${show(e.effort)} ${bErr}`), { menuError: true });
+          }
           return { tier: t, effort: e.effort };
         });
+        const effVendor = bound[0] ?? inferVendorForModel(modelKey);
+        const effLevels = modelsOut[modelKey].map((x) => (effVendor ? (resolveModelForEffort(effVendor, modelKey, x.effort).effort ?? x.effort) : x.effort));
+        const ranks = effLevels.map((ef) => effortRank(ef));
+        if (ranks.some((rk) => rk < 0) || ranks[0] > ranks[1] || ranks[1] > ranks[2]) {
+          return { ok: false, error: `routing_menu.models.${modelKey}: effective efforts must be nondecreasing across quick/standard/high (${effLevels.join(" -> ")})` };
+        }
       }
       out.models = modelsOut;
     }
@@ -103,13 +126,36 @@ export function validateMenu(menu, opts = {}) {
   }
 }
 
-function isLegacyMenu(menu) {
+export function isLegacyMenu(menu) {
   if (!isObj(menu)) return false;
   if (Object.hasOwn(menu, "executor_vendor")) return true;
   return VENDORS.some((v) => Array.isArray(menu[v]) && menu[v].some((e) => isObj(e) && Object.hasOwn(e, "model")));
 }
 
-function validateLegacyMenu(menu, opts = {}) {
+export function migrateLegacyMenu(menu) {
+  if (!isObj(menu)) return defaultMenu();
+  const shipped = defaultMenu();
+  const out = {};
+  for (const v of REVIEW_VENDORS) {
+    if (!Array.isArray(menu[v])) continue;
+    const byTier = {};
+    for (const e of menu[v]) if (isObj(e) && TIERS.includes(e.tier) && typeof e.effort === "string") byTier[e.tier] = e.effort;
+    if (TIERS.every((t) => byTier[t])) {
+      let prev = null;
+      out[v] = TIERS.map((t) => {
+        const cur = byTier[t];
+        const chosen = prev !== null && effortRank(cur) < effortRank(prev) ? prev : cur;
+        prev = chosen;
+        return { tier: t, effort: chosen };
+      });
+    }
+  }
+  if (isObj(menu.models)) out.models = structuredClone(menu.models);
+  else if (shipped.models) out.models = structuredClone(shipped.models);
+  return out;
+}
+
+export function validateLegacyMenu(menu, opts = {}) {
   try {
     const { effortError: ee, ceiling, vendors = [], executor } = opts;
     if (ceiling !== undefined && ceiling !== null && !isTier(ceiling)) return { ok: false, error: `routing_ceiling: ${show(ceiling)} must be one of ${TIERS.join("|")}` };
@@ -151,9 +197,11 @@ export function effortOf(menu, vendor, model, tier) {
   const e = list ? list.find((x) => x.tier === tier) : null;
   if (!e) return null;
   const synced = resolveModelForEffort(vendor, model ?? null, e.effort);
+  const eff = synced.effort ?? e.effort;
+  if (vendor && providerEffortError(vendor, eff)) return null;
   return {
     model: synced.model,
-    effort: synced.effort ?? e.effort,
+    effort: eff,
     source: Array.isArray(modelList) ? `models.${family}` : vendor,
   };
 }
@@ -510,14 +558,15 @@ const SAFE_FACTS = Object.freeze({ protected: true, streak: 0, iteration: null, 
 const idOf = (v) => (typeof v === "string" && v ? v.slice(0, 200) : `d-${crypto.randomUUID()}`);
 
 // The decision before any answer: everything the fixed settings give.
-function skeleton({ id, point, lane, extra, mode, state, facts, fixedChoice, policy }) {
+function skeleton({ id, point, role, lane, extra, mode, legacy = false, state, facts, fixedChoice, policy }) {
   return {
     id,
     point,
+    ...(role ? { role } : {}),
     ...extra,
     lane,
     mode,
-    effort_only: true,
+    ...(legacy ? {} : { effort_only: true }),
     state,
     state_sha256: state ? stateSha256(state) : null,
     facts,
@@ -539,7 +588,7 @@ function skeleton({ id, point, lane, extra, mode, state, facts, fixedChoice, pol
 // A fallback decision: the D7 exception may raise `ran` to the minimum tier; the reason is always kept.
 function withFallback(d, reason, ctx, extra = {}) {
   const out = { ...d, ...extra, fallback: reason };
-  const x = d7({ mode: d.mode, point: d.point, facts: d.facts, menu: ctx.menu, fixedChoice: d.fixed_choice });
+  const x = d7({ mode: d.mode, point: d.point, facts: d.facts, menu: ctx.menu, fixedChoice: d.fixed_choice, legacy: ctx.legacy === true });
   if (x) {
     out.ran = x.ran;
     out.trace = { ...out.trace, guards: [...out.trace.guards, x.guard] };
@@ -618,14 +667,24 @@ function decideInner(req, eff, seen) {
   }
   const fixedChoice = { vendor: fx.vendor ?? null, model: fx.model ?? null, effort: fx.effort ?? null, tier: null };
   seen.fixedChoice = fixedChoice;
-  // menu (IC-3): the configured vendor needs its three effort entries
+  // menu (IC-3): the configured vendor needs its three effort entries (pre-PR open runs keep legacy menu compatibility)
   const ceilingIn = g("ceiling");
   const ceiling = ceilingIn === undefined || ceilingIn === null ? null : ceilingIn;
-  const vendors = [fixedChoice.vendor];
-  const mr = validateMenu(g("menu"), { effortError, vendors, ceiling });
+  const rawMenu = g("menu");
+  const legacy = g("legacy_saved_run") === true && isLegacyMenu(rawMenu);
+  const mr = legacy
+    ? validateLegacyMenu(rawMenu, { effortError, vendors: [fixedChoice.vendor, REVIEW_POINTS.includes(point) ? null : facts.locked_vendor], ceiling })
+    : validateMenu(rawMenu, {
+        effortError,
+        vendors: [fixedChoice.vendor],
+        ceiling,
+        modelBindings: fixedChoice.vendor && fixedChoice.model ? [{ vendor: fixedChoice.vendor, model: fixedChoice.model }] : [],
+      });
   const menu = mr.ok ? mr.menu : null;
   if (!mr.ok) errors.push(mr.error);
   seen.menu = menu;
+  seen.legacy = legacy;
+  seen.role = role;
   seen.errors = errors;
 
   const extra = {};
@@ -637,14 +696,14 @@ function decideInner(req, eff, seen) {
   const laneIn = g("lane");
   const policy = policyOfMode(g("mode"));
   seen.policy = policy;
-  const d = skeleton({ id: idOf(g("id")), point, lane: typeof laneIn === "string" ? laneIn.slice(0, 200) : null, extra, mode: eff.mode, state, facts, fixedChoice, policy });
-  const ctx = { menu };
+  const d = skeleton({ id: idOf(g("id")), point, role, lane: typeof laneIn === "string" ? laneIn.slice(0, 200) : null, extra, mode: eff.mode, legacy, state, facts, fixedChoice, policy });
+  const ctx = { menu, legacy };
 
   if (typeof facts.fixed_reason === "string" && facts.fixed_reason) return { ...d, fixed: facts.fixed_reason, rules_only: null };
   if (errors.length) return withFallback(d, "invalid input", ctx, { invalid_field: errorPath(errors[0]) });
 
   const ceilingOk = ceiling;
-  d.rules_only = rulesOnlyPick({ facts, menu, ceiling: ceilingOk, point, role, fixedChoice, policy });
+  d.rules_only = rulesOnlyPick({ facts, menu, ceiling: ceilingOk, point, role, fixedChoice, policy, legacy });
   const res = requestAnswers(state, policy);
   d.latency_ms = res.latency_ms;
   if (!res.ok) return withFallback(d, res.reason, ctx, res.detail ? { error_detail: res.detail } : {});
@@ -653,7 +712,7 @@ function decideInner(req, eff, seen) {
   const av = validateAnswers(res.answers);
   if (!av.ok) return withFallback(d, "invalid answer", ctx, { answers_received: res.answers ?? null, error_detail: av.errors[0] });
   d.answers = av.value;
-  const r = route({ answers: av.value, facts, menu, ceiling: ceilingOk, policy, point, role, fixedChoice });
+  const r = route({ answers: av.value, facts, menu, ceiling: ceilingOk, policy, point, role, fixedChoice, legacy });
   d.trace = r.trace;
   d.routed = r.routed;
   if (r.fallback) return withFallback(d, r.fallback, ctx);
@@ -666,9 +725,9 @@ function lastResort(seen, eff, err) {
   try {
     const fixedChoice = seen.fixedChoice ?? { vendor: null, model: null, effort: null, tier: null };
     const facts = seen.facts ?? { ...SAFE_FACTS };
-    const d = skeleton({ id: idOf(), point: seen.point ?? null, lane: null, extra: {}, mode: eff.mode, state: null, facts, fixedChoice, policy: seen.policy ?? ROUTING_POLICY });
+    const d = skeleton({ id: idOf(), point: seen.point ?? null, role: seen.role ?? null, lane: null, extra: {}, mode: eff.mode, legacy: seen.legacy === true, state: null, facts, fixedChoice, policy: seen.policy ?? ROUTING_POLICY });
     if (typeof facts.fixed_reason === "string" && facts.fixed_reason) return { ...d, fixed: facts.fixed_reason, rules_only: null };
-    return withFallback(d, "error", { menu: seen.menu ?? null }, { error_detail: errText(err) });
+    return withFallback(d, "error", { menu: seen.menu ?? null, legacy: seen.legacy === true }, { error_detail: errText(err) });
   } catch {
     const none = { vendor: null, model: null, effort: null, tier: null };
     return { id: `d-${crypto.randomUUID()}`, point: null, lane: null, mode: eff?.mode ?? null, state: null, state_sha256: null, facts: { ...SAFE_FACTS }, qset: ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null, policy_version: (seen.policy ?? ROUTING_POLICY).version, trace: emptyTrace(), fixed_choice: none, routed: { ...none }, rules_only: { tier: "fixed", label: "invalid input", model: null, effort: null }, ran: { ...none }, fallback: "error" };
@@ -734,10 +793,17 @@ function replayInner(d, policy, ctx, fixedChoice) {
   const legacy = rd(d, "effort_only") !== true && isLegacyMenu(rawMenu);
   const mr = legacy
     ? validateLegacyMenu(rawMenu, { effortError, vendors: [fixedChoice.vendor, REVIEW_POINTS.includes(point) ? null : facts.locked_vendor], ceiling })
-    : validateMenu(rawMenu, { effortError, vendors: [fixedChoice.vendor], ceiling });
+    : validateMenu(rawMenu, {
+        effortError,
+        vendors: [fixedChoice.vendor],
+        ceiling,
+        modelBindings: fixedChoice.vendor && fixedChoice.model ? [{ vendor: fixedChoice.vendor, model: fixedChoice.model }] : [],
+      });
   const menu = mr.ok ? mr.menu : null;
+  const topRole = rd(d, "role");
   const stateRole = rd(rd(d, "state"), "role");
-  const role = !legacy && typeof stateRole === "string" && stateRole ? stateRole : point;
+  const resolvedRole = (typeof topRole === "string" && topRole) ? topRole : (typeof stateRole === "string" && stateRole) ? stateRole : point;
+  const role = legacy ? point : resolvedRole;
   const p = withPolicy(policy);
   const stored = rd(d, "fallback");
   let out;

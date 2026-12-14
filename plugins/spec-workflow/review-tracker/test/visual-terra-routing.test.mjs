@@ -240,3 +240,233 @@ test("non-Codex UI task with screenshot receipt in lane.qa_dir attests on codex:
   assert.ok(visLane, `expected codex-visual lane in wave gate: ${JSON.stringify(gate.gate_lanes.map((l) => l.lane))}`);
   assert.equal(visLane.model, "gpt-6.1-terra");
 });
+
+test("all-visual light wave with alternate visual_provider (agy) always includes an active visual gate lane and excludes sat-out lanes", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visual-alt-provider-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  makeRepo(repo);
+
+  const planPath = path.join(repo, ".claude", "specs", "alt-visual.plan.md");
+  writePlan(planPath, `# Plan: Alt Visual
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Verify visual layout parity
+   Depends on: none
+   Files: \`e2e/home.visual.spec.ts\`
+   Builds on: \`app.mjs\`
+   Verification profile: visual-parity
+   - frozen-reference: AC-1
+   - independent-comparison: AC-1
+   Acceptance condition: layout matches reference.
+   Falsifying example: mismatch.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 visual parity passes
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const { tools } = await loadServer({
+    REVIEW_TRACKER_STATE_DIR: stateDir,
+    REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
+    REVIEW_TRACKER_NO_FSYNC: "1",
+    REVIEW_TRACKER_JEV_FAKE: "1",
+    SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
+  });
+  const created = await tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: PATH_ENV,
+    routing: "off",
+    visual_provider: "agy",
+    visual_model: "gemini-4-neon",
+    light_gate_max_lines: 100000,
+  });
+
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const assigned = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  assert.equal(assigned.execution.vendor, "agy");
+  assert.equal(assigned.execution.model, "gemini-4-neon-high");
+
+  git(repo, ["worktree", "add", "-b", assigned.branch, assigned.worktree, created.base_sha]);
+  fs.mkdirSync(path.join(assigned.worktree, "e2e"), { recursive: true });
+  fs.writeFileSync(path.join(assigned.worktree, "e2e", "home.visual.spec.ts"), "export const ok = true;\n");
+  git(assigned.worktree, ["add", "."]);
+  git(assigned.worktree, ["commit", "-q", "-m", "add visual spec"]);
+  const head = git(assigned.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(assigned.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: head, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["e2e/home.visual.spec.ts"],
+    test_files_changed: { added: ["e2e/home.visual.spec.ts"], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const att = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  fs.writeFileSync(att.output_file, "ATTEST T-1: FIXED — verified.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+
+  const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, head]);
+  fs.writeFileSync(merge.result_path, JSON.stringify({
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const gate = await tools.open_wave_gate.run({ run_id: created.run_id });
+  assert.equal(gate.gate_scope.scope, "light");
+  const laneNames = gate.gate_lanes.map((l) => l.lane);
+  assert.ok(laneNames.includes("agy-visual"), `expected active agy-visual lane on light visual wave, got ${JSON.stringify(laneNames)}`);
+  assert.equal(gate.gate_lanes.find((l) => l.lane === "agy-visual").model, "gemini-4-neon-high");
+  assert.ok(!laneNames.includes("claude-blind"), `sat-out lane claude-blind must not appear in gate_lanes: ${JSON.stringify(laneNames)}`);
+});
+
+test("multi-wave visual -> non-visual transition sits out codex-visual and filters it from gate_lanes", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visual-multiwave-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  makeRepo(repo);
+
+  const planPath = path.join(repo, ".claude", "specs", "multi-wave.plan.md");
+  writePlan(planPath, `# Plan: Multi Wave Visual Transition
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update UI card
+   Depends on: none
+   Files: \`src/Card.tsx\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: card renders.
+   Falsifying example: card missing.
+
+2. Update backend helper
+   Depends on: step 1
+   Files: \`app.mjs\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: helper exports ok.
+   Falsifying example: export missing.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+| AC-2 | 2 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 card renders
+- P-2.1 helper exports ok
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const { tools } = await loadServer({
+    REVIEW_TRACKER_STATE_DIR: stateDir,
+    REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
+    REVIEW_TRACKER_NO_FSYNC: "1",
+    REVIEW_TRACKER_JEV_FAKE: "1",
+    SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
+  });
+  const created = await tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: PATH_ENV,
+    routing: "off",
+    light_gate_max_lines: 0,
+  });
+
+  // Wave 1: UI step with screenshot receipt -> adds codex-visual
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const w1 = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  fs.mkdirSync(w1.qa_dir, { recursive: true });
+  fs.writeFileSync(path.join(w1.qa_dir, "card.png"), "PNG_BYTES");
+  git(repo, ["worktree", "add", "-b", w1.branch, w1.worktree, created.base_sha]);
+  fs.mkdirSync(path.join(w1.worktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(w1.worktree, "src", "Card.tsx"), "export const Card = () => 1;\n");
+  git(w1.worktree, ["add", "."]);
+  git(w1.worktree, ["commit", "-q", "-m", "add card"]);
+  const h1 = git(w1.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(w1.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: h1, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["src/Card.tsx"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  const a1 = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  fs.writeFileSync(a1.output_file, "ATTEST T-1: FIXED — screenshot checked.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  const m1 = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, h1]);
+  fs.writeFileSync(m1.result_path, JSON.stringify({
+    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const g1 = await tools.open_wave_gate.run({ run_id: created.run_id });
+  assert.ok(g1.gate_lanes.some((l) => l.lane === "codex-visual"), "wave 1 has codex-visual");
+
+  // Complete wave 1 gate OPEN
+  for (const gl of g1.gate_lanes) {
+    const pFile = path.join(root, `g1-${gl.lane}.md`);
+    const promptBody = gl.prompt_skeleton
+      .replaceAll("{{SNAPSHOT}}", g1.snapshot)
+      .replaceAll("{{PLAN_PATH}}", planPath)
+      .replaceAll("{{DIFF_CMD}}", g1.diff_cmd)
+      .replaceAll("{{AC_LIST}}", "AC-1: card renders")
+      .replaceAll("{{LEDGER}}", "empty");
+    fs.writeFileSync(pFile, promptBody);
+    const tAssign = tools.assign_task.run({ run_id: g1.gate_run_id, lane: gl.lane, prompt_file: pFile });
+    const revJson = { schema_version: 1, reviewed_revision: g1.snapshot, findings: [] };
+    fs.writeFileSync(tAssign.output_file, `Zero findings.\nSPEC_FLOW_REVIEW: ${JSON.stringify(revJson)}\nVERDICT: SHIP\n`);
+    tools.record_result.run({ run_id: g1.gate_run_id, lane: gl.lane, review_result: revJson });
+  }
+  await tools.record_wave_gate.run({ run_id: created.run_id });
+
+  // Wave 2: pure backend step (non-visual) -> codex-visual must sit out and not appear in gate_lanes
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-2" }] });
+  const w2 = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-2" });
+  git(repo, ["worktree", "add", "-b", w2.branch, w2.worktree, h1]);
+  fs.writeFileSync(path.join(w2.worktree, "app.mjs"), "export const ok = 2;\n");
+  git(w2.worktree, ["add", "."]);
+  git(w2.worktree, ["commit", "-q", "-m", "update app"]);
+  const h2 = git(w2.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(w2.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: h1, head_sha: h2, diff_base: h1,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-2", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["app.mjs"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  const a2 = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  fs.writeFileSync(a2.output_file, "ATTEST T-2: FIXED — backend verified.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  const m2 = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, h2]);
+  fs.writeFileSync(m2.result_path, JSON.stringify({
+    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const g2 = await tools.open_wave_gate.run({ run_id: created.run_id });
+  const g2Lanes = g2.gate_lanes.map((l) => l.lane);
+  assert.ok(!g2Lanes.includes("codex-visual"), `wave 2 (non-visual) must sit out codex-visual and filter it from gate_lanes, got ${JSON.stringify(g2Lanes)}`);
+  assert.ok(g2Lanes.includes("codex") && g2Lanes.includes("claude-blind"), `wave 2 keeps normal roster, got ${JSON.stringify(g2Lanes)}`);
+  assert.notEqual(g2.gate_lanes.find((l) => l.lane === "codex").model, "gpt-6.1-terra", "codex gate lane model restored from visual override");
+});
