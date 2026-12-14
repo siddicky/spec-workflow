@@ -503,3 +503,37 @@ test("P-1.2 monotonic-pins --verify-family core also runs a newly added core-*.t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("P-1.2 monotonic-pins credits a directory or file only for a genuine leaf defined inside it", () => {
+  const fx = writeFixtures();
+  try {
+    const testlessDir = path.join(fx.dir, "testless-only");
+    fs.mkdirSync(testlessDir);
+    fs.writeFileSync(path.join(testlessDir, "lib.test.mjs"), "export const x = 1;\n");
+    const testless = runner(["--verify-files", testlessDir]);
+    assert.equal(testless.status, 1, testless.stdout + testless.stderr);
+    assert.ok(testless.stderr.includes(testlessDir), testless.stderr);
+
+    const realDir = path.join(fx.dir, "real");
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(realDir, "lib.test.mjs"), "export const x = 1;\n");
+    fs.writeFileSync(path.join(realDir, "one.test.mjs"), 'import test from "node:test";\ntest("passes", () => {});\n');
+    const real = runner(["--verify-files", realDir]);
+    assert.equal(real.status, 0, real.stdout + real.stderr);
+    assert.match(real.stdout, /^# pass 1$/m);
+
+    const named = path.join(fx.dir, "named.test.mjs");
+    fs.writeFileSync(named, `import test from "node:test";\ntest(${JSON.stringify(named)}, () => {});\n`);
+    const titled = runner(["--verify-files", named]);
+    assert.equal(titled.status, 0, titled.stdout + titled.stderr);
+
+    const helper = path.join(fx.dir, "helper.mjs");
+    fs.writeFileSync(helper, 'import test from "node:test";\nexport const register = () => test("from helper", () => {});\n');
+    const viaHelper = path.join(fx.dir, "via-helper.test.mjs");
+    fs.writeFileSync(viaHelper, 'import { register } from "./helper.mjs";\nregister();\n');
+    const borrowed = runner(["--verify-files", viaHelper]);
+    assert.equal(borrowed.status, 1, borrowed.stdout + borrowed.stderr);
+  } finally {
+    fs.rmSync(fx.dir, { recursive: true, force: true });
+  }
+});

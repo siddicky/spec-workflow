@@ -9,10 +9,12 @@
 //   node test/monotonic-pins.mjs --verify-family repro|reach|build-loop|routing|core
 //       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs
 //
-// A credited test is a leaf TAP point with `type: 'test'`, result `ok` and no SKIP / TODO / EXPECTED FAILURE
-// directive. Node 26 reports a file that ran no test (no match for the name pattern, a module with no tests) as a
-// top-level `ok` point named after the file; that point never credits. Exits 1 on a missing file, a failing file,
-// a file with no credited test, or an uncredited pin id; 2 on bad usage.
+// A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, that Node reports
+// from inside the test file's own process and whose definition resolves to the named file (or, for a directory,
+// to a file inside it). Node 26 also reports a file that ran no test (no match for the name pattern, a module with
+// no tests) as a top-level `ok` point named after the file; that point carries no `entryFile` and never credits.
+// Exits 1 on a missing file, a failing file, a file with no credited test,
+// or an uncredited pin id; 2 on bad usage.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -98,86 +100,79 @@ export const BASELINE = {
   core: ["adaptive-empty-wave.test.mjs", "discretionary-budget.test.mjs", "release.test.mjs"],
 };
 
-function parseResult(line) {
-  let p = 0;
-  while (line[p] === " ") p++;
-  const indent = p;
-  const failed = line.startsWith("not ok ", p);
-  if (failed) p += 7;
-  else if (line.startsWith("ok ", p)) p += 3;
-  else return null;
-  const digits = p;
-  while (line[p] >= "0" && line[p] <= "9") p++;
-  if (p === digits) return null;
-  let text = "";
-  if (p < line.length) {
-    if (!line.startsWith(" - ", p)) return null;
-    text = line.slice(p + 3);
+const EVENT_MARK = "\u0000monotonic-pins-event ";
+const RUNNER_FILE = fileURLToPath(import.meta.url);
+
+/** Test-runner reporter: writes one marked JSON line per finished test, with the location Node recorded for it. */
+export default async function* eventReporter(source) {
+  for await (const event of source) {
+    if (event.type !== "test:pass" && event.type !== "test:fail") continue;
+    const d = event.data;
+    yield `${EVENT_MARK}${JSON.stringify({
+      passed: event.type === "test:pass", name: d.name, testId: d.testId, parentId: d.parentId,
+      file: d.file ?? null, entryFile: d.entryFile ?? null, type: d.details?.type ?? null,
+      skip: d.skip !== undefined && d.skip !== false, todo: d.todo !== undefined && d.todo !== false,
+      expectFailure: d.expectFailure !== undefined && d.expectFailure !== false,
+    })}\n`;
   }
-  let name = text;
-  let directive = "";
-  for (let k = 0; k < text.length; k++) {
-    if (text[k] === "\\") k++;
-    else if (text[k] === "#") {
-      name = text.slice(0, k > 0 && text[k - 1] === " " ? k - 1 : k);
-      directive = text.slice(k + 1).trim();
-      break;
-    }
-  }
-  return { indent, failed, name, directive };
 }
 
-const unescapeName = (name) => name.replace(/\\(.)/g, "$1");
+const canonical = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p));
 
-/** TAP of one file's run -> { credited: [leaf names], failed: [names] }, synthetic file-level points excluded. */
-export function parseTap(tap, file) {
-  const realOf = (p) => (fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p));
-  const fileReal = realOf(file);
-  const namesFile = (name) => name === file || path.resolve(name) === path.resolve(file) || realOf(name) === fileReal;
-  const lines = tap.split("\n");
-  const results = [];
-  let pending = [];
-  for (let i = 0; i < lines.length; i++) {
-    const r = parseResult(lines[i]);
-    if (!r) continue;
-    const pad = " ".repeat(r.indent + 2);
-    r.type = "";
-    if (lines[i + 1] === `${pad}---`) {
-      let j = i + 2;
-      for (; j < lines.length && lines[j] !== `${pad}...`; j++) {
-        const t = /^ *type: (['"]?)(\w+)\1$/.exec(lines[j]);
-        if (t && lines[j].search(/\S/) === pad.length) r.type = t[2];
-      }
-      i = j;
-    }
-    r.descendants = pending.filter((x) => x.indent > r.indent);
-    pending = pending.filter((x) => x.indent <= r.indent);
-    pending.push(r);
-    results.push(r);
-  }
+function belongsTo(target, file) {
+  if (!file) return false;
+  const real = canonical(file);
+  if (!fs.statSync(target).isDirectory()) return real === canonical(target);
+  const rel = path.relative(canonical(target), real);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/**
+ * Reporter events of one run -> { credited: [leaf names], failed: [names] }. A pass credits only when it is a
+ * leaf test reported from inside a test file's own process (Node's synthetic file-level point has no `entryFile`)
+ * and both the file that defines it and the file that ran it resolve to the target file, or lie inside the
+ * target directory.
+ */
+export function parseEvents(events, target) {
+  const parents = new Set(events.filter((e) => e.parentId).map((e) => `${e.entryFile}:${e.parentId}`));
   const credited = [];
   const failed = [];
-  for (const r of results) {
-    const synthetic = r.indent === 0 && r.descendants.length === 0 && namesFile(unescapeName(r.name));
-    const notRun = /^(SKIP|TODO|EXPECTED FAILURE)( |$)/i.test(r.directive);
-    if (r.failed && !notRun) failed.push(r.name);
-    if (synthetic || notRun || r.failed || r.type !== "test" || r.descendants.length > 0) continue;
-    credited.push(r.name);
+  for (const e of events) {
+    const notRun = e.skip || e.todo || e.expectFailure;
+    if (!e.passed && !notRun) failed.push(e.name);
+    if (!e.passed || notRun || e.type !== "test" || !e.entryFile) continue;
+    if (parents.has(`${e.entryFile}:${e.testId}`)) continue;
+    if (!belongsTo(target, e.file) || !belongsTo(target, e.entryFile)) continue;
+    credited.push(e.name);
   }
   return { credited, failed };
+}
+
+function splitStderr(stderr) {
+  const events = [];
+  const rest = [];
+  for (const line of stderr.split("\n")) {
+    if (line.startsWith(EVENT_MARK)) events.push(JSON.parse(line.slice(EVENT_MARK.length)));
+    else rest.push(line);
+  }
+  return { events, stderr: rest.join("\n") };
 }
 
 function runFile(file, pattern) {
   const env = { ...process.env, SPEC_ROUTING: process.env.SPEC_ROUTING ?? "off" };
   delete env.NODE_TEST_CONTEXT;
-  const args = ["--test", "--test-reporter=tap", ...(pattern ? [`--test-name-pattern=${pattern}`] : []), file];
+  const args = [
+    "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
+    `--test-reporter=${RUNNER_FILE}`, "--test-reporter-destination=stderr",
+    ...(pattern ? [`--test-name-pattern=${pattern}`] : []), file,
+  ];
   return new Promise((resolve) => {
     const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
-    child.on("close", (status) => resolve({ file, status, tap: out, stderr: err }));
+    child.on("close", (status) => resolve({ file, status, tap: out, ...splitStderr(err) }));
   });
 }
 
@@ -232,7 +227,7 @@ async function main(argv) {
   let passed = 0;
   let failedCount = 0;
   for (const run of runs) {
-    const { credited, failed } = parseTap(run.tap, run.file);
+    const { credited, failed } = parseEvents(run.events, run.file);
     const matching = group ? credited.filter((n) => idOf(n) !== null) : credited;
     for (const n of matching) covered.add(idOf(n));
     passed += matching.length;
