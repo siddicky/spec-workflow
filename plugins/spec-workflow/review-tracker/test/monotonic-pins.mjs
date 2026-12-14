@@ -9,7 +9,8 @@
 //   node test/monotonic-pins.mjs --verify-family repro|reach|build-loop|routing|core
 //       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs;
 //       a baseline file that runs its tests in a nested test process (so its own run reports only the file point)
-//       is run again in the runner's own process (`--test-isolation=none`) and credited from that run's leaf
+//       is run again in the runner's own process (`--test-isolation=none`, `--experimental-test-isolation=none`
+//       before Node 23.6) and credited from that run's leaf
 //       events by the same rule; its stdout never credits, and neither does a suite or wrapper whose children all skip
 //
 // A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, whose reported
@@ -284,11 +285,18 @@ function splitStderr(stderr) {
   return { events, stderr: rest.join("\n") };
 }
 
+/** Node version string -> the CLI flag that sets test isolation to `mode` (renamed from the experimental flag in 23.6). */
+export function testIsolationFlag(mode, version = process.versions.node) {
+  const [major, minor] = version.split(".").map(Number);
+  const experimental = major < 23 || (major === 23 && minor < 6);
+  return `--${experimental ? "experimental-" : ""}test-isolation=${mode}`;
+}
+
 function runFile(file, pattern, isolation = null) {
   const env = { ...process.env, SPEC_ROUTING: process.env.SPEC_ROUTING ?? "off" };
   delete env.NODE_TEST_CONTEXT;
   const args = [
-    "--test", ...(isolation ? [`--test-isolation=${isolation}`] : []), "--test-reporter=tap", "--test-reporter-destination=stdout",
+    "--test", ...(isolation ? [testIsolationFlag(isolation)] : []), "--test-reporter=tap", "--test-reporter-destination=stdout",
     `--test-reporter=${RUNNER_FILE}`, "--test-reporter-destination=stderr",
     ...(pattern ? [`--test-name-pattern=${pattern}`] : []), file,
   ];

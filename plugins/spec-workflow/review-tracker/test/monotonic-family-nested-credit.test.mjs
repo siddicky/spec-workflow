@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { nestedLeafPasses } from "./monotonic-pins.mjs";
+import { nestedLeafPasses, testIsolationFlag } from "./monotonic-pins.mjs";
 
 const here = (file) => fileURLToPath(new URL(file, import.meta.url));
 
@@ -125,4 +125,14 @@ test("--verify-family fails a nested baseline file whose runner reports a failin
   const run = verifyCoreFamily('test("passes", () => {});\ntest("fails", () => { throw new Error("boom"); });\n');
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.match(run.stderr, /adaptive-empty-wave\.test\.mjs/);
+});
+
+test("--verify-family picks the test isolation flag the Node version accepts", () => {
+  assert.equal(testIsolationFlag("none", "22.23.5"), "--experimental-test-isolation=none");
+  assert.equal(testIsolationFlag("none", "23.5.0"), "--experimental-test-isolation=none");
+  assert.equal(testIsolationFlag("none", "23.6.0"), "--test-isolation=none");
+  assert.equal(testIsolationFlag("none", "24.22.2"), "--test-isolation=none");
+  assert.equal(testIsolationFlag("none", "26.13.0"), "--test-isolation=none");
+  const probe = spawnSync(process.execPath, [testIsolationFlag("none"), "-e", "0"], { encoding: "utf8" });
+  assert.equal(probe.status, 0, probe.stderr);
 });
