@@ -144,7 +144,7 @@ test("P-1.1 runnerOrScriptMissingReason sees a missing runner behind a zero-test
   assert.match(runnerOrScriptMissingReason('npm error Missing script: "test"'), /^missing package script/);
 });
 
-test("P-1.1 flagged overlap traps classify fail-closed as infra", () => {
+test("P-7.2 flagged overlap traps classify fail-closed as infra", () => {
   const cases = {
     "Node testTimeoutFailure (cancelled 1)": { cmd: NODE_CMD, exit: 1, text: "", report: TIMEOUT_TAP },
     "Node hookFailed": { cmd: NODE_CMD, exit: 1, text: "", report: HOOK_TAP },
@@ -193,7 +193,7 @@ test("P-1.1 flagged overlap traps classify fail-closed as infra", () => {
   }
 });
 
-test("P-1.1 flagged affirmative test-shape evidence classifies as test_shape", () => {
+test("P-7.2 flagged affirmative test-shape evidence classifies as test_shape", () => {
   const cases = {
     "clean all-TODO/skipped Node TAP with # cancelled 0": { cmd: NODE_CMD, exit: 0, text: "", report: TODO_TAP },
     "pytest exit 5 no tests ran": { cmd: PYTEST_CMD, exit: 5, text: "no tests ran in 0.01s" },
@@ -262,7 +262,7 @@ test("P-7.2 Node 26 all-skipped describe output: a suite title quoting EACCES is
   }
 });
 
-test("P-1.1 flagged classifyRun leaves resolved classes without unresolved_kind", () => {
+test("P-7.2 flagged classifyRun leaves resolved classes without unresolved_kind", () => {
   const passed = flagged({ cmd: PYTEST_CMD, exit: 0, text: "1 passed in 0.01s" });
   assert.deepStrictEqual(passed, { class: "refuted", executed: 1 });
 });
