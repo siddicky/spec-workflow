@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, "fixtures/tlc");
 
 test("full capture produces the normal violation and unreachable witness", (t) => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-full-capture-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-full-capture-"));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
   const mirror = path.join(scratch, "review-tracker/test/fixtures/tlc");
   const scripts = path.join(scratch, "skills/spec-guard/scripts");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ const fixtures = path.join(here, "fixtures/tlc");
 const runner = path.resolve(here, "../../skills/spec-guard/scripts/tlc-check.sh");
 
 test("P-2.2 changing an inline directive invalidates a negative control", () => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-inline-directive-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-inline-directive-"));
   try {
     const model = path.join(scratch, "model");
     fs.cpSync(path.join(fixtures, "checkout"), model, { recursive: true });

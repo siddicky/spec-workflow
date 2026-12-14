@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ const fixtures = path.join(here, "fixtures/tlc");
 const runner = path.resolve(here, "../../skills/spec-guard/scripts/tlc-check.sh");
 
 test("P-2.5 an invalid Broken.cfg binding is refused before TLC runs", (t) => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-broken-preflight-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-broken-preflight-"));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
   const model = path.join(scratch, "model");
   const log = path.join(scratch, "tlc.log");
