@@ -90,7 +90,7 @@ const gateState = (b, gate) => {
   }
   return read(stateFiles.get(gate.gate_run_id));
 };
-const decisionsOf = (b, gate) => gateState(b, gate).routing.decisions.filter((d) => d.fixed !== "aux task");
+const decisionsOf = (b, gate) => gateState(b, gate).routing.decisions.filter((d) => d.fixed !== "aux task" && d.cycle === gate.cycle);
 const filled = (b, gate, lane) => {
   const prompt = path.join(root, b.name, `gate${gate.cycle}-${lane}.prompt.md`);
   write(prompt, gate.gate_lanes.find((l) => l.lane === lane).prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "filled"));
@@ -105,14 +105,12 @@ const assignLane = (b, gate, lane) =>
     output_file: path.join(root, b.name, `gate${gate.cycle}-${lane}.out.md`),
     err_file: path.join(root, b.name, `gate${gate.cycle}-${lane}.err`),
   });
-// a gate cycle returned clean (a command override that cats a canned review: no routing), then recorded
+// a gate cycle returned clean (tracker-generated assignment, scripted output written to output_file), then recorded
 const returnGate = async (b, gate, { before } = {}) => {
   for (const { lane } of gate.gate_lanes) {
-    const canned = path.join(root, b.name, `canned-${gate.cycle}-${lane}.md`);
-    write(canned, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\nVERDICT: SHIP\n`);
     const out = path.join(root, b.name, `gate${gate.cycle}-${lane}-canned.out.md`);
-    const a = tools.assign_task.run({ run_id: gate.gate_run_id, lane, prompt_file: filled(b, gate, lane), command: `cat ${JSON.stringify(canned)} > ${JSON.stringify(out)}`, output_file: out });
-    F.runCommand(a.command, "true");
+    const a = tools.assign_task.run({ run_id: gate.gate_run_id, lane, prompt_file: filled(b, gate, lane), output_file: out });
+    write(a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\nVERDICT: SHIP\n`);
     call("record_result", { run_id: gate.gate_run_id, lane, exit_code: 0 });
   }
   before?.();
@@ -153,12 +151,15 @@ const launch = (cmd) => ({
 });
 const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, env_model: model, env_effort: effort });
 const NONE = allFour(null, null);
-// the default menu of plan P-1.1, written out
+// effort-only routed pairs for default gate_lanes (gpt-6.2-sol and claude-sonnet-5-5) from server/routing-menu.json
 const MENU = {
   codex: { standard: ["gpt-6.2-sol", "medium"], high: ["gpt-6.2-sol", "high"] },
-  claude: { standard: ["claude-sonnet-5-5", "high"], high: ["claude-opus-5-5", "medium"] },
+  claude: { standard: ["claude-sonnet-5-5", "high"], high: ["claude-sonnet-5-5", "xhigh"] },
 };
-const FIXED_RAN = { codex: { vendor: "codex", model: null, effort: "low", tier: null }, "claude-blind": { vendor: "claude", model: null, effort: "xhigh", tier: null } };
+const FIXED_RAN = {
+  codex: { vendor: "codex", model: "gpt-6.2-sol", effort: "medium", tier: null },
+  "claude-blind": { vendor: "claude", model: "claude-sonnet-5-5", effort: "high", tier: null },
+};
 
 // the commands of each gate lane of the off build's second gate, and of `variant`'s, assigned in the same order
 const offCommands = async (label, n, opts) => {
@@ -194,22 +195,25 @@ test("P-16.1 live build with two tasks, wave 1 lands task 1 while task 2 is open
   pinRan(t, "P-16.1");
 });
 
-test("P-16.2 wave 2 lands task 2 with no task open: each gate lane's review makes no request, records fixed `closing gate` and runs the off build's command", async (t) => {
+test("P-16.2 wave 2 lands task 2 with no task open (closing gate): each gate lane's review routes effort-only while keeping configured models", async (t) => {
   resetRouting();
-  setFake({ complexity: 0, capability: 0 });
+  setFake({ complexity: 4, capability: 4 });
   const log = startLog(root);
   const b = await build("p162", 2, { routing: "live" });
   const { g2 } = await secondGate(b);
   assert.equal(g2.cycle, 2);
-  const expectedOff = await offCommands("p162", 2, {});
+  const expected = { codex: MENU.codex.high, "claude-blind": MENU.claude.high };
   for (const lane of lanesOf(g2)) {
     const before = log.count();
     const a = assignLane(b, g2, lane);
-    assert.equal(log.count() - before, 0, `${lane}: no request`);
+    assert.equal(log.count() - before, 1, `${lane}: one request on closing gate`);
     const d = decisionsOf(b, g2).filter((x) => x.lane === lane).at(-1);
     assert.equal(d.point, "gate");
-    assert.equal(d.fixed, "closing gate");
-    assert.equal(norm(b, g2, a.command), expectedOff[lane], `${lane} command differs from the off build's`);
+    assert.equal(d.mode, "live");
+    assert.equal(d.fixed, undefined);
+    assert.equal(d.routed.tier, "high");
+    assert.deepEqual(launch(a.command), allFour(...expected[lane]), `${lane} launch settings`);
+    assert.deepEqual([d.ran.model, d.ran.effort, d.ran.tier], [...expected[lane], "high"]);
   }
   pinRan(t, "P-16.2");
 });
@@ -257,27 +261,34 @@ test("P-16.4 gate_lanes with an approved model and effort run that pair under ro
   pinRan(t, "P-16.4");
 });
 
-test("P-16.5 the default roster with routing off has no model, and each gate review command has no --model and no SPEC_APPROVED_MODEL", async (t) => {
+test("P-16.5 the default roster with routing off uses models.json models and default build efforts in --model, --effort and SPEC_APPROVED_*", async (t) => {
   resetRouting();
   const b = await build("p165", 2, { routing: "off" });
-  assert.deepEqual(F.stateOf(b).gate_lanes.filter((g) => "model" in g), []);
+  assert.deepEqual(
+    F.stateOf(b).gate_lanes.map((g) => [g.lane, g.model, g.effort]),
+    [["codex", "gpt-6.2-sol", "medium"], ["claude-blind", "claude-sonnet-5-5", "high"]],
+  );
   const gate = await wave(b, ["T-1"]);
-  const shape = { codex: ["low", /codex-companion\.mjs$/], "claude-blind": ["xhigh", /claude-companion\.mjs$/] };
+  const shape = {
+    codex: ["gpt-6.2-sol", "medium", /codex-companion\.mjs$/],
+    "claude-blind": ["claude-sonnet-5-5", "high", /claude-companion\.mjs$/],
+  };
   for (const lane of lanesOf(gate)) {
     const cmd = assignLane(b, gate, lane).command;
-    assert.deepEqual(launch(cmd), { ...NONE, flag_effort: shape[lane][0] }, lane);
-    assert.ok(!cmd.includes("--model") && !cmd.includes("SPEC_APPROVED_MODEL"), lane);
-    const m = /node '([^']+)' task --read-only --effort (\S+) /.exec(cmd);
-    assert.ok(m, `${lane}: the command is companion, task --read-only, --effort <BUILD_EFFORT>`);
-    assert.match(m[1], shape[lane][1]);
-    assert.equal(m[2], shape[lane][0]);
+    const [model, effort, companionRe] = shape[lane];
+    assert.deepEqual(launch(cmd), allFour(model, effort), lane);
+    const m = /node '([^']+)' task --read-only --model '([^']+)' --effort (\S+) /.exec(cmd);
+    assert.ok(m, `${lane}: the command is companion, task --read-only, --model, --effort`);
+    assert.match(m[1], companionRe);
+    assert.equal(m[2], model);
+    assert.equal(m[3], effort);
   }
   pinRan(t, "P-16.5");
 });
 
-test("P-16.6 a lane with findings to attest (PD-7) in a non-closing wave-2 gate makes no request, records fixed `attests <ids>` and runs the off build's command", async (t) => {
+test("P-16.6 in a non-closing wave-2 gate with findings awaiting attestation, both lanes route effort-only with awaiting_attestation=2 while the reporting lane keeps its cycle-1 monotonicity floor", async (t) => {
   resetRouting();
-  setFake({ complexity: 0, capability: 0 });
+  setFake({ complexity: 4, capability: 4 }); // cycle 1 routes at high so codex's reported MAJORs carry a high min_tier
   const log = startLog(root);
   const b = await build("p166", 3, { routing: "live" });
   const { g1, g2, ids } = await secondGate(b, { findings: true });
@@ -285,25 +296,31 @@ test("P-16.6 a lane with findings to attest (PD-7) in a non-closing wave-2 gate 
   assert.equal(g2.cycle, 2);
   // wave 2 lands the fix of both findings; the gate run records it and nobody has attested it
   for (const id of ids) call("adjudicate", { run_id: g2.gate_run_id, finding_id: id, disposition: "ADOPTED", cycle_fixed: g2.cycle, force: true, note: "fix landed" });
-  const expectedOff = await (async () => {
-    const off = await build("p166-off", 3, { routing: "off" });
-    const o = await secondGate(off, { findings: true });
-    for (const id of o.ids) call("adjudicate", { run_id: o.g2.gate_run_id, finding_id: id, disposition: "ADOPTED", cycle_fixed: o.g2.cycle, force: true, note: "fix landed" });
-    const out = Object.fromEntries(lanesOf(o.g2).map((lane) => [lane, norm(off, o.g2, assignLane(off, o.g2, lane).command)]));
-    await call("close_impl_run", { run_id: off.run.run_id, outcome: "aborted" });
-    return out;
-  })();
   assert.ok(g1.gate_run_id === g2.gate_run_id);
   assert.ok(F.stateOf(b).tasks.some((x) => x.status !== "done"), "a task is still open: this is not the closing gate");
-  const [first, second] = ids;
-  for (const lane of lanesOf(g2)) {
-    const before = log.count();
-    const a = assignLane(b, g2, lane);
-    assert.equal(log.count() - before, 0, `${lane}: no request`);
-    const d = decisionsOf(b, g2).filter((x) => x.lane === lane).at(-1);
-    assert.equal(d.fixed, `attests ${first}, ${second}`);
-    assert.equal(norm(b, g2, a.command), expectedOff[lane], `${lane} command differs from the off build's`);
-  }
+
+  // drop scores to (0, 0) for cycle 2: findings awaiting attestation do not hold either lane fixed,
+  // codex is floored at high by monotonicity from its cycle-1 MAJORs, while claude-blind routes to standard.
+  setFake({ complexity: 0, capability: 0 });
+  const beforeCodex = log.count();
+  const codexAssign = assignLane(b, g2, "codex");
+  assert.equal(log.count() - beforeCodex, 1, "codex: one request");
+  const dCodex = decisionsOf(b, g2).filter((x) => x.lane === "codex").at(-1);
+  assert.equal(dCodex.fixed, undefined);
+  assert.equal(dCodex.state.awaiting_attestation, 2);
+  assert.ok(dCodex.trace.guards.some((g) => g.guard === "monotonic"), "codex keeps cycle-1 monotonicity floor");
+  assert.deepEqual([dCodex.ran.model, dCodex.ran.effort, dCodex.ran.tier], [...MENU.codex.high, "high"]);
+  assert.deepEqual(launch(codexAssign.command), allFour(...MENU.codex.high));
+
+  const beforeBlind = log.count();
+  const blindAssign = assignLane(b, g2, "claude-blind");
+  assert.equal(log.count() - beforeBlind, 1, "claude-blind: one request");
+  const dBlind = decisionsOf(b, g2).filter((x) => x.lane === "claude-blind").at(-1);
+  assert.equal(dBlind.fixed, undefined);
+  assert.equal(dBlind.state.awaiting_attestation, 2);
+  assert.ok(!dBlind.trace.guards.some((g) => g.guard === "monotonic"), "claude-blind is not bound by codex findings");
+  assert.deepEqual([dBlind.ran.model, dBlind.ran.effort, dBlind.ran.tier], [...MENU.claude.standard, "standard"]);
+  assert.deepEqual(launch(blindAssign.command), allFour(...MENU.claude.standard));
   pinRan(t, "P-16.6");
 });
 

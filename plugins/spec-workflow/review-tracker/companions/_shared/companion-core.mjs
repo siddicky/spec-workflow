@@ -8,6 +8,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { idleHeartbeat } from "./idle-heartbeat.mjs";
 import { PROC_TAG_ENV, writeTagFile, stopTree } from "./process-tree.mjs";
+import { companionProviderConfig } from "../../server/model-config.mjs";
+
+export function loadCompanionDefaults(provider, env = process.env) {
+  return companionProviderConfig(provider, env);
+}
 
 export const TIMEOUT_EXIT = 124;
 export const KILL_GRACE_MS = 5000;

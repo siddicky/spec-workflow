@@ -21,8 +21,9 @@ test("a null protected-path fact cannot produce a quick live attestation", (t) =
     setFake({ complexity: 0, capability: 0, stakes: 0 });
     const log = startLog(dir);
     const high = defaultMenu().codex.find((e) => e.tier === "high");
-    const d = decide(validRequest("attester", { facts: { protected: null, tests_docs_only: true } }));
-    assert.deepEqual(d.ran, { vendor: "codex", model: high.model, effort: high.effort, tier: "high" });
+    const req = validRequest("attester", { facts: { protected: null, tests_docs_only: true } });
+    const d = decide(req);
+    assert.deepEqual(d.ran, { vendor: "codex", model: req.fixed.model, effort: high.effort, tier: "high" });
     assert.deepEqual(d.routed, d.ran);
     assert.equal(d.fallback, undefined);
     assert.equal(log.count(), 1);

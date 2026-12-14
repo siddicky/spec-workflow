@@ -62,9 +62,10 @@ test("nothing saved: args prints {}, and show says none yet, names the file a ne
   assert.equal(row("Routing menu"), `${"Routing menu:".padEnd(18)} shipped default (${path.join(RT, "server", "routing-menu.json")})`);
   assert.equal(row("Run arguments"), `${"Run arguments:".padEnd(18)} {}`);
   for (const cli of ["claude", "codex"]) {
-    for (const e of defaultMenu()[cli]) assert.ok(lines(s).includes(`  ${cli.padEnd(8)} ${e.tier.padEnd(10)} ${e.model}  ${e.effort}`), `a row for ${cli} ${e.tier}`);
+    const line = `  ${cli.padEnd(10)} ${defaultMenu()[cli].map((e) => `${e.tier}=${e.effort}`).join("  ")}`;
+    assert.ok(lines(s).includes(line), `a row for ${cli}: ${line}`);
   }
-  assert.ok(lines(s).includes("  executor vendor quick=run standard=run high=run"));
+  assert.ok(lines(s).some((l) => l.startsWith("Auto mode:") && l.includes("off (default)")));
   const j = view(h);
   assert.deepEqual(j.settings_file, { path: settingsFile(h), exists: false, modified: null });
   assert.deepEqual(
@@ -78,7 +79,7 @@ test("nothing saved: args prints {}, and show says none yet, names the file a ne
 test("each set round-trips through args and show, each unset removes it, and the file is written whole, mode 600, with no leftover", (t) => {
   const h = home(t);
   const menu = defaultMenu();
-  menu.claude[0].model = "claude-haiku-5-5-mini";
+  menu.claude[0].effort = "medium";
   const menuFile = path.join(h, "menu.json");
   fs.writeFileSync(menuFile, JSON.stringify(menu));
 
@@ -94,17 +95,19 @@ test("each set round-trips through args and show, each unset removes it, and the
 
   const r3 = run(h, ["set", "routing-menu", menuFile]);
   assert.equal(r3.status, 0, r3.stderr);
-  assert.equal(r3.stdout, `routing-menu: saved quick=run standard=run high=run; settings file ${settingsFile(h)}\n`);
+  assert.match(r3.stdout, /^routing-menu: saved /);
   const normalized = validateMenu(menu, { effortError, ceiling: "high" });
   assert.equal(normalized.ok, true, normalized.error);
   assert.deepEqual(savedArgs(h), { routing: "live", routing_menu: normalized.menu, routing_ceiling: "high" });
 
-  const r4 = run(h, ["set", "executor-vendor", "quick=codex,standard=claude"]);
+  const r4 = run(h, ["set", "effort-tier", "claude-sonnet-5-5:quick=low,high=high"]);
   assert.equal(r4.status, 0, r4.stderr);
-  assert.equal(r4.stdout, `executor-vendor: saved quick=codex standard=claude high=run; settings file ${settingsFile(h)}\n`);
-  const afterVendor = savedArgs(h);
-  assert.deepEqual(afterVendor.routing_menu.executor_vendor, { quick: "codex", standard: "claude", high: "run" });
-  assert.deepEqual([afterVendor.routing_menu.claude, afterVendor.routing_menu.codex], [normalized.menu.claude, normalized.menu.codex]);
+  const afterTier = savedArgs(h);
+  assert.deepEqual(afterTier.routing_menu.models["claude-sonnet-5-5"], [
+    { tier: "quick", effort: "low" },
+    { tier: "standard", effort: "high" },
+    { tier: "high", effort: "high" },
+  ]);
 
   const r5 = run(h, ["set", "routing-menu", "-"], { input: JSON.stringify(menu) });
   assert.equal(r5.status, 0, r5.stderr);
@@ -157,7 +160,7 @@ test("a refused set names the setting with the validator's own words and leaves 
   badEffort.claude[0].effort = "ultra";
   const incomplete = defaultMenu();
   incomplete.codex = incomplete.codex.filter((e) => e.tier !== "high");
-  const onlyMap = { executor_vendor: { quick: "run", standard: "run", high: "run" } };
+  const onlyClaude = { claude: defaultMenu().claude };
   const put = (name, value) => {
     const file = path.join(h, name);
     fs.writeFileSync(file, JSON.stringify(value));
@@ -168,10 +171,10 @@ test("a refused set names the setting with the validator's own words and leaves 
     [["set", "routing-ceiling", "ultra"], validateMenu(defaultMenu(), { ceiling: "ultra" }).error],
     [["set", "routing-menu", put("bad-effort.json", badEffort)], validateMenu(badEffort, { effortError }).error],
     [["set", "routing-menu", put("incomplete.json", incomplete)], validateMenu(incomplete, { effortError }).error],
-    [["set", "routing-menu", put("only-map.json", onlyMap)], "routing_menu: a saved menu needs both tier lists, claude and codex"],
+    [["set", "routing-menu", put("only-claude.json", onlyClaude)], "routing_menu: a saved menu needs both tier lists, claude and codex"],
     [["set", "routing-menu", put("unknown-key.json", { nope: true })], validateMenu({ nope: true }, { effortError }).error],
-    [["set", "executor-vendor", "quick=azure"], "executor-vendor: expected <tier>=<vendor>"],
-    [["set", "executor-vendor", "quick=codex,ultra=codex"], "executor-vendor: expected <tier>=<vendor>"],
+    [["set", "effort-tier", "claude:quick=ultra"], "effort-tier: claude.quick"],
+    [["set", "effort-tier", "gemini-4-carbon:high=xhigh"], "effort-tier: gemini-4-carbon.high"],
     [["set", "routing-menu", path.join(h, "missing.json")], "does not exist"],
   ];
   assert.ok(modeError && cases[1][1] && cases[2][1] && cases[3][1] && cases[5][1], "each expected refusal is a real one");
@@ -218,16 +221,55 @@ test("a settings file that is not valid, or holds what the tracker would refuse,
   assert.ok(r.stderr.includes("cannot be read"));
 });
 
-test("set executor-vendor keeps the tier lists it was not asked about: the shipped ones while no menu is saved", (t) => {
+test("set effort-tier and stage role presets keep untouched entries and migrate upgrades legacy executor_vendor menus", (t) => {
   const h = home(t);
-  assert.equal(run(h, ["set", "executor-vendor", "quick=codex"]).status, 0);
+  assert.equal(run(h, ["set", "effort-tier", "codex:quick=minimal"]).status, 0);
   const a = savedArgs(h);
   assert.deepEqual(Object.keys(a), ["routing_menu"]);
-  assert.deepEqual([a.routing_menu.claude, a.routing_menu.codex], [defaultMenu().claude, defaultMenu().codex]);
-  assert.deepEqual(a.routing_menu.executor_vendor, { quick: "codex", standard: "run", high: "run" });
-  assert.equal(run(h, ["set", "executor-vendor", "standard=claude"]).status, 0);
-  assert.deepEqual(savedArgs(h).routing_menu.executor_vendor, { quick: "codex", standard: "claude", high: "run" });
+  assert.deepEqual(a.routing_menu.claude, defaultMenu().claude);
+  assert.equal(a.routing_menu.codex[0].effort, "minimal");
   assert.equal(view(h).routing_menu.source, "saved");
+
+  // Stage role setters + build stage args
+  assert.equal(run(h, ["set", "ralplan-model", "claude=claude-fable-5-2,codex=gpt-6.3-astra"]).status, 0);
+  assert.equal(run(h, ["set", "ralph-executor", "agy:gemini-4-neon"]).status, 0);
+  assert.equal(run(h, ["set", "ralph-visual", "codex:gpt-6.1-terra"]).status, 0);
+  const buildArgs = JSON.parse(run(h, ["args", "--stage", "build"]).stdout);
+  assert.equal(buildArgs.executor, "agy");
+  assert.equal(buildArgs.executor_model, "gemini-4-neon");
+  assert.equal(buildArgs.visual_provider, "codex");
+  assert.equal(buildArgs.visual_model, "gpt-6.1-terra");
+
+  // Legacy migration strips model & executor_vendor and preserves uniform executor_vendor into stage_models.ralph.executor
+  const legacyFile = path.join(h, "legacy.json");
+  fs.writeFileSync(legacyFile, JSON.stringify({
+    routing: "live",
+    routing_menu: {
+      claude: [
+        { tier: "quick", model: "claude-sonnet-5-5", effort: "low" },
+        { tier: "standard", model: "claude-sonnet-5-5", effort: "medium" },
+        { tier: "high", model: "claude-sonnet-5-5", effort: "high" },
+      ],
+      codex: [
+        { tier: "quick", model: "gpt-6.2-sol", effort: "low" },
+        { tier: "standard", model: "gpt-6.2-sol", effort: "medium" },
+        { tier: "high", model: "gpt-6.2-sol", effort: "high" },
+      ],
+      agy: [
+        { tier: "quick", model: "gemini-4-neon-low", effort: "low" },
+        { tier: "standard", model: "gemini-4-neon-medium", effort: "medium" },
+        { tier: "high", model: "gemini-4-neon-high", effort: "high" },
+      ],
+      executor_vendor: { quick: "agy", standard: "agy", high: "agy" },
+    },
+  }));
+  const mig = run(h, ["migrate"], { extra: { SPEC_WORKFLOW_SETTINGS: legacyFile } });
+  assert.equal(mig.status, 0, mig.stderr);
+  const afterMig = JSON.parse(fs.readFileSync(legacyFile, "utf8"));
+  assert.equal("executor_vendor" in afterMig.routing_menu, false);
+  assert.equal("model" in afterMig.routing_menu.claude[0], false);
+  assert.equal(afterMig.stage_models.ralph.executor.provider, "agy");
+  assert.equal(afterMig.stage_models.ralph.executor.model, "gemini-4-neon");
 });
 
 test("the TypeSafe API key is written trimmed with mode 600, printed by no command, read by the server and removed by key clear", (t) => {
@@ -283,7 +325,7 @@ test("the TypeSafe API key is written trimmed with mode 600, printed by no comma
 
 test("what args prints is what the tracker accepts: the saved mode resolves and the saved menu and ceiling pass its validator", (t) => {
   const h = home(t);
-  for (const args of [["set", "routing", "shadow"], ["set", "routing-ceiling", "standard"], ["set", "executor-vendor", "quick=codex,high=claude"]]) {
+  for (const args of [["set", "routing", "shadow"], ["set", "routing-ceiling", "standard"], ["set", "effort-tier", "codex:quick=low,high=high"]]) {
     assert.equal(run(h, args).status, 0);
   }
   const a = savedArgs(h);
@@ -353,7 +395,26 @@ test("--help prints the usage, no command is a usage error, and the skill names 
   const help = run(h, ["--help"]);
   assert.equal(help.status, 0, help.stderr);
   const usageHeads = lines(help).filter((l) => l.startsWith("  ")).map((l) => commandHead(l.trim().split(/\s{2,}/)[0]));
-  assert.deepEqual(usageHeads, ["args", "show", "set routing", "set routing-ceiling", "set routing-menu", "set executor-vendor", "unset", "key set", "key clear", "key status"]);
+  assert.deepEqual(usageHeads, [
+    "args",
+    "show",
+    "set auto",
+    "set routing",
+    "set routing-ceiling",
+    "set routing-menu",
+    "set effort-tier",
+    "set ralplan-model",
+    "set ralph-executor",
+    "set ralph-attester",
+    "set ralph-visual",
+    "set ralph-gate",
+    "set stage-models",
+    "unset",
+    "migrate",
+    "key set",
+    "key clear",
+    "key status",
+  ]);
   assert.equal(run(h, ["--help", "show"]).status, 2);
   assert.equal(run(h, []).status, 2);
   assert.equal(run(h, ["save", "routing", "live"]).status, 2);

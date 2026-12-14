@@ -21,7 +21,7 @@ test("a live route falls back when the selected menu effort is unsupported", (t)
     const log = startLog(dir);
     setFake({ complexity: 2, capability: 2 });
     const menu = defaultMenu();
-    menu.codex.find((e) => e.tier === "standard").effort = "max";
+    menu.codex.find((e) => e.tier === "standard").effort = "ultra";
     const fixed = { vendor: "codex", model: "fixed-model", effort: "xhigh" };
     const decision = decide(validRequest("executor", { facts: { tests_docs_only: true }, menu, fixed, mode: "live" }));
     assert.deepEqual(decision.ran, { ...fixed, tier: null });

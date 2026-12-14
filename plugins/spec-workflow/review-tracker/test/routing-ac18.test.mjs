@@ -142,10 +142,10 @@ const FIXED_CODEX = allFour("gpt-6.2-astra", "medium");
 const FIXED_BLIND = allFour("claude-opus-5-5", "high");
 const guards = (d) => d.trace.guards.map((g) => g.guard);
 
-// ---- the pins
-const HIGH_CODEX = allFour("gpt-6.2-sol", "high"); // codex `high` of the default menu
-const STANDARD_CODEX = allFour("gpt-6.2-sol", "medium");
-const STANDARD_BLIND = allFour("claude-sonnet-5-5", "high");
+// ---- the pins (effort-only: configured models gpt-6.2-astra / claude-opus-5-5 stay fixed)
+const HIGH_CODEX = allFour("gpt-6.2-astra", "high");
+const STANDARD_CODEX = allFour("gpt-6.2-astra", "medium");
+const STANDARD_BLIND = allFour("claude-opus-5-5", "medium");
 
 // cycle 2: the fake answers (4, 4) for codex, which then reports a finding that stays open; the run is left in cycle 3
 function codexHighThenFinding(name, severity, routing = "live") {
@@ -207,7 +207,7 @@ test("P-18.3 a fallback, a caught throw or the kill switch in the cycle after a 
   assert.equal(d.fallback, "timeout");
   assert.ok(guards(d).includes("monotonic"));
   assert.deepEqual(launch(r.state().lanes.codex.task.command), HIGH_CODEX);
-  assert.deepEqual(d.ran, { vendor: "codex", model: "gpt-6.2-sol", effort: "high", tier: "high" });
+  assert.deepEqual(d.ran, { vendor: "codex", model: "gpt-6.2-astra", effort: "high", tier: "high" });
   // a throw before the block's facts are built: fallback error, caught, the same pair
   begin();
   ({ r } = codexHighThenFinding("p183-throw", "MAJOR"));
@@ -238,33 +238,32 @@ test("P-18.3 a fallback, a caught throw or the kill switch in the cycle after a 
   assert.equal(decisionsOf(r, "codex", 3).length, 0);
   assert.equal(norm(killed.command, r), norm(off.assign("codex").command, off));
   delete process.env.SPEC_ROUTING;
-  // codex is also a lane with a finding to attest (PD-7) and the block throws: the fixed settings, the off run's command
+  // codex also has a fixed reason (`earlier review ran fixed settings`) and the block throws: fixed settings, off run's command
   begin();
-  ({ r } = codexHighThenFinding("p183-attests", "MAJOR"));
-  const other = r.find("claude-blind", "MAJOR", "second defect");
-  r.adopt(other);
-  r.fix(other); // authored in-session: codex may attest it
-  r.next();
-  const twin = new Review("p183-attests-twin", { routing: "off" }).toCycle(3);
+  const rFixed = new Review("p183-fixed-throw", { routing: "live" }).toCycle(2);
+  process.env.SPEC_ROUTING = "off";
+  rFixed.assign("codex"); // cycle 2 ran fixed settings
+  rFixed.find("codex", "MAJOR");
+  delete process.env.SPEC_ROUTING;
+  rFixed.next();
+  const twin = new Review("p183-fixed-throw-twin", { routing: "off" }).toCycle(3);
   setFake({ throw_in_block: "before_facts" });
-  const fixed = r.assign("codex");
-  d = lastDecision(r, "codex", 3);
-  assert.equal(d.ran.tier, null, "the attesting lane ran a routed tier");
-  assert.match(d.fixed ?? "", /^attests /);
-  assert.equal(norm(fixed.command, r), norm(twin.assign("codex").command, twin));
+  const fixed = rFixed.assign("codex");
+  d = lastDecision(rFixed, "codex", 3);
+  assert.equal(d.ran.tier, null, "the fixed-reason lane ran a routed tier");
+  assert.equal(d.fixed, "earlier review ran fixed settings");
+  assert.equal(norm(fixed.command, rFixed), norm(twin.assign("codex").command, twin));
   pinRan(t, "P-18.3");
 });
 
 test("P-18.4 a lane whose earlier review ran the fixed settings is fixed in live and routed in shadow", (t) => {
-  // live: cycle 1 runs fixed for both lanes, codex reports a MAJOR that stays unadjudicated into cycle 2
+  // live: cycle 1 runs fixed under the kill switch for both lanes, codex reports a MAJOR that stays unadjudicated into cycle 2
   const log = begin();
   const r = new Review("p184-live", { routing: "live" });
+  process.env.SPEC_ROUTING = "off";
   r.assign("codex");
   r.assign("claude-blind");
-  for (const lane of ["codex", "claude-blind"]) {
-    assert.ok(decisionsOf(r, lane, 1).length >= 1, `${lane} has a cycle-1 decision`);
-    assert.ok(decisionsOf(r, lane, 1).every((d) => d.fixed === "cycle 1"), lane);
-  }
+  delete process.env.SPEC_ROUTING;
   r.find("codex", "MAJOR");
   r.next();
   const off = new Review("p184-off", { routing: "off" });
@@ -276,7 +275,7 @@ test("P-18.4 a lane whose earlier review ran the fixed settings is fixed in live
   const free = delta(log, () => r.assign("claude-blind"));
   assert.equal(free.requests, 1);
   assert.equal(lastDecision(r, "claude-blind", 2).fixed, undefined);
-  // shadow: each lane makes its request and runs the off command; codex stores the menu entry its answers give in `routed`
+  // shadow: cycle 1 ran fixed settings (shadow always runs fixed), cycle 2 still makes its request and stores effort-only `routed`
   const slog = begin();
   const s = new Review("p184-shadow", { routing: "shadow" });
   s.assign("codex");
@@ -292,7 +291,7 @@ test("P-18.4 a lane whose earlier review ran the fixed settings is fixed in live
   }
   const d = lastDecision(s, "codex", 2);
   assert.equal(d.fixed, undefined);
-  assert.deepEqual(d.routed, { vendor: "codex", model: "gpt-6.2-sol", effort: "medium", tier: "standard" });
+  assert.deepEqual(d.routed, { vendor: "codex", model: "gpt-6.2-astra", effort: "medium", tier: "standard" });
   assert.deepEqual(d.ran, { vendor: "codex", model: "gpt-6.2-astra", effort: "medium", tier: null });
   pinRan(t, "P-18.4");
 });

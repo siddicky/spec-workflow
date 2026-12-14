@@ -43,11 +43,10 @@ test("AC-1 rejects a missing tier list for the executor reached by run", async (
 
   const routingMenu = {
     codex: [
-      { tier: "quick", model: "gpt-6.2-sol", effort: "low" },
-      { tier: "standard", model: "gpt-6.2-sol", effort: "medium" },
-      { tier: "high", model: "gpt-6.2-sol", effort: "high" },
+      { tier: "quick", effort: "low" },
+      { tier: "standard", effort: "medium" },
+      { tier: "high", effort: "high" },
     ],
-    executor_vendor: { quick: "run", standard: "run", high: "run" },
   };
   const preflight = (routing_menu) => tools.create_impl_run.run({
     repo,
@@ -63,9 +62,9 @@ test("AC-1 rejects a missing tier list for the executor reached by run", async (
   const control = await preflight({
     ...routingMenu,
     claude: [
-      { tier: "quick", model: "claude-haiku-5-5", effort: "high" },
-      { tier: "standard", model: "claude-sonnet-5-5", effort: "high" },
-      { tier: "high", model: "claude-opus-5-5", effort: "medium" },
+      { tier: "quick", effort: "low" },
+      { tier: "standard", effort: "medium" },
+      { tier: "high", effort: "high" },
     ],
   });
   assert.equal(control.ready, true, JSON.stringify(control.problems));

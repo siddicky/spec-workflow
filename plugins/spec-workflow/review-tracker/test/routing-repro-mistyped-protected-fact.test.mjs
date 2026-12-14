@@ -25,7 +25,7 @@ test("a mistyped protected-path fact fails closed before inference", (t) => {
     const req = validRequest("attester", { facts: { protected: "true", tests_docs_only: true } });
     const high = defaultMenu().codex.find((e) => e.tier === "high");
     const d = decide(req);
-    assert.deepEqual(d.ran, { vendor: "codex", model: high.model, effort: high.effort, tier: "high" });
+    assert.deepEqual(d.ran, { vendor: "codex", model: req.fixed.model, effort: high.effort, tier: "high" });
     assert.deepEqual(d.routed, d.ran);
     assert.equal(d.fallback, undefined);
     assert.equal(spawn.mock.callCount(), 1);

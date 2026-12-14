@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { NO_TEST_RUN_HOOK } from "../../../_shared/no-test-run.mjs";
 
@@ -18,9 +18,8 @@ import { NO_TEST_RUN_HOOK } from "../../../_shared/no-test-run.mjs";
 const NO_TEST_RUN = { matcher: "Bash", hooks: [{ type: "command", command: NO_TEST_RUN_HOOK }] };
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
-// Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
-const DEFAULT_MODEL = process.env.CLAUDE_COMPANION_MODEL ?? "claude-sonnet-5-5";
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+// Model defaults and allowed effort levels come from server/models.json (+ settings.json / CLAUDE_COMPANION_MODEL).
+const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS } = loadCompanionDefaults("claude");
 const SCOPES = ["auto", "working-tree", "branch"];
 // Read-only runs use plan mode plus tool denial: plan mode blocks edits by
 // permission, and --disallowed-tools belt-and-braces denies the edit tools

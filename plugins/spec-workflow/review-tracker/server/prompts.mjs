@@ -6,26 +6,18 @@
 // the {{PLACEHOLDERS}}. A run created with require_skeleton refuses a prompt file that lacks the
 // skeleton's sentinel for that lane's role, or that still has an unfilled placeholder.
 
+import { vendorEfforts, providerEffortError } from "./model-config.mjs";
+
 export const SKELETON_VERSION = "v1";
 export const sentinel = (role) => `<!-- spec-workflow:skeleton ${SKELETON_VERSION} role=${role} -->`;
 export const PLACEHOLDER_RE = /\{\{[A-Z_]+\}\}/;
 
-// --effort values each companion accepts (companions/<cli>/*/scripts/*-companion.mjs EFFORTS).
-export const VENDOR_EFFORTS = {
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["none", "minimal", "low", "medium", "high", "xhigh"],
-  muse: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
-  grok: ["low", "medium", "high", "xhigh"],
-  agy: ["none", "low", "medium", "high", "xhigh", "max"],
-};
+// --effort values each companion accepts (loaded from server/models.json).
+export const VENDOR_EFFORTS = vendorEfforts();
 
 // Returns an error message, or null when the effort is valid for this lane's CLI.
 export function effortError(laneId, effort) {
-  const cli = String(laneId).split("-")[0];
-  const ok = VENDOR_EFFORTS[cli];
-  if (!ok) return `unknown lane CLI "${cli}"`;
-  if (typeof effort !== "string" || !ok.includes(effort)) return `effort for ${laneId} must be one of ${ok.join("|")}`;
-  return null;
+  return providerEffortError(laneId, effort);
 }
 
 // Realism: how likely a finding is to happen in production. The gate holds on the severity the orchestrator records

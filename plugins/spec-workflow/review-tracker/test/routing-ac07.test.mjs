@@ -37,20 +37,20 @@ const { tools, setLegacyRules } = await import(path.join(SERVER, "review-tracker
 setLegacyRules(true);
 const F = flow({ tools, root });
 
-// the default menu of plan P-1.1, written out
-const CLAUDE = { quick: ["claude-haiku-5-5", "high"], standard: ["claude-sonnet-5-5", "high"], high: ["claude-opus-5-5", "medium"] };
-const CODEX = { quick: ["gpt-6.2-sol", "low"], standard: ["gpt-6.2-sol", "medium"], high: ["gpt-6.2-sol", "high"] };
+// the effort-only default menu (when executor_model / attester_model are null, provider fallbacks low/medium/high apply)
+const CLAUDE = { quick: [null, "low"], standard: [null, "medium"], high: [null, "high"] };
+const CODEX = { quick: "low", standard: "medium", high: "high" };
 const LANES = {
   quick: { "--executor-lane": "claude", "--executor-model": CLAUDE.quick[0], "--executor-effort": CLAUDE.quick[1] },
   standard: { "--executor-lane": "claude", "--executor-model": CLAUDE.standard[0], "--executor-effort": CLAUDE.standard[1] },
   high: { "--executor-lane": "claude", "--executor-model": CLAUDE.high[0], "--executor-effort": CLAUDE.high[1] },
 };
 const CODEX_SETTINGS = {
-  quick: { model: CODEX.quick[0], effort: CODEX.quick[1] },
-  standard: { model: CODEX.standard[0], effort: CODEX.standard[1] },
-  high: { model: CODEX.high[0], effort: CODEX.high[1] },
+  quick: { effort: CODEX.quick },
+  standard: { effort: CODEX.standard },
+  high: { effort: CODEX.high },
 };
-const FIXED_ATTEST = { effort: "low" }; // the off run's attest command: no --model, the run's attester effort
+const FIXED_ATTEST = { effort: "medium" }; // the off run's attest command: no --model, the run's attester effort from models.json
 const plans = {
   one: makePlan({ slug: "escalate", steps: [{ files: "src/a.mjs", check: "test -f README.md" }] }),
   protStep: makePlan({ slug: "escalate-prot", steps: [{ files: "src/a.mjs", check: "test -f README.md" }], protectedPaths: ["src/a.mjs"] }),

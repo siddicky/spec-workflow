@@ -15,9 +15,10 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { jevAvailability } from "./jev.mjs";
+import { modelFamilyEffortError, normalizeModelFamily, resolveModelForEffort } from "./model-config.mjs";
 import { effortError } from "./prompts.mjs";
 import {
-  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
+  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEGACY_MENU_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, REVIEW_VENDORS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
   STAKES_CLIP, STATE_SCHEMAS, STEP_CLIP, TIERS, VENDORS, errorPath, policyFor, policyVersionFor, show, validate,
 } from "./router-schema.mjs";
 
@@ -48,16 +49,71 @@ export function defaultMenu() {
   return structuredClone(cachedDefaultMenu);
 }
 
-// {ok: true, menu} with a normalized copy (claude, codex, executor_vendor; entries {tier, model, effort} in tier order), or
-// {ok: false, error} naming the entry. `effortError(cli, effort)` is passed in (no import of impl.mjs). Options: `ceiling` (a
-// routing_ceiling to check too) and `vendors` (vendors the caller needs a tier list for besides the ones executor_vendor
-// names: the run's attester, a routed review lane's CLI) and `executor` (the run's executor vendor: an executor_vendor value of
-// `run` resolves to it, so that vendor needs a tier list too).
+// {ok: true, menu} with a normalized effort-only copy (provider tier lists + optional model-family effort overrides;
+// entries {tier, effort} in tier order), or {ok: false, error} naming the entry. `effortError(cli, effort)` is passed in
+// (no import of impl.mjs). Options: `ceiling` (a routing_ceiling to check too) and `vendors` (vendors the caller needs a
+// tier list for: configured executor, attester, visual provider, or review lane CLIs).
 export function validateMenu(menu, opts = {}) {
+  try {
+    const { effortError: ee, ceiling, vendors = [] } = opts;
+    if (ceiling !== undefined && ceiling !== null && !isTier(ceiling)) return { ok: false, error: `routing_ceiling: ${show(ceiling)} must be one of ${TIERS.join("|")}` };
+    const r = validate(MENU_SCHEMA, menu);
+    if (!r.ok) return { ok: false, error: r.errors[0] };
+    const m = r.value;
+    const reach = new Set(vendors.filter(Boolean));
+    const out = {};
+    for (const v of REVIEW_VENDORS) {
+      const list = m[v];
+      if (list === null) continue;
+      const byTier = {};
+      for (const e of list) {
+        if (byTier[e.tier]) return { ok: false, error: `routing_menu.${v}: duplicate tier ${show(e.tier)}` };
+        byTier[e.tier] = e;
+      }
+      for (const t of TIERS) if (!byTier[t]) return { ok: false, error: `routing_menu.${v}: ${list.length ? "" : "empty tier list, "}missing tier ${show(t)} (a tier list has exactly quick, standard and high)` };
+      out[v] = TIERS.map((t) => {
+        const e = byTier[t];
+        const err = typeof ee === "function" ? ee(v, e.effort) : null;
+        if (err) throw Object.assign(new Error(`routing_menu.${v}.${t}.effort: ${show(e.effort)} ${err}`), { menuError: true });
+        return { tier: t, effort: e.effort };
+      });
+    }
+    if (m.models !== null) {
+      const modelsOut = {};
+      for (const [modelKey, list] of Object.entries(m.models)) {
+        const byTier = {};
+        for (const e of list) {
+          if (byTier[e.tier]) return { ok: false, error: `routing_menu.models.${modelKey}: duplicate tier ${show(e.tier)}` };
+          byTier[e.tier] = e;
+        }
+        for (const t of TIERS) if (!byTier[t]) return { ok: false, error: `routing_menu.models.${modelKey}: ${list.length ? "" : "empty tier list, "}missing tier ${show(t)} (a tier list has exactly quick, standard and high)` };
+        modelsOut[modelKey] = TIERS.map((t) => {
+          const e = byTier[t];
+          const err = modelFamilyEffortError(modelKey, e.effort);
+          if (err) throw Object.assign(new Error(`routing_menu.models.${modelKey}.${t}.effort: ${show(e.effort)} ${err}`), { menuError: true });
+          return { tier: t, effort: e.effort };
+        });
+      }
+      out.models = modelsOut;
+    }
+    for (const v of reach) if (!out[v]) return { ok: false, error: `routing_menu.${v}: missing tier list (${v} can be reached)` };
+    return { ok: true, menu: out };
+  } catch (err) {
+    return { ok: false, error: err?.menuError ? err.message : `routing_menu could not be read: ${errText(err)}` };
+  }
+}
+
+function isLegacyMenu(menu) {
+  if (!isObj(menu)) return false;
+  if (Object.hasOwn(menu, "executor_vendor")) return true;
+  return VENDORS.some((v) => Array.isArray(menu[v]) && menu[v].some((e) => isObj(e) && Object.hasOwn(e, "model")));
+}
+
+function validateLegacyMenu(menu, opts = {}) {
   try {
     const { effortError: ee, ceiling, vendors = [], executor } = opts;
     if (ceiling !== undefined && ceiling !== null && !isTier(ceiling)) return { ok: false, error: `routing_ceiling: ${show(ceiling)} must be one of ${TIERS.join("|")}` };
-    const r = validate(MENU_SCHEMA, menu);
+    const r = validate(LEGACY_MENU_SCHEMA, menu);
     if (!r.ok) return { ok: false, error: r.errors[0] };
     const m = r.value;
     const map = m.executor_vendor;
@@ -87,7 +143,22 @@ export function validateMenu(menu, opts = {}) {
   }
 }
 
-const entryOf = (menu, vendor, tier) => {
+export function effortOf(menu, vendor, model, tier) {
+  const family = normalizeModelFamily(vendor, model);
+  const modelList = family && isObj(menu?.models) ? menu.models[family] : null;
+  const vendorList = menu?.[vendor];
+  const list = Array.isArray(modelList) ? modelList : Array.isArray(vendorList) ? vendorList : null;
+  const e = list ? list.find((x) => x.tier === tier) : null;
+  if (!e) return null;
+  const synced = resolveModelForEffort(vendor, model ?? null, e.effort);
+  return {
+    model: synced.model,
+    effort: synced.effort ?? e.effort,
+    source: Array.isArray(modelList) ? `models.${family}` : vendor,
+  };
+}
+
+const legacyEntryOf = (menu, vendor, tier) => {
   const list = menu?.[vendor];
   const e = Array.isArray(list) ? list.find((x) => x.tier === tier) : null;
   return e ? { model: e.model, effort: e.effort } : null;
@@ -258,7 +329,10 @@ export function tierFromAnswers(answers, policy = ROUTING_POLICY) {
 // ---------- guards (PD-10: ceiling, then escalation and monotonicity, then floors) ----------
 
 function guardKind(point, role) {
-  if (REVIEW_POINTS.includes(point)) return "review";
+  if (REVIEW_POINTS.includes(point)) {
+    if (role === "attest") return "attester";
+    return "review";
+  }
   if (point === "attester" || (point !== "executor" && role === "attester")) return "attester";
   return "executor";
 }
@@ -332,7 +406,7 @@ export const attestsReason = (ids) => `attests ${[...ids].sort((a, b) => String(
 
 const copyChoice = (c) => ({ vendor: c.vendor ?? null, model: c.model ?? null, effort: c.effort ?? null, tier: c.tier ?? null });
 
-function pickVendor({ point, tier, facts, menu, fixed }) {
+function legacyPickVendor({ point, tier, facts, menu, fixed }) {
   if (guardKind(point) !== "executor") return { vendor: fixed.vendor, reason: "the lane's vendor" };
   if (facts.locked_vendor) return { vendor: facts.locked_vendor, reason: "locked to the task at its first executor assignment" };
   const mapped = menu?.executor_vendor?.[tier];
@@ -343,32 +417,43 @@ function pickVendor({ point, tier, facts, menu, fixed }) {
 const emptyTrace = () => ({ demand: null, tier: null, guards: [] });
 
 // answers -> {fallback?, trace, routed}: the one computation decide and replayDecision share. `answers` are IC-4-valid, `menu`
-// is validateMenu's copy.
-function route({ answers, facts, menu, ceiling, policy, point, role, fixedChoice }) {
+// is validateMenu's copy. In effort-only mode, vendor and model family remain fixed to operator config; only effort changes.
+function route({ answers, facts, menu, ceiling, policy, point, role, fixedChoice, legacy = false }) {
   const t = tierFromAnswers(answers, policy);
   if (t.fallback) return { fallback: t.fallback, trace: emptyTrace(), routed: copyChoice(fixedChoice) };
   const g = applyGuards({ tier: t.tier, point, role, facts, answers, policy, ceiling });
-  const v = pickVendor({ point, tier: g.tier, facts, menu, fixed: fixedChoice });
-  const e = entryOf(menu, v.vendor, g.tier);
-  const trace = { demand: t.demand, tier: t.tier, vendor: v.vendor, vendor_reason: v.reason, guards: g.guards };
+  if (legacy) {
+    const v = legacyPickVendor({ point, tier: g.tier, facts, menu, fixed: fixedChoice });
+    const e = legacyEntryOf(menu, v.vendor, g.tier);
+    const trace = { demand: t.demand, tier: t.tier, vendor: v.vendor, vendor_reason: v.reason, guards: g.guards };
+    if (!e) return { fallback: "error", trace, routed: copyChoice(fixedChoice) };
+    return { trace, routed: { vendor: v.vendor, model: e.model, effort: e.effort, tier: g.tier } };
+  }
+  const vendor = fixedChoice.vendor;
+  const e = effortOf(menu, vendor, fixedChoice.model, g.tier);
+  const trace = { demand: t.demand, tier: t.tier, vendor, vendor_reason: "configured provider", effort_source: e?.source ?? null, guards: g.guards };
   if (!e) return { fallback: "error", trace, routed: copyChoice(fixedChoice) };
-  return { trace, routed: { vendor: v.vendor, model: e.model, effort: e.effort, tier: g.tier } };
+  return { trace, routed: { vendor, model: e.model, effort: e.effort, tier: g.tier } };
 }
 
-function rulesOnlyPick({ facts, menu, ceiling, point, role, fixedChoice, policy }) {
+function rulesOnlyPick({ facts, menu, ceiling, point, role, fixedChoice, policy, legacy = false }) {
   const tier = rulesOnlyTier(facts, { point, role, ceiling, policy });
   if (tier === "fixed") return { tier, model: fixedChoice.model, effort: fixedChoice.effort };
-  const v = pickVendor({ point, tier, facts, menu, fixed: fixedChoice });
-  const e = entryOf(menu, v.vendor, tier);
-  return { tier, model: e?.model ?? null, effort: e?.effort ?? null };
+  if (legacy) {
+    const v = legacyPickVendor({ point, tier, facts, menu, fixed: fixedChoice });
+    const e = legacyEntryOf(menu, v.vendor, tier);
+    return { tier, model: e?.model ?? null, effort: e?.effort ?? null };
+  }
+  const e = effortOf(menu, fixedChoice.vendor, fixedChoice.model, tier);
+  return { tier, model: e?.model ?? fixedChoice.model ?? null, effort: e?.effort ?? null };
 }
 
 // The D7 exception (spec D7 as amended): a live attester or plan-review fallback, of any reason, whose facts hold a valid
 // min_tier and whose menu and vendor passed validation runs the menu entry of min_tier (above the ceiling if need be). Returns
 // {ran, guard} or null.
-function d7({ mode, point, facts, menu, fixedChoice }) {
+function d7({ mode, point, facts, menu, fixedChoice, legacy = false }) {
   if (mode !== "live" || (point !== "attester" && point !== "plan_review") || !isTier(facts?.min_tier) || !menu || !fixedChoice.vendor) return null;
-  const e = entryOf(menu, fixedChoice.vendor, facts.min_tier);
+  const e = legacy ? legacyEntryOf(menu, fixedChoice.vendor, facts.min_tier) : effortOf(menu, fixedChoice.vendor, fixedChoice.model, facts.min_tier);
   if (!e) return null;
   return {
     ran: { vendor: fixedChoice.vendor, model: e.model, effort: e.effort, tier: facts.min_tier },
@@ -432,6 +517,7 @@ function skeleton({ id, point, lane, extra, mode, state, facts, fixedChoice, pol
     ...extra,
     lane,
     mode,
+    effort_only: true,
     state,
     state_sha256: state ? stateSha256(state) : null,
     facts,
@@ -532,10 +618,10 @@ function decideInner(req, eff, seen) {
   }
   const fixedChoice = { vendor: fx.vendor ?? null, model: fx.model ?? null, effort: fx.effort ?? null, tier: null };
   seen.fixedChoice = fixedChoice;
-  // menu (IC-3): every vendor the decision can use needs its three entries
+  // menu (IC-3): the configured vendor needs its three effort entries
   const ceilingIn = g("ceiling");
   const ceiling = ceilingIn === undefined || ceilingIn === null ? null : ceilingIn;
-  const vendors = [fixedChoice.vendor, REVIEW_POINTS.includes(point) ? null : facts.locked_vendor];
+  const vendors = [fixedChoice.vendor];
   const mr = validateMenu(g("menu"), { effortError, vendors, ceiling });
   const menu = mr.ok ? mr.menu : null;
   if (!mr.ok) errors.push(mr.error);
@@ -644,8 +730,14 @@ function replayInner(d, policy, ctx, fixedChoice) {
   const facts = fr.value ?? { ...SAFE_FACTS };
   const ceilingIn = rd(ctx, "ceiling");
   const ceiling = isTier(ceilingIn) ? ceilingIn : null;
-  const mr = validateMenu(rd(ctx, "menu"), { effortError, vendors: [fixedChoice.vendor, REVIEW_POINTS.includes(point) ? null : facts.locked_vendor], ceiling });
+  const rawMenu = rd(ctx, "menu");
+  const legacy = rd(d, "effort_only") !== true && isLegacyMenu(rawMenu);
+  const mr = legacy
+    ? validateLegacyMenu(rawMenu, { effortError, vendors: [fixedChoice.vendor, REVIEW_POINTS.includes(point) ? null : facts.locked_vendor], ceiling })
+    : validateMenu(rawMenu, { effortError, vendors: [fixedChoice.vendor], ceiling });
   const menu = mr.ok ? mr.menu : null;
+  const stateRole = rd(rd(d, "state"), "role");
+  const role = !legacy && typeof stateRole === "string" && stateRole ? stateRole : point;
   const p = withPolicy(policy);
   const stored = rd(d, "fallback");
   let out;
@@ -666,13 +758,13 @@ function replayInner(d, policy, ctx, fixedChoice) {
       const av = validateAnswers(answers);
       if (!av.ok) out = { fallback: "invalid answer", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
       else if (!menu) out = { fallback: "invalid input", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
-      else out = route({ answers: av.value, facts, menu, ceiling, policy: p, point, role: point, fixedChoice });
+      else out = route({ answers: av.value, facts, menu, ceiling, policy: p, point, role, fixedChoice, legacy });
     }
   }
   let ran = mode === "live" && !out.fallback ? copyChoice(out.routed) : copyChoice(fixedChoice);
   let trace = out.trace;
   if (out.fallback) {
-    const x = d7({ mode, point, facts, menu, fixedChoice });
+    const x = d7({ mode, point, facts, menu, fixedChoice, legacy });
     if (x) {
       ran = x.ran;
       trace = { ...trace, guards: [...trace.guards, x.guard] };

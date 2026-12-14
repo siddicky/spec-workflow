@@ -39,7 +39,7 @@ const routingTable = (report) => {
 const EXPECTED = {
   executor: { decisions: "3", "fixed arm": "3", "rules-only quick/standard/high/fixed": "1/1/0/1", "routed quick/standard/high": "1/1/0", fallbacks: "low confidence 1", fixed: "0", escalations: "1", floors: "0", requests: "3", "latency median ms": "200", "latency max ms": "300" },
   attester: { decisions: "3", "fixed arm": "3", "rules-only quick/standard/high/fixed": "1/1/0/1", "routed quick/standard/high": "1/0/1", fallbacks: "timeout 1", fixed: "0", escalations: "0", floors: "1", requests: "3", "latency median ms": "150", "latency max ms": "3500" },
-  gate: { decisions: "4", "fixed arm": "4", "rules-only quick/standard/high/fixed": "0/2/0/0", "routed quick/standard/high": "0/2/0", fallbacks: "0", fixed: "2", escalations: "0", floors: "2", requests: "2", "latency median ms": "50", "latency max ms": "60" },
+  gate: { decisions: "4", "fixed arm": "4", "rules-only quick/standard/high/fixed": "0/2/0/2", "routed quick/standard/high": "0/4/0", fallbacks: "0", fixed: "0", escalations: "0", floors: "4", requests: "4", "latency median ms": "25", "latency max ms": "60" },
 };
 const EXPECTED_ROW = (e) => ({
   decisions: Number(e.decisions),
@@ -158,21 +158,21 @@ test("P-11.5 a live plan-review run: after cycle 1 and cycle 2 status shows rout
   const state = read(path.join(base, "review-run", "tracker.json"));
   const ds = state.routing.decisions;
   assert.equal(ds.length, 4);
-  assert.deepEqual(ds.map((d) => d.fixed ?? "routed"), ["cycle 1", "cycle 1", "routed", "routed"]);
+  assert.deepEqual(ds.map((d) => d.fixed ?? "routed"), ["routed", "routed", "routed", "routed"]);
   const summary = E.call("status", { run_id: run.run_id }).routing.summary;
   assert.deepEqual(Object.keys(summary), ["plan_review"]);
   const row = summary.plan_review;
   assert.equal(row.decisions, 4);
   assert.equal(row.fixed_arm, 4);
-  assert.equal(row.requests, 2);
-  assert.equal(row.fixed, 2);
+  assert.equal(row.requests, 4);
+  assert.equal(row.fixed, 0);
   assert.deepEqual(row.fallbacks, {});
   assert.equal(row.latency_median_ms, 80);
   assert.equal(row.latency_max_ms, 80);
   const count = (tiers, pick) => Object.fromEntries(tiers.map((k) => [k, ds.filter((d) => pick(d) === k).length]));
   assert.deepEqual(row.rules_only, count(["quick", "standard", "high", "fixed"], (d) => d.rules_only?.tier));
   assert.deepEqual(row.routed, count(["quick", "standard", "high"], (d) => (d.fixed ? null : d.routed.tier)));
-  assert.equal(row.routed.standard, 2, "both routed lanes ran the review floor");
+  assert.equal(row.routed.standard, 4, "all four routed lanes ran the review floor");
   pinRan(t, "P-11.5");
 });
 

@@ -9,15 +9,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureMuseLaneServer } from "../../../_shared/lane-mcp.mjs";
 
 const MUSE_BIN = process.env.MUSE_BIN || "muse";
-// Reviews run on the owner's chosen model unless a caller passes --model. MUSE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
-const DEFAULT_MODEL = process.env.MUSE_COMPANION_MODEL ?? "muse-wonder-1.0";
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+// Model defaults and allowed effort levels come from server/models.json (+ settings.json / MUSE_COMPANION_MODEL).
+const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS } = loadCompanionDefaults("muse");
 const SCOPES = ["auto", "working-tree", "branch"];
 const DEFAULT_TIMEOUT_SEC = 1800;
 let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)

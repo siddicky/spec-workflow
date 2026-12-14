@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "defaults": {
+    "auto": false
+  },
+  "providers": {
+    "claude": {
+      "env_var": "CLAUDE_COMPANION_MODEL",
+      "default_model": "claude-sonnet-5-5",
+      "default_build_effort": "high",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "advisor_model": "claude-opus-5-5",
+      "aliases": {},
+      "effort_suffixed_families": {}
+    },
+    "codex": {
+      "env_var": "CODEX_COMPANION_MODEL",
+      "default_model": "gpt-6.2-sol",
+      "default_build_effort": "medium",
+      "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+      "advisor_model": null,
+      "aliases": {
+        "spark": "gpt-5.3-codex-spark"
+      },
+      "effort_suffixed_families": {}
+    },
+    "agy": {
+      "env_var": "AGY_COMPANION_MODEL",
+      "default_model": "gemini-4-neon",
+      "default_build_effort": "high",
+      "efforts": ["none", "low", "medium", "high", "xhigh", "max"],
+      "advisor_model": null,
+      "aliases": {},
+      "effort_suffixed_families": {
+        "gemini-4-carbon": ["low", "medium", "high"],
+        "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+        "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"]
+      }
+    },
+    "muse": {
+      "env_var": "MUSE_COMPANION_MODEL",
+      "default_model": "muse-wonder-1.0",
+      "default_build_effort": "high",
+      "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+      "advisor_model": null,
+      "aliases": {},
+      "effort_suffixed_families": {}
+    },
+    "grok": {
+      "env_var": "GROK_COMPANION_MODEL",
+      "default_model": "grok-4.7-build-fast",
+      "default_build_effort": "high",
+      "efforts": ["low", "medium", "high", "xhigh"],
+      "advisor_model": null,
+      "aliases": {},
+      "effort_suffixed_families": {}
+    }
+  },
+  "stages": {
+    "plan": {
+      "default_effort": "high",
+      "providers": {
+        "claude": "claude-fable-5-2",
+        "codex": "gpt-6.3-astra",
+        "agy": "gemini-4-carbon",
+        "muse": "muse-wonder-1.0",
+        "grok": "grok-4.7-build-fast"
+      }
+    },
+    "build": {
+      "providers": {
+        "claude": "claude-sonnet-5-5",
+        "codex": "gpt-6.2-sol",
+        "agy": "gemini-4-neon",
+        "muse": "muse-wonder-1.0",
+        "grok": "grok-4.7-build-fast"
+      },
+      "executor": { "provider": "claude", "model": "claude-sonnet-5-5" },
+      "attester": { "provider": "codex", "model": "gpt-6.2-sol" },
+      "visual": { "provider": "codex", "model": "gpt-6.1-terra" },
+      "cross_vendor_fallback_order": ["codex", "claude", "agy"],
+      "gate_lanes": [
+        { "lane": "codex", "role": "verify", "lens": "plan ACs vs merged diff", "model": "gpt-6.2-sol", "light_effort": "medium" },
+        { "lane": "claude-blind", "role": "discover", "model": "claude-sonnet-5-5" }
+      ],
+      "legacy_gate_lanes": [
+        { "lane": "codex", "role": "verify", "lens": "plan ACs vs merged diff", "effort": "xhigh", "backup": { "lane": "muse-verify", "effort": "xhigh" } },
+        { "lane": "muse", "role": "discover", "effort": "xhigh", "backup": { "lane": "grok-discover", "effort": "high", "timeout_sec": 3600 } },
+        { "lane": "grok", "role": "attack", "effort": "high", "timeout_sec": 3600, "backup": { "lane": "muse-attack", "effort": "xhigh" } }
+      ]
+    },
+    "visual": {
+      "default_provider": "codex",
+      "default_effort": "medium",
+      "providers": {
+        "codex": "gpt-6.1-terra",
+        "claude": "claude-sonnet-5-5",
+        "agy": "gemini-4-neon"
+      }
+    },
+    "light": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "high"
+    },
+    "pr-review": {
+      "default_effort": "high",
+      "providers": {
+        "claude": "claude-sonnet-5-5",
+        "codex": "gpt-6.2-sol",
+        "agy": "gemini-4-neon",
+        "muse": "muse-wonder-1.0",
+        "grok": "grok-4.7-build-fast"
+      }
+    },
+    "deep-dive": {
+      "default_effort": "high",
+      "providers": {
+        "claude": "claude-sonnet-5-5",
+        "codex": "gpt-6.2-sol",
+        "agy": "gemini-4-neon"
+      }
+    },
+    "decider": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "medium",
+      "subagent_model": "claude-haiku-5-5"
+    }
+  },
+  "guidance_profiles": {
+    "codex/gpt-6.2-sol": "Report the before result, the after result, and the unverified behavior as three separate lines. State exact exit codes when available. Treat a skipped phase as unverified.",
+    "claude/claude-sonnet-5-5": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available.",
+    "agy/gemini-4-neon": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available."
+  }
+}

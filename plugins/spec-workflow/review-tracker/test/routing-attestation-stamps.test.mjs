@@ -213,7 +213,7 @@ const offRetryThenLive = (t, stamps, offVerdict) => {
 test("a routing-off retry does not erase an earlier high floor when routing resumes", (t) => {
   const { decision, command } = offRetryThenLive(t, [{ ts: "2026-12-03T09:30:00.000Z", verdict: "PARTIAL", ran_tier: "high" }], "FIXED");
   assert.equal(decision?.ran?.tier, "high");
-  assert.match(command, / --effort high\b/);
+  assert.match(command, / --model 'gpt-6-luna' --effort xhigh\b/);
 });
 
 test("a routing-off retry does not release an earlier fixed-settings lock when routing resumes", (t) => {

@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import { spawn } from "node:child_process";
 import { PROC_TAG_ENV, newProcTag, stopTree } from "../companions/_shared/process-tree.mjs";
+import { deciderConfig } from "../server/model-config.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const trim = (s, n = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
@@ -32,7 +33,7 @@ export function expandTemplate(template, vars) {
 //   --permission-mode dontAsk, --permission-prompts none
 //                         nobody answers a prompt: whatever --allowedTools does not name is denied and nothing waits for an answer
 //   --allowedTools        the tracker tools, file tools, Bash (lane commands, git), Skill and ToolSearch, and Agent (subagents, forced to Haiku 5.5)
-//   --model, --effort     fixed: claude-opus-5-5 at medium effort
+//   --model, --effort     from server/models.json stages.decider (overridable in settings.json)
 //   --disallowedTools     the questions and the publishing the skill forbids
 //   --add-dir             the run's output dir and the plan's dir (the known-issues file is written beside the plan)
 //   --output-format stream-json --verbose
@@ -40,16 +41,17 @@ export function expandTemplate(template, vars) {
 export const ALLOWED_TOOLS = ["mcp__plugin_spec-workflow_review-tracker__*", "Read", "Grep", "Glob", "Bash", "Edit", "Write", "Skill", "ToolSearch", "Agent"];
 export const DENIED_TOOLS = ["AskUserQuestion", "Bash(git push *)", "Bash(gh pr *)", "Bash(gh repo *)", "Bash(git worktree remove *)"];
 
-// The headless orchestrator is fixed: Opus 5.5 at medium effort, and any subagent it starts runs on Haiku 5.5
-// (CLAUDE_CODE_SUBAGENT_MODEL overrides the model of every Agent-tool subagent of the session).
-export const DECIDER_MODEL = "claude-opus-5-5";
-export const DECIDER_EFFORT = "medium";
-export const DECIDER_SUBAGENT_MODEL = "claude-haiku-5-5";
+// The headless orchestrator defaults come from server/models.json (`stages.decider`, overridable in settings.json).
+const _decider = deciderConfig();
+export const DECIDER_MODEL = _decider.model;
+export const DECIDER_EFFORT = _decider.effort;
+export const DECIDER_SUBAGENT_MODEL = _decider.subagent_model;
 
 export function defaultTemplate({ budgetUsd = null } = {}) {
+  const cfg = deciderConfig();
   return [
-    `CLAUDE_CODE_SUBAGENT_MODEL=${DECIDER_SUBAGENT_MODEL} claude -p`,
-    `--model ${DECIDER_MODEL} --effort ${DECIDER_EFFORT}`,
+    `CLAUDE_CODE_SUBAGENT_MODEL=${cfg.subagent_model} claude -p`,
+    `--model ${cfg.model} --effort ${cfg.effort}`,
     "--plugin-dir {plugin_dir}",
     "--permission-mode dontAsk --permission-prompts none",
     `--allowedTools ${ALLOWED_TOOLS.map(shq).join(" ")}`,

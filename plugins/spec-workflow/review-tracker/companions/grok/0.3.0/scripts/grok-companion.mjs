@@ -9,15 +9,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureGrokLaneServer } from "../../../_shared/lane-mcp.mjs";
 
 const GROK_BIN = process.env.GROK_BIN || "grok";
-// Reviews run on the owner's chosen model unless a caller passes --model. GROK_COMPANION_MODEL overrides; set it to "" to use grok's default.
-const DEFAULT_MODEL = process.env.GROK_COMPANION_MODEL ?? "grok-4.7-build-fast";
-const EFFORTS = ["xhigh", "high", "medium", "low"];
+// Model defaults and allowed effort levels come from server/models.json (+ settings.json / GROK_COMPANION_MODEL).
+const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS } = loadCompanionDefaults("grok");
 const SCOPES = ["auto", "working-tree", "branch"];
 // Deny rules are the read-only mechanism: grok enforces them on built-in
 // write tools AND on shell redirects / commands that attempt file mutation.

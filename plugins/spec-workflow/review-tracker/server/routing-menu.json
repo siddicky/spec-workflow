@@ -1,18 +1,79 @@
 {
   "claude": [
-    { "tier": "quick", "model": "claude-haiku-5-5", "effort": "high" },
-    { "tier": "standard", "model": "claude-sonnet-5-5", "effort": "high" },
-    { "tier": "high", "model": "claude-opus-5-5", "effort": "medium" }
+    { "tier": "quick", "effort": "low" },
+    { "tier": "standard", "effort": "medium" },
+    { "tier": "high", "effort": "high" }
   ],
   "codex": [
-    { "tier": "quick", "model": "gpt-6.2-sol", "effort": "low" },
-    { "tier": "standard", "model": "gpt-6.2-sol", "effort": "medium" },
-    { "tier": "high", "model": "gpt-6.2-sol", "effort": "high" }
+    { "tier": "quick", "effort": "low" },
+    { "tier": "standard", "effort": "medium" },
+    { "tier": "high", "effort": "high" }
   ],
   "agy": [
-    { "tier": "quick", "model": "gemini-4-carbon-medium", "effort": "low" },
-    { "tier": "standard", "model": "gemini-4-neon-medium", "effort": "medium" },
-    { "tier": "high", "model": "gemini-4-neon-high", "effort": "high" }
+    { "tier": "quick", "effort": "low" },
+    { "tier": "standard", "effort": "medium" },
+    { "tier": "high", "effort": "high" }
   ],
-  "executor_vendor": { "quick": "run", "standard": "run", "high": "run" }
+  "muse": [
+    { "tier": "quick", "effort": "low" },
+    { "tier": "standard", "effort": "medium" },
+    { "tier": "high", "effort": "high" }
+  ],
+  "grok": [
+    { "tier": "quick", "effort": "low" },
+    { "tier": "standard", "effort": "medium" },
+    { "tier": "high", "effort": "high" }
+  ],
+  "models": {
+    "claude-fable-5-2": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "claude-opus-5-5": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "claude-sonnet-5-5": [
+      { "tier": "quick", "effort": "medium" },
+      { "tier": "standard", "effort": "high" },
+      { "tier": "high", "effort": "xhigh" }
+    ],
+    "gpt-6.3-astra": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "gpt-6.2-sol": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "gpt-6.1-terra": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "gpt-6-luna": [
+      { "tier": "quick", "effort": "medium" },
+      { "tier": "standard", "effort": "high" },
+      { "tier": "high", "effort": "xhigh" }
+    ],
+    "gemini-4-carbon": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "gemini-4-neon": [
+      { "tier": "quick", "effort": "medium" },
+      { "tier": "standard", "effort": "high" },
+      { "tier": "high", "effort": "xhigh" }
+    ],
+    "gemini-4-hydrogen": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ]
+  }
 }

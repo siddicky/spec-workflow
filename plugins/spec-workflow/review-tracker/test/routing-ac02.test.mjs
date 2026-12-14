@@ -148,8 +148,8 @@ test("P-2.2 the iteration and attest commands under the kill switch are string-e
   const offAttest = await assignAttest(off, offLane);
   assert.equal(killedNormal.iter, normal(off, offLane.command));
   assert.equal(killedNormal.attest, normal(off, offAttest.command));
-  assert.deepEqual(settings(killedAttest.command), { model: "gpt-6-luna", effort: "low" });
-  assert.deepEqual(settings(killedLane.command), { "executor-effort": "xhigh" });
+  assert.deepEqual(settings(killedAttest.command), { model: "gpt-6-luna", effort: "medium" });
+  assert.deepEqual(settings(killedLane.command), { "executor-effort": "high" });
   pinRan(t, "P-2.2");
 });
 
