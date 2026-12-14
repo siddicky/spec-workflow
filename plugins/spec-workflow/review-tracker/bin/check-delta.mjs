@@ -401,6 +401,13 @@ export function runnerOrScriptMissingReason(logText) {
   return null;
 }
 
+/** Every non-run case the log shows, by category (nonRunReason's reason without its quote), whatever test counts it also
+ *  prints: a missing test file next to a count of tests that ran is still a missing test file. Pure (text in, list out). */
+export function nonRunCategories(logText) {
+  const text = outsideTestTitles(String(logText ?? "").replace(ANSI, ""));
+  return [...new Set(NON_RUN.filter(([, re, unless]) => re.test(text) && !(unless && unless.test(text))).map(([why]) => why))];
+}
+
 // A check that exits 0 without having run a test (jest --passWithNoTests, a runner configured to skip the tests)
 // passes nothing. Returns the non-run reason for such a row, else null.
 export function passedWithoutRunning(row, logText) {

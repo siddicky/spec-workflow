@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, outsideTestTitles, runnerOrScriptMissingReason } from "../bin/check-delta.mjs";
+import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, outsideTestTitles, runnerOrScriptMissingReason, nonRunCategories } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
 export const RECEIPT_TOP_KEYS = ["evidence_id", "claim", "source", "environment_sha256", "outcome", "repro"];
@@ -137,33 +137,38 @@ const ZERO_TESTS_NON_RUN = new Set([
 ]);
 const OS_INFRA_RE = /\b(?:EACCES|EPERM|ENOMEM|ENOSPC|EMFILE|ENFILE|EROFS|ETIMEDOUT|ECONNRESET|EHOSTUNREACH)\b|permission denied|out of memory|cannot allocate memory/i;
 
-function isCleanCompleteEmptyNodeTap(report) {
+const NODE_RUNNER_DIAGNOSTIC = /\b(?:testTimeoutFailure|hookFailed)\b|failureType:|^\s*# cancelled [1-9]/im;
+
+function isCompleteNodeTap(report) {
   const tap = String(report ?? "");
   if (!/^TAP version \d+/.test(tap)) return false;
-  const plan = tap.match(/^1\.\.(\d+)\s*$/m);
-  if (!plan) return false;
-  const planned = Number(plan[1]);
-  if ((tap.match(/^ok \d+ - /gm) ?? []).length !== planned) return false;
-  if (/(?:^|\n)\s*not ok \d+ - /.test(tap)) return false;
-  return !/\b(?:testTimeoutFailure|hookFailed)\b|failureType:|# cancelled [1-9]/i.test(tap);
+  const plans = [...tap.matchAll(/^1\.\.(\d+)\s*$/gm)];
+  if (!plans.length) return false;
+  return (tap.match(/^(?:not )?ok \d+ - /gm) ?? []).length === Number(plans.at(-1)[1]);
 }
+
+const hasNodeRunnerFailure = (report) => /(?:^|\n)\s*not ok \d+ - /.test(String(report ?? ""))
+  || NODE_RUNNER_DIAGNOSTIC.test(outsideTestTitles(String(report ?? "")));
+
+const isCleanCompleteEmptyNodeTap = (report) => isCompleteNodeTap(report) && !hasNodeRunnerFailure(report);
 
 function unresolvedKind({ resultReason, exit, timedOut, killed, text, report, reportReadError, node, entries, missingModule, refusal }) {
   const nr = nonRunReason(text);
   const nrCategory = nr ? nr.replace(/\s*\("[\s\S]*$/, "") : null;
-  const cleanEmptyTap = isCleanCompleteEmptyNodeTap(report);
+  const cleanTap = isCleanCompleteEmptyNodeTap(report);
   const infra = timedOut || killed || reportReadError === true || Boolean(entries?.wrappers > 0)
     || !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128
     || infrastructureFailure(text) || OS_INFRA_RE.test(outsideTestTitles(String(text ?? "").replace(ANSI, "")))
     || missingModule || Boolean(runnerOrScriptMissingReason(text))
-    || (Boolean(node && entries && entries.executed === 0) && !cleanEmptyTap)
+    || nonRunCategories(text).some((category) => !ZERO_TESTS_NON_RUN.has(category))
+    || (Boolean(node && entries) && !cleanTap)
     || (Boolean(nr) && !ZERO_TESTS_NON_RUN.has(nrCategory));
   if (infra) return "infra";
   const testShape = Boolean(refusal)
     || (Boolean(nr) && ZERO_TESTS_NON_RUN.has(nrCategory) && !(node && !entries))
-    || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanEmptyTap)
+    || Boolean(node && entries && entries.wrappers === 0 && entries.executed === 0 && cleanTap)
     || (resultReason === "test report does not agree with exit status"
-      && ((node && entries && entries.wrappers === 0 && cleanEmptyTap) || (!node && exit === 0)));
+      && ((node && entries && entries.wrappers === 0 && cleanTap) || (!node && exit === 0)));
   return testShape ? "test_shape" : "infra";
 }
 

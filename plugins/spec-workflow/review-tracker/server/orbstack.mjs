@@ -1753,7 +1753,11 @@ export function deploymentStore(stateDir) {
       killed = !!err.killed || exit === null;
     }
     try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; }
-    catch (err) { reportReadError = !(!err.killed && /No such file or directory/i.test(String(err.stderr ?? err.message ?? ""))); }
+    catch (err) {
+      const quoted = asked.report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const absent = new RegExp(`^cat: (?:${quoted}|can't open '${quoted}'): No such file or directory$`);
+      reportReadError = Boolean(err.killed) || err.code !== 1 || !absent.test(String(err.stderr ?? "").trim());
+    }
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });

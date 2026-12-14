@@ -209,18 +209,25 @@ async function storeFixture(t) {
 
 const PYTEST_EXIT_5 = { when: "sh -c", stdout: "collected 0 items\n\nno tests ran in 0.01s\n", status: 5 };
 const REPORT_NOT_A_DIRECTORY = { when: "cat -- /tmp/sr-node-report", stderr: "cat: /tmp/sr-node-report-x/report.tap: Not a directory\n", status: 1 };
+const REPORT_PERMISSION_DENIED = { when: "cat -- /tmp/sr-node-report", stderr: "cat: /tmp/sr-node-report-x/report.tap: Permission denied\n", status: 1 };
+const REPORT_READER_NOT_STARTED = { when: "cat -- /tmp/sr-node-report", stderr: "OCI runtime exec failed: exec: \"cat\": no such file or directory\n", status: 126 };
 
 test("P-7.2 unflagged OrbStack receipts keep the exact legacy repro keys", async (t) => {
   const h = await storeFixture(t);
   const started = await h.deploy(null, h.target, { overlay: [{ path: oraclePath, bytes: oracleBytes }] });
   h.dock.setControl({ exec: [PYTEST_EXIT_5] });
   const { receipt } = await h.store.runRepro(h.run, { ...h.args, deployment_id: started.deployment_id });
-  assert.equal(receipt.repro.class, "unresolved");
+  const legacyRepro = (executed) => ({ task: "T-1", id: "R-1", oracle_path: oraclePath, oracle_sha256: evidenceDigest(oracleBytes),
+    phase: "validate", attempt: h.args.attempt, class: "unresolved", executed });
+  assert.deepStrictEqual(receipt.repro, legacyRepro(0));
   assert.deepStrictEqual(Object.keys(receipt.repro), RECEIPT_REPRO_KEYS);
+  assert.deepStrictEqual(JSON.parse(h.store.evidenceBytes(h.run, receipt.evidence_id)).repro, legacyRepro(0));
   const blocked = h.store.blockedRepro(h.run, { ...h.args, reason: "fixture blocked", unresolved_kind: "infra" }).receipt;
+  assert.deepStrictEqual(blocked.repro, legacyRepro(0));
   assert.deepStrictEqual(Object.keys(blocked.repro), RECEIPT_REPRO_KEYS);
   const stored = JSON.parse(h.store.evidenceBytes(h.run, blocked.evidence_id));
-  assert.equal(Object.hasOwn(stored.repro, "unresolved_kind"), false);
+  assert.deepStrictEqual(stored.repro, legacyRepro(0));
+  assert.equal(stored.reason, "fixture blocked");
 });
 
 test("P-7.2 flagged pytest exit 5 with a cleanly absent report persists test_shape; ENOTDIR on the report persists infra", async (t) => {
@@ -234,6 +241,11 @@ test("P-7.2 flagged pytest exit 5 with a cleanly absent report persists test_sha
   h.dock.setControl({ exec: [REPORT_NOT_A_DIRECTORY, PYTEST_EXIT_5] });
   const unreadable = await h.store.runRepro(h.run, input);
   assert.equal(unreadable.receipt.repro.unresolved_kind, "infra", JSON.stringify(unreadable.receipt));
+  for (const failure of [REPORT_PERMISSION_DENIED, REPORT_READER_NOT_STARTED]) {
+    h.dock.setControl({ exec: [failure, PYTEST_EXIT_5] });
+    const { receipt } = await h.store.runRepro(h.run, input);
+    assert.equal(JSON.parse(h.store.evidenceBytes(h.run, receipt.evidence_id)).repro.unresolved_kind, "infra", failure.stderr);
+  }
   const blocked = h.store.blockedRepro(h.run, { ...h.args, monotonic_gate: true, reason: "fixture blocked", unresolved_kind: "infra" }).receipt;
   assert.equal(JSON.parse(h.store.evidenceBytes(h.run, blocked.evidence_id)).repro.unresolved_kind, "infra");
 });
