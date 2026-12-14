@@ -44,7 +44,7 @@
 // SPEC_RALPH_OUTPUT_DIR, SPEC_RALPH_DECISION and SPEC_RALPH_STOP_KIND. --max-decisions N (default 30): sessions for this run in all
 // (counted from the decider-<n>.log files in the run dir, so a restarted dispatcher does not start the count again).
 // --decider-timeout-sec S (default 3600): a session still running after S seconds is killed with its process group.
-// The default command is fixed to claude-opus-5-5 at medium effort, with subagents forced to claude-haiku-5-5.
+// The default command reads stages.decider (model, effort, subagent_model) from server/models.json (overridable in settings.json).
 // --decider-budget-usd (no default) adds --max-budget-usd to the default command only.
 //
 // Workers: an assign call returns a shell command; it is run as `/bin/sh -c <command>`, detached (its own session, stdio ignored),

@@ -135,7 +135,7 @@ const launch = (cmd) => ({
   env_effort: /SPEC_APPROVED_EFFORT='([^']+)'/.exec(cmd)?.[1] ?? null,
 });
 const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, env_model: model, env_effort: effort });
-const decisionsOf = (r, lane, cycle) => r.decisions().filter((d) => d.lane === lane && d.cycle === cycle && d.fixed !== "aux task");
+const decisionsOf = (r, lane, cycle) => r.decisions().filter((d) => d.lane === lane && d.cycle === cycle && d.fixed !== "aux task" && d.state?.role !== "attest" && d.state?.role !== "propose");
 const lastDecision = (r, lane, cycle) => decisionsOf(r, lane, cycle).at(-1);
 const FIXED_CODEX = allFour("gpt-6.2-astra", "medium");
 const FIXED_BLIND = allFour("claude-opus-5-5", "high");
@@ -157,25 +157,29 @@ function twoFixedFindings(name, routing, fixedBy) {
   return { r, ids: [a, b] };
 }
 
-test("P-17.1 a lane with ADOPTED findings to attest is fixed with the attests reason, makes no request and runs the off command; the proposing lane is routed", (t) => {
-  const log = begin();
+test("P-17.1 review lanes with ADOPTED findings awaiting attestation route effort-only with awaiting_attestation=2 while keeping configured models", (t) => {
+  const log = begin({ complexity: 0, capability: 0 });
   const { r, ids } = twoFixedFindings("p171", "live", "claude-blind");
-  const { r: off } = twoFixedFindings("p171-off", "off", "claude-blind");
   assert.deepEqual(ids, ["F-001", "F-002"]);
   const codex = delta(log, () => r.assign("codex"));
-  assert.equal(codex.requests, 0);
-  assert.equal(lastDecision(r, "codex", 2).fixed, "attests F-001, F-002");
-  assert.equal(norm(codex.value.command, r), norm(off.assign("codex").command, off));
+  assert.equal(codex.requests, 1);
+  const dc = lastDecision(r, "codex", 2);
+  assert.equal(dc.fixed, undefined);
+  assert.equal(dc.state.awaiting_attestation, 2);
+  assert.deepEqual(launch(codex.value.command), allFour("gpt-6.2-astra", "medium"));
   const blind = delta(log, () => r.assign("claude-blind"));
   assert.equal(blind.requests, 1);
-  assert.equal(lastDecision(r, "claude-blind", 2).fixed, undefined);
+  const db = lastDecision(r, "claude-blind", 2);
+  assert.equal(db.fixed, undefined);
+  assert.equal(db.state.awaiting_attestation, 2);
+  assert.deepEqual(launch(blind.value.command), allFour("claude-opus-5-5", "medium"));
   pinRan(t, "P-17.1");
 });
 
-test("P-17.2 aux commands are the same in every mode and record one `aux task` decision with no request in shadow and live, none in off", (t) => {
-  const aux = (mode, extra = {}) => {
-    const log = begin();
-    const r = new Review(`p172-${mode}`, { routing: mode, ...extra }).toCycle(2);
+test("P-17.2 aux tasks (attest/propose) route effort-only in live/shadow (attest uses attester guards, propose uses review floor standard) and record nothing in off", (t) => {
+  const aux = (mode, fake = { complexity: 0, capability: 0, stakes: 0 }) => {
+    const log = begin(fake);
+    const r = new Review(`p172-${mode}`, { routing: mode }).toCycle(2);
     const id = r.find("codex", "MAJOR");
     r.adopt(id);
     const before = r.decisions().length;
@@ -185,47 +189,70 @@ test("P-17.2 aux commands are the same in every mode and record one `aux task` d
   };
   const off = aux("off");
   assert.equal(off.added.length, 0, "off recorded an aux decision");
-  for (const mode of ["shadow", "live"]) {
-    const got = aux(mode);
-    for (const kind of ["attest", "propose"]) {
-      assert.equal(got[kind].requests, 0, `${mode} ${kind} made a request`);
-      assert.equal(norm(got[kind].value.command, got.r), norm(off[kind].value.command, off.r), `${mode} ${kind} command differs from off`);
-    }
-    assert.equal(got.added.length, 2, `${mode}: one decision per aux assignment`);
-    for (const d of got.added) {
-      assert.equal(d.fixed, "aux task", mode);
-      assert.equal(d.point, "plan_review");
-      assert.equal(d.lane, "claude-blind");
-    }
+
+  // shadow: 1 request each, runs off command, attest routes to quick (attester guards), propose floored at standard (review floor)
+  const sh = aux("shadow");
+  assert.equal(sh.added.length, 2, "shadow: one decision per aux assignment");
+  for (const kind of ["attest", "propose"]) {
+    assert.equal(sh[kind].requests, 1, `shadow ${kind} made a request`);
+    assert.equal(norm(sh[kind].value.command, sh.r), norm(off[kind].value.command, off.r), `shadow ${kind} command differs from off`);
   }
-  // cycle 1: a lane that has returned its review is assigned kind=attest to cross-examine a finding: `aux task`, not `cycle 1`
-  const log = begin();
+  assert.equal(sh.added[0].state.role, "attest");
+  assert.equal(sh.added[0].routed.tier, "quick");
+  assert.equal(sh.added[0].ran.tier, null);
+  assert.equal(sh.added[1].state.role, "propose");
+  assert.equal(sh.added[1].routed.tier, "standard");
+  assert.ok(guards(sh.added[1]).includes("review floor"));
+  assert.equal(sh.added[1].ran.tier, null);
+
+  // live: launches routed effort while keeping configured model claude-opus-5-5
+  const lv = aux("live");
+  assert.equal(lv.added.length, 2, "live: one decision per aux assignment");
+  assert.equal(lv.attest.requests, 1);
+  assert.equal(lv.propose.requests, 1);
+  assert.equal(lv.added[0].state.role, "attest");
+  assert.equal(lv.added[0].ran.tier, "quick");
+  assert.deepEqual(launch(lv.attest.value.command), allFour("claude-opus-5-5", "low"));
+  assert.equal(lv.added[1].state.role, "propose");
+  assert.equal(lv.added[1].ran.tier, "standard");
+  assert.ok(guards(lv.added[1]).includes("review floor"));
+  assert.deepEqual(launch(lv.propose.value.command), allFour("claude-opus-5-5", "medium"));
+
+  // live attest with high stakes: attester floor lifts quick -> high
+  const hiStakes = aux("live", { complexity: 0, capability: 0, stakes: 0.9 });
+  assert.equal(hiStakes.added[0].ran.tier, "high");
+  assert.ok(guards(hiStakes.added[0]).includes("floor"));
+  assert.deepEqual(launch(hiStakes.attest.value.command), allFour("claude-opus-5-5", "high"));
+
+  // cycle 1: a lane assigned kind=attest to cross-examine a finding also routes effort-only with cycle 1
+  const log = begin({ complexity: 0, capability: 0, stakes: 0 });
   const r = new Review("p172-cycle1", { routing: "live" });
-  const twin = new Review("p172-cycle1-off", { routing: "off" });
-  for (const x of [r, twin]) {
-    x.ret("claude-blind");
-    x.find("codex", "MAJOR");
-  }
+  r.ret("claude-blind");
+  r.find("codex", "MAJOR");
   const before = r.decisions().length;
   const cross = delta(log, () => r.assign("claude-blind", { kind: "attest", finding_ids: ["F-001"] }));
-  assert.equal(cross.requests, 0);
+  assert.equal(cross.requests, 1);
   const added = r.decisions().slice(before);
   assert.equal(added.length, 1);
-  assert.equal(added[0].fixed, "aux task");
+  assert.equal(added[0].fixed, undefined);
+  assert.equal(added[0].state.role, "attest");
   assert.equal(added[0].cycle, 1);
-  assert.equal(norm(cross.value.command, r), norm(twin.assign("claude-blind", { kind: "attest", finding_ids: ["F-001"] }).command, twin));
+  assert.equal(added[0].ran.tier, "quick");
+  assert.deepEqual(launch(cross.value.command), allFour("claude-opus-5-5", "low"));
   pinRan(t, "P-17.2");
 });
 
-test("P-17.3 a fix authored in-session leaves both lanes fixed (they may attest it), with no request and the off command", (t) => {
-  const log = begin();
+test("P-17.3 a fix authored in-session leaves both lanes effort-routed with awaiting_attestation=2 and configured models preserved", (t) => {
+  const log = begin({ complexity: 0, capability: 0 });
   const { r } = twoFixedFindings("p173", "live", null);
-  const { r: off } = twoFixedFindings("p173-off", "off", null);
-  for (const lane of ["codex", "claude-blind"]) {
+  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-5"]]) {
     const a = delta(log, () => r.assign(lane));
-    assert.equal(a.requests, 0, lane);
-    assert.equal(lastDecision(r, lane, 2).fixed, "attests F-001, F-002", lane);
-    assert.equal(norm(a.value.command, r), norm(off.assign(lane).command, off), lane);
+    assert.equal(a.requests, 1, lane);
+    const d = lastDecision(r, lane, 2);
+    assert.equal(d.fixed, undefined, lane);
+    assert.equal(d.state.awaiting_attestation, 2, lane);
+    assert.equal(d.ran.tier, "standard", lane);
+    assert.deepEqual(launch(a.value.command), allFour(model, "medium"), lane);
   }
   pinRan(t, "P-17.3");
 });
@@ -243,9 +270,10 @@ test("P-17.4 attestsReason sorts ids numerically and is the only writer of the a
   pinRan(t, "P-17.4");
 });
 
-test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding merged into one codex fixed makes codex an author, not an attester", (t) => {
+test("P-17.5 a new fix after an older FIXED awaits attestation again; monotonicity holds for an unattested earlier finding while effort-only routing applies once resolved or in-cycle", (t) => {
   const log = begin();
-  // codex's finding was attested FIXED, then a new fix was recorded and awaits attestation (authored in-session): `attests`
+  // codex reported a MAJOR in cycle 2 (without a routed cycle-2 review), then a new fix in cycle 3 awaits attestation:
+  // still-open earlier MAJOR locks codex to fixed settings (monotonicity), and once attested FIXED codex routes again.
   const staged = (name, routing, attestAgain) => {
     const r = new Review(name, { routing }).toCycle(2);
     const id = r.find("codex", "MAJOR");
@@ -257,18 +285,19 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
     if (attestAgain) r.attest(id, "claude-blind");
     return { r, id };
   };
-  const { r, id } = staged("p175-awaiting", "live", false);
+  const { r } = staged("p175-awaiting", "live", false);
   const { r: off } = staged("p175-awaiting-off", "off", false);
   const waiting = delta(log, () => r.assign("codex"));
   assert.equal(waiting.requests, 0);
-  assert.equal(lastDecision(r, "codex", 3).fixed, `attests ${id}`);
+  assert.equal(lastDecision(r, "codex", 3).fixed, "earlier review ran fixed settings");
   assert.equal(norm(waiting.value.command, r), norm(off.assign("codex").command, off));
-  // the new fix attested FIXED before the assignment: nothing awaits, codex is routed
+  // the new fix attested FIXED before the assignment: resolved, so codex is routed with awaiting_attestation 0
   const { r: done } = staged("p175-attested", "live", true);
   const routed = delta(log, () => done.assign("codex"));
   assert.equal(routed.requests, 1);
   assert.equal(lastDecision(done, "codex", 3).fixed, undefined);
-  // a second finding merged into the first, whose fix codex proposed: codex is an author of the merged finding
+  assert.equal(lastDecision(done, "codex", 3).state.awaiting_attestation, 0);
+  // merged findings in cycle 2 route effort-only regardless of who proposed the merged duplicate
   const m = new Review("p175-merged", { routing: "live" }).toCycle(2);
   const first = m.find("codex", "MAJOR", "first");
   const second = m.find("claude-blind", "MAJOR", "second");
@@ -278,9 +307,8 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
   run("link_duplicate", { run_id: m.id, finding_id: second, duplicate_of: first, force: true });
   m.fix(first);
   const merged = delta(log, () => m.assign("codex"));
-  assert.equal(merged.requests, 1, "codex authored a fix of the merged finding and may not attest it");
+  assert.equal(merged.requests, 1);
   assert.equal(lastDecision(m, "codex", 2).fixed, undefined);
-  // control: the same merge with claude-blind as the proposer leaves the merged finding awaiting codex's attestation
   const c = new Review("p175-merged-control", { routing: "live" }).toCycle(2);
   const cFirst = c.find("codex", "MAJOR", "first");
   const cSecond = c.find("claude-blind", "MAJOR", "second");
@@ -290,10 +318,10 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
   run("link_duplicate", { run_id: c.id, finding_id: cSecond, duplicate_of: cFirst, force: true });
   c.fix(cFirst);
   const control = delta(log, () => c.assign("codex"));
-  assert.equal(control.requests, 0);
-  assert.equal(lastDecision(c, "codex", 2).fixed, `attests ${cFirst}`);
-  // cycle 2: codex's CRITICAL is fixed in-session and attested FIXED by claude-blind on snapshot A; gate_status then records
-  // snapshot B (the plan edited) in the same cycle, so the attestation is stale and must be repeated on B (gate model: stale_critical)
+  assert.equal(control.requests, 1);
+  assert.equal(lastDecision(c, "codex", 2).fixed, undefined);
+  assert.equal(lastDecision(c, "codex", 2).state.awaiting_attestation, 1);
+  // cycle 2: stale CRITICAL attestation still triggers gate_status re-attestation while review routes effort-only
   const stagedStale = (name, routing, severity, edited) => {
     const r = new Review(name, { routing }).toCycle(2);
     const id = r.find("codex", severity, `${severity} defect`);
@@ -306,15 +334,12 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
     }
     return { r, id };
   };
-  const { r: sr, id: sid } = stagedStale("p176-stale", "live", "CRITICAL", true);
-  const { r: soff } = stagedStale("p176-stale-off", "off", "CRITICAL", true);
+  const { r: sr } = stagedStale("p176-stale", "live", "CRITICAL", true);
   const g = run("gate_status", { run_id: sr.id });
   assert.match(JSON.stringify(g.reasons), /re-attest on the gated revision/, "the staged attestation is stale on the gated revision");
   const staleRun = delta(log, () => sr.assign("codex"));
-  assert.equal(staleRun.requests, 0);
-  assert.equal(lastDecision(sr, "codex", 2).fixed, `attests ${sid}`);
-  assert.equal(norm(staleRun.value.command, sr), norm(soff.assign("codex").command, soff));
-  // control: the attestation on the gated revision itself is not stale, so nothing awaits and codex is routed
+  assert.equal(staleRun.requests, 1);
+  assert.equal(lastDecision(sr, "codex", 2).fixed, undefined);
   const { r: sfresh } = stagedStale("p176-fresh", "live", "CRITICAL", false);
   const freshRouted = delta(log, () => sfresh.assign("codex"));
   assert.equal(freshRouted.requests, 1);

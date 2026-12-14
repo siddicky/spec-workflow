@@ -190,6 +190,24 @@ function checkValue(spec, x, at, errors, point) {
 }
 
 function checkObject(schema, x, at, errors, point) {
+  if (schema.mapOf) {
+    let keys;
+    try {
+      keys = Object.keys(x);
+    } catch {
+      errors.push(`${at}: could not be read`);
+      return null;
+    }
+    const out = {};
+    for (const k of keys) {
+      if (schema.keyPattern && (!schema.keyPattern.test(k) || (schema.keyNot ?? []).includes(k))) {
+        errors.push(`${at}.${k}: must be ${schema.keyDescribe ?? "in the documented shape"}`);
+        continue;
+      }
+      out[k] = checkField({ ...schema.mapOf, required: true }, rd(x, k), `${at}.${k}`, errors, point);
+    }
+    return out;
+  }
   if (schema.closed) {
     let keys;
     try {
@@ -258,7 +276,7 @@ export const FIXED_SCHEMA = Object.freeze({
   },
 });
 
-// ---------- IC-3: menu ----------
+// ---------- IC-3: menu (effort-only, model-aware) ----------
 
 export const MENU_ENTRY_SCHEMA = Object.freeze({
   name: "entry",
@@ -266,8 +284,7 @@ export const MENU_ENTRY_SCHEMA = Object.freeze({
   type: "object",
   fields: {
     tier: { type: "enum", values: TIERS, required: true, nullable: false },
-    model: { type: "string", pattern: MODEL_ID_RE, not: ["default"], describe: 'a valid model id (not "default")', required: true, nullable: false },
-    effort: { type: "string", nonEmpty: true, required: true, nullable: false, doc: "checked with effortError for the vendor" },
+    effort: { type: "string", nonEmpty: true, required: true, nullable: false, doc: "checked with effortError for the vendor or modelFamilyEffortError for the model" },
   },
 });
 const tierList = { type: "array", items: MENU_ENTRY_SCHEMA, doc: "exactly three entries, one each for quick, standard and high" };
@@ -278,13 +295,47 @@ export const MENU_SCHEMA = Object.freeze({
     claude: { ...tierList, required: false, nullable: false },
     codex: { ...tierList, required: false, nullable: false },
     agy: { ...tierList, required: false, nullable: false },
+    muse: { ...tierList, required: false, nullable: false },
+    grok: { ...tierList, required: false, nullable: false },
+    models: {
+      type: "object",
+      required: false,
+      nullable: false,
+      keyPattern: MODEL_ID_RE,
+      keyNot: ["default"],
+      keyDescribe: 'a valid model id (not "default")',
+      mapOf: tierList,
+      doc: "optional model-specific effort tier lists keyed by normalized model family",
+    },
+  },
+});
+
+// Legacy menu schema retained exclusively for offline replay of historical pre-effort-only tracker snapshots.
+export const LEGACY_MENU_ENTRY_SCHEMA = Object.freeze({
+  name: "entry",
+  closed: true,
+  type: "object",
+  fields: {
+    tier: { type: "enum", values: TIERS, required: true, nullable: false },
+    model: { type: "string", pattern: MODEL_ID_RE, not: ["default"], describe: 'a valid model id (not "default")', required: true, nullable: false },
+    effort: { type: "string", nonEmpty: true, required: true, nullable: false, doc: "checked with effortError for the vendor" },
+  },
+});
+const legacyTierList = { type: "array", items: LEGACY_MENU_ENTRY_SCHEMA, doc: "exactly three entries, one each for quick, standard and high" };
+export const LEGACY_MENU_SCHEMA = Object.freeze({
+  name: "routing_menu",
+  closed: true,
+  fields: {
+    claude: { ...legacyTierList, required: false, nullable: false },
+    codex: { ...legacyTierList, required: false, nullable: false },
+    agy: { ...legacyTierList, required: false, nullable: false },
     executor_vendor: {
       type: "object",
       closed: true,
       required: true,
       nullable: false,
       fields: Object.fromEntries(TIERS.map((t) => [t, { type: "enum", values: ["claude", "codex", "agy", "run"], required: true, nullable: false }])),
-      doc: "the vendor each tier is routed to; run: the run's executor",
+      doc: "legacy executor vendor mapping for archived corpus replay only",
     },
   },
 });

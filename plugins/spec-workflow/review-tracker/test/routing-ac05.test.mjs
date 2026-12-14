@@ -143,7 +143,8 @@ test("P-5.6 shadow runs the fixed settings, live the routed ones, and the kill s
   const std = menu.claude.find((e) => e.tier === "standard");
   const shadow = run("executor", { mode: "shadow" });
   assert.equal(shadow.mode, "shadow");
-  assert.deepEqual(shadow.routed, { vendor: "claude", model: std.model, effort: std.effort, tier: "standard" });
+  assert.deepEqual(shadow.routed, { vendor: "claude", model: null, effort: std.effort, tier: "standard" });
+  assert.equal(shadow.trace.vendor_reason, "configured provider");
   assert.deepEqual(shadow.ran, shadow.fixed_choice);
   assert.deepEqual(shadow.ran, FIXED);
   const live = run("executor", { mode: "live" });
@@ -302,37 +303,38 @@ test("P-5.12 every IC-4 violation is an invalid answer, from the fake and from H
 
 // ---- P-5.13: the hand-written table of IC-1, IC-2 and IC-3 ----
 
-// Legal IC-3 values, written out from the plan's IC-3 text: each vendor has exactly three entries (quick, standard, high, in any
-// order); a model id matches the pattern and is not `default`; effort is one the vendor's CLI accepts (claude: low..max; codex:
-// none..xhigh); executor_vendor maps each tier to claude, codex or run.
-const entryOf = (tier, model, effort) => ({ tier, model, effort });
+// Legal IC-3 values: effort-only menus. Each provider has three entries (quick, standard, high, in any order) with {tier, effort};
+// `effort` is one the vendor's CLI accepts (claude: low..max; codex: none..max; agy: none..max; muse: none..ultra; grok: low..xhigh).
+// Optional `models` maps valid model family ids (not `default`) to three effort-only tier entries validated for that model family.
+const entryOf = (tier, effort) => ({ tier, effort });
 const LONGEST_MODEL = "A" + "b0._:/-".repeat(14) + "z"; // 100 characters, the longest the pattern allows
 const LEGAL_CLAUDE = [
-  [entryOf("quick", "claude-haiku-5-5", "low"), entryOf("standard", "claude-sonnet-5-5", "max"), entryOf("high", "claude-opus-5-5", "xhigh")],
-  [entryOf("high", "claude-opus-5-5", "medium"), entryOf("standard", "claude-sonnet-5-5", "high"), entryOf("quick", "claude-haiku-5-5", "low")],
-  [entryOf("quick", "a", "medium"), entryOf("standard", LONGEST_MODEL, "high"), entryOf("high", "default-2", "xhigh")],
+  [entryOf("quick", "low"), entryOf("standard", "xhigh"), entryOf("high", "max")],
+  [entryOf("high", "high"), entryOf("standard", "medium"), entryOf("quick", "low")],
 ];
 const LEGAL_CODEX = [
-  [entryOf("quick", "gpt-6.2-sol", "none"), entryOf("standard", "gpt-6.2-sol", "minimal"), entryOf("high", "gpt-6.2-sol", "xhigh")],
-  [entryOf("high", "gpt-6.2-astra", "high"), entryOf("quick", "gpt-6.2-sol", "low"), entryOf("standard", "gpt-6.2-sol", "medium")],
-  [entryOf("quick", "b", "low"), entryOf("standard", LONGEST_MODEL, "medium"), entryOf("high", "defaults", "high")],
+  [entryOf("quick", "none"), entryOf("standard", "minimal"), entryOf("high", "max")],
+  [entryOf("high", "xhigh"), entryOf("quick", "low"), entryOf("standard", "medium")],
 ];
 const LEGAL_AGY = [
-  [entryOf("quick", "gemini-4-carbon-medium", "none"), entryOf("standard", "gemini-4-neon-medium", "medium"), entryOf("high", "gemini-4-neon-high", "max")],
-  [entryOf("high", "gemini-4-neon-high", "xhigh"), entryOf("quick", "gemini-4-carbon-low", "low"), entryOf("standard", "gemini-4-neon-medium", "high")],
+  [entryOf("quick", "none"), entryOf("standard", "medium"), entryOf("high", "max")],
+  [entryOf("high", "xhigh"), entryOf("quick", "low"), entryOf("standard", "high")],
 ];
-const LEGAL_MODELS = ["claude-haiku-5-5", "a", "Z9", "m.n_o:p/q-r", LONGEST_MODEL, "default-2", "defaults"];
-const LEGAL_VENDOR_MAPS = [
-  { quick: "claude", standard: "claude", high: "claude" },
-  { quick: "codex", standard: "codex", high: "codex" },
-  { quick: "agy", standard: "agy", high: "agy" },
-  { quick: "run", standard: "run", high: "run" },
-  { quick: "claude", standard: "codex", high: "run" },
-  { quick: "run", standard: "claude", high: "agy" },
-  { quick: "codex", standard: "run", high: "claude" },
+const LEGAL_MUSE = [
+  [entryOf("quick", "none"), entryOf("standard", "minimal"), entryOf("high", "ultra")],
+  [entryOf("high", "max"), entryOf("quick", "low"), entryOf("standard", "xhigh")],
+];
+const LEGAL_GROK = [
+  [entryOf("quick", "low"), entryOf("standard", "medium"), entryOf("high", "xhigh")],
+  [entryOf("high", "high"), entryOf("quick", "low"), entryOf("standard", "medium")],
+];
+const LEGAL_MODELS_MAP = [
+  {},
+  { "claude-sonnet-5-5": [entryOf("quick", "medium"), entryOf("standard", "high"), entryOf("high", "xhigh")] },
+  { "gemini-4-carbon": [entryOf("quick", "low"), entryOf("standard", "medium"), entryOf("high", "high")], [LONGEST_MODEL]: [entryOf("quick", "low"), entryOf("standard", "medium"), entryOf("high", "high")] },
 ];
 
-// section, key, nullable (true, false, or "review": only on review points), legal values, and values outside the contract.
+// section, key, nullable (true, false, "review": only on review points, "optional": missing ok but null refused, "safety"), legal values, and values outside the contract.
 const TABLE = [
   ["facts", "protected", "safety", [true, false], []],
   ["facts", "streak", false, [0, 3], ["x", 1.5, -1]],
@@ -346,18 +348,16 @@ const TABLE = [
   ["facts", "changed_lines", true, [0, 400, null], ["x", 1.5, -1]],
   ["fixed", "vendor", false, ["claude"], ["gemini", 1, ""]],
   ["fixed", "model", true, ["claude-sonnet-5-5", null], [5, "", "bad model", "-bad", "default-but-" + "x".repeat(120)]],
-  ["fixed", "effort", "review", ["high"], [5, "", "max"]],
+  ["fixed", "effort", "review", ["high", "max"], [5, "", "ultra"]],
   ["fixed", "tier", true, [null], ["standard", 1]],
   ["routing_menu", "claude", false, LEGAL_CLAUDE, [{}, [], "x", 5]],
   ["routing_menu", "codex", false, LEGAL_CODEX, [{}, [], "x", 5]],
   ["routing_menu", "agy", false, LEGAL_AGY, [{}, [], "x", 5]],
-  ["routing_menu", "executor_vendor", false, LEGAL_VENDOR_MAPS, [{}, "x", { quick: "run" }]],
+  ["routing_menu", "muse", false, LEGAL_MUSE, [{}, [], "x", 5]],
+  ["routing_menu", "grok", false, LEGAL_GROK, [{}, [], "x", 5]],
+  ["routing_menu", "models", "optional", LEGAL_MODELS_MAP, [[], "x", 5, { default: LEGAL_CLAUDE[0] }, { "bad model": LEGAL_CLAUDE[0] }, { "gemini-4-carbon": [entryOf("quick", "xhigh"), entryOf("standard", "medium"), entryOf("high", "high")] }]],
   ["routing_menu.entry", "tier", false, ["quick", "standard", "high"], ["top", 1]],
-  ["routing_menu.entry", "model", false, LEGAL_MODELS, ["default", "bad model", "", 5]],
   ["routing_menu.entry", "effort", false, ["low", "medium", "high", "xhigh", "max"], ["ultra", "", 5]],
-  ["routing_menu.executor_vendor", "quick", false, ["claude", "codex", "agy", "run"], ["grok", 1, "Run"]],
-  ["routing_menu.executor_vendor", "standard", false, ["claude", "codex", "agy", "run"], ["grok", 1]],
-  ["routing_menu.executor_vendor", "high", false, ["claude", "codex", "agy", "run"], ["grok", 1]],
 ];
 
 // How a (section, key, value) lands in a request; `value` undefined means missing.
@@ -367,21 +367,25 @@ function requestWith(point, section, key, value) {
   if (section === "routing_menu") {
     if (value === undefined) delete menu[key];
     else menu[key] = value;
-    if (key === "agy") menu.executor_vendor.high = "agy";
+    if (key === "agy") return validRequest(point, { menu, fixed: { vendor: "agy", model: "gemini-4-neon", effort: "high", tier: null } });
+    if (key === "muse") return validRequest(point, { menu, fixed: { vendor: "muse", model: null, effort: "high", tier: null } });
+    if (key === "grok") return validRequest(point, { menu, fixed: { vendor: "grok", model: null, effort: "high", tier: null } });
   } else if (section === "routing_menu.entry") {
     if (value === undefined) delete menu.claude[0][key];
     else menu.claude[0][key] = value;
-    // a legal tier on entry 0 keeps the list valid: the other two entries take the two tiers left
+    // a legal tier on entry 0 keeps the list valid and nondecreasing: the other two entries take the two tiers left
     if (key === "tier" && ["quick", "standard", "high"].includes(value)) {
       const rest = ["quick", "standard", "high"].filter((x) => x !== value);
+      const effByTier = { quick: "low", standard: "medium", high: "high" };
+      menu.claude[0].effort = effByTier[value];
       menu.claude[1].tier = rest[0];
+      menu.claude[1].effort = effByTier[rest[0]];
       menu.claude[2].tier = rest[1];
+      menu.claude[2].effort = effByTier[rest[1]];
+    } else if (key === "effort" && ["low", "medium", "high", "xhigh", "max"].includes(value)) {
+      menu.claude[1].effort = value;
+      menu.claude[2].effort = value;
     }
-  } else {
-    const k = section.split(".")[1];
-    if (value === undefined) delete menu.executor_vendor[key];
-    else menu.executor_vendor[key] = value;
-    void k;
   }
   return validRequest(point, { menu });
 }
@@ -400,7 +404,6 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
     ...fieldsOf(schema.FIXED_SCHEMA).map((k) => `fixed.${k}`),
     ...fieldsOf(schema.MENU_SCHEMA).map((k) => `routing_menu.${k}`),
     ...fieldsOf(schema.MENU_ENTRY_SCHEMA).map((k) => `routing_menu.entry.${k}`),
-    ...Object.keys(schema.MENU_SCHEMA.fields.executor_vendor.fields).map((k) => `routing_menu.executor_vendor.${k}`),
   ]);
   const tabled = new Set(TABLE.map(([s, k]) => `${s}.${k}`));
   assert.deepEqual([...listed].filter((x) => !tabled.has(x)), [], "a schema field is missing from the table");
@@ -421,9 +424,10 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
   };
   const accepted = (d, what) => assert.notEqual(d.fallback, "invalid input", `${what}: ${d.invalid_field}`);
   for (const [section, key, nullable, good, bad] of TABLE) {
-    // the claude tier list is needed only when claude is the lane's vendor: the executor
-    // (the claude entries are also tried at the executor, where they are the entries a decision can pick)
-    const points = (key === "claude" || key === "agy") && section === "routing_menu" ? ["executor"] : section === "routing_menu.entry" ? ["executor", "attester", "plan_review"] : ["attester", "plan_review"];
+    // each vendor tier list is required only when that vendor is the lane's configured provider
+    const points = section === "routing_menu"
+      ? (key === "claude" || key === "agy" ? ["executor"] : key === "muse" || key === "grok" ? ["plan_review"] : key === "models" ? ["executor", "attester", "plan_review"] : ["attester", "plan_review"])
+      : section === "routing_menu.entry" ? ["executor", "attester", "plan_review"] : ["attester", "plan_review"];
     for (const point of points) {
       const review = point === "plan_review";
       const where = `${section}.${key} @ ${point}`;
@@ -436,7 +440,9 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
         }
         continue;
       }
-      invalid(counted(requestWith(point, section, key, undefined)), section, key, `${where} missing`);
+      const dm = counted(requestWith(point, section, key, undefined));
+      if (nullable === "optional") accepted(dm, `${where} missing`);
+      else invalid(dm, section, key, `${where} missing`);
       for (const v of bad) invalid(counted(requestWith(point, section, key, v)), section, key, `${where} = ${JSON.stringify(v)}`);
       const nullOk = nullable === true || (nullable === "review" && review);
       const dn = counted(requestWith(point, section, key, null));
@@ -445,22 +451,39 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
       for (const v of good) accepted(counted(requestWith(point, section, key, v)), `${where} = ${JSON.stringify(v)}`);
     }
   }
-  // each legal executor_vendor value is not only accepted: it routes the executor to that vendor's entry of the supplied lists
+  // legacy menu keys (`executor_vendor` and per-tier `model`) are refused with no request
+  const withExecVendor = { ...defaultMenu(), executor_vendor: { quick: "run", standard: "run", high: "run" } };
+  const dEv = counted(validRequest("executor", { menu: withExecVendor }));
+  assert.equal(log.count(), lastBefore);
+  assert.equal(dEv.fallback, "invalid input");
+  assert.equal(dEv.invalid_field, "routing_menu.executor_vendor");
+  const withTierModel = defaultMenu();
+  withTierModel.claude[0] = { tier: "quick", model: "claude-haiku-5-5", effort: "low" };
+  const dTm = counted(validRequest("executor", { menu: withTierModel }));
+  assert.equal(log.count(), lastBefore);
+  assert.equal(dTm.fallback, "invalid input");
+  assert.equal(dTm.invalid_field, "routing_menu.claude[0].model");
+
+  // effort-only routing never switches vendor or model family; only effort (and synchronized agy family suffix) changes by tier
   const demand = { quick: [0, 0], standard: [2, 2], high: [4, 4] };
-  for (const tier of ["quick", "standard", "high"]) {
-    for (const vendor of ["claude", "codex", "agy", "run"]) {
-      const menu = { claude: LEGAL_CLAUDE[0], codex: LEGAL_CODEX[0], agy: LEGAL_AGY[0], executor_vendor: { quick: "run", standard: "run", high: "run", [tier]: vendor } };
+  const menu = defaultMenu();
+  const modelCases = [
+    ["claude", null, { quick: [null, "low"], standard: [null, "medium"], high: [null, "high"] }],
+    ["claude", "claude-sonnet-5-5", { quick: ["claude-sonnet-5-5", "medium"], standard: ["claude-sonnet-5-5", "high"], high: ["claude-sonnet-5-5", "xhigh"] }],
+    ["codex", "gpt-6-luna", { quick: ["gpt-6-luna", "medium"], standard: ["gpt-6-luna", "high"], high: ["gpt-6-luna", "xhigh"] }],
+    ["agy", "gemini-4-neon", { quick: ["gemini-4-neon-medium", "medium"], standard: ["gemini-4-neon-high", "high"], high: ["gemini-4-neon-xhigh", "xhigh"] }],
+  ];
+  for (const [vendor, model, expectedByTier] of modelCases) {
+    for (const tier of ["quick", "standard", "high"]) {
       setFake({ complexity: demand[tier][0], capability: demand[tier][1] });
-      const d = counted(validRequest("executor", { menu }));
-      const where = `executor_vendor.${tier} = ${vendor}`;
+      const d = counted(validRequest("executor", { menu, fixed: { vendor, model, effort: "high", tier: null } }));
+      const where = `${vendor}/${model ?? "null"} @ ${tier}`;
       accepted(d, where);
       assert.equal(d.fallback, undefined, where);
       assert.equal(d.routed.tier, tier, where);
-      const used = vendor === "run" ? "claude" : vendor;
-      const entry = (used === "claude" ? LEGAL_CLAUDE[0] : used === "codex" ? LEGAL_CODEX[0] : LEGAL_AGY[0]).find((e) => e.tier === tier);
-      assert.equal(d.routed.vendor, used, where);
-      assert.equal(d.routed.model, entry.model, where);
-      assert.equal(d.routed.effort, entry.effort, where);
+      assert.equal(d.routed.vendor, vendor, where);
+      assert.equal(d.trace.vendor_reason, "configured provider", where);
+      assert.deepEqual([d.routed.model, d.routed.effort], expectedByTier[tier], where);
     }
   }
   setFake(null);
@@ -653,8 +676,8 @@ const mutate = (fn) => {
   return m;
 };
 const D7 = { facts: { min_tier: "high" } };
-const HIGH = (vendor) => {
-  const e = defaultMenu()[vendor].find((x) => x.tier === "high");
+const HIGH = (vendor, model = null) => {
+  const e = router.effortOf(defaultMenu(), vendor, model, "high");
   return { vendor, model: e.model, effort: e.effort, tier: "high" };
 };
 
@@ -667,14 +690,16 @@ test("core validateMenu accepts the shipped menu and refuses by entry", () => {
     assert.equal(r.ok, false, quoted);
     assert.ok(r.error.includes(quoted), `${r.error} does not contain ${quoted}`);
   };
-  refused(mutate((m) => (m.codex[0].effort = "max")), '"max"');
+  assert.equal(validateMenu(mutate((m) => (m.codex[2].effort = "max")), { effortError }).ok, true, "codex accepts max effort");
+  refused(mutate((m) => (m.codex[2].effort = "ultra")), '"ultra"');
   refused(mutate((m) => (m.claude = {})), "{}");
   refused(mutate((m) => (m.claude = [])), "claude");
-  refused(mutate((m) => (m.claude[0].model = "default")), '"default"');
-  refused(mutate((m) => (m.claude[0].model = "bad model")), "bad model");
-  refused(mutate((m) => (m.executor_vendor.quick = "grok")), '"grok"');
+  refused(mutate((m) => (m.claude[0].model = "claude-haiku-5-5")), "is not allowed here");
+  refused(mutate((m) => (m.executor_vendor = { quick: "run", standard: "run", high: "run" })), "is not allowed here");
+  refused(mutate((m) => (m.models.default = m.claude)), "default");
+  refused(mutate((m) => (m.models["bad model"] = m.claude)), "bad model");
+  refused(mutate((m) => (m.models["gemini-4-carbon"][2].effort = "xhigh")), '"xhigh"');
   refused(defaultMenu(), '"top"', { ceiling: "top" });
-  refused(mutate((m) => { delete m.codex; m.executor_vendor.quick = "codex"; }), "codex");
   refused(mutate((m) => delete m.codex), "codex", { vendors: ["codex"] });
   refused(mutate((m) => m.claude.pop()), '"high"');
   assert.equal(validateMenu(defaultMenu(), { effortError, ceiling: "standard" }).ok, true);
@@ -730,7 +755,7 @@ test("core a live attester or plan-review fallback runs the minimum tier (D7), w
       const bad = point === "attester" ? { state: { reviews: -1 } } : { state: { cycle: 0 } };
       const d = decide(validRequest(point, { ...D7, ...(reason === "invalid input" ? bad : {}), facts: D7.facts, ceiling: "quick" }));
       assert.equal(d.fallback, reason, `${point} ${reason}`);
-      assert.deepEqual(d.ran, HIGH("codex"), `${point} ${reason}: ran the minimum tier, above the ceiling`);
+      assert.deepEqual(d.ran, HIGH("codex", d.fixed_choice.model), `${point} ${reason}: ran the minimum tier, above the ceiling`);
       assert.equal(d.trace.guards.at(-1).guard, "monotonic", `${point} ${reason}`);
       assert.deepEqual(d.routed, { vendor: "codex", model: d.fixed_choice.model, effort: d.fixed_choice.effort, tier: null }, "routed stays the fixed settings");
       const r = replayDecision(d, ROUTING_POLICY, { menu: defaultMenu(), ceiling: "quick" });
@@ -777,7 +802,7 @@ test("core a decision replays offline: it agrees, a tamper differs, a no-answer 
   const fixed = decide(validRequest("attester", { facts: { fixed_reason: "attests F-001", min_tier: "high" } }));
   assert.equal(fixed.fixed, "attests F-001");
   assert.deepEqual(replayDecision(fixed, ROUTING_POLICY, opts).ran, fixed.fixed_choice);
-  assert.deepEqual(replayDifferences({ ...fixed, ran: HIGH("codex") }, replayDecision(fixed, ROUTING_POLICY, opts)), ["ran"]);
+  assert.deepEqual(replayDifferences({ ...fixed, ran: HIGH("codex", fixed.fixed_choice.model) }, replayDecision(fixed, ROUTING_POLICY, opts)), ["ran"]);
   // an invalid answer is re-validated from answers_received
   setFake({ raw_answers: validAnswers({ complexity: { legend: undefined } }) });
   const bad = decide(validRequest("executor"));

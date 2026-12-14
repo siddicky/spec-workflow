@@ -164,7 +164,7 @@ test("P-20.1 SPEC_ROUTING=off: a run created live shows off (kill switch), its c
 });
 
 test("P-20.2 a live run that made 1 request in cycle 2: after SPEC_ROUTING=off the next review has no request, fixed launch settings and status shows off (kill switch)", (t) => {
-  const log = begin();
+  const log = begin({ complexity: 4, capability: 4 });
   const r = new Review("p202", { routing: "live" }).toCycle(2);
   const first = delta(log, () => r.assign("codex"));
   assert.equal(first.requests, 1);

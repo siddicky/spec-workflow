@@ -30,11 +30,14 @@ const replayWithTracker = `
 
 test("P-14.3 refuses two executor decisions for the same first assignment", async (t) => {
   resetRouting();
-  const menu = validRequest("executor").menu;
-  menu.executor_vendor = { quick: "run", standard: "run", high: "run" };
+  const baseMenu = validRequest("executor").menu;
+  const menu = { claude: baseMenu.claude, codex: baseMenu.codex };
   const decision = (point, taskId, score) => {
     setFake({ complexity: score, capability: score });
-    return decide(validRequest(point, { menu, task_id: taskId, state: { task_id: taskId } }));
+    const fixed = point === "executor"
+      ? { vendor: "claude", model: null, effort: "high" }
+      : { vendor: "codex", model: null, effort: "medium" };
+    return decide(validRequest(point, { menu, fixed, task_id: taskId, state: { task_id: taskId } }));
   };
   const first = decision("executor", "T-1", 0);
   const second = decision("executor", "T-2", 4);
@@ -48,8 +51,8 @@ test("P-14.3 refuses two executor decisions for the same first assignment", asyn
     };
     const b = {
       liveState,
-      liveLog: { count: () => 4 },
-      attestCommands: attesters.map(() => "node codex-companion.mjs task --model 'gpt-6.2-sol'"),
+      liveLog: { count: () => 6 },
+      attestCommands: attesters.map((d) => `node codex-companion.mjs task --read-only --effort ${d.ran.effort}`),
       liveReport: "## Routing\n",
       live: { state_file: pinFile },
     };

@@ -94,21 +94,37 @@ const args = (f, extra = {}) => ({ plan_path: f.planFile, repo: f.repo, path_env
 const create = (f, extra) => tools.create_impl_run.run(args(f, extra));
 const status = (runId) => tools.impl_status.run({ run_id: runId });
 
+const TIER_LMH = [
+  { tier: "quick", effort: "low" },
+  { tier: "standard", effort: "medium" },
+  { tier: "high", effort: "high" },
+];
+const TIER_MHX = [
+  { tier: "quick", effort: "medium" },
+  { tier: "standard", effort: "high" },
+  { tier: "high", effort: "xhigh" },
+];
 const DEFAULT_MENU = {
-  claude: [
-    { tier: "quick", model: "claude-haiku-5-5", effort: "high" },
-    { tier: "standard", model: "claude-sonnet-5-5", effort: "high" },
-    { tier: "high", model: "claude-opus-5-5", effort: "medium" },
-  ],
-  codex: [
-    { tier: "quick", model: "gpt-6.2-sol", effort: "low" },
-    { tier: "standard", model: "gpt-6.2-sol", effort: "medium" },
-    { tier: "high", model: "gpt-6.2-sol", effort: "high" },
-  ],
-  executor_vendor: { quick: "run", standard: "run", high: "run" },
+  claude: TIER_LMH,
+  codex: TIER_LMH,
+  agy: TIER_LMH,
+  muse: TIER_LMH,
+  grok: TIER_LMH,
+  models: {
+    "claude-fable-5-2": TIER_LMH,
+    "claude-opus-5-5": TIER_LMH,
+    "claude-sonnet-5-5": TIER_MHX,
+    "gpt-6.3-astra": TIER_LMH,
+    "gpt-6.2-sol": TIER_LMH,
+    "gpt-6.1-terra": TIER_LMH,
+    "gpt-6-luna": TIER_MHX,
+    "gemini-4-carbon": TIER_LMH,
+    "gemini-4-neon": TIER_MHX,
+    "gemini-4-hydrogen": TIER_LMH,
+  },
 };
 const menuWith = (mutate) => {
-  const m = structuredClone(DEFAULT_MENU);
+  const m = JSON.parse(JSON.stringify(DEFAULT_MENU));
   mutate(m);
   return m;
 };
@@ -164,13 +180,15 @@ test("P-1.1 create_impl_run with routing live and no menu shows mode live and th
 test("P-1.2 create_impl_run is refused, naming the entry, for each invalid routing setting, and creates no run directory", async (t) => {
   resetRouting();
   const cases = [
-    ["codex quick effort max", { routing_menu: menuWith((m) => (m.codex[0].effort = "max")) }, '"max"'],
+    ["codex quick effort ultra", { routing_menu: menuWith((m) => (m.codex[0].effort = "ultra")) }, '"ultra"'],
     ["claude tier list {}", { routing_menu: menuWith((m) => (m.claude = {})) }, "{}"],
-    ["model default", { routing_menu: menuWith((m) => (m.claude[0].model = "default")) }, '"default"'],
-    ["model bad model", { routing_menu: menuWith((m) => (m.claude[0].model = "bad model")) }, '"bad model"'],
-    ["executor_vendor.quick grok", { routing_menu: menuWith((m) => (m.executor_vendor.quick = "grok")) }, '"grok"'],
+    ["per-tier model refused", { routing_menu: menuWith((m) => (m.claude[0].model = "claude-haiku-5-5")) }, "is not allowed here"],
+    ["executor_vendor refused", { routing_menu: menuWith((m) => (m.executor_vendor = { quick: "run", standard: "run", high: "run" })) }, "is not allowed here"],
+    ["models key default", { routing_menu: menuWith((m) => (m.models.default = structuredClone(TIER_LMH))) }, "default"],
+    ["models key bad model", { routing_menu: menuWith((m) => (m.models["bad model"] = structuredClone(TIER_LMH))) }, "bad model"],
+    ["models gemini-4-carbon unsupported xhigh", { routing_menu: menuWith((m) => (m.models["gemini-4-carbon"][2].effort = "xhigh")) }, '"xhigh"'],
     ["routing_ceiling top", { routing_ceiling: "top" }, '"top"'],
-    ["executor_vendor.quick codex with no codex list", { routing_menu: menuWith((m) => { m.executor_vendor.quick = "codex"; delete m.codex; }) }, "codex"],
+    ["reachable attester codex missing tier list", { routing_menu: menuWith((m) => { delete m.codex; }) }, "codex"],
   ];
   const f = fixture("p12");
   for (const [label, extra, quoted] of cases) {
@@ -216,7 +234,7 @@ test("P-1.3 with no routing argument a run records shadow under the fake, and of
 
 test("P-1.4 a custom menu and ceiling are accepted, shown back unchanged, kept on resume, and a different menu or ceiling on resume is refused", async (t) => {
   resetRouting();
-  const custom = menuWith((m) => (m.claude[0] = { tier: "quick", model: "claude-haiku-5-5", effort: "medium" }));
+  const custom = menuWith((m) => (m.claude[0] = { tier: "quick", effort: "medium" }));
   const f = fixture("p14");
   const out = await create(f, { routing: "live", routing_menu: custom, routing_ceiling: "standard" });
   assert.deepEqual(out.routing.menu, custom);

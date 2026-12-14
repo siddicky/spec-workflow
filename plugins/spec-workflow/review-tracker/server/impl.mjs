@@ -18,7 +18,7 @@ import * as Orb from "./orbstack.mjs";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import * as RE from "./repro-container.mjs";
-import { modelDefaults } from "./model-config.mjs";
+import { advisorModelFor, buildEffortMap, lightConfig, loadModelsCatalog, modelDefaults, resolveModelForEffort, resolveStageRoleDefaults, validateGateLanesList } from "./model-config.mjs";
 import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
 import { adaptiveReviewReason, engineeringProfiles, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
@@ -393,19 +393,27 @@ export function declaredPaths(text) {
   return [...out];
 }
 const MAX_CANDIDATES = 16;
-const BUILD_EFFORT = { codex: "low", claude: "xhigh", agy: "high" };
-const DEFAULT_CLAUDE_ADVISOR = "claude-opus-5-5";
-// Old imported runs without a saved roster retain their original gate contract.
-const GATE_LANES = [
-  { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: BUILD_EFFORT.codex, light_effort: "medium" },
-  { lane: "claude-blind", role: "discover", effort: BUILD_EFFORT.claude },
-];
-const LEGACY_GATE_LANES = [
-  { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: "xhigh", backup: { lane: "muse-verify", effort: "xhigh" } },
-  { lane: "muse", role: "discover", effort: "xhigh", backup: { lane: "grok-discover", effort: "high", timeout_sec: 3600 } },
-  { lane: "grok", role: "attack", effort: "high", timeout_sec: 3600, backup: { lane: "muse-attack", effort: "xhigh" } },
-];
-const gateRoster = (s) => s.gate_lanes ?? LEGACY_GATE_LANES;
+const buildEffortFor = (vendor) => buildEffortMap()[vendor] ?? null;
+// Old imported runs without a saved roster retain their original gate contract (loaded from server/models.json).
+const defaultGateLanes = (lightCfg = null) => {
+  if (lightCfg) {
+    const roles = resolveStageRoleDefaults();
+    const discoverLane = lightCfg.provider === "claude" ? "codex" : "claude-blind";
+    const discoverProv = discoverLane.split("-")[0];
+    const discoverEff = buildEffortFor(discoverProv);
+    const discoverModel = roles.ralph.providers?.[discoverProv];
+    return [
+      { lane: lightCfg.provider, role: "verify", lens: "plan ACs vs merged diff", model: lightCfg.model, effort: lightCfg.effort, light_effort: lightCfg.effort },
+      { lane: discoverLane, role: "discover", ...(discoverModel ? { model: discoverModel } : {}), ...(discoverEff ? { effort: discoverEff } : {}) },
+    ];
+  }
+  return resolveStageRoleDefaults().ralph.gate_lanes.map((g) => {
+    const eff = g.effort ?? buildEffortFor(String(g.lane).split("-")[0]);
+    return { ...g, ...(eff ? { effort: eff } : {}) };
+  });
+};
+const legacyGateLanes = () => structuredClone(loadModelsCatalog().stages?.build?.legacy_gate_lanes ?? []);
+const gateRoster = (s) => s.gate_lanes ?? legacyGateLanes();
 const gateMode = (lanes) => lanes.some((g) => g.role === "attack") ? "combo" : "adversary";
 const GATE_LANE_RE = /^(claude|codex|muse|grok|agy)(-[a-z0-9]{1,24})?$/;
 const GATE_ROLES = ["verify", "discover", "attack"];
@@ -3347,6 +3355,9 @@ export function registerImplTools(tools, H) {
     caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, max_lanes: s.max_lanes },
     executor: s.executor,
     attester: s.attester, routing: routingView(s),
+    ...(s.auto !== undefined ? { auto: s.auto } : {}),
+    visual_provider: s.visual_provider ?? null,
+    visual_model: s.visual_model ?? null,
     wave: s.wave,
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
@@ -3956,9 +3967,23 @@ export function registerImplTools(tools, H) {
     }
   }
 
+  const normalizeGateRosterForCompare = (list) => (list ?? []).map((g) => {
+    const out = { lane: g.lane, role: g.role };
+    if (g.lens !== undefined) out.lens = g.lens;
+    if (g.model !== undefined) out.model = g.model;
+    if (g.effort !== undefined) out.effort = g.effort;
+    if (g.light_effort !== undefined) out.light_effort = g.light_effort;
+    if (g.timeout_sec !== undefined) out.timeout_sec = g.timeout_sec;
+    if (g.idle_timeout_sec !== undefined) out.idle_timeout_sec = g.idle_timeout_sec;
+    if (g.backup !== undefined) {
+      out.backup = typeof g.backup === "string" ? { lane: g.backup } : structuredClone(g.backup);
+    }
+    return out;
+  });
+
   function validateResume(s, params, cfg) {
     EXP.assertExperimentResume(s, cfg.experiment); routingResumeCheck(s, params, cfg);
-    if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
+    if (params.gate_lanes !== undefined && !isDeepStrictEqual(normalizeGateRosterForCompare(cfg.gateLanes), normalizeGateRosterForCompare(gateRoster(s))))
       throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
     if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
       throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
@@ -4023,7 +4048,7 @@ export function registerImplTools(tools, H) {
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
     }
-    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester], cfg.executor); // no open run to resume: the menu is checked against this call's own executor and attester
+    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester, cfg.visualProvider], cfg.executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
     // a repo that an open single-repo run is building is that run's
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
@@ -4160,9 +4185,9 @@ export function registerImplTools(tools, H) {
         attester: { type: "string", enum: ATTESTERS, description: "defaults to codex for a Claude executor, or claude for a Codex executor; must be a different vendor than the executor" },
         executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to every iteration" },
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
-        executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to claude-opus-5-5. Pass null to disable. Attesters and gate reviewers never get an advisor" },
-        executor_effort: { type: "string", description: "companion --effort for the executor (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, claude low..max)" },
-        attester_effort: { type: "string", description: "companion --effort for the attester (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" }, ...routingSchema(),
+        executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to providers.claude.advisor_model in server/models.json. Pass null to disable. Attesters and gate reviewers never get an advisor" },
+        executor_effort: { type: "string", description: "companion --effort for the executor (defaults from server/models.json)" },
+        attester_effort: { type: "string", description: "companion --effort for the attester (defaults from server/models.json)" }, ...routingSchema(),
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
         gate_lanes: {
           type: "array",
@@ -4228,27 +4253,51 @@ export function registerImplTools(tools, H) {
       const maxLanes = cap(params.max_lanes, "max_lanes", DEFAULTS.max_lanes, 1, 8);
       const replanAfter = OR.normalizeReplanAfter(params.replan_after);
       if (replanAfter === null) throw new ToolError(`replan_after must be an integer 1..${OR.REPLAN_AFTER_MAX}, or 0 / false for off`);
+      if (params.auto !== undefined && typeof params.auto !== "boolean") throw new ToolError("auto must be a boolean");
       if (params.unattended !== undefined && typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
       const unattended = params.unattended === true;
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
-      const executor = params.executor ?? DEFAULTS.executor;
-      const attester = params.attester ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
+      const roles = resolveStageRoleDefaults();
+      const lightCfg = params.light === true ? lightConfig() : null;
+      const executor = params.executor ?? roles.ralph.executor?.provider ?? DEFAULTS.executor;
+      let attester = params.attester;
+      if (attester === undefined) {
+        if (lightCfg && ATTESTERS.includes(lightCfg.provider) && lightCfg.provider !== executor) {
+          attester = lightCfg.provider;
+        } else {
+          const cfgAtt = roles.ralph.attester?.provider;
+          if (cfgAtt && cfgAtt !== executor) attester = cfgAtt;
+          else attester = roles.ralph.cross_vendor_fallback_order.find((v) => ATTESTERS.includes(v) && v !== executor) ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
+        }
+      }
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
-      const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingBase(params);
+      const visualProvider = params.visual_provider ?? roles.ralph.visual?.provider ?? "codex";
+      if (!EXECUTORS.includes(visualProvider)) throw new ToolError(`visual_provider must be one of ${EXECUTORS.join("|")}`);
+      const visualModel = modelParam(params.visual_model, "visual_model")
+        ?? (params.visual_provider && params.visual_provider !== roles.ralph.visual?.provider
+          ? (roles.ralph.providers?.[visualProvider] ?? null)
+          : (roles.ralph.visual?.model ?? null));
+      const attesterEffort = params.attester_effort ?? (lightCfg && attester === lightCfg.provider ? lightCfg.effort : buildEffortFor(attester));
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      const attesterModel = modelParam(params.attester_model, "attester_model")
+        ?? (lightCfg && attester === lightCfg.provider ? lightCfg.model : undefined)
+        ?? (roles.ralph.attester?.explicit_model && attester === roles.ralph.attester.provider ? roles.ralph.attester.model : undefined);
+      const routingIn = routingBase(params);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
       const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", 600, 120, 86400);
-      const executorEffort = params.executor_effort ?? BUILD_EFFORT[executor];
+      const executorEffort = params.executor_effort ?? buildEffortFor(executor);
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
-      const executorModel = params.executor_model;
+      const executorModel = params.executor_model !== undefined
+        ? params.executor_model
+        : (roles.ralph.executor?.explicit_model && executor === roles.ralph.executor.provider ? roles.ralph.executor.model : undefined);
       if (executorModel !== undefined && (typeof executorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorModel)))
         throw new ToolError("executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       const executorAdvisorModel = params.executor_advisor_model === undefined
-        ? (executor === "claude" ? DEFAULT_CLAUDE_ADVISOR : null)
+        ? (executor === "claude" ? advisorModelFor("claude") : null)
         : params.executor_advisor_model;
       if (executorAdvisorModel !== null && (typeof executorAdvisorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorAdvisorModel)))
         throw new ToolError("executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
@@ -4257,27 +4306,12 @@ export function registerImplTools(tools, H) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
         if (!ok) throw new ToolError(`setup_cmds must be an array of non-empty shell command strings${wsIn ? ", or {alias: [commands]}" : ""}`);
       }
-      let gateLanes = GATE_LANES;
-      if (params.gate_lanes !== undefined) {
-        if (!Array.isArray(params.gate_lanes) || params.gate_lanes.length < 2) throw new ToolError("gate_lanes must be an array of at least 2 {lane, role} objects");
-        const seenLane = new Set();
-        gateLanes = params.gate_lanes.map((g) => {
-          if (!g || typeof g.lane !== "string" || !GATE_LANE_RE.test(g.lane)) throw new ToolError(`gate_lanes: invalid lane id "${g?.lane}" (<cli> or <cli>-<tag>, cli in claude|codex|muse|grok)`);
-          if (!GATE_ROLES.includes(g.role)) throw new ToolError(`gate_lanes: ${g.lane} needs a role of ${GATE_ROLES.join("|")}`);
-          if (seenLane.has(g.lane)) throw new ToolError(`gate_lanes: lane "${g.lane}" listed twice`);
-          seenLane.add(g.lane);
-          if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
-          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`); if (g.model !== undefined) gateModelCheck(g);
-          if (g.light_effort !== undefined) {
-            if (g.role !== "verify") throw new ToolError("gate_lanes light_effort applies only to verify lanes");
-            const err = effortError(g.lane, g.light_effort);
-            if (err) throw new ToolError(`gate_lanes: ${err}`);
-          }
-          if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
-          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.model ? { model: g.model } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
-        });
-        if (!gateLanes.some((g) => g.role !== "attack"))
-          throw new ToolError("gate_lanes needs at least one voting lane (verify/discover)");
+      const rawGateLanes = params.gate_lanes !== undefined ? params.gate_lanes : defaultGateLanes(lightCfg);
+      let gateLanes;
+      try {
+        gateLanes = validateGateLanesList(rawGateLanes, loadModelsCatalog(), "gate_lanes", { requireModelEffort: true });
+      } catch (err) {
+        throw new ToolError(err.message);
       }
       const qaServers = { ...DEFAULT_QA_SERVERS };
       if (params.qa_mcp_servers !== undefined) {
@@ -4298,7 +4332,13 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, reachabilityRules: params.reachability_rules === true, attesterModel, routingIn };
+      const modelBindings = [
+        ...(executorModel ? [{ vendor: executor, model: executorModel }] : []),
+        ...(attesterModel ? [{ vendor: attester, model: attesterModel }] : []),
+        ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
+        ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
+      ];
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -4362,7 +4402,7 @@ export function registerImplTools(tools, H) {
         H.saveRun(s);
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
-      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester], executor); // no open run to resume: the menu is checked against this call's own executor and attester
+      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester, visualProvider], executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
       // a repo of a workspace that an open workspace run holds is that run's until it closes
       const wsAbove = WS.findWorkspace(path.dirname(repo));
       if (wsAbove) {
@@ -5709,12 +5749,14 @@ export function registerImplTools(tools, H) {
   // The decision of a routing block that threw (step 4): a fallback `error` with `caught: true`; `state` and the facts but the two
   // pre-read ones are null. In `live`, with no fixed reason and a minimum tier whose menu entry exists, `ran` is that entry (D7).
   const caughtRoutingDecision = (s, a, err) => {
+    const legacy = ROUTER.isLegacyMenu(s.routing?.menu);
     const fixedChoice = { vendor: a.fixed.vendor ?? null, model: a.fixed.model ?? null, effort: a.fixed.effort ?? null, tier: null };
     let ran = { ...fixedChoice };
     const guards = [];
     if (a.mode === "live" && !a.fixedReason && a.point === "attester" && ROUTER.TIERS.includes(a.minTier)) {
-      const list = s.routing?.menu?.[fixedChoice.vendor];
-      const entry = Array.isArray(list) ? list.find((e) => e?.tier === a.minTier) : null;
+      const entry = legacy
+        ? (Array.isArray(s.routing?.menu?.[fixedChoice.vendor]) ? s.routing.menu[fixedChoice.vendor].find((e) => e?.tier === a.minTier) : null)
+        : ROUTER.effortOf(s.routing?.menu, fixedChoice.vendor, fixedChoice.model, a.minTier);
       if (entry) {
         ran = { vendor: fixedChoice.vendor, model: entry.model, effort: entry.effort, tier: a.minTier };
         guards.push({ guard: "monotonic", from: null, to: a.minTier, why: `an earlier defect set the minimum tier ${a.minTier}; a fallback never runs below it` });
@@ -5723,10 +5765,12 @@ export function registerImplTools(tools, H) {
     return {
       id: `d-${crypto.randomUUID()}`,
       point: a.point,
+      ...(a.role ? { role: a.role } : {}),
       task_id: a.task.id,
       lane: a.lane.id,
       iteration: a.iteration,
       mode: a.mode,
+      ...(legacy ? {} : { effort_only: true }),
       state: null,
       state_sha256: null,
       facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: a.minTier ?? null, fixed_reason: a.fixedReason ?? null, locked_vendor: null, tests_docs_only: null, changed_lines: null },
@@ -5819,7 +5863,7 @@ export function registerImplTools(tools, H) {
       if (hook === "before_facts") throw new Error("test hook: the routing block threw before its facts");
       const { state, facts } = a.inputs();
       decision = ROUTER.decide({
-        state, facts, menu: s.routing.menu, ceiling: s.routing.ceiling ?? null, fixed: a.fixed, mode: s.routing,
+        state, facts, menu: s.routing.menu, legacy_saved_run: ROUTER.isLegacyMenu(s.routing.menu), ceiling: s.routing.ceiling ?? null, fixed: a.fixed, mode: s.routing,
         point: a.point, role: a.role, lane: a.lane.id, task_id: a.task.id, iteration: a.iteration,
       });
       if (hook === "after_facts") throw new Error("test hook: the routing block threw after its decision");
@@ -5832,11 +5876,58 @@ export function registerImplTools(tools, H) {
     } catch {}
     return decision;
   };
-  // The settings an executor iteration launches with when the decision does not say: the run's own for its executor's vendor, else the
-  // other vendor's fixed settings (PD-6: BUILD_EFFORT, no model, the advisor only for claude).
-  const executorFixedSettings = (s, vendor) => vendor === s.executor
-    ? { model: s.executor_model ?? s.model_defaults?.[vendor] ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
-    : { model: s.model_defaults?.[vendor] ?? null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+  // Browser and visual verification task detection (dispatched to stages.build.visual from server/models.json).
+  const VISUAL_HARNESS_RE = /\b(?:playwright|cypress|puppeteer|storybook|agent-browser|orca\s+(?:browser|computer)|cua-driver|visual[- ]parity|screenshot|toHaveScreenshot|axe-core|lighthouse)\b/i;
+  const VISUAL_FILE_RE = /(?:^|\/)(?:e2e|playwright|cypress)\/.*\.(?:spec|test)\.[jt]sx?$|\.(?:visual|screenshot)\.(?:spec|test)\.[jt]sx?$/i;
+  const VISUAL_RECEIPT_EXT_RE = /\.(?:png|jpe?g|webp|gif|webm|mp4|har)$/i;
+  const VISUAL_STEP_MARKER_RE = /\[visual\]|\bVisual verification:|\bVerification profile:\s*visual-parity\b/i;
+  const taskChecksText = (task) => (task.local_checks ?? []).map((c) => String(c.cmd ?? "")).filter(Boolean);
+  const isDedicatedVisualTask = (s, task) => {
+    const eng = s.engineering_task_profiles?.[task.id] ?? s.engineering_profile;
+    if (eng === "visual-parity") return true;
+    const text = `${task.title ?? ""}\n${task.step_text ?? ""}`;
+    if (VISUAL_STEP_MARKER_RE.test(text)) return true;
+    const checks = taskChecksText(task);
+    const paths = taskPaths(task);
+    const checksAllVisual = checks.length > 0 && checks.every((c) => VISUAL_HARNESS_RE.test(c));
+    const pathsAllVisual = paths.length > 0 && paths.every((p) => VISUAL_FILE_RE.test(p));
+    if (checksAllVisual && (!paths.length || pathsAllVisual)) return true;
+    if (pathsAllVisual && !checks.length) return true;
+    return false;
+  };
+  const hasVisualQaReceipts = (lane) => {
+    try {
+      const files = fs.readdirSync(lane?.qa_dir ?? "");
+      return files.some((f) => !f.startsWith(".") && VISUAL_RECEIPT_EXT_RE.test(f));
+    } catch {
+      return false;
+    }
+  };
+  const needsVisualAttest = (s, task, lane = null) => {
+    if (isDedicatedVisualTask(s, task)) return true;
+    if (taskChecksText(task).some((c) => VISUAL_HARNESS_RE.test(c))) return true;
+    if (taskPaths(task).some((p) => VISUAL_FILE_RE.test(p))) return true;
+    if (lane && hasVisualQaReceipts(lane)) return true;
+    return false;
+  };
+  // The settings an executor iteration launches with when the decision does not say: visual lanes use visual_provider/visual_model,
+  // ordinary lanes use the run's own executor settings (or the other vendor's defaults from models.json).
+  const executorFixedSettings = (s, vendor, lane = null) => {
+    if (lane?.visual && s.visual_provider && vendor === s.visual_provider) {
+      const eff = buildEffortFor(vendor);
+      const synced = resolveModelForEffort(vendor, s.visual_model ?? s.model_defaults?.[vendor] ?? null, eff);
+      return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
+    }
+    if (vendor === s.executor) {
+      const rawModel = s.executor_model ?? s.model_defaults?.[vendor] ?? null;
+      const synced = resolveModelForEffort(vendor, rawModel, s.executor_effort ?? null);
+      return { model: synced.model, effort: synced.effort ?? (s.executor_effort ?? null), advisor: s.executor_advisor_model ?? null };
+    }
+    const rawModel = s.model_defaults?.[vendor] ?? null;
+    const eff = buildEffortFor(vendor);
+    const synced = resolveModelForEffort(vendor, rawModel, eff);
+    return { model: synced.model, effort: synced.effort ?? eff, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+  };
 
   tools.assign_lane_iteration = {
     description:
@@ -5886,6 +5977,8 @@ export function registerImplTools(tools, H) {
         const wb = waveBase(s, wave, tr);
         const n = ++s.lane_seq;
         const useConflict = task.conflict_branch && !task.last_branch;
+        const visualTask = isDedicatedVisualTask(s, task);
+        const laneExecutor = visualTask && s.visual_provider ? s.visual_provider : s.executor;
         lane = {
           id: `L-${n}`,
           task_id: task.id,
@@ -5897,7 +5990,8 @@ export function registerImplTools(tools, H) {
           conflict_branch: useConflict ? task.conflict_branch : null,
           port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
-          executor: s.executor,
+          executor: laneExecutor,
+          ...(visualTask ? { visual: true } : {}),
           iterations: 0,
           current_iter: 0,
           out_dir: null,
@@ -6004,7 +6098,7 @@ export function registerImplTools(tools, H) {
       task.status = "active";
       // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
       // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
-      const fixedExe = executorFixedSettings(s, lane.executor);
+      const fixedExe = executorFixedSettings(s, lane.executor, lane);
       const routeMode = routingModeNow(s);
       let launchExe = fixedExe;
       // the tier this iteration launches at (step 5's prev_tier reads the stamp): null when it runs the fixed
@@ -6444,12 +6538,27 @@ export function registerImplTools(tools, H) {
       noPause(s);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
-      const attester = params.attester ?? s.attester;
+      const task = taskOf(s, lane.task_id);
+      const visualAttest = needsVisualAttest(s, task, lane);
+      let attester = params.attester;
+      let useVisualModel = false;
+      if (attester === undefined) {
+        if (visualAttest && s.visual_provider && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
+          attester = s.visual_provider;
+          useVisualModel = true;
+        } else if (H.laneBase(s.attester) !== H.laneBase(lane.executor)) {
+          attester = s.attester;
+        } else {
+          const order = resolveStageRoleDefaults().ralph.cross_vendor_fallback_order;
+          attester = order.find((v) => ATTESTERS.includes(v) && H.laneBase(v) !== H.laneBase(lane.executor)) ?? s.attester;
+        }
+      } else if (visualAttest && s.visual_provider && H.laneBase(attester) === H.laneBase(s.visual_provider) && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
+        useVisualModel = true;
+      }
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       if (H.laneBase(attester) === H.laneBase(lane.executor)) throw new ToolError(`attester ${attester} is the same vendor as executor ${lane.executor} — a different vendor must attest`);
       const exe = H.resolveCompanion(H.laneBase(attester));
       if (!exe) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
-      const task = taskOf(s, lane.task_id);
       const wave = s.waves.find((w) => w.n === lane.wave) ?? needWave(s);
       let result = null;
       try {
@@ -6534,16 +6643,24 @@ export function registerImplTools(tools, H) {
         "",
       ].join("\n");
       fs.writeFileSync(promptFile, body);
-      const ownSettings = params.attester === undefined || params.attester === s.attester;
-      // the fixed settings of this attestation: the run's own for its attester, the other vendor's (PD-6) for a lane whose task runs
-      // on the vendor the run did not name as executor, else none
-      const fixedAtt = ownSettings
-        ? { model: s.attester_model ?? null, effort: s.attester_effort ?? null }
-        : lane.executor !== s.executor ? { model: null, effort: BUILD_EFFORT[H.laneBase(attester)] ?? null } : { model: null, effort: null };
-      // model routing (plan step 4): one decision per assignment, before the command is built (see assign_lane_iteration)
+      const attBase = H.laneBase(attester);
+      const ownSettings = attester === s.attester && !useVisualModel;
+      const fixedAtt = useVisualModel && s.visual_model
+        ? { model: s.visual_model, effort: buildEffortFor(attBase) }
+        : ownSettings
+          ? { model: s.attester_model ?? null, effort: s.attester_effort ?? null }
+          : { model: null, effort: buildEffortFor(attBase) };
+      // effort-only routing: one decision per assignment, before the command is built (see assign_lane_iteration)
       const routeMode = routingModeNow(s);
-      let model = fixedAtt.model ?? s.model_defaults?.[H.laneBase(attester)] ?? null;
-      let effort = fixedAtt.effort;
+      const hasSavedDefault = Boolean(s.model_defaults && Object.hasOwn(s.model_defaults, attBase));
+      const rawAttModel = fixedAtt.model !== null
+        ? fixedAtt.model
+        : hasSavedDefault
+          ? s.model_defaults[attBase]
+          : (attester !== s.attester ? (modelDefaults()[attBase] ?? null) : null);
+      const syncedAtt = resolveModelForEffort(attBase, rawAttModel, fixedAtt.effort);
+      let model = syncedAtt.model;
+      let effort = syncedAtt.effort ?? fixedAtt.effort;
       // the tier this attestation launches at (step 5's lock stamp): null when it runs the fixed settings
       let attestTier = null;
       if (routeMode !== "off") {
@@ -7590,15 +7707,25 @@ export function registerImplTools(tools, H) {
       if (!wave.merge) throw new ToolError("record_wave_merge first");
       const head = wave.merge.head_sha;
       const gateBase = od(s, "gate");
+      const isSatOutInCycle = (gs, laneName) =>
+        Boolean(gs?.lanes?.[laneName]?.results?.some((r) => r.cycle === gs.cycle && r.sat_out === true));
       const view = (gs, extra) => {
         const snapshot = gs.snapshots[String(gs.cycle)] ?? head;
         const carried = carriedFindings(s, gs, snapshot);
         // the vendored companion for each gate lane: the skill must use exactly these paths
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
-        const lanes = gateRoster(s).filter((g) => !satOut.has(g.lane)).map((g) => ({
+        const roster = [...gateRoster(s)];
+        const autoVisLane = s.auto_visual_gate_lane
+          ?? Object.keys(gs.lanes).find((n) => gs.lanes[n]?.auto_visual === true && !roster.some((g) => g.lane === n))
+          ?? (s.visual_provider && !roster.some((g) => g.lane === `${s.visual_provider}-visual`) ? `${s.visual_provider}-visual` : null);
+        if (autoVisLane && gs.lanes[autoVisLane] && !isSatOutInCycle(gs, autoVisLane) && !roster.some((g) => g.lane === autoVisLane)) {
+          roster.push({ lane: autoVisLane, role: gs.lanes[autoVisLane].role, lens: gs.lanes[autoVisLane].lens });
+        }
+        const lanes = roster.filter((g) => !satOut.has(g.lane) && !isSatOutInCycle(gs, g.lane)).map((g) => ({
           lane: g.lane,
           role: g.role,
           companion: H.resolveCompanion(H.laneBase(g.lane)),
+          ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
           prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true }),
         }));
@@ -7688,11 +7815,12 @@ export function registerImplTools(tools, H) {
             convergence_check: false,
             review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            ...(s.auto !== undefined ? { auto: s.auto } : {}),
             reachability_rules: s.reachability_rules === true,
             // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
             ...(s.routing ? {
               routing: s.routing.mode,
-              ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
+              ...(s.routing.menu ? { routing_menu: ROUTER.isLegacyMenu(s.routing.menu) ? ROUTER.migrateLegacyMenu(s.routing.menu) : s.routing.menu } : {}),
               ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
               // the gate run decides under the build's policy, whatever the default for its mode would be
               routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
@@ -7714,28 +7842,118 @@ export function registerImplTools(tools, H) {
         gs = H.loadRun(s.gate_run_id);
       }
       if (gs.cycle !== expected) throw new ToolError(`gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
-      wave.gate_cycle = expected;
-      wave.gate_snapshot = head;
-      // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone
+      // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone, while ensuring every visual wave
+      // has an active visual reviewer (matching active verify lane on all-visual waves, else dedicated <visual_provider>-visual)
       const scope = gateScope(s, wave);
-      let updatedTuning = false;
-      for (const g of gateRoster(s)) {
+      const landedLanes = (wave.merge?.merged ?? []).map((id) => s.lanes.find((l) => l.id === id)).filter(Boolean);
+      const anyVisual = landedLanes.some((l) => needsVisualAttest(s, taskOf(s, l.task_id), l));
+      const allVisual = landedLanes.length > 0 && landedLanes.every((l) => isDedicatedVisualTask(s, taskOf(s, l.task_id)));
+      const satOutSet = new Set(scope.sat_out ?? []);
+      const roster = gateRoster(s);
+      const rosterNames = new Set(roster.map((g) => g.lane));
+      const runLightCfg = s.light === true ? lightConfig() : null;
+      const matchingActiveVerify = s.visual_provider && s.visual_model
+        ? roster.find((g) => g.role === "verify" && !satOutSet.has(g.lane) && H.laneBase(g.lane) === H.laneBase(s.visual_provider))
+        : null;
+      const useExistingVerifyForVisual = allVisual && Boolean(matchingActiveVerify);
+      const needDedicatedVisualLane = anyVisual && !useExistingVerifyForVisual && Boolean(s.visual_provider && s.visual_model);
+      for (const g of roster) {
         const lane = gs.lanes[g.lane];
-        if (!g.light_effort || !lane) continue;
-        const effort = scope.scope === "light" ? g.light_effort : g.effort;
-        if (lane.effort === effort) continue;
-        if (effort === undefined) delete lane.effort;
-        else lane.effort = effort;
-        updatedTuning = true;
+        if (!lane) continue;
+        const rosterEff = (scope.scope === "light" && g.light_effort) ? g.light_effort : g.effort;
+        if (rosterEff === undefined) delete lane.effort;
+        else lane.effort = rosterEff;
+        if (g.role === "verify" && s.visual_provider && s.visual_model && H.laneBase(g.lane) === H.laneBase(s.visual_provider)) {
+          if (useExistingVerifyForVisual && g.lane === matchingActiveVerify.lane) {
+            const visEff = rosterEff ?? buildEffortFor(s.visual_provider) ?? "medium";
+            const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
+            lane.model = syncedVis.model;
+            lane.effort = syncedVis.effort ?? visEff;
+          } else if (g.model) {
+            const gEff = rosterEff ?? buildEffortFor(H.laneBase(g.lane));
+            const syncedG = resolveModelForEffort(H.laneBase(g.lane), g.model, gEff);
+            lane.model = syncedG.model;
+            if (syncedG.effort) lane.effort = syncedG.effort;
+          } else if (runLightCfg && H.laneBase(g.lane) === runLightCfg.provider) {
+            const lightEff = rosterEff ?? s.attester_effort ?? runLightCfg.effort;
+            const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
+            lane.model = syncedLight.model;
+            lane.effort = syncedLight.effort ?? lightEff;
+          } else {
+            delete lane.model;
+          }
+        } else if (g.model) {
+          const gEff = rosterEff ?? buildEffortFor(H.laneBase(g.lane));
+          const syncedG = resolveModelForEffort(H.laneBase(g.lane), g.model, gEff);
+          lane.model = syncedG.model;
+          if (syncedG.effort) lane.effort = syncedG.effort;
+        } else if (runLightCfg && g.role === "verify" && H.laneBase(g.lane) === runLightCfg.provider) {
+          const lightEff = rosterEff ?? s.attester_effort ?? runLightCfg.effort;
+          const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
+          lane.model = syncedLight.model;
+          lane.effort = syncedLight.effort ?? lightEff;
+        }
+      }
+      const allocateAutoVisualLane = () => {
+        if (s.auto_visual_gate_lane) return s.auto_visual_gate_lane;
+        const tagged = Object.keys(gs.lanes).find((n) => gs.lanes[n]?.auto_visual === true && !rosterNames.has(n));
+        if (tagged) return tagged;
+        if (!s.visual_provider) return null;
+        const taken = new Set([...rosterNames, ...Object.keys(gs.lanes)]);
+        const base = `${s.visual_provider}-visual`;
+        if (!taken.has(base)) return base;
+        for (let n = 2; n <= 99; n++) {
+          const cand = `${s.visual_provider}-visual${n}`;
+          if (!taken.has(cand)) return cand;
+        }
+        return `${s.visual_provider}-visauto`;
+      };
+      const autoVisLaneName = allocateAutoVisualLane();
+      if (needDedicatedVisualLane && autoVisLaneName) {
+        // Persist auto_visual_gate_lane BEFORE calling add_lane so an interrupted open_wave_gate adopts the same ID on retry.
+        if (s.auto_visual_gate_lane !== autoVisLaneName) {
+          s.auto_visual_gate_lane = autoVisLaneName;
+          H.saveRun(s);
+        }
+        if (!Object.hasOwn(gs.lanes, autoVisLaneName)) {
+          H.saveRun(gs);
+          tools.add_lane.run({
+            run_id: s.gate_run_id,
+            lane: autoVisLaneName,
+            role: "verify",
+            lens: "browser & visual verification of landed UI changes",
+            model: s.visual_model,
+            effort: buildEffortFor(s.visual_provider) ?? "medium",
+          });
+          gs = H.loadRun(s.gate_run_id);
+          gs.lanes[autoVisLaneName].auto_visual = true;
+        } else {
+          const visEff = buildEffortFor(s.visual_provider) ?? gs.lanes[autoVisLaneName].effort ?? "medium";
+          const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
+          gs.lanes[autoVisLaneName].model = syncedVis.model;
+          gs.lanes[autoVisLaneName].effort = syncedVis.effort ?? visEff;
+          gs.lanes[autoVisLaneName].auto_visual = true;
+        }
+      } else if (autoVisLaneName && !rosterNames.has(autoVisLaneName) && Object.hasOwn(gs.lanes, autoVisLaneName)) {
+        if (s.auto_visual_gate_lane !== autoVisLaneName) s.auto_visual_gate_lane = autoVisLaneName;
+        H.sitOutLane(gs, autoVisLaneName, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
       }
       if (scope.scope === "light") {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
         H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
       }
+      const activeVoting = Object.entries(gs.lanes).filter(([name, l]) => (l.role === "verify" || l.role === "discover") && !isSatOutInCycle(gs, name));
+      if (activeVoting.length === 0) {
+        throw new ToolError(`wave ${wave.n} gate has no active voting lane (verify/discover) after sit-outs`);
+      }
       // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
       // assigned without them (a closing gate stays fixed)
       gs.gate_routing = gateRoutingFacts(s, wave, expected, scope);
       H.saveRun(gs);
+      // Mark the wave's gate cycle open only AFTER add_lane, sit-outs, and gate_routing have been persisted on gs,
+      // so an interruption right after reserving auto_visual_gate_lane finishes initialization cleanly on retry.
+      wave.gate_cycle = expected;
+      wave.gate_snapshot = head;
       wave.gate_scope = scope;
       H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);
@@ -8232,9 +8450,12 @@ export function registerImplTools(tools, H) {
   // a function declaration: create_impl_run's schema is built above this point
   function routingSchema() {
     return {
+      auto: { type: "boolean", description: "audit flag: true when invoked under /spec-flow --auto (echoed in summary, impl_status and report.md; never bypasses unprovable, preflight_bypass_reason, operator_decision or resolve_task)" },
+      visual_provider: { type: "string", enum: EXECUTORS, description: "provider for browser and visual verification tasks (default from server/models.json stages.build.visual.provider). Cannot change on resume" },
+      visual_model: { type: "string", description: "model for browser and visual verification tasks (default from server/models.json stages.build.visual.model). Cannot change on resume" },
       attester_model: { type: "string", description: "companion --model for the attester (default: the companion's own). Sent as --model on every attestation of the run" },
-      routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
-      routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], agy?: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
+      routing: { type: "string", enum: ROUTER.MODES, description: "effort-only routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed effort while keeping configured provider and model family fixed). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
+      routing_menu: { type: "object", description: "the efforts routing may pick: {claude: [{tier, effort}], codex: [...], agy?: [...], muse?: [...], grok?: [...], models?: {<modelFamily>: [{tier, effort}]}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: server/routing-menu.json. Cannot change on resume" },
       routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
       routing_policy: { type: "string", enum: Object.keys(ROUTER.ROUTING_POLICIES), description: "the routing policy (the constants that turn Jev's answers into a tier) this run decides under, kept for its whole life and its gate run. Default: routing-policy-v2 while routing is shadow (it records routed tiers, the workers run their fixed settings), routing-policy-v1 otherwise: a live run moves to v2 only when this names it. Cannot change on resume" },
     };
@@ -8269,12 +8490,13 @@ export function registerImplTools(tools, H) {
     if (requested !== undefined && !ROUTER.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
     return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
-  const routingMenu = (given, vendors, executor, ceiling) => {
+  const routingMenu = (given, vendors, executor, ceiling, modelBindings = []) => {
+    const reqVendors = [...new Set([executor, ...vendors].filter((x) => ["claude", "codex", "agy"].includes(x)))];
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
       effortError,
       ceiling,
-      executor: ["claude", "codex", "agy"].includes(executor) ? executor : undefined,
-      vendors: vendors.filter((x) => ["claude", "codex", "agy"].includes(x)),
+      vendors: reqVendors,
+      modelBindings,
     });
     if (!v.ok) throw new ToolError(v.error);
     return v.menu;
@@ -8308,20 +8530,30 @@ export function registerImplTools(tools, H) {
     }
     return neverAcceptable(section ?? stakesSection(planText) ?? []);
   };
-  // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
+  // what a new run stores (PD-3 routing, auto flag, visual verification defaults, the attester's model, the Stakes lines of PD-11)
   const routingFields = (cfg) => ({
+    ...(cfg.auto !== undefined ? { auto: cfg.auto } : {}),
+    visual_provider: cfg.visualProvider,
+    visual_model: cfg.visualModel ?? null,
     attester_model: cfg.attesterModel ?? null,
     routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: cfg.routingIn.policy_version ?? ROUTER.ROUTING_POLICY.version, decisions: [] },
     stakes_lines: routingStakesLines(cfg.planPath, cfg.planText),
   });
-  // a resume keeps the saved routing settings: a different menu or ceiling is refused
-  // the menu is read against the SAVED run's vendors (its executor and attester), never this call's defaults: any menu that is not
-  // the saved one, valid or not, gets the one refusal
+  // a resume keeps the saved routing and visual settings: a different menu, ceiling, policy, or visual target is refused
   const routingResumeCheck = (s, params, cfg) => {
+    if (params.visual_provider !== undefined && cfg.visualProvider !== (s.visual_provider ?? null))
+      throw new ToolError("visual_provider cannot change on resume; start a new run to change visual verification settings");
+    if (params.visual_model !== undefined && (cfg.visualModel ?? null) !== (s.visual_model ?? null))
+      throw new ToolError("visual_model cannot change on resume; start a new run to change visual verification settings");
     if (params.routing_menu !== undefined) {
       let given = null;
       try {
-        given = routingMenu(params.routing_menu, [s.attester], s.executor);
+        if (ROUTER.isLegacyMenu(s.routing?.menu)) {
+          const lv = ROUTER.validateLegacyMenu(params.routing_menu, { effortError, vendors: [s.attester], executor: s.executor });
+          if (lv.ok) given = lv.menu;
+        } else {
+          given = routingMenu(params.routing_menu, [s.attester, s.visual_provider].filter(Boolean), s.executor);
+        }
       } catch {}
       if (!isDeepStrictEqual(given, s.routing?.menu))
         throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
@@ -8381,6 +8613,9 @@ export function registerImplTools(tools, H) {
         outcome: s.outcome,
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
+        ...(s.auto !== undefined ? { auto: s.auto } : {}),
+        visual_provider: s.visual_provider ?? null,
+        visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
         repro_container: s.repro_container ?? { on: false, service: null, reason: "existing build" },
         open_risks: RE.openRisks(s),
@@ -9006,6 +9241,8 @@ export function registerImplTools(tools, H) {
     if (s.rules_note) md.push(s.rules_note, "");
     if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
+    if (s.auto !== undefined) md.push(`- auto: ${s.auto ? "true" : "false"}`);
+    if (s.visual_provider) md.push(`- visual verification: ${s.visual_provider}${s.visual_model ? ` (${s.visual_model})` : ""}`);
     if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");

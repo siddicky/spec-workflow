@@ -1,7 +1,7 @@
 ---
 name: spec-environment
 description: "Create or revise a repo's environment recipe (`<repo>/.spec-ralph/environment.json`): survey the repo, draft an inline Compose recipe, show it to the operator, write it on their answer, check it, run it once on the host and in containers, and approve it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers: run only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on your own judgment, and never from inside a build. Not for editing a recipe to make a build pass."
-argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--verification [--feature <id>] [--maintain]]"
+argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--auto | --no-auto] [--verification [--feature <id>] [--maintain]]"
 ---
 
 # spec-environment
@@ -16,6 +16,12 @@ Run only on the operator's ask (`/spec-environment ...`) or when spec-flow start
 
 The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environment.mjs` (below, `check`). It prints JSON.
 
+**Auto mode (`--auto | --no-auto`).** Resolve effective auto mode from the CLI flag (`--auto` → `on`, `--no-auto` → `off`, which always overrides a saved `auto: true` in `settings.json` and keeps every confirmation interactive), else read `auto` from `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs args --stage environment` (default `false`). When `auto` is `on`:
+- Print the full drafted recipe/manifest table before writing, just as in interactive mode.
+- Auto-confirm `base_branch` from the plan (or checked-out branch) and auto-classify standard off-the-shelf third-party backing images (`postgres`, `mysql`, `mariadb`, `redis`, `valkey`, `minio`, `localstack`, `mailpit`, `kafka`, `rabbitmq`, `nats`, `clickhouse`, `elasticsearch`, `opensearch`, `mongo`, `nginx`) as third-party while flagging/rebuilding any repo-code service from the snapshot. If a service's third-party vs repo-code role is genuinely ambiguous, stop and ask the operator.
+- Auto-select **`Write it (Recommended)`** (logging `[auto] Selected recommended: Write it (.spec-ralph/environment.json)` or `[auto] Selected recommended: Write it (.spec-ralph/verification/)`), write the files, and run the mandatory container trial + approval (`check --trial --expect <sha8> --approve` or `verify-map.mjs run ... --approve --expect <sha8>`).
+- **Hard safety stops remain identical:** stop immediately on any failed precondition (plan mode active, `docker --context orbstack info` failing, open build claim on the repo, or `environment.json` tracked by git), never run `approve-environment.mjs`, never `git add`, and stop to ask the operator if five trial repair rounds fail, if a repair would drop a service/tool/setup command or add a `secret_file`, or on `product_defect` / `environment_blocked` / `instance_mismatch` in `--verification --maintain`.
+
 `--verification` runs only the section Verification maps (--verification) below: Flow steps 1-6 do not apply to it, and an approved recipe does not stop it, since it is that mode's precondition.
 
 ## Flow
@@ -29,11 +35,11 @@ The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environmen
    - **No host environment.** Deployments run with no host environment, so every `${VAR}` becomes a throwaway literal test value. Real secrets never reach containers: `secret_files` are copied only for host commands, are left out of the snapshot and may not be named in the Compose model. A git-ignored `env_file` is not in the snapshot either.
    - **What the snapshot holds:** the tracked files of HEAD plus the non-ignored files `setup_cmds` create. Never ignored files (`node_modules`, build output) and never uncommitted edits. Binds are forced read-only; anything a container writes goes on a named volume or tmpfs.
    - **Every service that runs the repo's code builds from the snapshot or binds it**, never a host-built image tag. Dependencies install in the image build: `build: {context: ".", dockerfile_inline: "FROM ...\nCOPY . /app\nRUN ..."}` is accepted and covers a repo with no Dockerfile. `up --build --wait` shares one 600 s cap, 120 s of it for readiness.
-   - `check` warns on each listed service with neither `build` nor a snapshot bind. Ask the operator to class each one (third-party, such as postgres, or the repo's own code) before the first trial. The answer is not stored.
+   - `check` warns on each listed service with neither `build` nor a snapshot bind. Ask the operator to class each one (third-party, such as postgres, or the repo's own code) before the first trial (under `--auto`, standard third-party backing images listed above are auto-classified as third-party; stop and ask if ambiguous). The answer is not stored.
    - `tools` run on the host before the deployment starts, so a command that needs a running service is a build `runtime.checks` entry, not a tool.
    - A repo with no services of its own gets one container that runs its commands. In a workspace, service, network and volume names are unique across the repos, and no setup command may need another repo's worktree. Health checks are recommended, not required.
-   - `base_branch` from the plan or the checked-out branch, confirmed with the operator.
-4. **Show, then write.** Present the whole recipe and a short table: every host command (`setup_cmds`, `tools`), each service and image, the secret files, and what was left out of the repo's own Compose setup and why. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop**. Write `<repo>/.spec-ralph/environment.json` (the main checkout, never a linked worktree) only on **Write it**. Never `git add` it. If the path is tracked by git, say so and stop.
+   - `base_branch` from the plan or the checked-out branch, confirmed with the operator (auto-confirmed from the plan / checked-out branch under `--auto`).
+4. **Show, then write.** Present the whole recipe and a short table: every host command (`setup_cmds`, `tools`), each service and image, the secret files, and what was left out of the repo's own Compose setup and why. Ask with `AskUserQuestion`: **Write it (Recommended)** · **Change** · **Stop** (under `--auto`, log `[auto] Selected recommended: Write it (.spec-ralph/environment.json)` and proceed). Write `<repo>/.spec-ralph/environment.json` (the main checkout, never a linked worktree) only on **Write it**. Never `git add` it. If the path is tracked by git, say so and stop.
 5. **Check, trial, repair: automatic.** **Write it** covers this whole step; there is no further Go. Run `check` (static), then `check --trial --expect <sha8>` with the hash it printed (a workspace: `--expect alias:sha8,alias:sha8`). On a failure, read only the tail of the one log the result names, fix the recipe, write it, and run both again; report each change in one line as it goes. Never copy log output into chat or a file: a setup command can print a secret. Stop and ask the operator only when: five rounds have failed; a fix would drop a service, tool or setup command, or add a secret file; or the repo's code cannot be built from the snapshot.
 6. **Approve.** The last round runs as `check --trial --expect <sha8> --approve`. When every item of the trial passed, the script records the approval for exactly the hash it trialled (every repo of a workspace, or none). This is the only way this skill approves, and it never runs `approve-environment.mjs`. Then show the final recipe, what changed since **Write it**, the approved hash per repo and the open-review warning from step 1. Any later edit unapproves the recipe. A build still runs its own preflight (`preflight_impl_run`) before it starts.
 
@@ -63,7 +69,7 @@ Run only on `/spec-environment --verification` or when spec-flow starts it after
    - It records the action and the state that results, and checks each side effect (a file, a row, a message) next to what a user sees.
    - It uses a mock only where production already isolates that external system. A dry-run or test mode is verified by observing what it skips, not trusted by its name.
    - A precondition the seed data lacks is a failure, written in the feature's `features/<id>.md`. The procedure is never weakened to pass.
-3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop**. Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
+3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop** (under `--auto`, select **Write it** as the recommended default, log `[auto] Selected recommended: Write it (.spec-ralph/verification/)`, and proceed). Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
 4. **Check, then run and credit.** Run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>`, then `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id> --approve --expect <sha8>`, with the feature hash prefix `check` printed. Credit comes only from a passing run. A failed run credits nothing.
 
 ### Maintain (`--maintain`)
@@ -73,7 +79,7 @@ With no `--feature`, `--maintain` covers the whole map: it runs every manifest f
 `--maintain` runs the feature first, with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id>`, and reads its classification:
 
 - `product_defect` → report the defect and **never edit the procedure**;
-- `procedure_drift` → draft a revision, ask **Write it**, re-run and re-credit;
+- `procedure_drift` → draft a revision, ask **Write it** · **Change** · **Stop** (auto-selecting **Write it** under `--auto`), re-run and re-credit;
 - `environment_blocked` → point to `/spec-environment --revise`;
 - `instance_mismatch` → report it and stop;
 - `unclassified` or `pass` → report it and stop. Never edit the procedure.

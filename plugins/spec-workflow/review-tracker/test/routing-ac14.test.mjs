@@ -56,20 +56,18 @@ write(planFile, makePlan({
   ],
 }));
 
-// The menu of plan P-1.1, written out, with the scalar executor_vendor of the operator ruling: "run" (the run's fixed
-// executor) in every tier.
+// Effort-only routing menu: provider tier lists change effort only; configured vendor and model family stay fixed.
 const MENU = {
   claude: [
-    { tier: "quick", model: "claude-haiku-5-5", effort: "high" },
-    { tier: "standard", model: "claude-sonnet-5-5", effort: "high" },
-    { tier: "high", model: "claude-opus-5-5", effort: "medium" },
+    { tier: "quick", effort: "low" },
+    { tier: "standard", effort: "medium" },
+    { tier: "high", effort: "high" },
   ],
   codex: [
-    { tier: "quick", model: "gpt-6.2-sol", effort: "low" },
-    { tier: "standard", model: "gpt-6.2-sol", effort: "medium" },
-    { tier: "high", model: "gpt-6.2-sol", effort: "high" },
+    { tier: "quick", effort: "low" },
+    { tier: "standard", effort: "medium" },
+    { tier: "high", effort: "high" },
   ],
-  executor_vendor: { quick: "run", standard: "run", high: "run" },
 };
 
 const runCmd = (command, executor = "true") => {
@@ -106,10 +104,8 @@ const drive = async (run) => {
   for (const { lane } of gate.gate_lanes) {
     const filled = path.join(run.output_dir, `gate-${lane}.prompt.md`);
     write(filled, gate.gate_lanes.find((l) => l.lane === lane).prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "filled"));
-    const canned = path.join(run.output_dir, `gate-${lane}.out.md`);
-    write(canned, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\nVERDICT: SHIP\n`);
-    const a = call("assign_task", { run_id: gate.gate_run_id, lane, prompt_file: filled, command: `cat ${JSON.stringify(canned)} > ${JSON.stringify(canned)}.ran`, output_file: `${canned}.ran` });
-    runCmd(a.command);
+    const a = call("assign_task", { run_id: gate.gate_run_id, lane, prompt_file: filled });
+    write(a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\nVERDICT: SHIP\n`);
     call("record_result", { run_id: gate.gate_run_id, lane, exit_code: 0 });
   }
   const rec = await call("record_wave_gate", { run_id: run.run_id });
@@ -198,8 +194,8 @@ test("P-14.3 the live build holds one executor decision for task 1's first assig
   // one decision for each task: the same task twice is not the pair the pin asks for
   assert.deepEqual(executors.map((d) => d.task_id).sort(), ["T-1", "T-2"]);
   const expected = {
-    "T-1": { iteration: 1, tier: "quick", answers: [0, 0], ran: ["claude-haiku-5-5", "high"] },
-    "T-2": { iteration: 1, tier: "high", answers: [4, 4], ran: ["claude-opus-5-5", "medium"] },
+    "T-1": { iteration: 1, tier: "quick", answers: [0, 0], ran: [null, "low"] },
+    "T-2": { iteration: 1, tier: "high", answers: [4, 4], ran: [null, "high"] },
   };
   for (const d of executors) {
     const want = expected[d.task_id];
@@ -210,17 +206,21 @@ test("P-14.3 the live build holds one executor decision for task 1's first assig
     assert.equal(d.routed.tier, want.tier, `${d.task_id}: routed tier`);
     assert.equal(d.ran.vendor, fixedVendor, `${d.task_id}: ran on the run's fixed vendor`);
     assert.equal(d.ran.tier, want.tier);
-    assert.deepEqual([d.ran.model, d.ran.effort], want.ran, `${d.task_id}: the menu entry of that tier`);
+    assert.equal(d.ran.model, d.fixed_choice.model, `${d.task_id}: model stays fixed`);
+    assert.deepEqual([d.ran.model, d.ran.effort], want.ran, `${d.task_id}: configured model with routed effort`);
     assert.equal(d.trace.vendor, fixedVendor);
-    assert.equal(d.trace.vendor_reason, "the run's executor (executor_vendor says run)");
+    assert.equal(d.trace.vendor_reason, "configured provider");
   }
-  assert.equal(b.liveLog.count(), 4, "two executor and two attester requests");
+  assert.equal(b.liveLog.count(), 6, "two executor, two attester, and two gate requests");
   const attesters = b.liveState.routing.decisions.filter((d) => d.point === "attester");
   assert.deepEqual(attesters.map((d) => [d.task_id, d.routed.tier, d.ran.vendor]), [["T-1", "quick", "codex"], ["T-2", "high", "codex"]]);
   // the falsifying example of the plan: the routed attester vendor must have a companion path in the lane record
-  for (const cmd of b.attestCommands) {
+  assert.equal(b.attestCommands.length, 2);
+  for (const [idx, effort] of [[0, "low"], [1, "high"]]) {
+    const cmd = b.attestCommands[idx];
     assert.match(cmd, /codex-companion\.mjs/, "the attest command runs the codex companion (the run's attester vendor)");
-    assert.match(cmd, /--model 'gpt-6\.2-sol'/, "the attest command carries the routed codex menu model");
+    assert.match(cmd, new RegExp(`--effort ${effort}\\b`), "the attest command carries the routed codex effort");
+    assert.ok(!cmd.includes("--model"), "effort-only routing does not inject --model when attester_model is null");
   }
   assert.ok(b.liveReport.includes("## Routing"), "the live report has a ## Routing section");
   const replay = spawnSync(process.execPath, [path.join(RT, "bin", "routing.mjs"), "replay", b.live.state_file], { encoding: "utf8", timeout: 60000 });

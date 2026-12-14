@@ -33,7 +33,7 @@ test("cycle 3 uses the settings of the cycle-2 attempt that returned", async (t)
   tools.next_cycle.run({ run_id, force: true });
   setFake({ complexity: 4, capability: 4 });
   const abandoned = tools.assign_task.run(review);
-  assert.match(abandoned.command, /--model 'gpt-6\.2-sol' --effort high\b/);
+  assert.match(abandoned.command, /--model 'gpt-6\.2-astra' --effort high\b/);
 
   process.env.SPEC_ROUTING = "off";
   const retry = tools.assign_task.run({ ...review, force: true });

@@ -29,8 +29,8 @@ test("P-10.3 the build stage resolves an empty variable to null, and an explicit
 });
 
 test("P-10.4 the plan stage never resolves to null: an empty variable means the stage default, then the fallback", () => {
-  assert.equal(resolveModelConfig("plan", "claude", {}, { CLAUDE_COMPANION_MODEL: "" }).model, "claude-opus-5-5");
-  assert.equal(resolveModelConfig("plan", "codex", {}, { CODEX_COMPANION_MODEL: "" }).model, "gpt-6.2-sol");
+  assert.equal(resolveModelConfig("plan", "claude", {}, { CLAUDE_COMPANION_MODEL: "" }).model, "claude-fable-5-2");
+  assert.equal(resolveModelConfig("plan", "codex", {}, { CODEX_COMPANION_MODEL: "" }).model, "gpt-6.3-astra");
 });
 
 test("P-10.5 bin/model-config.mjs build codex with an empty CODEX_COMPANION_MODEL prints model null and exits 0", () => {

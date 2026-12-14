@@ -10,15 +10,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
-// Reviews run on the owner's chosen model unless a caller passes --model. CODEX_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
-const DEFAULT_MODEL = process.env.CODEX_COMPANION_MODEL ?? "gpt-6.2-sol";
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+// Model defaults, allowed effort levels, and aliases come from server/models.json (+ settings.json / CODEX_COMPANION_MODEL).
+const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS, aliases: MODEL_ALIASES } = loadCompanionDefaults("codex");
 const SCOPES = ["auto", "working-tree", "branch"];
-const MODEL_ALIASES = new Map([["spark", "gpt-5.3-codex-spark"]]);
 // The sandbox is the read-only mechanism: read-only blocks every write,
 // while workspace-write (task default) only makes the workspace writable.
 const DEFAULT_TIMEOUT_SEC = 1800;
@@ -37,7 +35,7 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort none|minimal|low|medium|high|xhigh] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
+    "         [--model <id>] [--effort <level>] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
@@ -46,7 +44,7 @@ function usage() {
     "      Forward a delegated prompt to a fresh headless Codex run.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
-    "Effort levels: " + EFFORTS.join("|") + ". Model aliases: spark -> gpt-5.3-codex-spark.",
+    "Effort levels: " + EFFORTS.join("|") + (MODEL_ALIASES.size ? ". Model aliases: " + [...MODEL_ALIASES.entries()].map(([k, v]) => `${k} -> ${v}`).join(", ") + "." : "."),
   ].join("\n");
 }
 

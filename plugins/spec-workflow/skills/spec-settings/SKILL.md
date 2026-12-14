@@ -1,12 +1,12 @@
 ---
 name: spec-settings
-description: "Show and change the operator's settings for the spec-workflow plugin: the TypeSafe API key, and the routing defaults (mode, menu, vendor map, ceiling) that spec-flow, spec-ralplan and spec-ralph pass to every new run. Use when the operator asks to set, replace or check the TypeSafe or Jev API key, to turn model routing on, off or to shadow, to change the model and effort of a routing tier or the vendor that runs a tier, or says 'settings', 'configure routing' or 'plugin settings'. It writes two files under ~/.config, makes no paid call and changes no run."
+description: "Show and change the operator's settings for the spec-workflow plugin: the TypeSafe API key, --auto mode, JSON stage/role model presets (RALPLAN, RALPH executor/attester/visual/gate), and effort-only routing defaults (mode, effort ladders, ceiling) that spec-flow, spec-environment, spec-ralplan and spec-ralph pass to every new run. Use when the operator asks to set, replace or check the TypeSafe or Jev API key, toggle auto mode, turn effort-only routing on/off/shadow, adjust model presets or effort tiers, or says 'settings', 'configure routing' or 'plugin settings'. It writes two files under ~/.config, makes no paid call and changes no run."
 argument-hint: "[show]"
 ---
 
 # Spec Settings
 
-One menu for what every new run inherits. Every change is one command of `review-tracker/bin/spec-settings.mjs`: it checks the value with the tracker's own validators before it writes, so nothing can be saved that a run would later be refused for.
+One menu for what every new run inherits. Default provider capabilities, stage/role model presets (including `stages.build.visual` = `codex:gpt-6.1-terra`), and model-aware effort ladders live in `review-tracker/server/models.json` and `review-tracker/server/routing-menu.json`; `~/.config/spec-workflow/settings.json` holds your overrides. Every change runs through `review-tracker/bin/spec-settings.mjs`, which validates against the tracker's own schemas before writing.
 
 The script is `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs` (below: `spec-settings`). It makes no tracker call and no model call.
 
@@ -15,15 +15,18 @@ The script is `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.m
 
 | Choice | Ask for | Run |
 |---|---|---|
-| **TypeSafe API key** | see "The key" below | `key set -`, then `key status` |
-| **Routing mode** | `off`, `shadow` (decide and record each choice, run the fixed settings) or `live` (run the routed model and effort) | `set routing <off|shadow|live>` |
-| **Menu tiers and vendor map** | per CLI and tier (`quick`, `standard`, `high`): the model and the effort; per tier: `claude`, `codex`, `agy` or `run` (the run's own executor) | `set routing-menu <file.json|->` for a whole menu, `set executor-vendor <tier=vendor,...>` for the map alone |
-| **Routing ceiling** | the highest tier routing may choose on its own: `quick`, `standard` or `high` | `set routing-ceiling <quick|standard|high>` |
-| **Reset to defaults** | confirm first: it removes every saved routing setting and leaves the key | `unset <routing|routing-ceiling|routing-menu>`, once for each |
+| **TypeSafe API key** | see "The key" below | `key set -`, then `key status` (or `key clear` to remove) |
+| **Auto mode (`--auto`)** | `on` or `off` (auto-selects `(Recommended)` options between stages and inside `spec-ralplan`, `spec-environment`, and `spec-ralph` after `spec-interview` approves the spec) | `set auto <on\|off\|true\|false>` |
+| **Routing mode** | `off`, `shadow` (decide and record each effort tier, run fixed settings) or `live` (dynamically adjust effort per turn while keeping configured providers and model families fixed) | `set routing <off\|shadow\|live>` |
+| **Effort ladders & menu** | per provider or normalized model family and tier (`quick`, `standard`, `high`): the effort level | `set effort-tier <cli-or-model>:<tier>=<effort>[,...]`, or `set routing-menu <file.json\|->` for a whole effort-only menu |
+| **Routing ceiling** | the highest tier effort routing may choose on its own: `quick`, `standard` or `high` | `set routing-ceiling <quick\|standard\|high>` |
+| **Stage & role models** | RALPLAN per-provider models, RALPH executor / attester / visual (`gpt-6.1-terra`) / wave-gate lanes, or a full `stage_models` JSON file | `set ralplan-model <provider>=<model>[,...]`, `set ralph-executor <provider>[:<model>]`, `set ralph-attester <provider>[:<model>]`, `set ralph-visual <provider>[:<model>]`, `set ralph-gate <lane>:<role>=<model>[,...]`, or `set stage-models <file.json\|->` |
+| **Migrate legacy settings** | rewrite an older `settings.json` that still holds `executor_vendor` or per-tier `model` entries | `migrate` |
+| **Reset to defaults** | confirm first: removes saved settings and leaves the TypeSafe key intact | `unset <auto\|routing\|routing-ceiling\|routing-menu\|stage-models>`, once for each |
 | **Done** | | |
 
 3. When the script exits non-zero, show its stderr verbatim, change nothing else, and ask again.
 
 **The key.** Recommend that the operator write it from their own terminal, so that it never enters this session: `printf '%s' '<key>' | node <script> key set -`. When they paste it in chat instead, write it with `key set -` fed by a quoted heredoc. Never echo the key, repeat it in a reply, pass it as an argument, or put it in a file name. `TYPESAFE_API_KEY` in the tracker's environment still comes first, and `key clear` removes the saved key.
 
-**What the settings do.** `spec-flow`, `spec-ralplan` and `spec-ralph` pass the saved arguments (`spec-settings args`) to every new run unless the operator sets routing differently for that run, and spec-flow shows them in its brief. A run already created keeps the settings it was created with. `SPEC_ROUTING=off` in the tracker's environment overrides every mode. `live` makes one TypeSafe request per executor iteration, attestation and routed review lane, so without a key every routed call falls back to the run's fixed settings.
+**What the settings do.** `spec-flow`, `spec-environment`, `spec-ralplan` and `spec-ralph` pass the saved arguments (`spec-settings args`, with optional `--stage flow|environment|plan|build`) to every new run unless the operator overrides them with flags for that run, and `spec-flow` shows them in its brief. A run already created keeps the settings it was created with. `SPEC_ROUTING=off` in the tracker's environment overrides every routing mode. `live` makes one TypeSafe request per turn to choose the effort tier; without a key, every routed call falls back to the run's fixed effort while keeping configured providers and models intact.

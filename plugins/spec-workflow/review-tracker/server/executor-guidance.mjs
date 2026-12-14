@@ -1,8 +1,4 @@
-const modelProfiles = {
-  "codex/gpt-6.2-sol": "Report the before result, the after result, and the unverified behavior as three separate lines. State exact exit codes when available. Treat a skipped phase as unverified.",
-  "claude/claude-sonnet-5-5": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available.",
-  "agy/gemini-4-neon-medium": "Tie every verification claim to an observed result. Give before, after, and an explicit coverage limitation. Use exact exit codes when available.",
-};
+import { guidanceProfileFor } from "./model-config.mjs";
 
 const policies = {
   off: {},
@@ -21,12 +17,18 @@ export function guidancePolicy(name = "off") {
 
 export function launchConfiguration({ vendor, model, effort, advisor = null, guidance = "off" }) {
   guidancePolicy(guidance);
-  const text = guidance === "model-v1" ? modelProfiles[`${vendor}/${model}`] : policies[guidance][vendor];
-  return { vendor, model: model ?? null, effort: effort ?? null, advisor,
-    model_source: model ? "explicit" : "companion_default", guidance: text ? guidance : "off" };
+  const text = guidance === "model-v1" ? guidanceProfileFor(vendor, model) : policies[guidance][vendor];
+  return {
+    vendor,
+    model: model ?? null,
+    effort: effort ?? null,
+    advisor,
+    model_source: model ? "explicit" : "companion_default",
+    guidance: text ? guidance : "off",
+  };
 }
 
 export function guidanceText(effective) {
-  if (effective.guidance === "model-v1") return modelProfiles[`${effective.vendor}/${effective.model}`] ?? "";
+  if (effective.guidance === "model-v1") return guidanceProfileFor(effective.vendor, effective.model);
   return policies[effective.guidance]?.[effective.vendor] ?? "";
 }

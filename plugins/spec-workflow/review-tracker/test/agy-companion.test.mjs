@@ -292,21 +292,21 @@ test("model-config, prompts, routing menu, and Rex event helpers support agy", (
   assert.match(effortError("agy", "ultra"), /must be one of/);
 
   const buildCfg = resolveModelConfig("build", "agy", {}, {});
-  assert.equal(buildCfg.model, "gemini-4-neon-medium");
+  assert.equal(buildCfg.model, "gemini-4-neon-high");
   const planCfg = resolveModelConfig("plan", "agy", {}, {});
-  assert.equal(planCfg.model, "gemini-4-neon-high");
+  assert.equal(planCfg.model, "gemini-4-carbon-high");
   assert.equal(planCfg.effort, "high");
 
   const def = defaultMenu();
   assert.ok(Array.isArray(def.agy) && def.agy.length === 3);
-  const validWithAgy = validateMenu(def, { effortError, executor: "agy", vendors: ["codex"] });
+  const validWithAgy = validateMenu(def, { effortError, vendors: ["agy", "codex"] });
   assert.equal(validWithAgy.ok, true, validWithAgy.error);
 
-  // Backwards compatibility: existing menu without agy still validates when agy is not reached
-  const legacy = { claude: def.claude, codex: def.codex, executor_vendor: def.executor_vendor };
-  const validLegacy = validateMenu(legacy, { effortError, executor: "claude", vendors: ["codex"] });
-  assert.equal(validLegacy.ok, true, validLegacy.error);
-  const missingAgy = validateMenu(legacy, { effortError, executor: "agy", vendors: ["codex"] });
+  // Backwards compatibility: minimal effort-only menu without agy still validates when agy is not reached
+  const minimal = { claude: def.claude, codex: def.codex };
+  const validMinimal = validateMenu(minimal, { effortError, vendors: ["claude", "codex"] });
+  assert.equal(validMinimal.ok, true, validMinimal.error);
+  const missingAgy = validateMenu(minimal, { effortError, vendors: ["agy", "codex"] });
   assert.equal(missingAgy.ok, false);
   assert.match(missingAgy.error, /routing_menu\.agy/);
 
@@ -352,9 +352,8 @@ test("model-config, prompts, routing menu, and Rex event helpers support agy", (
   assert.deepEqual(readOnlySettings("/repo", { sandboxed: false }).permissions.deny, ["write_file(*)", "command(*)", "unsandboxed(*)"]);
 });
 
-test("router pickVendor selects explicit high=agy even when the run default executor is claude", () => {
-  const def = defaultMenu();
-  const menu = { ...def, executor_vendor: { quick: "run", standard: "run", high: "agy" } };
+test("effort-only router keeps agy provider and model family fixed while syncing intra-family effort suffixes", () => {
+  const menu = defaultMenu();
   const q = questions();
   const legendOf = (name) => Object.fromEntries(q[name].criteria.map((c, i) => [String(i), c]));
   const score = (name, val) => ({
@@ -364,12 +363,13 @@ test("router pickVendor selects explicit high=agy even when the run default exec
     legend: legendOf(name),
     probabilities: { "0": 0, "1": 0, "2": 0, "3": 0, "4": 1 },
   });
-  const decision = {
+  const neonHigh = {
     point: "executor",
     role: "executor",
     mode: "live",
+    effort_only: true,
     policy_version: "routing-policy-v1",
-    fixed_choice: { vendor: "claude", model: "claude-sonnet-5-5", effort: "high", tier: null },
+    fixed_choice: { vendor: "agy", model: "gemini-4-neon-high", effort: "high", tier: null },
     facts: { protected: false, streak: 0, iteration: 1, replan: false, prev_tier: null, min_tier: null, fixed_reason: null, locked_vendor: null, tests_docs_only: false, changed_lines: 200 },
     answers: {
       complexity: score("complexity", 4),
@@ -377,17 +377,37 @@ test("router pickVendor selects explicit high=agy even when the run default exec
       needs_deep_reasoning: { type: "noul", noul: 0.9 },
       touches_stakes: { type: "noul", noul: 0.1 },
     },
-    routed: { vendor: "agy", model: "gemini-4-neon-high", effort: "high", tier: "high" },
-    ran: { vendor: "agy", model: "gemini-4-neon-high", effort: "high", tier: "high" },
+    routed: { vendor: "agy", model: "gemini-4-neon-xhigh", effort: "xhigh", tier: "high" },
+    ran: { vendor: "agy", model: "gemini-4-neon-xhigh", effort: "xhigh", tier: "high" },
   };
-  const replayed = replayDecision(decision, null, { menu });
+  const replayed = replayDecision(neonHigh, null, { menu });
   assert.equal(replayed.fallback, null, JSON.stringify(replayed));
   assert.equal(replayed.routed.vendor, "agy");
-  assert.equal(replayed.routed.model, "gemini-4-neon-high");
-  assert.equal(replayed.routed.effort, "high");
+  assert.equal(replayed.routed.model, "gemini-4-neon-xhigh");
+  assert.equal(replayed.routed.effort, "xhigh");
   assert.equal(replayed.ran.vendor, "agy");
-  assert.equal(replayed.ran.model, "gemini-4-neon-high");
-  assert.equal(replayed.trace.vendor_reason, "executor_vendor high -> agy");
+  assert.equal(replayed.ran.model, "gemini-4-neon-xhigh");
+  assert.equal(replayed.trace.vendor_reason, "configured provider");
+
+  // Carbon flagship uses low/medium/high ladder and never switches to neon or requests xhigh
+  const carbonStd = {
+    ...neonHigh,
+    point: "plan_review",
+    role: "discover",
+    fixed_choice: { vendor: "agy", model: "gemini-4-carbon-high", effort: "high", tier: null },
+    facts: { ...neonHigh.facts, iteration: null },
+    answers: {
+      complexity: score("complexity", 2),
+      capability_deserved: score("capability_deserved", 2),
+      needs_deep_reasoning: { type: "noul", noul: 0.1 },
+      touches_stakes: { type: "noul", noul: 0.1 },
+    },
+  };
+  const replayedCarbon = replayDecision(carbonStd, null, { menu });
+  assert.equal(replayedCarbon.fallback, null);
+  assert.equal(replayedCarbon.routed.vendor, "agy");
+  assert.equal(replayedCarbon.routed.model, "gemini-4-carbon-medium");
+  assert.equal(replayedCarbon.routed.effort, "medium");
 });
 
 test("review-tracker create_run and assign_task resolve agy companion and idle timeout", async () => {

@@ -33,9 +33,9 @@ const { tools, setLegacyRules } = await import(path.join(SERVER, "review-tracker
 setLegacyRules(true);
 const F = flow({ tools, root });
 
-// the default menu of plan P-1.1, written out
-const CLAUDE = { quick: ["claude-haiku-5-5", "high"], standard: ["claude-sonnet-5-5", "high"], high: ["claude-opus-5-5", "medium"] };
-const CODEX = { quick: ["gpt-6.2-sol", "low"], standard: ["gpt-6.2-sol", "medium"], high: ["gpt-6.2-sol", "high"] };
+// the effort-only default menu (when executor_model / attester_model are null, provider fallbacks low/medium/high apply)
+const CLAUDE = { quick: [null, "low"], standard: [null, "medium"], high: [null, "high"] };
+const CODEX = { quick: "low", standard: "medium", high: "high" };
 // the plans the pins build on
 const PLAN_ONE = makePlan({ slug: "floors", steps: [{ files: "src/a.mjs", check: "test -f README.md" }] });
 // the step's own Files name the protected path
@@ -62,7 +62,7 @@ test("P-6.1 a task whose step Files name a protected path launches the executor 
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   pinRan(t, "P-6.1");
 });
 
@@ -84,7 +84,7 @@ test("P-6.2 with the fake at stakes 0.4 and no protected path the executor launc
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.match(att.trace.guards[0].why, /touches_stakes/);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   pinRan(t, "P-6.2");
 });
 
@@ -104,7 +104,7 @@ test("P-6.3 with the fake at stakes 0.1 and no protected path the executor and t
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), []);
   assert.equal(att.routed.tier, "quick");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.quick[0], effort: CODEX.quick[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.quick });
   pinRan(t, "P-6.3");
 });
 
@@ -124,7 +124,7 @@ test("P-6.4 a step that names no protected path but whose iteration diff changes
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   pinRan(t, "P-6.4");
 });
 
@@ -160,7 +160,7 @@ test("P-6.6 with routing_ceiling quick and a protected task the floor still laun
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   pinRan(t, "P-6.6");
 });
 
@@ -208,7 +208,7 @@ test("P-6.8 a protected diff in iteration 1 (approved, check failed) and a tests
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   const rows = log.lines().filter((l) => l.state.point === "attester").at(-1).state.diffstat;
   assert.ok(rows.some((r) => r.path === "src/golden.json"));
   assert.ok(rows.some((r) => r.path === "tests/a.test.mjs"));
@@ -227,7 +227,7 @@ test("P-6.9 a step whose Files name a protected path while its iteration changes
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);
   assert.equal(att.routed.tier, "high");
-  assert.deepEqual(F.settings(at.command), { model: CODEX.high[0], effort: CODEX.high[1] });
+  assert.deepEqual(F.settings(at.command), { effort: CODEX.high });
   const rows = log.lines().filter((l) => l.state.point === "attester").at(-1).state.diffstat;
   assert.deepEqual(rows, [{ path: "tests/a.test.mjs", added: 1, removed: 0 }]);
   pinRan(t, "P-6.9");

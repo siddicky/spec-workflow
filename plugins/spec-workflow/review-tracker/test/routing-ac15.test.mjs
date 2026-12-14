@@ -145,17 +145,24 @@ const guards = (d) => d.trace.guards.map((g) => g.guard);
 // ---- the pins
 const companionOf = (cmd) => /node '([^']+)'/.exec(cmd)?.[1] ?? null;
 
-test("P-15.1 shadow, cycle 1: each review assignment makes no request and records one decision fixed `cycle 1`", (t) => {
+test("P-15.1 shadow, cycle 1: each review assignment makes one request with whole-plan diffstat, records a shadow plan_review decision and runs the off command", (t) => {
   const log = begin();
   const r = new Review("p151", { routing: "shadow" });
+  const off = new Review("p151-off", { routing: "off" });
+  const expectedLines = PLAN.split("\n").length;
   for (const lane of ["codex", "claude-blind"]) {
     const before = r.decisions().length;
     const a = delta(log, () => r.assign(lane));
-    assert.equal(a.requests, 0, lane);
+    assert.equal(a.requests, 1, lane);
     const added = r.decisions().slice(before);
     assert.equal(added.length, 1, lane);
-    assert.equal(added[0].fixed, "cycle 1", lane);
+    assert.equal(added[0].point, "plan_review", lane);
+    assert.equal(added[0].mode, "shadow", lane);
+    assert.equal(added[0].fixed, undefined, lane);
     assert.equal(added[0].lane, lane);
+    assert.deepEqual(added[0].state.diffstat, [{ path: "demo.plan.md", added: expectedLines, removed: 0 }], lane);
+    assert.deepEqual(added[0].ran, added[0].fixed_choice, lane);
+    assert.equal(norm(a.value.command, r), norm(off.assign(lane).command, off), `${lane} command differs from off`);
   }
   pinRan(t, "P-15.1");
 });
@@ -182,39 +189,41 @@ test("P-15.2 shadow, cycle 2: each review makes one request, adds one plan_revie
   pinRan(t, "P-15.2");
 });
 
-test("P-15.3 live, fake (0, 0): the cycle-2 codex command launches gpt-6.2-sol / medium in all four places", (t) => {
+test("P-15.3 live, fake (0, 0): the cycle-2 codex command keeps configured gpt-6.2-astra with routed standard effort medium in all four places", (t) => {
   const log = begin({ complexity: 0, capability: 0 });
   const r = new Review("p153", { routing: "live" }).toCycle(2);
   const off = new Review("p153-off", { routing: "off" }).toCycle(2);
   const a = r.assign("codex");
   const o = off.assign("codex");
-  assert.deepEqual(launch(a.command), allFour("gpt-6.2-sol", "medium"));
+  assert.deepEqual(launch(a.command), allFour("gpt-6.2-astra", "medium"));
   assert.deepEqual([companionOf(a.command), a.lane, a.role], [companionOf(o.command), o.lane, o.role]);
   const d = lastDecision(r, "codex", 2);
   assert.equal(d.trace.tier, "quick");
   assert.equal(d.ran.tier, "standard");
+  assert.equal(d.trace.vendor_reason, "configured provider");
   assert.ok(guards(d).includes("review floor"));
   assert.deepEqual(d.ran, d.routed);
   assert.equal(log.count(), 1);
   pinRan(t, "P-15.3");
 });
 
-test("P-15.4 live, fake (4, 4): the cycle-2 claude-blind command launches claude-opus-5-5 / medium; companion, lane and role are the off run's; the lane's saved settings are unchanged", (t) => {
+test("P-15.4 live, fake (4, 4): the cycle-2 claude-blind command keeps claude-opus-5-5 and routes effort to high; companion, lane and role are the off run's; the lane's saved settings are unchanged", (t) => {
   begin({ complexity: 4, capability: 4 });
-  const r = new Review("p154", { routing: "live" }).toCycle(2);
-  const off = new Review("p154-off", { routing: "off" }).toCycle(2);
+  const lanes = [CODEX, { ...BLIND, effort: "low" }];
+  const r = new Review("p154", { routing: "live", lanes }).toCycle(2);
+  const off = new Review("p154-off", { routing: "off", lanes }).toCycle(2);
   const a = r.assign("claude-blind");
   const o = off.assign("claude-blind");
-  assert.deepEqual(launch(a.command), allFour("claude-opus-5-5", "medium"));
+  assert.deepEqual(launch(a.command), allFour("claude-opus-5-5", "high"));
   assert.equal(lastDecision(r, "claude-blind", 2).ran.tier, "high");
   assert.deepEqual([companionOf(a.command), a.lane, a.role], [companionOf(o.command), o.lane, o.role]);
   const lane = run("status", { run_id: r.id }).lanes["claude-blind"];
-  assert.deepEqual([lane.model, lane.effort], ["claude-opus-5-5", "high"]);
-  assert.deepEqual(launch(o.command), FIXED_BLIND);
+  assert.deepEqual([lane.model, lane.effort], ["claude-opus-5-5", "low"]);
+  assert.deepEqual(launch(o.command), allFour("claude-opus-5-5", "low"));
   pinRan(t, "P-15.4");
 });
 
-test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 codex review launches the menu's standard entry", (t) => {
+test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 codex review launches the menu's standard effort with configured model", (t) => {
   begin({ complexity: 4, capability: 4 }); // routes above standard unless the ceiling holds it
   const menu = router.defaultMenu();
   menu.codex.find((e) => e.tier === "standard").effort = "high";
@@ -227,7 +236,7 @@ test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 code
   assert.deepEqual(status.menu, menu);
   assert.equal(status.ceiling, "standard");
   r.toCycle(2);
-  assert.deepEqual(launch(r.assign("codex").command), allFour("gpt-6.2-sol", "high"));
+  assert.deepEqual(launch(r.assign("codex").command), allFour("gpt-6.2-astra", "high"));
   assert.equal(lastDecision(r, "codex", 2).ran.tier, "standard");
   pinRan(t, "P-15.5");
 });
@@ -235,12 +244,13 @@ test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 code
 test("P-15.6 create_run refuses each invalid routing setting naming the entry and leaves no run directory; with no routing it records shadow under the fake and off with no key", (t) => {
   begin();
   const cases = [
-    ["codex quick effort max", (m) => { m.codex.find((e) => e.tier === "quick").effort = "max"; }, '"max"'],
+    ["codex quick effort ultra", (m) => { m.codex.find((e) => e.tier === "quick").effort = "ultra"; }, '"ultra"'],
     ["claude tier list {}", (m) => { m.claude = {}; }, "{}"],
-    ["model default", (m) => { m.claude.find((e) => e.tier === "standard").model = "default"; }, '"default"'],
-    ["model with a space", (m) => { m.claude.find((e) => e.tier === "standard").model = "bad model"; }, '"bad model"'],
-    ["executor_vendor.quick grok", (m) => { m.executor_vendor.quick = "grok"; }, '"grok"'],
-    ["codex reachable with no codex list", (m) => { m.executor_vendor.quick = "codex"; delete m.codex; }, "codex"],
+    ["per-tier model refused", (m) => { m.claude.find((e) => e.tier === "standard").model = "claude-sonnet-5-5"; }, "is not allowed here"],
+    ["models key default", (m) => { m.models.default = m.claude; }, "default"],
+    ["models key with a space", (m) => { m.models["bad model"] = m.claude; }, "bad model"],
+    ["executor_vendor refused", (m) => { m.executor_vendor = { quick: "run", standard: "run", high: "run" }; }, "executor_vendor"],
+    ["gemini-4-carbon unsupported xhigh", (m) => { m.models["gemini-4-carbon"].find((e) => e.tier === "high").effort = "xhigh"; }, '"xhigh"'],
   ];
   let n = 0;
   const attempt = (args) => {
@@ -301,8 +311,8 @@ test("P-15.7 the cycle-2 request holds exactly the eight plan-review fields: the
   pinRan(t, "P-15.7");
 });
 
-test("P-15.8 a pr-stage run in cycle 2 and a ralplan run in cycle 4 make no request, run the off command and record the stage or cycle reason", (t) => {
-  const log = begin();
+test("P-15.8 a pr-stage run in cycle 2 makes no request with `stage pr`, while a ralplan run in cycle 4 is routed effort-only", (t) => {
+  const log = begin({ complexity: 4, capability: 4 });
   const pr = new Review("p158-pr", { routing: "live", skeleton_stage: "pr" }).toCycle(2);
   const prOff = new Review("p158-pr-off", { routing: "off", skeleton_stage: "pr" }).toCycle(2);
   const a = delta(log, () => pr.assign("codex"));
@@ -310,22 +320,24 @@ test("P-15.8 a pr-stage run in cycle 2 and a ralplan run in cycle 4 make no requ
   assert.equal(lastDecision(pr, "codex", 2).fixed, "stage pr");
   assert.equal(norm(a.value.command, pr), norm(prOff.assign("codex").command, prOff));
   const four = new Review("p158-c4", { routing: "live", cycle_cap: 4 }).toCycle(4);
-  const fourOff = new Review("p158-c4-off", { routing: "off", cycle_cap: 4 }).toCycle(4);
   const b = delta(log, () => four.assign("codex"));
-  assert.equal(b.requests, 0);
-  assert.equal(lastDecision(four, "codex", 4).fixed, "cycle 4");
-  assert.equal(norm(b.value.command, four), norm(fourOff.assign("codex").command, fourOff));
+  assert.equal(b.requests, 1);
+  const d4 = lastDecision(four, "codex", 4);
+  assert.equal(d4.fixed, undefined);
+  assert.equal(d4.ran.tier, "high");
+  assert.deepEqual(launch(b.value.command), allFour("gpt-6.2-astra", "high"));
   pinRan(t, "P-15.8");
 });
 
 test("P-15.9 assign_task stays synchronous in live: the routed cycle-2 review returns a plain object whose command is readable without await", (t) => {
-  begin();
+  begin({ complexity: 4, capability: 4 });
   const r = new Review("p159", { routing: "live" }).toCycle(2);
   const a = r.assign("codex");
   assert.equal(typeof a.then, "undefined");
   assert.equal(Object.getPrototypeOf(a), Object.prototype);
   assert.equal(typeof a.command, "string");
   assert.notDeepEqual(launch(a.command), FIXED_CODEX, "the review was not routed");
+  assert.deepEqual(launch(a.command), allFour("gpt-6.2-astra", "high"));
   // test/lane-mode.test.mjs and test/lane-mcp.test.mjs are not edited by this plan
   try {
     const changed = execFileSync("git", ["status", "--porcelain", "--", "test/lane-mode.test.mjs", "test/lane-mcp.test.mjs"], { cwd: path.join(TD, ".."), encoding: "utf8" });
@@ -336,10 +348,12 @@ test("P-15.9 assign_task stays synchronous in live: the routed cycle-2 review re
   pinRan(t, "P-15.9");
 });
 
-test("P-15.10 a lane with no model or effort is routed and a muse lane is fixed `no menu for muse`; neither is invalid input", (t) => {
+test("P-15.10 a lane with no model or effort is routed effort-only and a muse lane omitted from the menu is fixed `no menu for muse`; neither is invalid input", (t) => {
   const log = begin();
   const lanes = [{ lane: "codex", role: "verify" }, { lane: "muse", role: "verify" }];
-  const r = new Review("p1510", { routing: "live", lanes }).toCycle(2);
+  const noMuseMenu = router.defaultMenu();
+  delete noMuseMenu.muse;
+  const r = new Review("p1510", { routing: "live", lanes, routing_menu: noMuseMenu }).toCycle(2);
   const off = new Review("p1510-off", { routing: "off", lanes }).toCycle(2);
   const codex = delta(log, () => r.assign("codex"));
   assert.equal(codex.requests, 1);
@@ -349,7 +363,8 @@ test("P-15.10 a lane with no model or effort is routed and a muse lane is fixed 
   assert.equal(d.fallback, undefined);
   assert.equal(d.fixed, undefined);
   assert.equal(d.ran.tier, "standard");
-  assert.deepEqual(launch(codex.value.command), allFour("gpt-6.2-sol", "medium"));
+  assert.equal(d.ran.model, null);
+  assert.deepEqual(launch(codex.value.command), { flag_model: null, flag_effort: "medium", env_model: null, env_effort: null });
   const muse = delta(log, () => r.assign("muse"));
   assert.equal(muse.requests, 0);
   const m = lastDecision(r, "muse", 2);
@@ -359,17 +374,20 @@ test("P-15.10 a lane with no model or effort is routed and a muse lane is fixed 
   pinRan(t, "P-15.10");
 });
 
-test("P-15.11 live lane settings that match no menu entry: every cycle-1 command is the off run's, fixed `cycle 1`, ran equal to fixed_choice, no request", (t) => {
-  const log = begin();
+test("P-15.11 live cycle-1 review routes effort-only on whole-plan diffstat while keeping configured models and fixed_choice", (t) => {
+  const log = begin({ complexity: 0, capability: 0 });
   const r = new Review("p1511", { routing: "live" });
-  const off = new Review("p1511-off", { routing: "off" });
-  for (const lane of ["codex", "claude-blind"]) {
+  const expectedLines = PLAN.split("\n").length;
+  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-5"]]) {
     const a = delta(log, () => r.assign(lane));
-    assert.equal(a.requests, 0, lane);
-    assert.equal(norm(a.value.command, r), norm(off.assign(lane).command, off), lane);
+    assert.equal(a.requests, 1, lane);
     const d = lastDecision(r, lane, 1);
-    assert.equal(d.fixed, "cycle 1");
-    assert.deepEqual(d.ran, d.fixed_choice);
+    assert.equal(d.fixed, undefined, lane);
+    assert.equal(d.ran.tier, "standard", lane);
+    assert.equal(d.ran.model, model, lane);
+    assert.equal(d.ran.effort, "medium", lane);
+    assert.deepEqual(d.state.diffstat, [{ path: "demo.plan.md", added: expectedLines, removed: 0 }], lane);
+    assert.deepEqual(launch(a.value.command), allFour(model, "medium"), lane);
   }
   assert.deepEqual(r.decisions().find((d) => d.lane === "codex").fixed_choice, { vendor: "codex", model: "gpt-6.2-astra", effort: "medium", tier: null });
   pinRan(t, "P-15.11");

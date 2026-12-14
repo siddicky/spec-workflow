@@ -172,11 +172,19 @@ test("P-10.6 a gate run's tracker copy with a fixed closing-gate decision's rout
   const logEnv = { REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_ROUTING_FAKE_LOG: log.file };
   const gateDs = read(s.gateFile).routing.decisions;
   assert.equal(cli(["replay", s.gateFile], logEnv).status, 0, "the stored gate run agrees");
-  const i = gateDs.findIndex((d) => d.fixed === "closing gate");
+  const i = gateDs.findIndex((d) => d.cycle === 2);
+  assert.ok(i >= 0, "closing gate cycle 2 decision exists");
+  assert.equal(gateDs[i].fixed, undefined, "closing gate is effort-routed");
   const r = cli(["replay", withDecision(s.gateFile, i, (d) => (d.routed.model = "tampered-model"))], logEnv);
   assert.equal(r.status, 1);
   assert.equal(r.out.differ, 1);
   assert.deepEqual(r.out.differing_ids, [gateDs[i].id]);
+  // tampering a fixed gate decision's routed.model is also detected with no request
+  const fixedGate = router.decide(validRequest("gate", { facts: { fixed_reason: "missing gate facts" } }));
+  const rf = cli(["replay", trackerOf([{ ...fixedGate, routed: { ...fixedGate.routed, model: "tampered-model" } }])], logEnv);
+  assert.equal(rf.status, 1);
+  assert.equal(rf.out.differ, 1);
+  assert.deepEqual(rf.out.differing_ids, [fixedGate.id]);
   // the same for a fallback `timeout`: the build's attester decision whose request timed out
   const own = read(s.b.run.state_file).routing.decisions;
   const j = own.findIndex((d) => d.fallback === "timeout");
@@ -228,8 +236,8 @@ test("P-10.8 fixed decisions with a minimum tier, a tampered D7 ran, a caught de
   resetRouting();
   const fixed = router.decide(validRequest("plan_review", { facts: { fixed_reason: "attests F-001", min_tier: "high" } }));
   assert.equal(fixed.fixed, "attests F-001");
-  const highEntry = menu.codex.find((e) => e.tier === "high");
-  assert.notEqual(fixed.fixed_choice.model, highEntry.model);
+  const highEntry = router.effortOf(menu, "codex", fixed.fixed_choice.model, "high");
+  assert.notEqual(fixed.fixed_choice.effort, highEntry.effort);
   assert.equal(cli(["replay", trackerOf([fixed])]).status, 0);
   const high = { vendor: "codex", model: highEntry.model, effort: highEntry.effort, tier: "high" };
   const r = cli(["replay", trackerOf([{ ...fixed, ran: high }])]);
@@ -269,7 +277,7 @@ test("P-10.8 fixed decisions with a minimum tier, a tampered D7 ran, a caught de
   await F.assignIteration(b, "T-2");
   resetRouting();
   const [lo, hi] = F.decisionsOf(b, "executor");
-  assert.deepEqual([lo.routed.tier, lo.routed.model, lo.routed.effort], ["quick", "claude-haiku-5-5", "medium"]);
+  assert.deepEqual([lo.routed.tier, lo.routed.model, lo.routed.effort], ["quick", null, "medium"]);
   assert.deepEqual([hi.routed.tier, hi.trace.guards.map((g) => g.guard)], ["standard", ["ceiling"]]);
   const rm = cli(["replay", b.run.state_file]);
   assert.equal(rm.status, 0, rm.stderr);

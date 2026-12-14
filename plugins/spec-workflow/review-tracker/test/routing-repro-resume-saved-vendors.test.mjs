@@ -49,18 +49,17 @@ test("P-1.4 checks a changed menu against the saved vendors on resume", async (t
 
   const changedMenu = {
     claude: [
-      { tier: "quick", model: "claude-haiku-5-5", effort: "medium" },
-      { tier: "standard", model: "claude-sonnet-5-5", effort: "high" },
-      { tier: "high", model: "claude-opus-5-5", effort: "medium" },
+      { tier: "quick", effort: "low" },
+      { tier: "standard", effort: "medium" },
+      { tier: "high", effort: "high" },
     ],
-    executor_vendor: { quick: "run", standard: "run", high: "run" },
   };
   const originalMenu = {
     ...changedMenu,
     codex: [
-      { tier: "quick", model: "gpt-6.2-sol", effort: "low" },
-      { tier: "standard", model: "gpt-6.2-sol", effort: "medium" },
-      { tier: "high", model: "gpt-6.2-sol", effort: "high" },
+      { tier: "quick", effort: "low" },
+      { tier: "standard", effort: "medium" },
+      { tier: "high", effort: "high" },
     ],
   };
   const args = {
@@ -70,6 +69,7 @@ test("P-1.4 checks a changed menu against the saved vendors on resume", async (t
   const vendors = {
     executor: "claude",
     attester: "muse",
+    visual_provider: "claude",
     gate_lanes: [{ lane: "claude", role: "verify" }, { lane: "muse", role: "discover" }],
   };
 

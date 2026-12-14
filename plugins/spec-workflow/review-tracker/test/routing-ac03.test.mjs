@@ -190,8 +190,8 @@ test("P-3.2 with the fake at complexity 0 and capability 0 both shadow decisions
   assert.equal(att.routed.tier, "quick");
   assert.equal(ex.mode, "shadow");
   assert.equal(att.mode, "shadow");
-  assert.deepEqual(ex.ran, { vendor: "claude", model: null, effort: "xhigh", tier: null });
-  assert.deepEqual(att.ran, { vendor: "codex", model: null, effort: "low", tier: null });
+  assert.deepEqual(ex.ran, { vendor: "claude", model: null, effort: "high", tier: null });
+  assert.deepEqual(att.ran, { vendor: "codex", model: null, effort: "medium", tier: null });
   pinRan(t, "P-3.2");
 });
 
@@ -208,7 +208,7 @@ test("P-3.3 a live run with a slow, failing, unsure or keyless router assigns an
   resetRouting();
   const off = await offCommands();
   const offIter = launchOf(laneOf(off.off, off.lane.lane_id).launch_spec.args);
-  assert.deepEqual(offIter, { "--executor-lane": "claude", "--executor-model": null, "--executor-effort": "xhigh" });
+  assert.deepEqual(offIter, { "--executor-lane": "claude", "--executor-model": null, "--executor-effort": "high" });
   const offAttest = settings(off.at.command);
   for (const [label, cfg, ok] of failures) {
     setFake(cfg);

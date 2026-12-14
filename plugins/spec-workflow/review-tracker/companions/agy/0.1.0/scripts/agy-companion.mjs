@@ -9,16 +9,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
 import { readOnlySandbox } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureAgyLaneServer } from "../../../_shared/lane-mcp.mjs";
 
 const AGY_BIN = process.env.AGY_BIN || "agy";
-// Reviews and builds run on the owner's chosen model unless a caller passes --model.
-// AGY_COMPANION_MODEL overrides; set it to "" to use agy's own default.
-const DEFAULT_MODEL = process.env.AGY_COMPANION_MODEL ?? "gemini-4-neon-medium";
-const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
+// Model defaults and allowed effort levels come from server/models.json (+ settings.json / AGY_COMPANION_MODEL).
+const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS } = loadCompanionDefaults("agy");
 const SCOPES = ["auto", "working-tree", "branch"];
 // agy permission rules use `action(target)` wildcard syntax with Deny > Ask > Allow precedence across all presets.
 // Always deny file writes; when no OS read-only sandbox (macOS sandbox-exec) wraps the process, also deny shell
