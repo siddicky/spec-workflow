@@ -571,3 +571,151 @@ for (const [name, failure, kind] of reportReadCases) {
     assert.equal(saved.repro.unresolved_kind, kind);
   });
 }
+
+{
+  const pytestCmd = "pytest tests/test_x.py";
+  const todoTap = `TAP version 13
+# Subtest: a
+ok 1 - a # TODO
+  ---
+  duration_ms: 0.2
+  type: 'test'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 1
+# duration_ms 5.1
+`;
+  const diagnostics = {
+    "Node errno": "Error: listen EADDRINUSE: address already in use :::8080",
+    "Python traceback": "Traceback (most recent call last):\n  File \"conftest.py\", line 3\nOSError: [Errno 98] Address already in use",
+    "bare errno code": "listen EADDRINUSE :::8080",
+    "lowercase error line": "error: database is locked",
+    "fatal line": "fatal: not a git repository",
+  };
+  const controls = {
+    "pytest exit 5, no tests ran": { cmd: pytestCmd, exit: 5, text: "no tests ran in 0.01s" },
+    "pytest every test deselected": { cmd: pytestCmd, exit: 5, text: "collected 3 items / 3 deselected / 0 selected" },
+    "non-Node mismatch, exit 0": { cmd: pytestCmd, exit: 0, text: "1 passed, 1 failed in 0.12s" },
+    "clean all-TODO Node TAP, exit 0": { cmd: NODE_CMD, exit: 0, text: "", report: todoTap },
+  };
+
+  test("P-7.2 clean zero-test and mismatch controls stay test_shape", () => {
+    for (const [name, run] of Object.entries(controls)) assert.equal(flagged(run).unresolved_kind, "test_shape", name);
+  });
+
+  test("P-7.2 the same runs with an unexplained error line in their diagnostics are infra", () => {
+    for (const [name, run] of Object.entries(controls)) {
+      for (const [label, diagnostic] of Object.entries(diagnostics)) {
+        const text = run.text ? `${run.text}\n${diagnostic}` : diagnostic;
+        assert.equal(flagged({ ...run, text }).unresolved_kind, "infra", `${name} + ${label}`);
+      }
+    }
+  });
+}
+
+for (const skippedTitle of ["handles hookFailed", "describes failureType: metadata"]) {
+  test(`P-7.2 a clean all-skipped TAP whose title quotes ${skippedTitle.split(" ").pop()} is test_shape`, () => {
+    const report = `TAP version 13
+# Subtest: ${skippedTitle}
+ok 1 - ${skippedTitle} # SKIP
+1..1
+# tests 1
+# pass 0
+# fail 0
+# cancelled 0
+# skipped 1
+`;
+    assert.equal(flagged({ cmd: NODE_CMD, exit: 0, report }).unresolved_kind, "test_shape");
+  });
+}
+
+test("P-7.2 a deselected file has a preliminary zero plan and a final file entry", () => {
+  const report = `TAP version 13
+1..0
+# Subtest: tests/repro.test.mjs
+ok 1 - tests/repro.test.mjs
+  ---
+  type: 'file'
+  ...
+1..1
+# tests 1
+# pass 1
+# fail 0
+# cancelled 0
+`;
+  assert.equal(flagged({ cmd: NODE_CMD, exit: 0, text: report, report }).unresolved_kind, "test_shape");
+});
+
+{
+  const skippedReport = `TAP version 13
+ok 1 - disabled # SKIP
+1..1
+# tests 1
+# pass 0
+# fail 0
+# cancelled 0
+# skipped 1
+`;
+  const coloredModuleCases = [
+    ["CommonJS", "\x1b[31mError: Cannot find module 'fixture-dependency'\x1b[0m"],
+    ["ESM", "\x1b[31mError [ERR_MODULE_NOT_FOUND]: Cannot find package 'fixture-dependency'\x1b[0m"],
+  ];
+  for (const [name, text] of coloredModuleCases) {
+    test(`P-7.2 a colored ${name} missing module beside clean all-skipped TAP is infra`, () => {
+      const result = flagged({ cmd: NODE_CMD, exit: 1, text, report: skippedReport });
+      assert.equal(result.class, "unresolved");
+      assert.equal(result.unresolved_kind, "infra");
+    });
+  }
+}
+
+for (const diagnostic of ["ERROR: file or directory not found: tests/repro.py", "No test files found"]) {
+  test(`P-7.2 a missing oracle (${diagnostic}) behind a masked exit is infra`, () => {
+    const result = flagged({ cmd: "pytest tests/repro.py || true", exit: 0, text: diagnostic + "\n1 passed, 1 failed in 0.01s" });
+    assert.equal(result.class, "unresolved");
+    assert.equal(result.unresolved_kind, "infra");
+  });
+}
+
+for (const [name, report] of [
+  ["only the preliminary plan reached disk", "TAP version 13\n1..0\n"],
+  ["the file subtest has no result", "TAP version 13\n1..0\n# Subtest: tests/repro.test.mjs\n"],
+]) {
+  test(`P-7.2 a name-filtered Node run where ${name} is infra`, () => {
+    const result = flagged({ cmd: "node --test --test-name-pattern=absent tests/repro.test.mjs", exit: 1, text: "", report });
+    assert.equal(result.class, "unresolved");
+    assert.equal(result.unresolved_kind, "infra");
+  });
+}
+
+for (const [name, tail] of [
+  ["incomplete", "1..2\n"],
+  ["cancelled", `not ok 2 - stopped
+  ---
+  type: 'test'
+  failureType: 'testTimeoutFailure'
+  ...
+1..2
+# cancelled 1
+`],
+  ["hook failure", `not ok 2 - hook
+  ---
+  type: 'test'
+  failureType: 'hookFailed'
+  ...
+1..2
+`],
+]) {
+  test(`P-7.2 a ${name} TAP after a passing test outranks a # tests 0 line as infra`, () => {
+    const report = "TAP version 13\nok 1 - first test passed\n" + tail;
+    const result = flagged({ cmd: NODE_CMD, exit: 1, report, text: "# tests 0" });
+    assert.equal(result.class, "unresolved");
+    assert.equal(result.unresolved_kind, "infra");
+  });
+}
