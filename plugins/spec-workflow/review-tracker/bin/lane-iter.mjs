@@ -658,10 +658,41 @@ export function newCheckMissingTests(wt, check, row, testGlobs = []) {
   return missingNamedTests(wt, check.cmd, testGlobs);
 }
 
+// Resolve the effective diff base for fromSha..toSha: when fromSha is not an ancestor of toSha
+// (e.g. a returned task's fresh lane branched from an earlier wave's task.last_branch while
+// --diff-base is the new wave's integration head), use their unique merge-base so earlier waves'
+// merged files are not misreported as deleted or reverted by this lane. Fails closed on
+// unrelated histories, unreadable commits, or ambiguous criss-cross merges (>1 best merge-base).
+const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+export function resolveDiffBase(wt, fromSha, toSha) {
+  if (!fromSha || !toSha) return fromSha;
+  for (const [label, sha] of [["base", fromSha], ["head", toSha]]) {
+    if (typeof sha !== "string" || !HEX_SHA_RE.test(sha))
+      throw new InfraError(`invalid ${label} commit OID: ${sha}`);
+    const t = git(wt, ["cat-file", "-t", sha], null);
+    if (t.status !== 0 || t.out.trim() !== "commit") {
+      const got = t.status === 0 ? `git ${t.out.trim()}, not a commit` : (t.err || "not a valid commit");
+      throw new InfraError(`invalid ${label} ${sha}: ${got}`);
+    }
+    const rev = git(wt, ["rev-parse", "-q", "--verify", `${sha}^{commit}`], null);
+    if (rev.status !== 0 || !rev.out.trim().toLowerCase().startsWith(sha.toLowerCase()))
+      throw new InfraError(`invalid ${label} ${sha}: resolved to a ref name rather than a commit OID`);
+  }
+  if (fromSha === toSha) return fromSha;
+  if (gitOk(wt, ["merge-base", "--is-ancestor", fromSha, toSha])) return fromSha;
+  const r = git(wt, ["merge-base", "--all", fromSha, toSha], null);
+  const bases = r.status === 0 ? r.out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+  if (bases.length === 1) return bases[0];
+  if (bases.length > 1)
+    throw new InfraError(`ambiguous merge-base between ${fromSha} and ${toSha} (${bases.length} best ancestors); reconcile branches before continuing`);
+  throw new InfraError(`could not resolve merge-base between ${fromSha} and ${toSha}${r.err ? `: ${r.err}` : " (unrelated histories)"}`);
+}
+
 export function changedFiles(wt, fromSha, toSha) {
   if (!fromSha || !toSha || fromSha === toSha) return [];
-  // -z: paths come raw (no C-quoting of non-ASCII, tabs or newlines), as NUL-separated status/path pairs
-  const parts = git(wt, ["diff", "--name-status", "--no-renames", "-z", `${fromSha}..${toSha}`]).out.split("\0");
+  // -z: paths come raw (no C-quoting of non-ASCII, tabs or newlines), as NUL-separated status/path pairs;
+  // --ignore-submodules=none ensures primary-repo diff.ignoreSubmodules config cannot hide protected gitlink edits.
+  const parts = git(wt, ["diff", "--ignore-submodules=none", "--name-status", "--no-renames", "-z", `${fromSha}..${toSha}`]).out.split("\0");
   const out = [];
   for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) out.push({ status: parts[i][0], path: parts[i + 1] });
   return out;
@@ -680,8 +711,9 @@ export function writeChangedFiles(file, paths) {
 }
 
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
-  const changed = changedFiles(wt, diffBase, headSha);
-  const inputs = checkInputs(wt, diffBase, checks);
+  const effectiveBase = resolveDiffBase(wt, diffBase, headSha);
+  const changed = changedFiles(wt, effectiveBase, headSha);
+  const inputs = checkInputs(wt, effectiveBase, checks);
   const touches = (file, input) => file === input || file.startsWith(`${input}/`);
   const check_inputs_modified = [];
   for (const inp of inputs)
@@ -691,7 +723,7 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const isTest = testPathMatcher(testGlobs);
   const tests = changed.filter((f) => isTest(f.path));
   return {
-    diff_base: diffBase,
+    diff_base: effectiveBase,
     changed_files: changed,
     check_inputs_modified,
     test_files_changed: {
