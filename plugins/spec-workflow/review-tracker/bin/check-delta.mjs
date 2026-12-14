@@ -389,6 +389,25 @@ export function nonRunReason(logText) {
   return null;
 }
 
+const RUNNER_OR_SCRIPT_MISSING = NON_RUN.slice(NON_RUN.findIndex(([why]) => why === "missing package script"));
+/** The missing-script or missing-runner case the log shows, in nonRunReason's format, or null. Unlike nonRunReason it is
+ *  not shadowed by an earlier no-tests phrase in the same log. Pure (text in, reason out). */
+export function runnerOrScriptMissingReason(logText) {
+  const text = outsideTestTitles(String(logText ?? "").replace(ANSI, ""));
+  for (const [why, re, unless] of RUNNER_OR_SCRIPT_MISSING) {
+    const m = text.match(re);
+    if (m && !(unless && unless.test(text))) return `${why} ("${m[0].trim().split("\n")[0].slice(0, 120)}")`;
+  }
+  return null;
+}
+
+/** Every non-run case the log shows, by category (nonRunReason's reason without its quote), whatever test counts it also
+ *  prints: a missing test file next to a count of tests that ran is still a missing test file. Pure (text in, list out). */
+export function nonRunCategories(logText) {
+  const text = outsideTestTitles(String(logText ?? "").replace(ANSI, ""));
+  return [...new Set(NON_RUN.filter(([, re, unless]) => re.test(text) && !(unless && unless.test(text))).map(([why]) => why))];
+}
+
 // A check that exits 0 without having run a test (jest --passWithNoTests, a runner configured to skip the tests)
 // passes nothing. Returns the non-run reason for such a row, else null.
 export function passedWithoutRunning(row, logText) {
