@@ -262,9 +262,12 @@ function reportsOfMember(m, chain, state) {
     rep.outside = rep.scope === "outside_diff" && !rep.carried && !(tgt && rep.seq < num(tgt.seq, -Infinity));
     out.push(rep);
   };
-  push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true });
+  const kinds = (x) => state.monotonic_gate === true
+    ? { gate_defect: Boolean(x.gate_defect), coverage: Boolean(x.coverage), test_hardening: Boolean(x.test_hardening), scope_kind: x.claim?.scope_kind ?? x.scope_kind ?? null }
+    : {};
+  push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true, ...kinds(m) });
   for (const r of m.independent_reports ?? [])
-    if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false });
+    if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false, ...kinds(r) });
   return out;
 }
 
@@ -276,6 +279,33 @@ export function reportsOf(state, root) {
 
 const maxSev = (reports) => reports.reduce((best, r) => ((SEV_RANK[r.severity] ?? -1) > (SEV_RANK[best] ?? -1) ? r.severity : best), null);
 const isMustFixSev = (s) => s === "CRITICAL" || s === "MAJOR";
+
+/** The identity of one report of a defect, as `capped_settled.settled_report_keys` records it at settlement. */
+export const reportKey = (r) => `${r.cycle}:${r.lane}:${r.finding_id ?? r.seq ?? ""}:${r.severity}`;
+
+const settlementsOf = (root, members) => [root, ...members.filter((m) => m !== root)].map((m) => m.capped_settled).filter(Boolean);
+
+const isCappableReport = (r) => r.test_hardening || r.severity === "MINOR" || r.severity === "NOTE";
+
+function capOf(state, root, members, reports, live, severity) {
+  const isGateDefect = live.some((r) => r.gate_defect) || members.some((m) => m.gate_defect === true);
+  const isStakes = live.some((r) => r.scope_kind === "stakes") || members.some((m) => (m.claim?.scope_kind ?? m.scope_kind) === "stakes");
+  const hasCarried = reports.some((r) => r.carried);
+  const none = { fixLockCapped: false, testHardeningOnly: false, settledCap: false, reason: null };
+  if (!live.length || isGateDefect || isStakes || hasCarried || severity === "CRITICAL") return none;
+  const currentCycleLocked = Boolean(state.fix_lock_cycles?.[String(state.cycle)]);
+  const fixLockCapped = currentCycleLocked && severity === "MAJOR" &&
+    reports.every((r) => r.cycle === state.cycle) &&
+    live.every((r) => r.coverage || r.test_hardening || r.scope === "outside_diff");
+  const testHardeningOnly = live.every((r) => r.test_hardening);
+  const settlements = settlementsOf(root, members);
+  const settledKeys = new Set(settlements.flatMap((x) => (Array.isArray(x.settled_report_keys) ? x.settled_report_keys : [])));
+  const settledCycle = Math.min(...settlements.map((x) => num(x.cycle, Infinity)));
+  const settledCap = settlements.length > 0 && reports.every((r) =>
+    settledKeys.has(reportKey(r)) || (r.cycle > settledCycle && isCappableReport(r)));
+  const reason = fixLockCapped ? "fix_lock" : testHardeningOnly ? "test_hardening" : settledCap ? (settlements[0].reason ?? "fix_lock") : null;
+  return { fixLockCapped, testHardeningOnly, settledCap, reason };
+}
 
 // Returned reviews by voting lanes, with what each was pointed at and since when.
 export function reviewsOf(state) {
@@ -305,7 +335,11 @@ function buildDefect(state, root, members, chains, reviews) {
   // a dismissed defect shows the dismissal that answered it (the root's, else the last one given)
   const dismissedAs = DISMISSALS.has(root.disposition) ? root.disposition : (reports.map((r) => r.answer).filter((a) => DISMISSALS.has(a)).at(-1) ?? null);
   const disposition = adopted ? "ADOPTED" : dismissed ? dismissedAs : null;
-  const severity = maxSev(live);
+  const monotonic = state.monotonic_gate === true;
+  const severityUncapped = maxSev(live);
+  const cap = monotonic ? capOf(state, root, members, reports, live, severityUncapped) : null;
+  const capped = cap?.reason ?? null;
+  const severity = capped && severityUncapped === "MAJOR" ? "MINOR" : severityUncapped;
   const severityReported = maxSev(reports);
   const scoped = live.length ? live : reports;
   const scope = scoped.every((r) => r.outside) ? "outside_diff" : "in_diff";
@@ -361,6 +395,15 @@ function buildDefect(state, root, members, chains, reviews) {
     confirmed_by: confirmedBy,
     new_in: (c) => newIn(live, firstFix, c),
     surfaced_in: (c) => newIn(reports, firstFix, c),
+    ...(monotonic
+      ? {
+          severity_uncapped: severityUncapped,
+          test_hardening_only: cap.testHardeningOnly,
+          fix_lock_capped: cap.fixLockCapped,
+          capped_settled: settlementsOf(root, members)[0] ?? null,
+          capped_reason: capped,
+        }
+      : {}),
   };
 }
 
@@ -455,6 +498,7 @@ export function ratingDisagreement(state, d) {
 export function discretionaryFindings(state, limit, owned = new Set(), unavailable = new Set()) {
   const eligible = defectViews(state).filter((finding) =>
     finding.disposition === "ADOPTED" && !finding.resolved && !finding.must_fix &&
+    !(finding.capped_reason && isMustFixSev(finding.severity_uncapped)) &&
     !owned.has(finding.id) && !finding.root.gate_defect &&
     !["requirement", "stakes"].includes(finding.root.scope_kind));
   eligible.sort((a, b) => {
@@ -493,7 +537,7 @@ export const defectOpen = (d) => d.disposition === null || (d.disposition === "A
 // reachability_rules stores a receipt for every review it is handed, and that receipt holds the gate like a v1 one.
 export function reviewIssues(state) {
   const receiptRequired = state.review_contract_version === 1;
-  if (!receiptRequired && state.reachability_rules !== true) return [];
+  if (!receiptRequired && state.reachability_rules !== true && state.monotonic_gate !== true) return [];
   return Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? [])
     .filter((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && !r.failed && !r.sat_out)
     .flatMap((r) => {
@@ -559,6 +603,9 @@ export function gateHolds(state, precomputedViews = null) {
     holding,
     uncovered,
     not_blind_reviewed: notBlindReviewed,
+    ...(state.monotonic_gate === true
+      ? { fix_lock_cycle: Boolean(state.fix_lock_cycles?.[String(cycle)]), capped_non_blocking: defects.filter((d) => d.capped_reason) }
+      : {}),
     // the consensus rule's finding-level verdict (lane quorum and mode rules are the server's)
     open: !unreconciled.length && !unadjudicated.length && resolvedOk && (!confirmation || (!holding.length && !uncovered.length)),
   };
