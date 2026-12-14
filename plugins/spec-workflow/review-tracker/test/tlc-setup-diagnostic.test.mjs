@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ const runner = path.resolve(here, "../../skills/spec-guard/scripts/tlc-check.sh"
 const checkout = path.join(here, "fixtures/tlc/checkout");
 
 test("a setup exit preserves its diagnostic after a violation line", () => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-setup-diagnostic-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-setup-diagnostic-"));
   try {
     const checker = path.join(scratch, "checker.sh");
     fs.writeFileSync(checker, `#!/bin/sh

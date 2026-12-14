@@ -23,6 +23,8 @@ test("an unformattable create_impl_run exception saves a replayable tape", (t) =
     filter: (entry) => entry !== modules,
   });
   fs.symlinkSync(modules, path.join(server, "node_modules"));
+  // server/ imports ../bin/check-delta.mjs and ../companions/_shared/process-tree.mjs
+  for (const sibling of ["bin", "companions"]) fs.cpSync(path.join(tracker, sibling), path.join(scratch, sibling), { recursive: true });
 
   const impl = path.join(server, "impl.mjs");
   const original = fs.readFileSync(impl, "utf8");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +9,7 @@ import test from "node:test";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 test("the live check accepts an unchanged copy of the checkout fixture", () => {
-  const scratch = mkdtempSync(path.join(here, ".tlc-live-inventory-"));
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "tlc-live-inventory-"));
   try {
     const jar = path.join(scratch, "test.jar");
     writeFileSync(jar, "The Java stub supplies the captured TLC output.\n");

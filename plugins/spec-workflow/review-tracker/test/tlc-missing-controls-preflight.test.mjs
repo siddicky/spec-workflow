@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ const fixtures = path.join(here, "fixtures/tlc");
 const runner = path.resolve(here, "../../skills/spec-guard/scripts/tlc-check.sh");
 
 test("P-3.1 preflight refuses a model with too few negative controls", (t) => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-missing-controls-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-missing-controls-"));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
   const model = path.join(scratch, "model");
   const log = path.join(scratch, "tlc.log");

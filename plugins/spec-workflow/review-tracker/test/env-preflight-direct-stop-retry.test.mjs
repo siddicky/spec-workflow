@@ -20,6 +20,8 @@ test("a directly started tracker can retry preflight cleanup with its default st
     filter: (file) => file !== dependencies,
   });
   fs.cpSync(path.join(source, "bin"), path.join(tracker, "bin"), { recursive: true });
+  // server/rex.mjs imports ../companions/_shared/process-tree.mjs
+  fs.cpSync(path.join(source, "companions"), path.join(tracker, "companions"), { recursive: true });
   if (fs.existsSync(dependencies)) {
     fs.symlinkSync(dependencies, path.join(tracker, "server", "node_modules"), "dir");
   }

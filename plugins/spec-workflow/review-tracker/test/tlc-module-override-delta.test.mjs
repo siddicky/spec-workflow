@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,7 @@ const fixtures = path.join(here, "fixtures/tlc");
 const runner = path.resolve(here, "../../skills/spec-guard/scripts/tlc-check.sh");
 
 test("P-2.1 a second constant's module override invalidates the negative control", () => {
-  const scratch = fs.mkdtempSync(path.join(here, ".tlc-module-override-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "tlc-module-override-"));
   try {
     const model = path.join(scratch, "model");
     fs.cpSync(path.join(fixtures, "checkout"), model, { recursive: true });

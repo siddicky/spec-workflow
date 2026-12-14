@@ -42,6 +42,9 @@
   },
   "fixture_repairs": {
     "test/test-impl-seq.sh": "28b83629a3de06341b302bea52593ab3d8c97157e0ec382ad87d33875d10c174",
-    "test/mutants-run.mjs": "87edfd27df0cea802a413d47ff5ad70919f38654387102a8653f26a6c37e6a6b"
+    "test/mutants-run.mjs": "87edfd27df0cea802a413d47ff5ad70919f38654387102a8653f26a6c37e6a6b",
+    "companions/claude/2.1.0/scripts/claude-companion.mjs": "88b060109dc999d38d2c34ea7f41982efb835515d7658f97cfee22338d61fe93",
+    "companions/codex/2.1.0/scripts/codex-companion.mjs": "b156cc1c84aff19e68bd96b4268dfa2488300aa319dffd1d0fabe34bbe18d311",
+    "test/diagnostic-fields.mjs": "e57d2d340054e5d16750964447ef0e03c5ec35fdb47b8dae89c1457ddeb9c11b"
   }
 }

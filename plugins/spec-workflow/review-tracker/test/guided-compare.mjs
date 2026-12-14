@@ -587,10 +587,10 @@ async function report(out, modules) {
   console.log(`guided-only transitions: ${summary.guided.only_in.length}`);
 }
 
-// A row's server/ and bin/: a complete copy of the private tracker copy execute verified, node_modules at every depth
+// A row's server/, bin/ and companions/ (server/rex.mjs imports companions/_shared): a complete copy of the private tracker copy execute verified, node_modules at every depth
 // included as real files, so a row reads only verified bytes and nothing it writes reaches another row.
 function copyTracker(root, dir) {
-  for (const name of ["server", "bin"]) fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true, dereference: true });
+  for (const name of ["server", "bin", "companions"]) fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true, dereference: true });
   return path.join(dir, "server");
 }
 

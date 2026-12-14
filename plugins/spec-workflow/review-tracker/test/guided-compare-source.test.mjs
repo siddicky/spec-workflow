@@ -166,7 +166,7 @@ fs.writeFileSync(arg("--out"), JSON.stringify({ spent_calls: Number(arg("--budge
 test("P-6.6 the archived study names the full source digest and whether the source was dirty", (t) => {
   const h = freshTracker(t);
   const git = (...args) => {
-    const r = spawnSync("git", ["-C", h.tracker, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    const r = spawnSync("git", ["-C", h.tracker, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
   };
   git("init", "-q");
@@ -367,7 +367,7 @@ test("F-007 an archive that records no source digest is refused", (t) => {
 test("F-007 an archive of a dirty source whose digests match the roster still executes every row", (t) => {
   const h = freshTracker(t);
   const git = (...args) => {
-    const r = spawnSync("git", ["-C", h.tracker, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    const r = spawnSync("git", ["-C", h.tracker, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
   };
   git("init", "-q");
