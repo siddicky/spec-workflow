@@ -553,22 +553,30 @@ export function resolveStageRoleDefaults(env = process.env) {
     ...(buildOp.providers ?? {}),
   };
   const exeProvider = buildOp.executor?.provider ?? buildBase.executor?.provider;
+  const baseExeDiffersFromBaseProv = Boolean(buildBase.executor?.model) && buildBase.executor.model !== buildBase.providers?.[exeProvider];
   const exeModel = buildOp.executor?.model
+    ?? buildOp.providers?.[exeProvider]
     ?? (buildOp.executor?.provider ? buildProviders[buildOp.executor.provider] : buildBase.executor?.model)
     ?? buildProviders[exeProvider];
   const executor = {
     provider: exeProvider,
     model: exeModel,
-    explicit_model: Boolean(buildOp.executor?.model) || (Boolean(buildBase.executor?.model) && buildBase.executor.model !== buildProviders[exeProvider]),
+    explicit_model: Boolean(buildOp.executor?.model)
+      || Boolean(buildOp.providers?.[exeProvider])
+      || (!buildOp.executor?.provider && baseExeDiffersFromBaseProv),
   };
   const attProvider = buildOp.attester?.provider ?? buildBase.attester?.provider;
+  const baseAttDiffersFromBaseProv = Boolean(buildBase.attester?.model) && buildBase.attester.model !== buildBase.providers?.[attProvider];
   const attModel = buildOp.attester?.model
+    ?? buildOp.providers?.[attProvider]
     ?? (buildOp.attester?.provider ? buildProviders[buildOp.attester.provider] : buildBase.attester?.model)
     ?? buildProviders[attProvider];
   const attester = {
     provider: attProvider,
     model: attModel,
-    explicit_model: Boolean(buildOp.attester?.model) || (Boolean(buildBase.attester?.model) && buildBase.attester.model !== buildProviders[attProvider]),
+    explicit_model: Boolean(buildOp.attester?.model)
+      || Boolean(buildOp.providers?.[attProvider])
+      || (!buildOp.attester?.provider && baseAttDiffersFromBaseProv),
   };
   const visProvider = buildOp.visual?.provider ?? buildBase.visual?.provider ?? cat.stages?.visual?.default_provider;
   const visEnv = env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim() || null;

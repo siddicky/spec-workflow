@@ -350,6 +350,30 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
   });
   assert.ok(settingsGateRun.run_id);
   await mod.tools.close_impl_run.run({ run_id: settingsGateRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 7. Setting ONLY stage_models.ralph.providers.claude (without stage_models.ralph.executor) flows to CLI, role defaults, and executor launch
+  const provOnlySettings = path.join(dir, "prov-only-settings.json");
+  fs.writeFileSync(provOnlySettings, JSON.stringify({
+    stage_models: { ralph: { providers: { claude: "claude-provider-only-9" } } },
+  }, null, 2));
+  const provOnlyEnv = { SPEC_WORKFLOW_SETTINGS: provOnlySettings };
+  assert.equal(resolveModelConfig("build", "claude", {}, provOnlyEnv).model, "claude-provider-only-9");
+  assert.equal(modelDefaults(provOnlyEnv).claude, "claude-provider-only-9");
+  assert.equal(resolveStageRoleDefaults(provOnlyEnv).ralph.executor.model, "claude-provider-only-9");
+  assert.equal(resolveStageRoleDefaults(provOnlyEnv).ralph.executor.explicit_model, true);
+
+  process.env.SPEC_WORKFLOW_SETTINGS = provOnlySettings;
+  const provOnlyRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+  });
+  await mod.tools.route_wave.run({ run_id: provOnlyRun.run_id, candidates: [{ task_id: "T-1" }] });
+  const provOnlyAssign = mod.tools.assign_lane_iteration.run({ run_id: provOnlyRun.run_id, task_id: "T-1" });
+  assert.equal(provOnlyAssign.execution.model, "claude-provider-only-9");
+  assert.match(provOnlyAssign.command, /'?--executor-model'?\s+'?claude-provider-only-9'?/);
+  await mod.tools.close_impl_run.run({ run_id: provOnlyRun.run_id, outcome: "aborted", reason: "done" });
 });
 
 test("malformed settings.json does not break companions or decider while resolveModelConfig respects provider matching", async (t) => {

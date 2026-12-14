@@ -7578,6 +7578,7 @@ export function registerImplTools(tools, H) {
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
         const roster = [...gateRoster(s)];
         const autoVisLane = s.auto_visual_gate_lane
+          ?? Object.keys(gs.lanes).find((n) => gs.lanes[n]?.auto_visual === true && !roster.some((g) => g.lane === n))
           ?? (s.visual_provider && !roster.some((g) => g.lane === `${s.visual_provider}-visual`) ? `${s.visual_provider}-visual` : null);
         if (autoVisLane && gs.lanes[autoVisLane] && !isSatOutInCycle(gs, autoVisLane) && !roster.some((g) => g.lane === autoVisLane)) {
           roster.push({ lane: autoVisLane, role: gs.lanes[autoVisLane].role, lens: gs.lanes[autoVisLane].lens });
@@ -7723,34 +7724,35 @@ export function registerImplTools(tools, H) {
       for (const g of roster) {
         const lane = gs.lanes[g.lane];
         if (!lane) continue;
-        if (g.light_effort) {
-          const effort = scope.scope === "light" ? g.light_effort : g.effort;
-          if (lane.effort !== effort) {
-            if (effort === undefined) delete lane.effort;
-            else lane.effort = effort;
-          }
-        }
+        const rosterEff = (scope.scope === "light" && g.light_effort) ? g.light_effort : g.effort;
+        if (rosterEff === undefined) delete lane.effort;
+        else lane.effort = rosterEff;
         if (g.role === "verify" && s.visual_provider && s.visual_model && H.laneBase(g.lane) === H.laneBase(s.visual_provider)) {
           if (useExistingVerifyForVisual && g.lane === matchingActiveVerify.lane) {
-            const visEff = lane.effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+            const visEff = rosterEff ?? buildEffortFor(s.visual_provider) ?? "medium";
             const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
             lane.model = syncedVis.model;
             lane.effort = syncedVis.effort ?? visEff;
           } else if (g.model) {
-            const gEff = lane.effort ?? g.effort ?? buildEffortFor(H.laneBase(g.lane));
+            const gEff = rosterEff ?? buildEffortFor(H.laneBase(g.lane));
             const syncedG = resolveModelForEffort(H.laneBase(g.lane), g.model, gEff);
             lane.model = syncedG.model;
             if (syncedG.effort) lane.effort = syncedG.effort;
           } else if (runLightCfg && H.laneBase(g.lane) === runLightCfg.provider) {
-            const lightEff = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+            const lightEff = rosterEff ?? s.attester_effort ?? runLightCfg.effort;
             const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
             lane.model = syncedLight.model;
             lane.effort = syncedLight.effort ?? lightEff;
           } else {
             delete lane.model;
           }
-        } else if (runLightCfg && g.role === "verify" && H.laneBase(g.lane) === runLightCfg.provider && !g.model) {
-          const lightEff = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+        } else if (g.model) {
+          const gEff = rosterEff ?? buildEffortFor(H.laneBase(g.lane));
+          const syncedG = resolveModelForEffort(H.laneBase(g.lane), g.model, gEff);
+          lane.model = syncedG.model;
+          if (syncedG.effort) lane.effort = syncedG.effort;
+        } else if (runLightCfg && g.role === "verify" && H.laneBase(g.lane) === runLightCfg.provider) {
+          const lightEff = rosterEff ?? s.attester_effort ?? runLightCfg.effort;
           const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
           lane.model = syncedLight.model;
           lane.effort = syncedLight.effort ?? lightEff;
@@ -7758,6 +7760,8 @@ export function registerImplTools(tools, H) {
       }
       const allocateAutoVisualLane = () => {
         if (s.auto_visual_gate_lane) return s.auto_visual_gate_lane;
+        const tagged = Object.keys(gs.lanes).find((n) => gs.lanes[n]?.auto_visual === true && !rosterNames.has(n));
+        if (tagged) return tagged;
         if (!s.visual_provider) return null;
         const taken = new Set([...rosterNames, ...Object.keys(gs.lanes)]);
         const base = `${s.visual_provider}-visual`;
@@ -7770,6 +7774,11 @@ export function registerImplTools(tools, H) {
       };
       const autoVisLaneName = allocateAutoVisualLane();
       if (needDedicatedVisualLane && autoVisLaneName) {
+        // Persist auto_visual_gate_lane BEFORE calling add_lane so an interrupted open_wave_gate adopts the same ID on retry.
+        if (s.auto_visual_gate_lane !== autoVisLaneName) {
+          s.auto_visual_gate_lane = autoVisLaneName;
+          H.saveRun(s);
+        }
         if (!Object.hasOwn(gs.lanes, autoVisLaneName)) {
           H.saveRun(gs);
           tools.add_lane.run({
@@ -7781,17 +7790,17 @@ export function registerImplTools(tools, H) {
             effort: buildEffortFor(s.visual_provider) ?? "medium",
           });
           gs = H.loadRun(s.gate_run_id);
+          gs.lanes[autoVisLaneName].auto_visual = true;
         } else {
-          const visEff = gs.lanes[autoVisLaneName].effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+          const visEff = buildEffortFor(s.visual_provider) ?? gs.lanes[autoVisLaneName].effort ?? "medium";
           const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
           gs.lanes[autoVisLaneName].model = syncedVis.model;
           gs.lanes[autoVisLaneName].effort = syncedVis.effort ?? visEff;
+          gs.lanes[autoVisLaneName].auto_visual = true;
         }
-        s.auto_visual_gate_lane = autoVisLaneName;
-      } else if (s.auto_visual_gate_lane && !rosterNames.has(s.auto_visual_gate_lane) && Object.hasOwn(gs.lanes, s.auto_visual_gate_lane)) {
-        H.sitOutLane(gs, s.auto_visual_gate_lane, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
-      } else if (!s.auto_visual_gate_lane && s.visual_provider && !rosterNames.has(`${s.visual_provider}-visual`) && Object.hasOwn(gs.lanes, `${s.visual_provider}-visual`)) {
-        H.sitOutLane(gs, `${s.visual_provider}-visual`, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
+      } else if (autoVisLaneName && !rosterNames.has(autoVisLaneName) && Object.hasOwn(gs.lanes, autoVisLaneName)) {
+        if (s.auto_visual_gate_lane !== autoVisLaneName) s.auto_visual_gate_lane = autoVisLaneName;
+        H.sitOutLane(gs, autoVisLaneName, anyVisual ? "visual verification covered by matching verify lane" : "no visual changes landed in this wave");
       }
       if (scope.scope === "light") {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
