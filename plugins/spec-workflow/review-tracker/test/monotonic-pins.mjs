@@ -7,7 +7,9 @@
 //   node test/monotonic-pins.mjs --verify-files <test files...>
 //       each file must run >= 1 credited test and fail none
 //   node test/monotonic-pins.mjs --verify-family repro|reach|build-loop|routing|core
-//       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs
+//       the same for the family's passing baseline inventory (b42a4280) plus any newer test/<family>-*.test.mjs;
+//       a baseline file that runs its tests in a nested test process (so its own run reports only the file point)
+//       is credited from the nested run's `# ✔` leaf lines when it exits 0 and prints no `# ✖` line
 //
 // A credited test is a passing leaf test with type `test`, not skipped, TODO or expected to fail, whose reported
 // location is a call in the named file (or, for a directory, a file inside it) that registers the test with a body
@@ -251,6 +253,26 @@ export function parseEvents(events, target) {
   return { credited, failed };
 }
 
+const NESTED_RESULT = /^# ( *)(✔|✖) (.*?)(?: \([\d.]+m?s\))?( \\# (?:SKIP|TODO).*)?$/;
+
+/**
+ * TAP stdout of a file whose tests ran in a nested test process -> names of the nested passing leaf tests, or [] when
+ * any nested line reports a failure. The nested runner's spec lines reach TAP as `# ✔ <title>` comments, children
+ * indented under their parent and printed before it; skipped and TODO tests never count.
+ */
+export function nestedLeafPasses(tap) {
+  const results = [];
+  for (const line of tap.split("\n")) {
+    const m = NESTED_RESULT.exec(line);
+    if (!m) continue;
+    if (m[2] === "✖") return [];
+    results.push({ depth: m[1].length, name: m[3], counts: !m[4] });
+  }
+  return results
+    .filter((r, i) => r.counts && !(i > 0 && results[i - 1].depth > r.depth))
+    .map((r) => r.name);
+}
+
 function splitStderr(stderr) {
   const events = [];
   const rest = [];
@@ -306,9 +328,11 @@ async function main(argv) {
   const [mode, ...rest] = argv;
   let files;
   let group = null;
+  let baselineFiles = new Set();
   if (mode === "--verify-family") {
     if (rest.length !== 1 || !Object.hasOwn(BASELINE, rest[0])) return usage();
     files = familyFiles(rest[0]);
+    baselineFiles = new Set(BASELINE[rest[0]].map((f) => path.join(TEST_DIR, f)));
   } else if (mode === "--verify-files") {
     files = rest;
   } else if (Object.hasOwn(PINS, mode ?? "")) {
@@ -330,7 +354,9 @@ async function main(argv) {
   let passed = 0;
   let failedCount = 0;
   for (const run of runs) {
-    const { credited, failed } = parseEvents(run.events, run.file);
+    const { credited: direct, failed } = parseEvents(run.events, run.file);
+    const nestedBaseline = direct.length === 0 && run.status === 0 && failed.length === 0 && baselineFiles.has(run.file);
+    const credited = nestedBaseline ? nestedLeafPasses(run.tap) : direct;
     const matching = group ? credited.filter((n) => idOf(n) !== null) : credited;
     for (const n of matching) covered.add(idOf(n));
     passed += matching.length;
