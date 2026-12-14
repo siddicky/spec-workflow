@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@typesafe-ai/sdk": "0.7.0",
+    "acorn": "8.19.2",
     "ajv": "8.20.0",
     "markdown-it": "14.3.3",
     "picomatch": "4.0.7",
