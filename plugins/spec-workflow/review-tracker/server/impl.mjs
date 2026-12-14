@@ -1659,10 +1659,12 @@ export function reproCmdProblem(cmd, file) {
 
 // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
 // with the command that was rejected, so the next reviewer sees what did not run).
-export function reproFactLines(task, lane) {
+export function reproFactLines(task, lane, { monotonicGate = false } = {}) {
   const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
   return (task.repros ?? []).flatMap((r) => {
     if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
+    if (monotonicGate && r.status === "unresolved")
+      return [`- Reproduction ${r.id} (${r.behaviour}) could not be confirmed or refuted in the container: ${r.unresolved_reason ?? "no reason was recorded"}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}${r.unresolved_kind === "command_shape" ? `. ${REPRO_DIRECT_RUNNER_HINT}` : ""}`];
     if (r.status !== "verified") return [];
     const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
     return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
@@ -1671,6 +1673,7 @@ export function reproFactLines(task, lane) {
 
 // The section of the attester's prompt that asks for reproductions (only with the run's repro_handoff on).
 const REPRO_CMD_LINE = "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>";
+const REPRO_DIRECT_RUNNER_HINT = "A reproduction's CMD runs the test runner itself on that one file (for example `node --test tests/x.test.mjs` or `python -m pytest tests/test_x.py`), not a repository wrapper script such as `npm test`, `make test` or `./scripts/test.sh`";
 
 export const REPRO_PROMPT = [
   "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
@@ -1690,6 +1693,12 @@ export const REPRO_PROMPT = [
   "Reproductions are optional: a verdict without them is recorded as it is.",
   "",
 ];
+
+// The same section on a monotonic_gate build: a wrapper script runs more than the one file, so CMD calls the runner directly.
+const REPRO_WRAPPER_RULE = "- CMD must start the same way the step's own check commands do, run from the repo root, except when they go through a repository wrapper script (`npm test`, `make test`, `./scripts/test.sh` and the like): then CMD calls the test runner that wrapper calls. A command whose program cannot start (exit 126 or 127) is dropped with its test.";
+const REPRO_DIRECT_RUNNER_RULE = "- Run the one file with the test runner directly, as a single-file command (`node --test tests/x.test.mjs`, `python -m pytest tests/test_x.py`, `npx vitest run tests/x.test.ts`, `go test ./pkg -run TestX`): a wrapper runs the whole suite or picks its own files, so its result says nothing about this one.";
+const REPRO_MONOTONIC_PROMPT = REPRO_PROMPT.flatMap((line) => (line === "- CMD must start the same way the step's own check commands do, run from the repo root. A command whose program cannot start (exit 126 or 127) is dropped with its test." ? [REPRO_WRAPPER_RULE, REPRO_DIRECT_RUNNER_RULE] : [line]));
+export const reproPrompt = ({ monotonicGate = false } = {}) => (monotonicGate ? REPRO_MONOTONIC_PROMPT : REPRO_PROMPT);
 
 // ---------- citations: which reproductions become checks (pure parts) ----------
 //
@@ -1797,17 +1806,18 @@ export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
-export function reproCitePrompt(contract) {
+export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
   const clip = citeClip;
+  const base = reproPrompt({ monotonicGate });
   const list = contract.flatMap((x) =>
     x.kind === "stakes" ? x.texts.map((t) => `- STAKES: ${clip(t)}`) : x.kind === "ac" ? (x.texts[0] ? [`- ${x.id}: ${clip(x.texts[0])}`] : [`- ${x.id}`]) : [`- ${x.id}: ${clip(x.texts[0] ?? "")}`]);
   return [
     "## Reproductions and notes",
-    ...REPRO_PROMPT.slice(1, 4),
+    ...base.slice(1, 4),
     REPRO_CMD_LINE,
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     REALISM_LINE,
-    ...REPRO_PROMPT.slice(5, -2),
+    ...base.slice(5, -2),
     REALISM_RULE,
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
@@ -1822,17 +1832,18 @@ export function reproCitePrompt(contract) {
 
 // The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
 // format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
-export function reproStakesPrompt(stakes) {
+export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
   const lines = (stakes ?? []).filter(Boolean);
+  const base = reproPrompt({ monotonicGate });
   return [
-    REPRO_PROMPT[0],
-    ...REPRO_PROMPT.slice(1, 5),
+    base[0],
+    ...base.slice(1, 5),
     ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
     REALISM_LINE,
-    ...REPRO_PROMPT.slice(5, -2),
+    ...base.slice(5, -2),
     ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
     REALISM_RULE,
-    ...REPRO_PROMPT.slice(-2),
+    ...base.slice(-2),
     ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
 }
@@ -5413,6 +5424,24 @@ export function registerImplTools(tools, H) {
   const fixAttempt = (lane, iter) => ({ lane: lane.id, iter, attempt_id: lane.attempt_id });
   const verifiedRepros = (task) => (task.repros ?? []).filter((rep) => rep.status === "verified");
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
+  const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
+    (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
+  // record_lane_attest on a monotonic_gate container build: every reproduction verified before this attestation has a
+  // credited container pass on the lane head, and the runtime claims of the recorded iteration hold receipts. Never throws.
+  const priorVerifiedPass = (s, lane, task, fresh) => {
+    try {
+      const target = implRuntimeTarget(s, lane.id);
+      const headIter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
+      return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every((rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter)));
+    } catch { return false; }
+  };
+  const runtimeClaimsReady = (s, lane, task) => {
+    if (!s.runtime) return true;
+    try {
+      const claims = needsReceipt(s, withoutFinalManual(s, recordedRowClaims(s, lane, task)));
+      return !claims.length || !runtimeReceiptSet(s, implRuntimeTarget(s, lane.id), claims).missing.length;
+    } catch { return false; }
+  };
   // Citations: only a run created with them. The contract a block is held against, or null when this task has none
   // (no AC of its own): then every block is kept.
   const reproCiteOn = (s) => reproOn(s) && s.repro_cite === true;
@@ -5430,9 +5459,12 @@ export function registerImplTools(tools, H) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
     const filed = [];
-    if (!blocks.length) return { stored, notes, filed, malformed: [] };
+    const monotonic = s.monotonic_gate === true;
+    const blocked = [];
+    const withBlocked = (out) => (monotonic ? { ...out, blocked_convergence: blocked } : out);
+    if (!blocks.length) return withBlocked({ stored, notes, filed, malformed: [] });
     const contract = citeContract(s, task);
-    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] };
+    if (notesOnly && !contract) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
     // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
     // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
     const citeOn = reproCiteOn(s);
@@ -5451,7 +5483,10 @@ export function registerImplTools(tools, H) {
         try {
           fs.mkdirSync(path.dirname(contentFile), { recursive: true });
           fs.writeFileSync(contentFile, b.content);
-        } catch { contentFile = null; }
+        } catch (err) {
+          contentFile = null;
+          if (monotonic && !notesOnly) blocked.push({ attester_id: b.attester_id, why: `its content could not be saved (${err.code ?? err.message})` });
+        }
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
@@ -5472,6 +5507,7 @@ export function registerImplTools(tools, H) {
     let over = 0;
     // blocks that did not parse well-formed, even those filed as notes for their citation: any one blocks a notes-only close
     const malformed = [];
+    const storedBlocks = new Set();
     for (const b of blocks) {
       if (b.problem && !notesOnly) malformed.push(b.attester_id);
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
@@ -5507,7 +5543,11 @@ export function registerImplTools(tools, H) {
       try {
         fs.mkdirSync(path.dirname(contentFile), { recursive: true });
         fs.writeFileSync(contentFile, b.content);
-      } catch (err) { drop(`its content could not be saved (${err.code ?? err.message})`); continue; }
+      } catch (err) {
+        drop(`its content could not be saved (${err.code ?? err.message})`);
+        if (monotonic) blocked.push({ attester_id: b.attester_id, why: `its content could not be saved (${err.code ?? err.message})` });
+        continue;
+      }
       used.add(id);
       files.add(p.file);
       const entry = {
@@ -5523,17 +5563,20 @@ export function registerImplTools(tools, H) {
         content_sha256: sha256(b.content),
         content_file: contentFile,
         status: "proposed",
-        ...(contract && b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        ...(monotonic && citesStakes(b) ? { cites: b.cites.slice(0, 300), cites_stakes: true } : contract && b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(multi(s) ? { repo: laneRepo(s, lane) } : {}),
         proposed_at: H.nowIso(),
       };
       task.repros.push(entry);
       stored.push(entry);
+      storedBlocks.add(b);
       H.pushEvent(s, `repro ${task.id}/${id} stored from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
     if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
-    return { stored, notes, filed, malformed };
+    if (monotonic && !notesOnly)
+      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b)) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
+    return withBlocked({ stored, notes, filed, malformed });
   }
 
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
@@ -6706,7 +6749,7 @@ export function registerImplTools(tools, H) {
   ];
 
   // What the harness measured, stated as facts for the attester.
-  function harnessFacts(task, lane) {
+  function harnessFacts(task, lane, { monotonicGate = false } = {}) {
     const out = ["## Harness facts (measured by code, not reported by the implementer)", ...executionContext(lane)];
     const base = lane.base_checks;
     // A check that failed on the base says little: in one build it only ever meant "the test file does not exist
@@ -6730,7 +6773,7 @@ export function registerImplTools(tools, H) {
       // likely_weakened / test_disabled are listed with ids under "Test-integrity flags" for a FLAG answer each
       for (const x of fl.unclear ?? []) out.push(`- ${x.source === integrity.HEURISTIC_SOURCE ? "Heuristic" : "Jev"}: unclear, look closely at \`${x.file}\` (${x.why})`);
     }
-    out.push(...reproFacts(task, lane));
+    out.push(...reproFacts(task, lane, { monotonicGate }));
     if (f.heuristic_review)
       out.push(`- Test edits were checked by the deterministic heuristic only (${f.jev_skipped ?? "TypeSafe did not run"}): it flags removed or loosened assertions and skip markers by their text and can miss subtler weakening, so read the changed tests yourself.`);
     out.push("");
@@ -6853,7 +6896,7 @@ export function registerImplTools(tools, H) {
         `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
-        ...harnessFacts(task, lane),
+        ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
@@ -6893,7 +6936,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s)) : REPRO_PROMPT)] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -7128,7 +7171,7 @@ export function registerImplTools(tools, H) {
       const finish = (ro) => {
         let reproAnswer = null;
         if (ro) {
-          lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}) };
+          lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}), ...(ro.blocked_convergence?.length ? { blocked_convergence: ro.blocked_convergence } : {}) };
           if (ro.stored.length || ro.notes.length || ro.filed.length || ro.malformed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
           reproAnswer = {
             stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file, ...(s.repro_container?.on ? { status: r.status, class: r.runs?.at(-1)?.class } : {}) })),
@@ -7141,10 +7184,22 @@ export function registerImplTools(tools, H) {
         // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
         // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
         // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
+        // A monotonic_gate container build closes so only on a PARTIAL whose earlier findings are all answered FIXED and whose
+        // verified reproductions and runtime claims hold on this head; an unconfirmed PARTIAL closes on the same terms when
+        // every reproduction it stored was refuted or could not run for the shape of its command or test.
+        const monotonicContainer = s.monotonic_gate === true && Boolean(s.repro_container?.on);
+        const streak = OR.reviewStatus(s, task, laneDirOf(s));
+        const priorHist = monotonicContainer ? OR.priorHistoryStatus(s, task, laneDirOf(s), streak) : null;
+        const fresh = new Set(ro?.stored ?? []);
+        const allVerifiedPass = monotonicContainer && priorVerifiedPass(s, lane, task, fresh);
+        const runtimeReady = monotonicContainer && runtimeClaimsReady(s, lane, task);
+        const blockedConvergence = ro?.blocked_convergence ?? [];
         const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
           (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
-          !(lane.attest.repros?.malformed ?? []).length;
-        if (notesOnly && s.runtime) {
+          !(lane.attest.repros?.malformed ?? []).length &&
+          (!monotonicContainer || (lane.attest.stance === "PARTIAL" && allVerifiedPass && runtimeReady && !blockedConvergence.length &&
+            (priorHist.earlier_count === 0 || priorHist.all_fixed)));
+        if (notesOnly && s.runtime && !monotonicContainer) {
           const claims = recordedRowClaims(s, lane, task);
           if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
         }
@@ -7152,13 +7207,51 @@ export function registerImplTools(tools, H) {
           lane.attest.accepted_on_notes = lane.attest.repros.filed;
           lane.history[lane.history.length - 1].accepted_on_notes = lane.attest.repros.filed;
         }
+        const stored = ro?.stored ?? [];
+        const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&
+          !unanswered.length && !(lane.attest.repros?.malformed ?? []).length && !blockedConvergence.length && priorHist.all_fixed &&
+          allVerifiedPass && runtimeReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
+        if (unconfirmedPartial) {
+          const at = H.nowIso();
+          const fileNote = (fields) => {
+            task.repro_notes ??= [];
+            const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+            const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: at };
+            task.repro_notes.push(entry);
+            return entry;
+          };
+          const fileRepro = (rep) => {
+            const entry = fileNote({
+              from_repro: rep.id, behaviour: rep.behaviour,
+              why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
+              ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
+            });
+            rep.converged_note_id = entry.id;
+            return entry.id;
+          };
+          const current = stored.filter((rep) => rep.status === "unresolved").map(fileRepro);
+          const earlier = (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved").map(fileRepro);
+          const summary = current.length ? [] : [fileNote({
+            behaviour: `${lane.attest.stance} without a confirmed reproduction`,
+            why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
+            evidence: lane.attest.evidence ?? null,
+          }).id];
+          const accepted = [...current, ...earlier, ...summary];
+          lane.attest.accepted_on_unconfirmed = true;
+          lane.attest.accepted_on_notes = accepted;
+          Object.assign(lane.history[lane.history.length - 1], { accepted_on_unconfirmed: true, accepted_on_notes: accepted });
+          task.accepted_on_unconfirmed = true;
+          H.pushEvent(s, `task ${task.id} closed on an unconfirmed ${lane.attest.stance} from ${lane.id}: filed as notes ${accepted.join(", ")}`);
+        }
         let next;
-        if (lane.attest.stance === "FIXED" || notesOnly) {
+        if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
           lane.status = "done";
           task.status = "done";
           note(task, s.wave, notesOnly
             ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
-            : `${lane.id} attested FIXED by ${lane.attest.lane}`);
+            : unconfirmedPartial
+              ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with no confirmed reproduction and every earlier finding answered FIXED: filed as notes (${lane.attest.accepted_on_notes.join(", ")}), task done`
+              : `${lane.id} attested FIXED by ${lane.attest.lane}`);
           addRegressionChecks(s, task, s.wave);
           next = "done";
         } else if (lane.iterations >= s.lane_iter_cap) {
@@ -7173,7 +7266,6 @@ export function registerImplTools(tools, H) {
         }
         // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
         // attested event, so the lane's own event stays last)
-        const streak = OR.reviewStatus(s, task, laneDirOf(s));
         const replan = OR.replanFor(s, task, laneDirOf(s));
         if (replan) H.pushEvent(s, OR.replanEvent(task, streak));
         H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
@@ -7184,6 +7276,7 @@ export function registerImplTools(tools, H) {
           stance: lane.attest.stance,
           evidence: lane.attest.evidence,
           ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
+          ...(unconfirmedPartial ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
           ...(prior.length ? { prior } : {}),
@@ -7216,6 +7309,7 @@ export function registerImplTools(tools, H) {
           } else {
             rep.status = "unresolved";
             rep.unresolved_reason = reason ?? run.reason ?? "the reproduction could not be classified";
+            if (s.monotonic_gate === true) rep.unresolved_kind = reason ? "infra" : run.unresolved_kind ?? "infra";
           }
         }
         return finish(ro);
