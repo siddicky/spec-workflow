@@ -6519,7 +6519,12 @@ export function registerImplTools(tools, H) {
           : { model: null, effort: buildEffortFor(attBase) };
       // effort-only routing: one decision per assignment, before the command is built (see assign_lane_iteration)
       const routeMode = routingModeNow(s);
-      const rawAttModel = fixedAtt.model ?? s.model_defaults?.[attBase] ?? (attester !== s.attester ? resolveStageRoleDefaults().ralph.providers?.[attBase] ?? null : null);
+      const hasSavedDefault = Boolean(s.model_defaults && Object.hasOwn(s.model_defaults, attBase));
+      const rawAttModel = fixedAtt.model !== null
+        ? fixedAtt.model
+        : hasSavedDefault
+          ? s.model_defaults[attBase]
+          : (attester !== s.attester ? (modelDefaults()[attBase] ?? null) : null);
       const syncedAtt = resolveModelForEffort(attBase, rawAttModel, fixedAtt.effort);
       let model = syncedAtt.model;
       let effort = syncedAtt.effort ?? fixedAtt.effort;

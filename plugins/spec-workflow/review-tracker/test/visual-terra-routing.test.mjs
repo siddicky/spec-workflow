@@ -146,6 +146,22 @@ test("visual-parity task executes on codex:gpt-6.1-terra, uses Terra effort ladd
   assert.equal(att.attester, "claude");
   assert.match(att.command, /claude-companion\.mjs/);
   assert.match(att.command, /--model '?claude-sonnet-5-5'?/);
+
+  // Dynamically paired alternate attester preserves empty-string opt-out (CLAUDE_COMPANION_MODEL="" -> no --model flag)
+  const prevClaudeModel = process.env.CLAUDE_COMPANION_MODEL;
+  process.env.CLAUDE_COMPANION_MODEL = "";
+  try {
+    const tPath = path.join(repo, ".spec-ralph", "tracker.json");
+    const tr = JSON.parse(fs.readFileSync(tPath, "utf8"));
+    tr.model_defaults = { claude: null, codex: "gpt-6.2-sol" };
+    fs.writeFileSync(tPath, JSON.stringify(tr, null, 2));
+    const attOptOut = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+    assert.equal(attOptOut.attester, "claude");
+    assert.doesNotMatch(attOptOut.command, /--model\b/, "saved null model_defaults preserves empty-string opt-out for alternate attester");
+  } finally {
+    if (prevClaudeModel === undefined) delete process.env.CLAUDE_COMPANION_MODEL;
+    else process.env.CLAUDE_COMPANION_MODEL = prevClaudeModel;
+  }
 });
 
 test("non-Codex UI task with screenshot receipt in lane.qa_dir attests on codex:gpt-6.1-terra and opens visual wave gate", async (t) => {
@@ -1076,26 +1092,30 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   }));
   await tools.record_wave_merge.run({ run_id: run3.run_id });
 
-  // Open once to obtain the gate tracker, then rewind to the exact post-reservation / pre-add_lane state
-  const open3 = await tools.open_wave_gate.run({ run_id: run3.run_id });
+  // Inject a real failure directly inside add_lane, verify gate_cycle was NOT persisted early, then retry from the exact failed disk state
+  const realAddLane = tools.add_lane.run;
+  let injected = false;
+  tools.add_lane.run = (...args) => {
+    if (!injected) {
+      injected = true;
+      throw new Error("simulated crash before add_lane");
+    }
+    return realAddLane(...args);
+  };
+  try {
+    await assert.rejects(tools.open_wave_gate.run({ run_id: run3.run_id }), /simulated crash before add_lane/);
+  } finally {
+    tools.add_lane.run = realAddLane;
+  }
   const t3Path = path.join(repo3, ".spec-ralph", "tracker.json");
-  const t3 = JSON.parse(fs.readFileSync(t3Path, "utf8"));
-  delete t3.waves[0].gate_cycle;
-  delete t3.waves[0].gate_snapshot;
-  delete t3.waves[0].gate_scope;
-  t3.auto_visual_gate_lane = "codex-visual2";
-  fs.writeFileSync(t3Path, JSON.stringify(t3, null, 2));
-  const g3Path = path.join(run3.output_dir, "gate", "review-run", "tracker.json");
-  const g3 = JSON.parse(fs.readFileSync(g3Path, "utf8"));
-  delete g3.lanes["codex-visual2"];
-  g3.lanes["claude-blind"].status = "unassigned";
-  g3.lanes["claude-blind"].results = [];
-  fs.writeFileSync(g3Path, JSON.stringify(g3, null, 2));
+  const t3AfterFail = JSON.parse(fs.readFileSync(t3Path, "utf8"));
+  assert.equal(t3AfterFail.auto_visual_gate_lane, "codex-visual2", "auto_visual_gate_lane reserved before add_lane");
+  assert.equal(t3AfterFail.waves[0].gate_cycle, undefined, "gate_cycle must NOT be persisted before add_lane and sit-outs succeed");
 
   const resumed3 = await tools.open_wave_gate.run({ run_id: run3.run_id });
   assert.equal(resumed3.gate_scope.scope, "light", "retry finishes light-gate scope initialization");
   const r3Names = resumed3.gate_lanes.map((l) => l.lane);
   assert.ok(r3Names.includes("codex-visual2"), `retry adds reserved codex-visual2 lane: ${JSON.stringify(r3Names)}`);
   assert.ok(!r3Names.includes("claude-blind"), `retry applies light-gate sit-out on claude-blind: ${JSON.stringify(r3Names)}`);
-  assert.equal(open3.gate_run_id, resumed3.gate_run_id);
+  assert.equal(resumed3.gate_run_id, t3AfterFail.gate_run_id);
 });

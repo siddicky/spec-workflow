@@ -128,6 +128,46 @@ test("create_run and create_impl_run persist and echo auto: boolean without bypa
   assert.equal(tools.status.run({ run_id: rev.run_id }).auto, true);
   assert.equal(tools.get_run.run({ run_id: rev.run_id }).auto, true);
 
+  // auto: true never weakens HELD gates or human-decision guards (adjudicating INVALID without note/evidence still fails)
+  const f = tools.ledger_add.run({
+    run_id: rev.run_id,
+    lane: "codex",
+    severity: "MAJOR",
+    description: "Unresolved bug blocking gate",
+    ref: "plan.md:10",
+    scope_kind: "requirement",
+    scope_ref: "AC-1",
+    trigger: "normal run",
+    consequence: "wrong output",
+    evidence: "observed mismatch in plan.md:10",
+  });
+  assert.equal(tools.gate_status.run({ run_id: rev.run_id }).gate, "HELD", "auto: true review run stays HELD on open MAJOR");
+  assert.throws(
+    () => tools.adjudicate.run({ run_id: rev.run_id, finding_id: f.id, disposition: "ADJUDICATED-INVALID", user_decision: "   " }),
+    /user_decision/,
+    "auto: true still rejects blank user_decision",
+  );
+  assert.throws(
+    () => tools.adjudicate.run({ run_id: rev.run_id, finding_id: f.id, disposition: "ADOPTED" }),
+    /evidence|corroborat/i,
+    "auto: true still refuses uncorroborated MAJOR adoption without evidence",
+  );
+  tools.close_run.run({ run_id: rev.run_id, reason: "audit test" });
+
+  // Explicit auto: false overrides saved auto: true in settings.json
+  const savedAutoSettings = path.join(root, "saved-auto-on.json");
+  fs.writeFileSync(savedAutoSettings, JSON.stringify({ auto: true }));
+  assert.deepEqual(JSON.parse(runSettings(savedAutoSettings, ["args", "--stage", "flow"]).stdout), { auto: true });
+  const revExplicitOff = tools.create_run.run({
+    name: "auto-rev-off",
+    lanes: ["codex"],
+    base_dir: path.join(root, "r-off"),
+    routing: "off",
+    auto: false,
+  });
+  assert.equal(revExplicitOff.auto, false);
+  tools.close_run.run({ run_id: revExplicitOff.run_id, reason: "audit test" });
+
   // create_impl_run persists and echoes auto: true in summary, impl_status, and report.md
   const impl = await tools.create_impl_run.run({
     plan_path: planPath,
