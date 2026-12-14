@@ -288,18 +288,34 @@ function parseRalplanModels(spec, currentStageModels) {
 function parseRalphGate(spec, currentStageModels) {
   const cat = loadModelsCatalog();
   const known = Object.keys(cat.providers);
+  const defaultGate = Array.isArray(cat.stages?.build?.gate_lanes) ? cat.stages.build.gate_lanes : [];
   const lanes = [];
   for (const part of spec.split(",").map((p) => p.trim()).filter(Boolean)) {
-    const [left, model, extraEq] = part.split("=");
+    const [left, right, extraEq] = part.split("=");
     if (extraEq !== undefined || !left) {
-      throw new Error(`ralph-gate: expected <lane>:<role>=<model>[,...], got ${show(part)}`);
+      throw new Error(`ralph-gate: expected <lane>:<role>[=<model>[@<effort>]][,...], got ${show(part)}`);
     }
     const [lane, role, extraColon] = left.split(":");
     if (extraColon !== undefined || !lane || !known.includes(laneBase(lane)) || !GATE_ROLES.includes(role)) {
-      throw new Error(`ralph-gate: expected <lane>:<role>[=<model>] with role in ${GATE_ROLES.join("|")}, got ${show(part)}`);
+      throw new Error(`ralph-gate: expected <lane>:<role>[=<model>[@<effort>]] with role in ${GATE_ROLES.join("|")}, got ${show(part)}`);
     }
+    const baseMatch = defaultGate.find((d) => d.lane === lane && d.role === role) ?? defaultGate.find((d) => d.role === role);
     const entry = { lane, role };
-    if (model !== undefined && model !== "") entry.model = validModelId(model, `ralph-gate.${lane}`);
+    if (role === "verify" && baseMatch?.lens) entry.lens = baseMatch.lens;
+    if (right !== undefined && right !== "") {
+      const [model, effort, extraAt] = right.split("@");
+      if (extraAt !== undefined || !model) {
+        throw new Error(`ralph-gate: expected <model>[@<effort>] for ${lane}, got ${show(right)}`);
+      }
+      entry.model = validModelId(model, `ralph-gate.${lane}`);
+      const resolvedEffort = effort || cat.providers[laneBase(lane)]?.default_build_effort;
+      if (resolvedEffort) entry.effort = resolvedEffort;
+      if (role === "verify" && !effort && baseMatch?.light_effort && cat.providers[laneBase(lane)]?.efforts?.includes(baseMatch.light_effort)) {
+        entry.light_effort = baseMatch.light_effort;
+      }
+    } else if (role === "verify" && baseMatch?.light_effort && cat.providers[laneBase(lane)]?.efforts?.includes(baseMatch.light_effort)) {
+      entry.light_effort = baseMatch.light_effort;
+    }
     lanes.push(entry);
   }
   if (lanes.length < 2) throw new Error("ralph-gate: at least two gate lanes are required");
@@ -329,7 +345,13 @@ function stageArgs(settings, stage) {
       if (r.visual.model) base.visual_model = r.visual.model;
     }
     if (Array.isArray(r?.gate_lanes) && r.gate_lanes.length >= 2) {
-      base.gate_lanes = structuredClone(r.gate_lanes);
+      base.gate_lanes = structuredClone(r.gate_lanes).map((g) => {
+        if (g.model && !g.effort) {
+          const eff = cat.providers[laneBase(g.lane)]?.default_build_effort;
+          if (eff) g.effort = eff;
+        }
+        return g;
+      });
     }
   }
   return base;

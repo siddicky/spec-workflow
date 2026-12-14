@@ -277,12 +277,9 @@ export const drivers = (tools) => {
         const dir = path.dirname(run.state_file);
         const prompt = path.join(dir, `gate-${gate.cycle}-${lane.lane}.md`);
         write(prompt, lane.prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
-        const out = path.join(dir, `gate-${gate.cycle}-${lane.lane}.out`);
         const review = `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\n${lane.role === "attack" ? "" : "VERDICT: SHIP\n"}`;
-        const reviewFile = path.join(dir, `gate-${gate.cycle}-${lane.lane}.canned`);
-        write(reviewFile, review);
-        const a = await call("assign_task", { run_id: gate.gate_run_id, lane: lane.lane, prompt_file: prompt, command: `cat ${JSON.stringify(reviewFile)} > ${JSON.stringify(out)}`, output_file: out });
-        runShell(a.command);
+        const a = await call("assign_task", { run_id: gate.gate_run_id, lane: lane.lane, prompt_file: prompt });
+        write(a.output_file, review);
         await call("record_result", { run_id: gate.gate_run_id, lane: lane.lane, exit_code: 0 });
       }
       return call("record_wave_gate", { run_id: run.run_id });

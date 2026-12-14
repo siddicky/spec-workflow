@@ -35,7 +35,7 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort none|minimal|low|medium|high|xhigh] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
+    "         [--model <id>] [--effort <level>] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",

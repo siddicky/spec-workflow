@@ -277,6 +277,130 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
   assert.equal(lightVerify.model, "gemini-4-neon");
   assert.equal(lightVerify.effort, "xhigh");
   await mod.tools.close_impl_run.run({ run_id: lightRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 4. Same-vendor claude light preset keeps cross-vendor build attester (codex) while light gate uses claude preset
+  const claudeLightCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  claudeLightCat.stages.light = { provider: "claude", model: "claude-sonnet-5-5", effort: "high" };
+  const claudeLightPath = path.join(dir, "claude-light-models.json");
+  fs.writeFileSync(claudeLightPath, JSON.stringify(claudeLightCat, null, 2));
+  process.env.SPEC_WORKFLOW_MODELS = claudeLightPath;
+  const claudeLightRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+    light: true,
+  });
+  assert.equal(claudeLightRun.executor, "claude");
+  assert.equal(claudeLightRun.attester, "codex", "cross-vendor attester preserved when light.provider matches executor");
+  await mod.tools.close_impl_run.run({ run_id: claudeLightRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 5. Resuming a tracker with older string-form backup ("muse-verify") accepts unchanged gate_lanes
+  delete process.env.SPEC_WORKFLOW_MODELS;
+  const backupLanes = [
+    { lane: "codex", role: "verify", effort: "medium", backup: "muse-verify" },
+    { lane: "claude-blind", role: "discover", effort: "high" },
+  ];
+  const backupRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+    gate_lanes: backupLanes,
+  });
+  // Rewrite tracker on disk to simulate older string-form backup stored before normalization
+  const trackerFile = path.join(repo, ".spec-ralph", "tracker.json");
+  const savedTracker = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
+  savedTracker.gate_lanes[0].backup = "muse-verify";
+  fs.writeFileSync(trackerFile, JSON.stringify(savedTracker, null, 2));
+  const resumedBackup = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    gate_lanes: backupLanes,
+  });
+  assert.equal(resumedBackup.resumed, true);
+  await mod.tools.close_impl_run.run({ run_id: backupRun.run_id, outcome: "aborted", reason: "done" });
+
+  // 6. spec-settings set ralph-gate + args --stage build emits gate_lanes accepted directly by create_impl_run
+  const gateSettings = path.join(dir, "gate-settings.json");
+  const setRes = spawnSync(
+    process.execPath,
+    [path.join(RT, "bin", "spec-settings.mjs"), "set", "ralph-gate", "codex:verify=gpt-6.2-sol,claude-blind:discover=claude-sonnet-5-5"],
+    { env: { ...process.env, SPEC_WORKFLOW_SETTINGS: gateSettings }, encoding: "utf8" },
+  );
+  assert.equal(setRes.status, 0, setRes.stderr);
+  const argsRes = spawnSync(
+    process.execPath,
+    [path.join(RT, "bin", "spec-settings.mjs"), "args", "--stage", "build"],
+    { env: { ...process.env, SPEC_WORKFLOW_SETTINGS: gateSettings }, encoding: "utf8" },
+  );
+  assert.equal(argsRes.status, 0, argsRes.stderr);
+  const emitted = JSON.parse(argsRes.stdout);
+  assert.equal(emitted.gate_lanes[0].effort, "medium");
+  assert.equal(emitted.gate_lanes[0].lens, "plan ACs vs merged diff");
+  assert.equal(emitted.gate_lanes[0].light_effort, "medium");
+  assert.equal(emitted.gate_lanes[1].effort, "high");
+  const settingsGateRun = await mod.tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: process.env.PATH || "/usr/bin:/bin",
+    routing: "off",
+    ...emitted,
+  });
+  assert.ok(settingsGateRun.run_id);
+  await mod.tools.close_impl_run.run({ run_id: settingsGateRun.run_id, outcome: "aborted", reason: "done" });
+});
+
+test("malformed settings.json does not break companions or decider while resolveModelConfig respects provider matching", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "models-tolerant-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. Broken JSON settings file: codex-companion --help and bin/decider.mjs still load using catalog defaults
+  const brokenJson = path.join(dir, "broken.json");
+  fs.writeFileSync(brokenJson, '{"auto": true');
+  const compHelp = spawnSync(
+    process.execPath,
+    [path.join(RT, "companions", "codex", "2.1.0", "scripts", "codex-companion.mjs"), "--help"],
+    { env: { ...process.env, SPEC_WORKFLOW_SETTINGS: brokenJson }, encoding: "utf8" },
+  );
+  assert.equal(compHelp.status, 0, compHelp.stderr);
+  assert.match(compHelp.stdout, /Effort levels:.*max/);
+
+  // 2. Unrelated invalid stage_models.ralph.executor.provider ("muse") must not break bin/decider.mjs import
+  const badExecSettings = path.join(dir, "bad-exec.json");
+  fs.writeFileSync(badExecSettings, JSON.stringify({
+    stage_models: { ralph: { executor: { provider: "muse", model: "muse-wonder-1.0" } } },
+  }));
+  const decLoad = spawnSync(
+    process.execPath,
+    ["-e", `import(${JSON.stringify(path.join(RT, "bin", "decider.mjs"))}).then((m) => process.stdout.write(m.DECIDER_MODEL))`],
+    { env: { ...process.env, SPEC_WORKFLOW_SETTINGS: badExecSettings }, encoding: "utf8" },
+  );
+  assert.equal(decLoad.status, 0, decLoad.stderr);
+  assert.ok(decLoad.stdout.trim().length > 0);
+  // Strict settings validation still refuses the broken file
+  assert.throws(() => resolveStageRoleDefaults({ SPEC_WORKFLOW_SETTINGS: badExecSettings }), /executor\.provider/);
+
+  // 3. resolveModelConfig respects requested provider for light, decider, and visual
+  const cleanEnv = { SPEC_WORKFLOW_SETTINGS: path.join(dir, "none.json"), SPEC_WORKFLOW_VISUAL_MODEL: "gpt-custom-terra-9" };
+  assert.equal(resolveModelConfig("light", "codex", {}, cleanEnv).model, "gpt-6-luna");
+  assert.equal(resolveModelConfig("light", "claude", {}, cleanEnv).model, "claude-sonnet-5-5");
+  assert.equal(resolveModelConfig("visual", "codex", {}, cleanEnv).model, "gpt-custom-terra-9");
+  assert.equal(resolveModelConfig("visual", "claude", {}, cleanEnv).model, "claude-sonnet-5-5");
+
+  // 4. validateModelsCatalog requires stages.light, stages.decider, and decider.provider === "claude"
+  const noLight = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  delete noLight.stages.light;
+  const noLightPath = path.join(dir, "no-light.json");
+  fs.writeFileSync(noLightPath, JSON.stringify(noLight, null, 2));
+  assert.throws(() => loadModelsCatalog({ SPEC_WORKFLOW_MODELS: noLightPath }), /stages\.light/);
+
+  const badDecProv = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
+  badDecProv.stages.decider.provider = "codex";
+  const badDecPath = path.join(dir, "bad-dec-prov.json");
+  fs.writeFileSync(badDecPath, JSON.stringify(badDecProv, null, 2));
+  assert.throws(() => loadModelsCatalog({ SPEC_WORKFLOW_MODELS: badDecPath }), /stages\.decider\.provider must be "claude"/);
 });
 
 test("runtime catalog/settings validation rejects malformed models.json, invalid gate_lanes, and quotes decider shell args", async (t) => {

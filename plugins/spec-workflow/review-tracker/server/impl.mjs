@@ -376,7 +376,7 @@ const defaultGateLanes = (lightCfg = null) => {
     return { ...g, ...(eff ? { effort: eff } : {}) };
   });
 };
-const legacyGateLanes = () => resolveStageRoleDefaults().ralph.legacy_gate_lanes;
+const legacyGateLanes = () => structuredClone(loadModelsCatalog().stages?.build?.legacy_gate_lanes ?? []);
 const gateRoster = (s) => s.gate_lanes ?? legacyGateLanes();
 const gateMode = (lanes) => lanes.some((g) => g.role === "attack") ? "combo" : "adversary";
 const GATE_LANE_RE = /^(claude|codex|muse|grok|agy)(-[a-z0-9]{1,24})?$/;
@@ -3834,9 +3834,23 @@ export function registerImplTools(tools, H) {
     }
   }
 
+  const normalizeGateRosterForCompare = (list) => (list ?? []).map((g) => {
+    const out = { lane: g.lane, role: g.role };
+    if (g.lens !== undefined) out.lens = g.lens;
+    if (g.model !== undefined) out.model = g.model;
+    if (g.effort !== undefined) out.effort = g.effort;
+    if (g.light_effort !== undefined) out.light_effort = g.light_effort;
+    if (g.timeout_sec !== undefined) out.timeout_sec = g.timeout_sec;
+    if (g.idle_timeout_sec !== undefined) out.idle_timeout_sec = g.idle_timeout_sec;
+    if (g.backup !== undefined) {
+      out.backup = typeof g.backup === "string" ? { lane: g.backup } : structuredClone(g.backup);
+    }
+    return out;
+  });
+
   function validateResume(s, params, cfg) {
     EXP.assertExperimentResume(s, cfg.experiment); routingResumeCheck(s, params, cfg);
-    if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
+    if (params.gate_lanes !== undefined && !isDeepStrictEqual(normalizeGateRosterForCompare(cfg.gateLanes), normalizeGateRosterForCompare(gateRoster(s))))
       throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
     if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
       throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
@@ -7562,10 +7576,11 @@ export function registerImplTools(tools, H) {
         const carried = carriedFindings(s, gs, snapshot);
         // the vendored companion for each gate lane: the skill must use exactly these paths
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
-        const visLaneName = s.visual_provider ? `${s.visual_provider}-visual` : null;
         const roster = [...gateRoster(s)];
-        if (visLaneName && gs.lanes[visLaneName] && !isSatOutInCycle(gs, visLaneName) && !roster.some((g) => g.lane === visLaneName)) {
-          roster.push({ lane: visLaneName, role: gs.lanes[visLaneName].role, lens: gs.lanes[visLaneName].lens });
+        const autoVisLane = s.auto_visual_gate_lane
+          ?? (s.visual_provider && !roster.some((g) => g.lane === `${s.visual_provider}-visual`) ? `${s.visual_provider}-visual` : null);
+        if (autoVisLane && gs.lanes[autoVisLane] && !isSatOutInCycle(gs, autoVisLane) && !roster.some((g) => g.lane === autoVisLane)) {
+          roster.push({ lane: autoVisLane, role: gs.lanes[autoVisLane].role, lens: gs.lanes[autoVisLane].lens });
         }
         const lanes = roster.filter((g) => !satOut.has(g.lane) && !isSatOutInCycle(gs, g.lane)).map((g) => ({
           lane: g.lane,
@@ -7717,23 +7732,43 @@ export function registerImplTools(tools, H) {
         }
         if (g.role === "verify" && s.visual_provider && s.visual_model && H.laneBase(g.lane) === H.laneBase(s.visual_provider)) {
           if (useExistingVerifyForVisual && g.lane === matchingActiveVerify.lane) {
-            lane.model = s.visual_model;
-            lane.effort = lane.effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+            const visEff = lane.effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+            const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
+            lane.model = syncedVis.model;
+            lane.effort = syncedVis.effort ?? visEff;
           } else if (g.model) {
-            lane.model = g.model;
+            const gEff = lane.effort ?? g.effort ?? buildEffortFor(H.laneBase(g.lane));
+            const syncedG = resolveModelForEffort(H.laneBase(g.lane), g.model, gEff);
+            lane.model = syncedG.model;
+            if (syncedG.effort) lane.effort = syncedG.effort;
           } else if (runLightCfg && H.laneBase(g.lane) === runLightCfg.provider) {
-            lane.model = s.attester_model ?? runLightCfg.model;
-            lane.effort = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+            const lightEff = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+            const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
+            lane.model = syncedLight.model;
+            lane.effort = syncedLight.effort ?? lightEff;
           } else {
             delete lane.model;
           }
         } else if (runLightCfg && g.role === "verify" && H.laneBase(g.lane) === runLightCfg.provider && !g.model) {
-          lane.model = s.attester_model ?? runLightCfg.model;
-          lane.effort = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+          const lightEff = lane.effort ?? s.attester_effort ?? runLightCfg.effort;
+          const syncedLight = resolveModelForEffort(runLightCfg.provider, s.attester_model ?? runLightCfg.model, lightEff);
+          lane.model = syncedLight.model;
+          lane.effort = syncedLight.effort ?? lightEff;
         }
       }
-      const autoVisLaneName = s.auto_visual_gate_lane
-        ?? (s.visual_provider ? (!rosterNames.has(`${s.visual_provider}-visual`) ? `${s.visual_provider}-visual` : `${s.visual_provider}-visual-auto`) : null);
+      const allocateAutoVisualLane = () => {
+        if (s.auto_visual_gate_lane) return s.auto_visual_gate_lane;
+        if (!s.visual_provider) return null;
+        const taken = new Set([...rosterNames, ...Object.keys(gs.lanes)]);
+        const base = `${s.visual_provider}-visual`;
+        if (!taken.has(base)) return base;
+        for (let n = 2; n <= 99; n++) {
+          const cand = `${s.visual_provider}-visual${n}`;
+          if (!taken.has(cand)) return cand;
+        }
+        return `${s.visual_provider}-visauto`;
+      };
+      const autoVisLaneName = allocateAutoVisualLane();
       if (needDedicatedVisualLane && autoVisLaneName) {
         if (!Object.hasOwn(gs.lanes, autoVisLaneName)) {
           H.saveRun(gs);
@@ -7747,8 +7782,10 @@ export function registerImplTools(tools, H) {
           });
           gs = H.loadRun(s.gate_run_id);
         } else {
-          gs.lanes[autoVisLaneName].model = s.visual_model;
-          gs.lanes[autoVisLaneName].effort = gs.lanes[autoVisLaneName].effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+          const visEff = gs.lanes[autoVisLaneName].effort ?? buildEffortFor(s.visual_provider) ?? "medium";
+          const syncedVis = resolveModelForEffort(H.laneBase(s.visual_provider), s.visual_model, visEff);
+          gs.lanes[autoVisLaneName].model = syncedVis.model;
+          gs.lanes[autoVisLaneName].effort = syncedVis.effort ?? visEff;
         }
         s.auto_visual_gate_lane = autoVisLaneName;
       } else if (s.auto_visual_gate_lane && !rosterNames.has(s.auto_visual_gate_lane) && Object.hasOwn(gs.lanes, s.auto_visual_gate_lane)) {

@@ -15,7 +15,15 @@ const RT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PATH_ENV = process.env.PATH || "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
 
 let serverCounter = 0;
-async function loadServer(env) {
+async function loadServer(env, t) {
+  const prevSpecRouting = process.env.SPEC_ROUTING;
+  delete process.env.SPEC_ROUTING;
+  if (t) {
+    t.after(() => {
+      if (prevSpecRouting === undefined) delete process.env.SPEC_ROUTING;
+      else process.env.SPEC_ROUTING = prevSpecRouting;
+    });
+  }
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   process.env.REVIEW_TRACKER_NO_STDIO = "1";
   process.env.REVIEW_TRACKER_REX = "0";
@@ -95,7 +103,7 @@ test("visual-parity task executes on codex:gpt-6.1-terra, uses Terra effort ladd
     }),
     SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
   };
-  const { tools } = await loadServer(env);
+  const { tools } = await loadServer(env, t);
   const created = await tools.create_impl_run.run({
     plan_path: planPath,
     repo,
@@ -178,7 +186,7 @@ test("non-Codex UI task with screenshot receipt in lane.qa_dir attests on codex:
     REVIEW_TRACKER_JEV_FAKE: "1",
     SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
   };
-  const { tools } = await loadServer(env);
+  const { tools } = await loadServer(env, t);
   const created = await tools.create_impl_run.run({
     plan_path: planPath,
     repo,
@@ -551,4 +559,229 @@ test("custom gate roster using codex-visual as sole verify lane stays active on 
   assert.equal(gate.gate_scope.scope, "light");
   const laneNames = gate.gate_lanes.map((l) => l.lane);
   assert.deepEqual(laneNames, ["codex-visual"], `operator-configured codex-visual verify lane must remain active on light nonvisual gate, got ${JSON.stringify(laneNames)}`);
+});
+
+test("mixed visual wave with operator-configured codex-visual roster allocates valid single-hyphen codex-visual2 and includes it in gate_lanes", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visual-mixed-collision-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  makeRepo(repo);
+
+  const planPath = path.join(repo, ".claude", "specs", "mixed-collision.plan.md");
+  writePlan(planPath, `# Plan: Mixed Visual Collision
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update UI card
+   Depends on: none
+   Files: \`src/Card.tsx\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: card renders.
+   Falsifying example: card missing.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 card renders
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const { tools } = await loadServer({
+    REVIEW_TRACKER_STATE_DIR: stateDir,
+    REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
+    REVIEW_TRACKER_NO_FSYNC: "1",
+    REVIEW_TRACKER_JEV_FAKE: "1",
+    SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
+  });
+  const created = await tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: PATH_ENV,
+    routing: "off",
+    light_gate_max_lines: 0,
+    gate_lanes: [
+      { lane: "codex-visual", role: "verify", effort: "medium" },
+      { lane: "claude-blind", role: "discover", effort: "high" },
+    ],
+  });
+
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const assigned = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  fs.mkdirSync(assigned.qa_dir, { recursive: true });
+  fs.writeFileSync(path.join(assigned.qa_dir, "card.png"), "PNG_BYTES");
+  git(repo, ["worktree", "add", "-b", assigned.branch, assigned.worktree, created.base_sha]);
+  fs.mkdirSync(path.join(assigned.worktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(assigned.worktree, "src", "Card.tsx"), "export const Card = () => 1;\n");
+  git(assigned.worktree, ["add", "."]);
+  git(assigned.worktree, ["commit", "-q", "-m", "add card"]);
+  const head = git(assigned.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(assigned.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: head, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["src/Card.tsx"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const att = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  fs.writeFileSync(att.output_file, "ATTEST T-1: FIXED — screenshot checked.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
+  const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, head]);
+  fs.writeFileSync(merge.result_path, JSON.stringify({
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const gate = await tools.open_wave_gate.run({ run_id: created.run_id });
+  const vis2 = gate.gate_lanes.find((l) => l.lane === "codex-visual2");
+  assert.ok(vis2, `expected valid single-hyphen codex-visual2 in gate_lanes, got ${JSON.stringify(gate.gate_lanes.map((l) => l.lane))}`);
+  assert.equal(vis2.model, "gpt-6.1-terra");
+  assert.ok(gate.gate_lanes.some((l) => l.lane === "codex-visual"), "original operator codex-visual lane also retained");
+});
+
+test("reused agy visual gate lane keeps effort-suffixed model across consecutive visual waves", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "visual-agy-reuse-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  makeRepo(repo);
+
+  const planPath = path.join(repo, ".claude", "specs", "agy-reuse.plan.md");
+  writePlan(planPath, `# Plan: AGY Reuse Visual Gate
+> Status: APPROVED by user on 2026-12-14
+
+## Steps
+1. Update header component
+   Depends on: none
+   Files: \`src/Header.tsx\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: header renders.
+   Falsifying example: header missing.
+
+2. Update footer component
+   Depends on: step 1
+   Files: \`src/Footer.tsx\`
+   Builds on: \`app.mjs\`
+   Acceptance condition: footer renders.
+   Falsifying example: footer missing.
+
+## AC trace
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | \`sh check.sh\` |
+| AC-2 | 2 | \`sh check.sh\` |
+
+## Pins
+- P-1.1 header renders
+- P-2.1 footer renders
+
+## Verification
+- \`sh check.sh\`
+`);
+
+  const { tools } = await loadServer({
+    REVIEW_TRACKER_STATE_DIR: stateDir,
+    REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
+    REVIEW_TRACKER_NO_FSYNC: "1",
+    REVIEW_TRACKER_JEV_FAKE: "1",
+    SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
+  }, t);
+  const created = await tools.create_impl_run.run({
+    plan_path: planPath,
+    repo,
+    path_env: PATH_ENV,
+    routing: "off",
+    visual_provider: "agy",
+    visual_model: "gemini-4-neon",
+    light_gate_max_lines: 0,
+  });
+
+  // Wave 1: visual screenshot -> creates agy-visual with gemini-4-neon-high
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-1" }] });
+  const w1 = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-1" });
+  fs.mkdirSync(w1.qa_dir, { recursive: true });
+  fs.writeFileSync(path.join(w1.qa_dir, "header.png"), "PNG");
+  git(repo, ["worktree", "add", "-b", w1.branch, w1.worktree, created.base_sha]);
+  fs.mkdirSync(path.join(w1.worktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(w1.worktree, "src", "Header.tsx"), "export const Header = () => 1;\n");
+  git(w1.worktree, ["add", "."]);
+  git(w1.worktree, ["commit", "-q", "-m", "header"]);
+  const h1 = git(w1.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(w1.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: created.base_sha, head_sha: h1, diff_base: created.base_sha,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-1", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["src/Header.tsx"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  const a1 = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  fs.writeFileSync(a1.output_file, "ATTEST T-1: FIXED — ok.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: w1.lane_id });
+  const m1 = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, h1]);
+  fs.writeFileSync(m1.result_path, JSON.stringify({
+    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const g1 = await tools.open_wave_gate.run({ run_id: created.run_id });
+  assert.equal(g1.gate_lanes.find((l) => l.lane === "agy-visual")?.model, "gemini-4-neon-high");
+
+  for (const gl of g1.gate_lanes) {
+    const pFile = path.join(root, `g1-agy-${gl.lane}.md`);
+    fs.writeFileSync(pFile, gl.prompt_skeleton
+      .replaceAll("{{SNAPSHOT}}", g1.snapshot)
+      .replaceAll("{{PLAN_PATH}}", planPath)
+      .replaceAll("{{DIFF_CMD}}", g1.diff_cmd)
+      .replaceAll("{{AC_LIST}}", "AC-1: header renders")
+      .replaceAll("{{LEDGER}}", "empty"));
+    const tAssign = tools.assign_task.run({ run_id: g1.gate_run_id, lane: gl.lane, prompt_file: pFile });
+    const revJson = { schema_version: 1, reviewed_revision: g1.snapshot, findings: [] };
+    fs.writeFileSync(tAssign.output_file, `Zero findings.\nSPEC_FLOW_REVIEW: ${JSON.stringify(revJson)}\nVERDICT: SHIP\n`);
+    tools.record_result.run({ run_id: g1.gate_run_id, lane: gl.lane, review_result: revJson });
+  }
+  await tools.record_wave_gate.run({ run_id: created.run_id });
+
+  // Wave 2: second visual screenshot -> reuses existing agy-visual lane and MUST keep suffixed gemini-4-neon-high
+  await tools.route_wave.run({ run_id: created.run_id, candidates: [{ task_id: "T-2" }] });
+  const w2 = tools.assign_lane_iteration.run({ run_id: created.run_id, task_id: "T-2" });
+  fs.mkdirSync(w2.qa_dir, { recursive: true });
+  fs.writeFileSync(path.join(w2.qa_dir, "footer.png"), "PNG");
+  git(repo, ["worktree", "add", "-b", w2.branch, w2.worktree, h1]);
+  fs.mkdirSync(path.join(w2.worktree, "src"), { recursive: true });
+  fs.writeFileSync(path.join(w2.worktree, "src", "Footer.tsx"), "export const Footer = () => 2;\n");
+  git(w2.worktree, ["add", "."]);
+  git(w2.worktree, ["commit", "-q", "-m", "footer"]);
+  const h2 = git(w2.worktree, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(w2.out_dir, "result.json"), JSON.stringify({
+    iter: 1, base_sha: h1, head_sha: h2, diff_base: h1,
+    executor_exit: 0, all_passed: true,
+    checks: [{ ac: "AC-2", cmd: "sh check.sh", exit: 0, passed: true }],
+    changed_files: ["src/Footer.tsx"], test_files_changed: { added: [], modified: [], deleted: [] },
+  }));
+  await tools.record_lane_iteration.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  const a2 = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  fs.writeFileSync(a2.output_file, "ATTEST T-2: FIXED — ok.\n");
+  await tools.record_lane_attest.run({ run_id: created.run_id, lane_id: w2.lane_id });
+  const m2 = tools.assign_wave_merge.run({ run_id: created.run_id });
+  git(repo, ["branch", "-f", created.integration_branch, h2]);
+  fs.writeFileSync(m2.result_path, JSON.stringify({
+    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }],
+    conflicts: [], all_checks_passed: true, merge_checks: [],
+    verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
+  }));
+  await tools.record_wave_merge.run({ run_id: created.run_id });
+
+  const g2 = await tools.open_wave_gate.run({ run_id: created.run_id });
+  assert.equal(g2.gate_lanes.find((l) => l.lane === "agy-visual")?.model, "gemini-4-neon-high", "reused agy-visual lane keeps effort suffix");
 });

@@ -26,7 +26,15 @@ const RT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PATH_ENV = process.env.PATH || "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
 
 let serverCounter = 0;
-async function loadServer(env) {
+async function loadServer(env, t) {
+  const prevSpecRouting = process.env.SPEC_ROUTING;
+  delete process.env.SPEC_ROUTING;
+  if (t) {
+    t.after(() => {
+      if (prevSpecRouting === undefined) delete process.env.SPEC_ROUTING;
+      else process.env.SPEC_ROUTING = prevSpecRouting;
+    });
+  }
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   process.env.REVIEW_TRACKER_NO_STDIO = "1";
   process.env.REVIEW_TRACKER_REX = "0";
@@ -95,7 +103,7 @@ test("MAJOR #1: pre-PR open build run with legacy routing.menu keeps routing and
     }),
     SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
   };
-  const { tools } = await loadServer(env);
+  const { tools } = await loadServer(env, t);
   const created = await tools.create_impl_run.run({
     plan_path: planPath,
     repo,

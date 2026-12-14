@@ -170,12 +170,14 @@ export function validateModelsCatalog(parsed, file) {
   }
   for (const key of ["decider", "light"]) {
     const st = parsed.stages[key];
-    if (!st) continue;
     if (!isObj(st)) throw new Error(`models.json stages.${key} must be an object`);
+    if (key === "decider" && st.provider !== "claude") {
+      throw new Error(`models.json stages.decider.provider must be "claude" (got ${JSON.stringify(st.provider)})`);
+    }
     if (!providerNames.includes(st.provider)) throw new Error(`models.json stages.${key}.provider unknown`);
     assertModelId(st.model, `models.json stages.${key}.model`);
     assertProviderEffort(parsed, st.provider, st.effort, `models.json stages.${key}.effort`);
-    if (st.subagent_model !== undefined) assertModelId(st.subagent_model, `models.json stages.${key}.subagent_model`);
+    if (key === "decider") assertModelId(st.subagent_model, "models.json stages.decider.subagent_model");
   }
   return parsed;
 }
@@ -243,6 +245,9 @@ export function validateStageModels(raw, cat) {
     const entry = {};
     const prov = spec.provider ?? cat.stages?.[key]?.provider;
     if (spec.provider !== undefined) {
+      if (key === "decider" && spec.provider !== "claude") {
+        throw new Error(`stage_models.decider.provider must be "claude" (got ${JSON.stringify(spec.provider)})`);
+      }
       if (!knownProviders.includes(spec.provider)) throw new Error(`stage_models.${key}.provider: unknown provider ${JSON.stringify(spec.provider)}`);
       entry.provider = spec.provider;
     }
@@ -273,27 +278,65 @@ export function settingsPath(env = process.env) {
   return path.join(base, "spec-workflow", "settings.json");
 }
 
-function readOperatorSettings(env = process.env, cat = null) {
+function readOperatorSettings(env = process.env, cat = null, { tolerant = false } = {}) {
   const file = settingsPath(env);
   let text;
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (e) {
     if (e?.code === "ENOENT") return {};
+    if (tolerant) {
+      process.stderr.write(`model-config: ignoring unreadable settings file ${file} (${e?.code ?? e?.message})\n`);
+      return {};
+    }
     throw new Error(`settings file ${file} cannot be read (${e?.code ?? e?.message})`);
   }
   let raw;
   try {
     raw = JSON.parse(text);
   } catch (e) {
+    if (tolerant) {
+      process.stderr.write(`model-config: ignoring invalid JSON in settings file ${file} (${e?.message ?? e})\n`);
+      return {};
+    }
     throw new Error(`settings file ${file} is not valid JSON (${e?.message ?? e})`);
   }
-  if (!isObj(raw)) throw new Error(`settings file ${file} must hold a JSON object`);
+  if (!isObj(raw)) {
+    if (tolerant) {
+      process.stderr.write(`model-config: ignoring non-object settings file ${file}\n`);
+      return {};
+    }
+    throw new Error(`settings file ${file} must hold a JSON object`);
+  }
   if (raw.stage_models !== undefined) {
     const resolvedCat = cat ?? loadModelsCatalog(env);
-    return { ...raw, stage_models: validateStageModels(raw.stage_models, resolvedCat) };
+    try {
+      return { ...raw, stage_models: validateStageModels(raw.stage_models, resolvedCat) };
+    } catch (e) {
+      if (tolerant) {
+        process.stderr.write(`model-config: ignoring invalid stage_models in ${file} (${e?.message ?? e})\n`);
+        return {};
+      }
+      throw e;
+    }
   }
   return raw;
+}
+
+// Targeted tolerant reader for a single stage_models key (e.g. decider, provider fallback) so unrelated broken keys never crash companions or decider.
+function readStageModelKeyTolerant(env, cat, pickFn) {
+  const file = settingsPath(env);
+  try {
+    const text = fs.readFileSync(file, "utf8");
+    const raw = JSON.parse(text);
+    if (!isObj(raw) || !isObj(raw.stage_models)) return null;
+    return pickFn(raw.stage_models, cat);
+  } catch (e) {
+    if (e?.code !== "ENOENT") {
+      process.stderr.write(`model-config: ignoring invalid settings in ${file} (${e?.message ?? e})\n`);
+    }
+    return null;
+  }
 }
 
 export function vendorEfforts(env = process.env) {
@@ -435,9 +478,11 @@ export function advisorModelFor(vendor, env = process.env) {
   return loadModelsCatalog(env).providers?.[vendor]?.advisor_model ?? null;
 }
 
-export function deciderConfig(env = process.env) {
+export function deciderConfig(env = process.env, { tolerant = true } = {}) {
   const cat = loadModelsCatalog(env);
-  const op = readOperatorSettings(env, cat)?.stage_models?.decider ?? {};
+  const op = tolerant
+    ? (readStageModelKeyTolerant(env, cat, (sm, c) => (sm.decider !== undefined ? validateStageModels({ decider: sm.decider }, c).decider : {})) ?? {})
+    : (readOperatorSettings(env, cat)?.stage_models?.decider ?? {});
   const base = cat.stages.decider ?? {};
   const provider = op.provider ?? base.provider;
   const model = assertModelId(op.model ?? base.model, "decider.model");
@@ -446,9 +491,11 @@ export function deciderConfig(env = process.env) {
   return { provider, model, effort, subagent_model };
 }
 
-export function lightConfig(env = process.env) {
+export function lightConfig(env = process.env, { tolerant = false } = {}) {
   const cat = loadModelsCatalog(env);
-  const op = readOperatorSettings(env, cat)?.stage_models?.light ?? {};
+  const op = tolerant
+    ? (readStageModelKeyTolerant(env, cat, (sm, c) => (sm.light !== undefined ? validateStageModels({ light: sm.light }, c).light : {})) ?? {})
+    : (readOperatorSettings(env, cat)?.stage_models?.light ?? {});
   const base = cat.stages.light ?? {};
   const provider = op.provider ?? base.provider;
   const model = assertModelId(op.model ?? base.model, "light.model");
@@ -469,8 +516,11 @@ export function companionProviderConfig(provider, env = process.env) {
   const cat = loadModelsCatalog(env);
   const cfg = cat.providers?.[provider];
   if (!cfg) throw new Error(`unknown provider ${provider}`);
-  const op = readOperatorSettings(env, cat)?.stage_models;
-  const stageFallback = op?.ralph?.providers?.[provider] ?? cat.stages?.build?.providers?.[provider] ?? cfg.default_model;
+  const opModel = readStageModelKeyTolerant(env, cat, (sm) => {
+    const raw = sm?.ralph?.providers?.[provider];
+    return raw !== undefined ? assertModelId(raw, `stage_models.ralph.providers.${provider}`) : null;
+  });
+  const stageFallback = opModel ?? cat.stages?.build?.providers?.[provider] ?? cfg.default_model;
   const envVal = env?.[cfg.env_var];
   const rawModel = envVal === "" ? "" : (envVal?.trim() || stageFallback);
   const resolved = rawModel ? resolveModelForEffort(provider, rawModel, null, env).model : "";
@@ -556,11 +606,12 @@ export function resolveStageRoleDefaults(env = process.env) {
 
 export function modelDefaults(env = process.env) {
   const cat = loadModelsCatalog(env);
-  const roles = resolveStageRoleDefaults(env);
+  const opProviders = readOperatorSettings(env, cat, { tolerant: true })?.stage_models?.ralph?.providers ?? {};
+  const baseProviders = cat.stages?.build?.providers ?? {};
   return Object.fromEntries(
     Object.entries(cat.providers).map(([provider, cfg]) => [
       provider,
-      buildModel(env, provider, roles.ralph.providers[provider] ?? cfg.default_model),
+      buildModel(env, provider, opProviders[provider] ?? baseProviders[provider] ?? cfg.default_model),
     ]),
   );
 }
@@ -585,19 +636,26 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   else if (stage === "build") stageModel = roles.ralph.providers[resolvedProvider] ?? stageCfg.providers?.[resolvedProvider];
   else if (stage === "visual") {
     stageModel = (resolvedProvider === roles.ralph.visual.provider ? roles.ralph.visual.model : null)
-      ?? stageCfg.providers?.[resolvedProvider];
-  } else if (stage === "light") stageModel = roles.light.model;
-  else if (stage === "decider") stageModel = roles.decider.model;
-  else stageModel = stageCfg.providers?.[resolvedProvider];
+      ?? stageCfg.providers?.[resolvedProvider]
+      ?? roles.ralph.providers[resolvedProvider];
+  } else if (stage === "light") {
+    stageModel = resolvedProvider === roles.light.provider
+      ? roles.light.model
+      : (roles.ralph.providers[resolvedProvider] ?? provCfg.default_model);
+  } else if (stage === "decider") {
+    stageModel = resolvedProvider === roles.decider.provider
+      ? roles.decider.model
+      : provCfg.default_model;
+  } else stageModel = stageCfg.providers?.[resolvedProvider];
 
   const fallback = stageModel || provCfg.default_model;
   const effort = overrides.effort ?? (
     stage === "build"
       ? null
       : stage === "light"
-        ? roles.light.effort
+        ? (resolvedProvider === roles.light.provider ? roles.light.effort : provCfg.default_build_effort)
         : stage === "decider"
-          ? roles.decider.effort
+          ? (resolvedProvider === roles.decider.provider ? roles.decider.effort : provCfg.default_build_effort)
           : (stageCfg.default_effort ?? stageCfg.effort ?? "high")
   );
   if (effort !== null) {
@@ -609,9 +667,9 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   if (overrides.model !== undefined) {
     rawModel = overrides.model;
   } else if (stage === "visual") {
-    // Visual verification uses SPEC_WORKFLOW_VISUAL_MODEL / stage_models.ralph.visual / models.json visual target,
-    // never the general provider companion env var (CODEX_COMPANION_MODEL), so CLI and tracker always agree.
-    const visEnv = env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim();
+    // Visual verification uses SPEC_WORKFLOW_VISUAL_MODEL / stage_models.ralph.visual / models.json visual target
+    // when resolving the configured visual provider (never the general companion env var CODEX_COMPANION_MODEL).
+    const visEnv = resolvedProvider === roles.ralph.visual.provider ? env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim() : null;
     rawModel = visEnv || fallback;
   } else if (stage === "light" || stage === "decider") {
     rawModel = fallback;

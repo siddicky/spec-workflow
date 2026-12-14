@@ -16,13 +16,13 @@ Run only on the operator's ask (`/spec-environment ...`) or when spec-flow start
 
 The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environment.mjs` (below, `check`). It prints JSON.
 
-`--verification` runs only the section Verification maps (--verification) below: Flow steps 1-6 do not apply to it, and an approved recipe does not stop it, since it is that mode's precondition.
-
 **Auto mode (`--auto | --no-auto`).** Resolve effective auto mode from the CLI flag (`--auto` → `on`, `--no-auto` → `off`, which always overrides a saved `auto: true` in `settings.json` and keeps every confirmation interactive), else read `auto` from `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs args --stage environment` (default `false`). When `auto` is `on`:
 - Print the full drafted recipe/manifest table before writing, just as in interactive mode.
 - Auto-confirm `base_branch` from the plan (or checked-out branch) and auto-classify standard off-the-shelf third-party backing images (`postgres`, `mysql`, `mariadb`, `redis`, `valkey`, `minio`, `localstack`, `mailpit`, `kafka`, `rabbitmq`, `nats`, `clickhouse`, `elasticsearch`, `opensearch`, `mongo`, `nginx`) as third-party while flagging/rebuilding any repo-code service from the snapshot. If a service's third-party vs repo-code role is genuinely ambiguous, stop and ask the operator.
 - Auto-select **`Write it (Recommended)`** (logging `[auto] Selected recommended: Write it (.spec-ralph/environment.json)` or `[auto] Selected recommended: Write it (.spec-ralph/verification/)`), write the files, and run the mandatory container trial + approval (`check --trial --expect <sha8> --approve` or `verify-map.mjs run ... --approve --expect <sha8>`).
 - **Hard safety stops remain identical:** stop immediately on any failed precondition (plan mode active, `docker --context orbstack info` failing, open build claim on the repo, or `environment.json` tracked by git), never run `approve-environment.mjs`, never `git add`, and stop to ask the operator if five trial repair rounds fail, if a repair would drop a service/tool/setup command or add a `secret_file`, or on `product_defect` / `environment_blocked` / `instance_mismatch` in `--verification --maintain`.
+
+`--verification` runs only the section Verification maps (--verification) below: Flow steps 1-6 do not apply to it, and an approved recipe does not stop it, since it is that mode's precondition.
 
 ## Flow
 
@@ -69,7 +69,7 @@ Run only on `/spec-environment --verification` or when spec-flow starts it after
    - It records the action and the state that results, and checks each side effect (a file, a row, a message) next to what a user sees.
    - It uses a mock only where production already isolates that external system. A dry-run or test mode is verified by observing what it skips, not trusted by its name.
    - A precondition the seed data lacks is a failure, written in the feature's `features/<id>.md`. The procedure is never weakened to pass.
-3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it (Recommended)** · **Change** · **Stop** (under `--auto`, log `[auto] Selected recommended: Write it (.spec-ralph/verification/)` and proceed). Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
+3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop** (under `--auto`, select **Write it** as the recommended default, log `[auto] Selected recommended: Write it (.spec-ralph/verification/)`, and proceed). Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
 4. **Check, then run and credit.** Run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>`, then `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id> --approve --expect <sha8>`, with the feature hash prefix `check` printed. Credit comes only from a passing run. A failed run credits nothing.
 
 ### Maintain (`--maintain`)
@@ -79,7 +79,7 @@ With no `--feature`, `--maintain` covers the whole map: it runs every manifest f
 `--maintain` runs the feature first, with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id>`, and reads its classification:
 
 - `product_defect` → report the defect and **never edit the procedure**;
-- `procedure_drift` → draft a revision, ask **Write it (Recommended)** · **Change** · **Stop** (auto-selecting **Write it** under `--auto`), re-run and re-credit;
+- `procedure_drift` → draft a revision, ask **Write it** · **Change** · **Stop** (auto-selecting **Write it** under `--auto`), re-run and re-credit;
 - `environment_blocked` → point to `/spec-environment --revise`;
 - `instance_mismatch` → report it and stop;
 - `unclassified` or `pass` → report it and stop. Never edit the procedure.

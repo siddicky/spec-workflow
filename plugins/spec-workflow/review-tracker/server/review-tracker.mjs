@@ -1442,7 +1442,7 @@ tools.create_run = {
                 role: { type: "string", enum: ROLE_INPUTS },
                 lens: { type: "string" },
                 model: { type: "string", description: "the exact companion model approved for this lane" },
-                effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max, agy none..max)" },
+                effort: { type: "string", description: "companion --effort (per CLI: codex none..max, muse none..ultra, grok low..xhigh, claude low..max, agy none..max)" },
                 timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec (default: the companion's own, 1800)" },
                 idle_timeout_sec: { type: "integer", minimum: 60, description: "companion --idle-timeout-sec: kill the CLI after this long with no output (default: codex/agy 900; none for claude, which prints only at the end, or grok/muse, which reason silently)" },
                 backup: {

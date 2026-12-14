@@ -75,7 +75,7 @@ test("shared model defaults validate provider overrides and can be frozen on a r
   const defaults = modelDefaults(env);
   env.CLAUDE_COMPANION_MODEL = "claude-changed";
   assert.equal(defaults.claude, "claude-custom");
-  assert.equal(resolveModelConfig("plan", "claude", {}, {}).model, "claude-opus-5-5");
+  assert.equal(resolveModelConfig("plan", "claude", {}, {}).model, "claude-fable-5-2");
   assert.equal(resolveModelConfig("pr-review", "claude", { model: "specified" }, env).model, "specified");
   assert.equal(resolveModelConfig("plan", "muse", {}, {}).model, "muse-wonder-1.0");
   assert.equal(resolveModelConfig("plan", "grok", {}, {}).model, "grok-4.7-build-fast");
