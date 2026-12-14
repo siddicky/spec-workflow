@@ -134,6 +134,12 @@ function submitInOrder(laneConfig, reviews) {
   });
 }
 const refusal = (res) => (res.result?.isError ? res.result.content[0].text : null);
+function accepted(res) {
+  assert.equal(res.error, undefined, JSON.stringify(res));
+  assert.notEqual(res.result?.isError, true, JSON.stringify(res));
+  const { accepted, findings, final_line } = JSON.parse(res.result.content[0].text);
+  return { accepted, findings, final_line };
+}
 
 test("P-9.1 both stage skills opt every new run into monotonic_gate and stop on a missing echo, and a two-wave adaptive-v1 runtime build converges through a locked fix-only gate to close complete", async () => {
   assertSkillOptsIn("spec-ralplan", "create_run");
@@ -187,18 +193,35 @@ test("P-9.1 both stage skills opt every new run into monotonic_gate and stop on 
   const rev = cfg.target?.snapshot ?? g2.snapshot;
   const finding = (extra) => ({ local_id: "D1", severity: "MAJOR", realism: "EXPECTED", description: "src/app1.mjs:2 the retry count is not pinned", evidence: "read src/app1.mjs", fix: "pin it", ...CLAIM, reachability: REACH, ...extra });
   const review = (...findings) => ({ schema_version: 1, reviewed_revision: rev, findings });
-  const [coverage, outside, regression, clean] = await submitInOrder(a.lane_config, [
+  const [coverage, outside, regression] = await submitInOrder(a.lane_config, [
     review(finding({ coverage: true, diff_scope: "IN-DIFF" })),
     review(finding({ diff_scope: "OUTSIDE-DIFF" })),
-    review(finding({ description: "src/app1.mjs:41 the fix drops the change again", diff_scope: "IN-DIFF" })),
-    review(),
+    review(finding({ local_id: "R1", description: "src/app1.mjs:41 the fix drops the change again", diff_scope: "IN-DIFF" })),
   ]);
   assert.match(refusal(coverage) ?? "", /no new MAJOR coverage/);
   assert.match(refusal(outside) ?? "", /no new OUTSIDE-DIFF MAJOR/);
-  assert.equal(refusal(regression), null, JSON.stringify(regression));
-  assert.equal(refusal(clean), null, JSON.stringify(clean));
-  write(a.output_file, "VERDICT: SHIP\n");
+  assert.deepEqual(accepted(regression), { accepted: true, findings: 1, final_line: "VERDICT: FIX-FIRST (1 must-fix)" });
+  const spooled = JSON.parse(fs.readFileSync(cfg.spool, "utf8"));
+  assert.deepEqual(spooled.review.findings.map((f) => [f.local_id, f.severity, f.diff_scope]), [["R1", "MAJOR", "IN-DIFF"]]);
+  write(a.output_file, "VERDICT: FIX-FIRST (1 must-fix)\n");
   await d.call("record_result", { run_id: gateId, lane: verify.lane, exit_code: 0 });
+  const tracker = () => read(tools.get_run.run({ run_id: gateId }).tracker_file);
+  const ingested = tracker().lanes[verify.lane].results.at(-1);
+  assert.equal(ingested.review_source, "submit_review");
+  assert.deepEqual(ingested.review_reconciliation.findings.map((f) => [f.local_id, f.severity, f.diff_scope]), [["R1", "MAJOR", "IN-DIFF"]]);
+
+  const reg = await d.call("ledger_add", { run_id: gateId, severity: "MAJOR", lane: verify.lane, scope: "in_diff", description: "src/app1.mjs:41 the fix drops the change again", evidence: "read src/app1.mjs", ...CLAIM, reachability: REACH });
+  await d.call("reconcile_review", { run_id: gateId, lane: verify.lane, resolutions: [{ local_id: "R1", disposition: "new", finding_id: reg.id, evidence: "recorded as " + reg.id }] });
+  assert.ok(tracker().findings.some((f) => f.id === reg.id && f.severity === "MAJOR"), reg.id + " is in the ledger");
+  const held = d.call("gate_status", { run_id: gateId });
+  assert.equal(held.gate, "HELD", JSON.stringify(held.reasons));
+  assert.ok(held.reasons.some((r) => r.includes(reg.id)), reg.id + " holds the gate: " + JSON.stringify(held.reasons));
+  assert.ok(!(held.capped_non_blocking ?? []).some((x) => x.id === reg.id), "an IN-DIFF regression is never capped: " + JSON.stringify(held.capped_non_blocking));
+  const refuted = await receipt(gateId, reg.id, "contradicted", FIXED_LINE);
+  await d.call("adjudicate", { run_id: gateId, finding_id: reg.id, disposition: "ADJUDICATED-INVALID", evidence: refuted, note: "the sync applies the change on the merged head" });
+
+  const [clean] = await submitInOrder(a.lane_config, [review()]);
+  assert.deepEqual(accepted(clean), { accepted: true, findings: 0, final_line: "VERDICT: SHIP" });
 
   await d.call("attest", { run_id: gateId, lane: verify.lane, attestations: [{ finding_id: "F-001", stance: "FIXED", evidence: fixedReceipt }] });
   const capped = await d.call("ledger_add", { run_id: gateId, severity: "MAJOR", lane: verify.lane, coverage: true, description: "src/app1.mjs:3 the backoff is not pinned by a test", evidence: "read src/app1.mjs", ...CLAIM });
@@ -213,7 +236,9 @@ test("P-9.1 both stage skills opt every new run into monotonic_gate and stop on 
   assert.equal(next.now?.[0]?.tool, "record_wave_gate", JSON.stringify(next));
   assert.ok(!(next.now ?? []).some((s) => s.tool === "adjudicate"), JSON.stringify(next.now));
 
-  const rec2 = await d.call("record_wave_gate", { run_id: run.run_id });
+  const [handoff] = next.now;
+  assert.deepEqual(handoff.args, { run_id: run.run_id }, JSON.stringify(handoff));
+  const rec2 = await d.call(handoff.tool, handoff.args);
   assert.equal(rec2.gate, "OPEN", JSON.stringify(rec2.reasons));
   assert.deepEqual(rec2.new_tasks, []);
   assert.ok(!rec2.adopted.includes(capped.id), JSON.stringify(rec2.adopted));
@@ -221,6 +246,8 @@ test("P-9.1 both stage skills opt every new run into monotonic_gate and stop on 
   assert.deepEqual(state().waves.at(-1).gate.capped_settled, [capped.id]);
 
   const closed = await d.call("close_impl_run", { run_id: run.run_id, outcome: "complete" });
+  assert.equal(closed.status, "closed", JSON.stringify(closed));
+  assert.equal(closed.outcome, "complete", JSON.stringify(closed));
   assert.deepEqual(closed.open_risks, [], JSON.stringify(closed));
   assert.ok(state().tasks.every((t) => t.status === "done"), JSON.stringify(state().tasks.map((t) => [t.id, t.status])));
 });
@@ -231,10 +258,155 @@ function pins(args) {
   return spawnSync(process.execPath, args, { env, encoding: "utf8", timeout: 600000 });
 }
 
+const BASELINE_AT_B42A428 = {
+  "repro": [
+    "repro-container-credit.test.mjs",
+    "repro-container-e2e.test.mjs",
+    "repro-container-untracked.test.mjs",
+    "repro-container-validate.test.mjs",
+    "repro-disposition.test.mjs",
+    "repro-evidence-file-failure.test.mjs",
+    "repro-evidence.test.mjs",
+    "repro-guidance.test.mjs",
+    "repro-handover.test.mjs",
+    "repro-merge-go-cache.test.mjs",
+    "repro-merge-go-unknown-count.test.mjs",
+    "repro-merge-landing-entry.test.mjs",
+    "repro-merge-manifest.test.mjs",
+    "repro-merge-node.test.mjs",
+    "repro-merge-strict.test.mjs",
+    "repro-node-default-wrapper-count.test.mjs",
+    "repro-node-shared-isolation.test.mjs",
+    "repro-node22-entry-file.test.mjs",
+    "repro-open-risks.test.mjs",
+    "repro-retire-finished.test.mjs",
+    "repro-spec-cleanup-entry.test.mjs",
+    "repro-spec-counter-output.test.mjs",
+    "repro-spec-leading-space.test.mjs",
+    "repro-spec-line-one-title.test.mjs",
+    "repro-spec-multiline-title.test.mjs",
+    "repro-spec-tap-like-stdout.test.mjs",
+    "repro-spec-wrapper-output.test.mjs",
+    "repro-store.test.mjs",
+    "repro-tap-cleanup-status.test.mjs",
+    "repro-wrapped-dot-exit-code.test.mjs",
+  ],
+  "reach": [
+    "reach-adoption-paths.test.mjs",
+    "reach-disagreement.test.mjs",
+    "reach-f034-replay.test.mjs",
+    "reach-field.test.mjs",
+    "reach-gate-task-acs.test.mjs",
+    "reach-skill-text.test.mjs",
+    "reach-static-receipt.test.mjs",
+    "reach-static-refusal.test.mjs",
+  ],
+  "build-loop": [
+    "build-loop-accept.test.mjs",
+    "build-loop-realism.test.mjs",
+    "build-loop-vendored-commit.test.mjs",
+    "build-loop-vendored-linebreak.test.mjs",
+    "build-loop-vendored-prestaged.test.mjs",
+    "build-loop-vendored-removed-prefix.test.mjs",
+  ],
+  "routing": [
+    "routing-ac01.test.mjs",
+    "routing-ac02.test.mjs",
+    "routing-ac03.test.mjs",
+    "routing-ac04.test.mjs",
+    "routing-ac05.test.mjs",
+    "routing-ac06.test.mjs",
+    "routing-ac07.test.mjs",
+    "routing-ac09.test.mjs",
+    "routing-ac10.test.mjs",
+    "routing-ac11.test.mjs",
+    "routing-ac12-brief-regression.test.mjs",
+    "routing-ac12.test.mjs",
+    "routing-ac13.test.mjs",
+    "routing-ac14.test.mjs",
+    "routing-ac15.test.mjs",
+    "routing-ac16.test.mjs",
+    "routing-ac17-pin-credit-repro.test.mjs",
+    "routing-ac17.test.mjs",
+    "routing-ac18.test.mjs",
+    "routing-ac19.test.mjs",
+    "routing-ac20.test.mjs",
+    "routing-attestation-stamps.test.mjs",
+    "routing-calibration-request-state.test.mjs",
+    "routing-cli-drain.test.mjs",
+    "routing-cli-tracker-format.test.mjs",
+    "routing-counterfactual-pipe-drain.test.mjs",
+    "routing-derive.test.mjs",
+    "routing-empty-impl-summary.test.mjs",
+    "routing-export-pipe-drain.test.mjs",
+    "routing-pin-runner.test.mjs",
+    "routing-policy-creation.test.mjs",
+    "routing-policy-version.test.mjs",
+    "routing-pr77-fixes.test.mjs",
+    "routing-recovered-attestation-tier-floor.test.mjs",
+    "routing-replay-ambiguous-reason.test.mjs",
+    "routing-replay-null-answer.test.mjs",
+    "routing-replay-reason-tamper.test.mjs",
+    "routing-replay-reasons.test.mjs",
+    "routing-replay-request-failure-tamper.test.mjs",
+    "routing-repro-ac14-duplicate-executor.test.mjs",
+    "routing-repro-build-fixed-attester-lock.test.mjs",
+    "routing-repro-c2-exit-with-clean-summary.test.mjs",
+    "routing-repro-confidence.test.mjs",
+    "routing-repro-decide-invalid-menu-effort.test.mjs",
+    "routing-repro-emergency-throw.test.mjs",
+    "routing-repro-error-fallback.test.mjs",
+    "routing-repro-executor-attestation-diffstat.test.mjs",
+    "routing-repro-fallback-rules-pick.test.mjs",
+    "routing-repro-falsy-read-error.test.mjs",
+    "routing-repro-fixed-defect-reattest.test.mjs",
+    "routing-repro-fixed-reason-priority.test.mjs",
+    "routing-repro-fixed-reason-with-unreadable-fact.test.mjs",
+    "routing-repro-fixtures-in-ordinary-shard.test.mjs",
+    "routing-repro-full-gate-scope.test.mjs",
+    "routing-repro-malformed-http-probabilities.test.mjs",
+    "routing-repro-malformed-live-answer.test.mjs",
+    "routing-repro-menu-model-reread.test.mjs",
+    "routing-repro-missing-fixed-effort.test.mjs",
+    "routing-repro-missing-http-score-probabilities.test.mjs",
+    "routing-repro-missing-http-score-type.test.mjs",
+    "routing-repro-mistyped-protected-fact.test.mjs",
+    "routing-repro-null-fake-score.test.mjs",
+    "routing-repro-null-menu.test.mjs",
+    "routing-repro-null-protected-path.test.mjs",
+    "routing-repro-null-score-probabilities.test.mjs",
+    "routing-repro-null-vendor.test.mjs",
+    "routing-repro-ordinary-node22.test.mjs",
+    "routing-repro-payload.test.mjs",
+    "routing-repro-pin-run-no-partial-credit.test.mjs",
+    "routing-repro-plan-review-gate-fields.test.mjs",
+    "routing-repro-plan-review-gate-getters.test.mjs",
+    "routing-repro-policy-precision.test.mjs",
+    "routing-repro-previous-fixed-executor.test.mjs",
+    "routing-repro-readme-fallback.test.mjs",
+    "routing-repro-readme-payload.test.mjs",
+    "routing-repro-resume-saved-vendors.test.mjs",
+    "routing-repro-retry.test.mjs",
+    "routing-repro-review-retry-kill-switch.test.mjs",
+    "routing-repro-review-stakes-fence.test.mjs",
+    "routing-repro-revoked-facts.test.mjs",
+    "routing-repro-run-executor-menu.test.mjs",
+    "routing-repro-unlisted-state-getter.test.mjs",
+    "routing-repro-unreadable-fixed-model.test.mjs",
+    "routing-requestless-fallback-summary.test.mjs",
+  ],
+  "core": [
+    "adaptive-empty-wave.test.mjs",
+    "discretionary-budget.test.mjs",
+    "release.test.mjs",
+  ],
+};
+
 const SENTINELS = ["release.test.mjs", "reach-skill-text.test.mjs", "reach-f034-replay.test.mjs", "routing-repro-full-gate-scope.test.mjs", "repro-open-risks.test.mjs"];
 
 test("P-9.2 the baseline inventory covers the five families, the sentinels pass through --verify-files, and missing, testless and all-skipped inputs exit 1", async () => {
   const { BASELINE, KNOWN_RED } = await import("./monotonic-pins.mjs");
+  assert.deepEqual(Object.fromEntries(Object.entries(BASELINE).map(([family, files]) => [family, [...files].sort()])), BASELINE_AT_B42A428);
   const counts = Object.fromEntries(Object.entries(BASELINE).map(([family, files]) => [family, files.length]));
   assert.deepEqual(counts, { repro: 30, reach: 8, "build-loop": 6, routing: 84, core: 3 });
   const all = Object.values(BASELINE).flat();
