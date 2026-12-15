@@ -47,6 +47,7 @@ test("P-1.3 lane history records PARTIAL, unanswered_flags and the new contradic
   assert.equal(miss1.result.needs_reattest, true);
   const miss2 = await h.attest("", "FIXED");
   assert.equal(miss2.result.stance, "PARTIAL");
+  assert.equal(miss2.result.contradiction, EXPECTED);
 
   const last = h.lane().history.at(-1);
   assert.equal(last.attest, "PARTIAL");
