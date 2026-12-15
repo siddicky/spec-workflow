@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,12 +37,12 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 # Orca Pipeline Panel
 
-Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and the operator answers the workflow’s checkpoints in Claude Code. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
+Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
 Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers OrbStack MCP for local deployment evidence; deployments and their check receipts are part of the workflow, not something the Orca panel starts or validates. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
 
@@ -66,7 +66,7 @@ The board draws five **artifact indicators**: **Trace, Spec, Plan, Review, Build
 
 The projected label and next-command preview are separate from those indicators. A `hit` known issue takes priority and suggests `spec-deep-dive`; a trace without a spec suggests resuming the deep dive; an unapproved spec suggests resuming `spec-interview`. For approved specs, the panel can suggest planning or resuming an open review, or building or resuming an open build, based on plan approval and tracker status. A `fixing in` issue adds a note rather than following the fix spec’s row. `## Repos` in a plan drives the multi-repo badge and, in workspace scope, the `--workspace` build preview. None of these hints is a preflight result.
 
-The [canonical `spec-flow` stage table](../../plugins/spec-workflow/skills/spec-flow/SKILL.md) governs routing in Claude Code. It treats plan creation and review as one stage (`spec-ralplan`) and follows a `fixing in` entry to the fix spec. The panel does not project every step the skill can offer: for example, it neither checks for an approved environment recipe nor offers setup. If any repo in the plan lacks an approved `<repo>/.spec-ralph/environment.json`, `spec-flow` offers **Create the recipe** or **Stop** at the stage-3 checkpoint. On the operator’s choice to create it, `spec-flow` invokes `spec-environment`. The approved recipe is the prerequisite; setting it up is neither a numbered stage nor a panel action.
+The [canonical `spec-flow` stage table](../../plugins/spec-workflow/skills/spec-flow/SKILL.md) governs routing in Claude Code. It treats plan creation and review as one stage (`spec-ralplan`) and follows a `fixing in` entry to the fix spec. The panel does not project every step the skill can offer: for example, it neither checks for an approved environment recipe nor offers setup. If any repo in the plan lacks an approved `<repo>/.spec-ralph/environment.json`, `spec-flow` offers **Create the recipe** or **Stop** at the stage-3 checkpoint. On the operator’s choice to create it, `spec-flow` invokes `spec-environment`. With auto mode on, `spec-flow` can select **Create the recipe** itself only if the missing or unapproved recipe is the sole blocker. The approved recipe is the prerequisite; setting it up is neither a numbered stage nor a panel action.
 
 Select a slug to open details. The panel requests `run.get` for the row’s scope and selected tab. Review detail shows lanes, findings grouped by severity (excluding merged findings), last attestation stances, and the last stored gate with reasons and warnings. Build detail shows waves newest first, with their lanes, merge-check results, and recorded gates. The build card uses the **last wave’s** gate, so a new wave can show no gate while older waves still have one in detail. Known issues shows the trigger, production signal, and status from the Markdown table.
 
@@ -83,10 +83,12 @@ sequenceDiagram
     Panel->>Worker: board.get on open or Refresh
     Worker->>Disk: Read focused scopes
     Worker-->>Panel: Return board or reason
-    Note over Worker,Disk: Directory watch and periodic signature poll
-    Worker->>Disk: Read changed artifacts
-    Worker-->>Panel: board.changed
-    Worker->>Host: Update status and show qualifying notifications
+    Note over Worker,Disk: Debounced directory watch and periodic poll trigger signature checks
+    opt Signature changed
+        Worker->>Disk: Reread the focused board
+        Worker-->>Panel: board.changed
+        Worker->>Host: Update supported status item and send qualifying notices
+    end
     Panel->>Worker: action.run on Go or paid confirmation
     Worker->>Disk: Reread board and validate the row
     Worker->>Host: List agents
@@ -99,7 +101,7 @@ sequenceDiagram
     end
     Claude->>Claude: Re-derive stage and run preflight
     Note over Claude: Brief the operator and omit stage Go when blocked
-    Note over Claude: Start a stage only after its own checkpoint
+    Note over Claude: Apply the human or auto checkpoint before starting a stage
 ```
 *The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
@@ -113,7 +115,11 @@ The card previews a stage command, but Go sends **`/spec-workflow:spec-flow <spe
 
 The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. The panel’s paid confirmation authorizes only the handoff.
 
-Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. It then asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization. For planning and building, including light runs, `spec-flow` checks the running tracker’s `list_runs.server_version` before the brief. A missing version or one below `1.29.0` blocks Go in Claude Code even if the panel offered the handoff. See [Recovery](../operations/recovery.md).
+Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. Normally it asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization.
+
+The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive.
+
+For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
 
 ## After the build closes
 

@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code or Antigravity CLI, verify the
 tags: [Claude Code, Antigravity CLI, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-13T23:35:20.817Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -31,8 +31,6 @@ sources:
     resource: repo://plugins/spec-workflow/mcp_config.json
   - id: openwiki-source-98d71025b77487724cd7b4f3
     resource: repo://plugins/spec-workflow/README.md
-  - id: openwiki-source-552a575d1cf79b9b27935e6c
-    resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
   - id: openwiki-source-fca918fe3996ebc9dd969a7e
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -63,9 +61,11 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
+  - id: openwiki-source-e45e98009bb12669bb16aece
+    resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -89,7 +89,7 @@ If you previously registered a user-scoped standalone tracker in Claude Code, re
 agy plugin install <path to your clone>/plugins/spec-workflow
 ```
 
-After installing or updating, **start a new session in your host**. A live session keeps the tracker it started with. In the new session, ask the assistant to call the tracker’s `list_runs` with `{}` and report `server_version`:
+After installing or updating, **start a new session in your host**. A live session keeps the tracker it started with. In the new session, ask the assistant to call the tracker’s `list_runs` with `{}` and report `server_version` and `capabilities`:
 
 | Host | Bundled tracker key | Tool to call |
 |---|---|---|
@@ -99,6 +99,8 @@ After installing or updating, **start a new session in your host**. A live sessi
 Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mcp.json) and [Antigravity MCP config](../plugins/spec-workflow/mcp_config.json). Both hosts also register `orbstack`; it uses the same stdio launcher with `--orbstack` and exposes only the four deployment tools. The separately installed Orca panel is a UI, not another tracker.
 
 **Expect `server_version: "1.31.0"` for this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json) and [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json) manifests identify the plugin as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version. The current skill compatibility floor is **1.29.0**, not the bundled version: plan review and builds (including light mode) and PR review stop if `server_version` is missing or below that floor. Older servers can ignore `min_server_version`, so checking the live response matters.
+
+For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
 If the tool is missing, confirm the plugin is installed in the current host and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools.
 
@@ -125,9 +127,15 @@ flowchart LR
 ```
 *The arrows show prerequisites, not automatic transitions: an idea starts at the interview; an unexplained failure can start with a deep dive and its trace.*
 
-**Approval checkpoints.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not approve the spec or plan on your behalf, cover a changed brief, or opt you into unattended continuation. Unattended continuation defaults to no; a separate yes authorizes a dispatcher and paid headless decision sessions.
+**Interactive by default.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not replace a stage’s own approval or cover a changed brief. To force interactive checkpoints even if auto is saved in `/spec-settings`, use `/spec-flow <idea-or-slug> --no-auto`.
 
-**Before stage 3.** Start from an approved plan and a clean tracked working tree in each affected repo. Each repo needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. It shows the draft inline Compose recipe before writing, then trials host setup, tools, and a local deployment. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe. Approval is not a build preflight: `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments before `create_impl_run`. The pass must match the recipe hash, base commit, login `PATH`, repo set, and Verification probing policy. Probing is on by default; when enabled, the tracker also checks a digest of the plan, its Verification coverage, and the captured baselines. Fix any `ok: false` item before creation. A successful creation consumes the pass, so run preflight again for the next build.
+**Opt-in auto mode.** Use `--auto` for this invocation or enable auto in `/spec-settings`. Investigation and interview still require human input, including initial spec approval. After that approval, auto prints the brief and can take recommended actions at unblocked plan and build checkpoints. It can start recipe setup only when a missing or unapproved recipe is the sole blocker. It does not override a held gate, invent reasons for missing proof or a preflight bypass, or start the optional guard. The separate PR review route still requires Go.
+
+**Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. It stops for a pause, remote hold, wave cap, or two sessions that leave the same decision pending.
+
+**Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git. The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
+
+**Build preflight is separate from recipe approval.** `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments before `create_impl_run`. The pass must match the recipe hash, base commit, login `PATH`, repo set, and Verification probing policy. Probing is on by default; when enabled, the tracker also checks a digest of the plan, its Verification coverage, and the captured baselines. Fix any `ok: false` item before creation. A successful creation consumes the pass, so run preflight again for the next build.
 
 **Upgrading an old run?** [Plugin 0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and local proof for new builds and moved model checking of known issues into optional `spec-guard`. Builds opened before tracker 1.26.0 resume under their original rules. Plugin 0.23.0 added `/spec-environment` for setup outside a build without changing the tracker version or adding an MCP tool. Use the current skill instructions for today’s requirements.
 

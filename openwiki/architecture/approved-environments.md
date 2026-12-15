@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Runtime Proof
-description: How spec-workflow approves recipes, binds builds to preflight, and turns checks on isolated OrbStack deployments into revision-bound evidence.
+title: Approved Environments and Deployments
+description: How spec-workflow approves exact recipe bytes, provisions isolated OrbStack snapshots, and makes failed build preflight cleanup retryable. Runtime checks produce revision-bound evidence.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -27,6 +27,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
+  - id: openwiki-source-039c240340145cf189e8d6ee
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
   - id: openwiki-source-b360f423ed7a5c92997530d1
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
   - id: openwiki-source-abe1bee3581ba6d068c63c8f
@@ -35,10 +37,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
-# Approved Environments and Runtime Proof
+# Approved Environments and Deployments
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -48,9 +50,11 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 
 | Entry point | What it does |
 | --- | --- |
-| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes only on the operator's **Write it** answer. Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model; a failing member prevents approval of the batch. |
+| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model; a failing member prevents approval of the batch. |
 | `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
 | `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. Supply missing secret files separately on the target before trialling. |
+
+Before the first trial, classify any listed service that neither builds from nor binds the snapshot. A third-party backing image is fine; a service running repo code must build from or bind the snapshot, not use a host-built tag. Auto mode classifies known backing images but asks about ambiguous services. `--no-auto` overrides saved auto mode. Auto mode still shows the draft, requires the trial, and stops for active plan mode, unavailable OrbStack, an open build, or a tracked recipe. It asks after five failed repair rounds or before dropping a service, tool, or setup command or adding a secret file. It never invokes the manual approval CLI.
 
 Author or revise outside a build. Do not change the recipe to get a failing lane through, or approve a new one from a build. A reapproval of different bytes is not a way to resume a build pinned to the old hash. See the [environment skill](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) for the operator workflow and [verification maps](../workflows/verification-maps.md) for separately credited feature procedures.
 
@@ -77,17 +81,25 @@ sequenceDiagram
     Op->>Tracker: preflight_impl_run
     Tracker->>PF: Check approved recipes and build inputs
     PF->>Store: Start, probe, and stop preflight deployment
-    PF-->>Tracker: Return environment results
-    Tracker->>Tracker: Publish pass for current generation
-    Op->>Tracker: create_impl_run
-    Tracker->>Tracker: Match and consume pass, pin recipe hashes
-    Tracker->>Store: Start lane or gate target with pinned environment
-    Store->>Docker: Start isolated project from snapshot
-    Op->>Tracker: stop_deployment with run and deployment IDs
-    Tracker->>Store: Stop owned deployment
-    Store->>Docker: Remove project resources
+    alt Checks and cleanup pass
+        PF-->>Tracker: Return passing environment results
+        Tracker->>Tracker: Publish pass for current generation
+    else Teardown fails
+        PF-->>Tracker: Return failure and deployment IDs
+        Op->>Tracker: Retry stop_deployment with returned IDs
+        Tracker->>Store: Retry teardown from retained state
+    end
+    opt Current passing preflight
+        Op->>Tracker: create_impl_run
+        Tracker->>Tracker: Match and consume pass, pin recipe hashes
+        Tracker->>Store: Start lane or gate target with pinned environment
+        Store->>Docker: Start isolated project from snapshot
+        Op->>Tracker: stop_deployment with run and deployment IDs
+        Tracker->>Store: Stop owned deployment
+        Store->>Docker: Remove project resources
+    end
 ```
-*The skill trial and build preflight use the same deployment machinery, but only the build preflight publishes the pass consumed at creation. The diagram shows the successful path.*
+*The skill trial and build preflight share deployment machinery. Only a passing build preflight authorizes creation, and a failed teardown can be retried using the returned IDs.*
 
 ## Choose the recipe and provision the snapshot
 
@@ -99,7 +111,7 @@ The deployment store copies the selected target's files and verifies the snapsho
 
 The tracker’s `setup-cache` is best effort. Reuse requires a recognized lockfile, a known approved environment digest, and readable in-repo secret-file inputs. The key includes recipe and command inputs, secret names and content digests, effective PATH, platform and Node version, target HEAD, and snapshot content. A miss runs setup in scratch; the cache stores generated outputs, not the declared secret files.
 
-`secret_files` are inputs to host commands, not container provisioning inputs. Their paths are excluded from snapshots and cannot be referenced by the approved Compose model. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with test values, snapshot-local paths and read-only binds; use named volumes or tmpfs for container writes. Compose runs in the `orbstack` context without the checkout's `.env`; published ports are rewritten to loopback.
+`secret_files` are Git-ignored, repo-relative inputs to host commands, not container provisioning inputs. A missing declared file fails its preflight check. Declared paths are excluded from snapshots and cannot be referenced by the approved Compose model. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with literal test values. The tracker rejects paths that escape the snapshot and external Compose resources, forces bind mounts read-only, and allows named volumes or tmpfs for container writes. Compose runs in the `orbstack` context with `--env-file /dev/null` rather than loading the checkout's `.env`. The tracker clears fixed host port numbers and binds published ports to `127.0.0.1`.
 
 ## Readiness, ownership, and recovery
 
@@ -107,7 +119,7 @@ Each deployment is a separate Compose project stored under its run and deploymen
 
 Eligible build services get a shared `specwf-img:` tag in the resolved Compose model, not in the approved recipe. The key includes the service name, normalized build configuration, full on-disk context (before `.dockerignore` filtering), any Dockerfile outside that context, file-backed build secret digests, and service platform. Explicit images or pull policies and contexts the tracker cannot fully hash are left alone. If a previously present tag disappears and startup without a build fails, the tracker retries once with a build. Containers, networks, and volumes remain project-scoped; shared images have separate best-effort recency cleanup. Startup failure attempts teardown and is not a ready deployment. `get_deployment_status` lists current and historical deployments and can show recent service logs for a ready deployment.
 
-`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; use the IDs in the failure result, also for a failed preflight cleanup. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
+`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. The [direct-start regression](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) exercises this with no `REVIEW_TRACKER_STATE_DIR` override. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
 
 ## From runtime checks to receipts
 

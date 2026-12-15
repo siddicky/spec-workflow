@@ -1,3 +1,3 @@
 # Files
 
-- [Test Suite and Regression Boundaries](test-suite.md) - Choose focused regressions, runner tiers, and release checks for review-tracker, study tooling, or Orca changes. Distinguish offline contracts from checks that need live dependencies.
+- [Testing and Regression Contracts](test-suite.md) - Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.

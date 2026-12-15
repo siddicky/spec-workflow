@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle
-description: Learn how spec-flow derives the next stage from artifacts, briefs the operator on unresolved work and build preconditions, and asks for Go. Covers local build delivery and optional post-build guards for deferred known issues.
+title: Spec Lifecycle and Consent Checkpoints
+description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -13,10 +13,14 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-0568c9ad266c90a15d189627
+    resource: repo://plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs
   - id: openwiki-source-ea528ad27affa468ffcbf1ff
     resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
-  - id: openwiki-source-6a1304fed1a89be37e1e11ff
-    resource: repo://plugins/spec-workflow/review-tracker/test/skill-text.test.mjs
+  - id: openwiki-source-9f5e78eea8f3cc60012380f9
+    resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
+  - id: openwiki-source-cbb86eef78984002a0315209
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -35,10 +39,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
-`spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** A guard is optional after a completed build, never a build or shipping gate.
+`spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
 
 ## The stage contract
 
@@ -58,14 +62,15 @@ flowchart TD
     Problem["Unexplained problem or production report"] -->|Deep dive Go| Trace["0 · Optional deep dive"]
     Trace -->|Change needed| Interview
     Interview -->|Empty Project state| Interview
-    Interview -->|Approved spec and planning Go| Plan["2 · Plan review"]
+    Interview -->|Human spec approval| PlanCheckpoint["Planning checkpoint"]
+    PlanCheckpoint -->|Go or eligible auto Go| Plan["2 · Plan review"]
     Plan -->|Approved plan| Preview["Build preview and preflight"]
     Preview -->|Builds on warning or problem| Plan
     Preview -->|Missing or unapproved recipe| Env["Optional environment setup outside build"]
-    Env -->|Recipe approved| Preview
+    Env -->|Trial passes and recipe is approved| Preview
     Preview -->|Proof setup missing| Wait["Resolve before creating build"]
     Wait -->|Proof setup ready| Preview
-    Preview -->|Build Go| Trial["Trial approved recipe at base"]
+    Preview -->|Go or eligible auto Go| Trial["Trial approved recipe at base"]
     Trial -->|Passing preflight| Build["3 · Build waves"]
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
@@ -97,13 +102,23 @@ Read the artifacts and each run's own tracker before acting, including after a s
 
 Before each brief, `workspace_info.mjs` checks scope rather than assuming the current repo owns the work. Multi-repo artifacts live under the root with `.spec-workspace.json`; creating that marker needs approval. Workspace plan reviews use `<workspace>/.spec-ralph/reviews/<slug>/` as their base, and multi-repo builds pass `--workspace <root>`, never `--light`. An open workspace build holds its repos even against a single-repo build. Report held, unknown, nested, or dirty plan repos as blockers; do not edit `state.json` to free a claim.
 
-Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invocation, repos, paid lanes (role, resolved model, effort, backup), cost, and `Blocks:`. Use `AskUserQuestion` for **Go / Change args / Stop**; a text brief alone is not a checkpoint. Omit Go if blocked and say what clears each blocker. If approved arguments, model, effort, or roster must change, re-brief and ask again before launching. Automatic tracker failover after a lane dies mid-cycle is reported at the next status update instead. The assistant invokes the stage with the Skill tool using the approved arguments; it does not ask the operator to run it or answer the stage's approval prompts for them. When a stage returns, re-read the artifacts; if it ended without approval, brief what happened and stop. The [Orca panel](../integrations/orca-panel.md) hands off to `spec-flow`, which still performs its own preflight and checkpoint.
+Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invocation, `Auto:` (on by flag or saved setting, or off), repos, paid lanes (role, resolved model, effort, backup), cost, and `Blocks:`. Estimate planning cost from the lanes and review cycles, and build cost from executor and attester iterations and wave gates. For an interactive checkpoint, use `AskUserQuestion` for **Go / Change args / Stop**; a text brief alone is not a checkpoint. Omit Go if blocked and say what clears each blocker. If approved arguments, model, effort, or roster must change, re-brief and ask again before launching. Automatic tracker failover after a lane dies mid-cycle is reported at the next status update instead. The assistant invokes the stage with the Skill tool using the approved arguments; it does not ask the operator to run it or answer the stage's approval prompts for them. When a stage returns, re-read the artifacts; if it ended without approval, brief what happened and stop. The [Orca panel](../integrations/orca-panel.md) hands off to `spec-flow`, which still performs its own preflight and checkpoint.
 
-Planning and building preflight `list_runs.server_version` on the running review-tracker: below 1.29.0, or if the version is absent, withhold Go. This minimum also applies to light runs. Stages 2 and 3 require the approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
+Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
-For stages 2 and 3, show whether model routing is off, shadow, or live, and the tier menu and vendor mapping when routing is enabled. Use the saved settings from `spec-settings.mjs show` unless the operator chose different settings for this run.
+For stages 2 and 3, show whether effort routing is off, shadow, or live. When enabled, show the provider/model effort menu, ceiling, and review floor. Routing adjusts effort per turn, not the configured provider or model. Use `spec-settings.mjs show` unless the operator supplied a run override. The build brief also names the configured browser and visual verification provider and model.
 
 The stage 3 brief also identifies test-edit review coverage. If the preview reports TypeSafe unavailable, deterministic heuristics still check test edits; that's an open item, not a blocker. If the preview and tracker disagree, the setting returned by `create_impl_run` is authoritative. The brief shows whether reproduction handoff is enabled and how many consecutive rejections trigger a replan. It asks separately, alongside build Go, whether to allow unattended execution (default **No**); **Yes** authorizes dispatcher continuation and paid headless decisions. A resume keeps the saved unattended setting unless the operator asks to change it.
+
+### What auto mode can decide
+
+Resolve auto once per invocation: `--auto` forces on, `--no-auto` forces off even when settings say `auto: true`, and otherwise `spec-settings.mjs args --stage flow` supplies the saved value (default off). Forward the resolved flag to planning, environment setup (including verification and maintenance), and builds, including resumes. Deep dive and interview remain interactive; initial spec approval always comes from the operator.
+
+After spec approval, auto mode still prints the full brief and, at build handoff, the preview. It logs `[auto] Selected recommended: Go` for an unblocked planning or build handoff, except when HELD-gate residue calls for **Patch plan first**. If a missing or unapproved recipe is the sole blocker, it can log **Create the recipe**, invoke `spec-environment --auto` with the plan, and recheck build readiness after trial and approval. Auto can also select **Write it** inside that skill, approve a plan with an OPEN gate (the status line records auto approval), and defer eligible edge findings as known issues. The tracker persists the auto setting for audit; it does not relax review gates.
+
+**Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, or optional guards. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, the wave cap, or two headless sessions in a row that leave the same decision pending.
+
+The [auto-mode tests](../../plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs) cover flag precedence and forwarding, capability checks, and tracker audit persistence. They also verify that enabling auto does not open a HELD gate or satisfy a blank `user_decision`.
 
 ## Establish the cause, then approve the change
 
@@ -115,7 +130,7 @@ The interview looks in the repository before asking the operator. With `--trace`
 
 ## Carry review residue without turning every edge into a task
 
-- **Spec → plan:** put open items, unconfirmed assumptions, `## Project state`, and `## Stakes` under `Open:` before paying for review. An empty Project state goes back to stage 1; if Stakes is absent, say that review uses the defaults. Planning checks that each step fits the existing system and respects the limits in Project state. Before paid review, it researches the services the plan relies on, asks the operator to settle their status, and records the answers in `## Service status`. At build handoff, list each `not known` row under `Open:` with who will verify it and when. The plan review records its gate and remaining findings; approving a HELD gate in combo or adversary mode is an explicit override, not a passing gate.
+- **Spec → plan:** put open items, unconfirmed assumptions, `## Project state`, and `## Stakes` under `Open:` before paying for review. An empty Project state goes back to stage 1; if Stakes is absent, say that review uses the defaults. Planning checks that each step fits the existing system and respects the limits in Project state. Before paid review, it researches the services the plan relies on, records the decisions in `## Service status`, and asks the operator when the evidence does not support a clear answer. In interactive mode it asks for confirmation even when the evidence is clear; auto mode can log and record an evidence-backed recommended answer, but does not select **Not sure** automatically. At build handoff, list each `not known` row under `Open:` with who will verify it and when. The plan review records its gate and remaining findings; approving a HELD gate in combo or adversary mode is an explicit override, not a passing gate.
 - **Plan → build:** read the `## Review record` and tracker close evidence for overrides, PARTIAL or NOT-FIXED findings, late findings, unreviewed changes, and non-independent coverage. Group the residue by step under `Open:` and show the build preview. Recommend **Patch plan first** when either exposes unresolved work: a lane gets its step text and pins, not the Review record, and build creation locks the plan hash. Ask the operator to approve the exact edits; fold relevant requirements into the affected steps and record the edits as unreviewed without changing the approval status. If building as-is is allowed, propose unresolved findings as follow-up tasks from wave 2; wave 1 takes only plan task IDs.
 - **Known issues are separate:** findings are rated `EXPECTED` for the stated workflow and scale or `EDGE` for exceptional combinations. Stakes damage and defects in the gate itself are not downgraded away as edges. Planning writes deferred edges and accepted residue into the known-issues table; wave gates append to it without changing the locked plan. Each row names the trigger, production signal, and candidate fix. Brief deferred entries as risks, not blockers or build tasks. If the operator chooses to address one before shipping, patch its step and mark the row `dropped <date>: fixed before ship`.
 
@@ -128,7 +143,7 @@ The same parser preview runs during planning, before paid review. Its `planning_
 Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` lists candidates without dependencies, not the final roster: lane limits and overlapping `Files:` can defer a candidate. The preview also flags clipped step text, which can hide requirements from executors and attesters.
 
 - **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
-- **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. On authorization, invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build, then recheck readiness. That skill shows the recipe before writing, writes on **Write it**, and approves only the exact hash that passes the full trial. Later edits invalidate approval. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
+- **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Later edits invalidate approval. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
 - **Local proof.** The build-creation preflight needs coverage for every acceptance criterion, pin, approved Verification command, and step with no acceptance criterion of its own (including a step covered only by a criterion shared with other steps). Each needs a `runtime.checks` or `runtime.manual_checks` entry, or an `unprovable` reason supplied by the operator at creation. A manual Verification item needs a manual procedure, and an `unprovable` claim cannot also have a check. Missing proof setup blocks creation. To close `complete`, checked claims need verified receipts from deployments of the approved recipe on the merged revision; the latest receipt counts, not an older pass. The report lists claims not shown locally and why. An unattended build cannot start with an `unprovable` claim. An open build created before 1.26.0 resumes under its original rules, without the recipe and proof gate. See [Build Waves](build-waves.md).
 
 **Verification maps are advisory at the build checkpoint.** For each changed repo, run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs status <repo>` and list credited features beside the user-visible acceptance criteria they cover, or say there is no map. A missing map does not block Go. Build QA runs credited features that cover changed flows. After a `complete` build, report their execution records and any uncovered changed flows. Offer `/spec-environment <repo> --verification` to add coverage, or `--verification --maintain` for a run classified `procedure_drift`. This requires separate Go and is not a shipping condition.

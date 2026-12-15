@@ -1,4 +1,4 @@
 # Files
 
-- [Experiment Capture and Study Evaluation](experiment-capture.md) - Follow an assigned episode from opt-in enrollment and durable archival capture through blinded scoring and descriptive analysis. Diagnose missing evidence, treatment drift, and confirmatory eligibility without mistaking missing measurements for zero.
-- [Recovery and Known Limits](recovery.md) - Diagnose blocked reviews, builds and environment preflights from tracker state and worker evidence. Recover without changing approvals or racing an unattended dispatcher.
+- [Experiment Capture and Export](experiment-capture.md) - Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export evidence for independent scoring. Compare recorded settings, outcomes, and provider usage without treating missing measurements as zero or descriptive comparisons as causal.
+- [Run Recovery and Operator Stops](recovery.md) - Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.

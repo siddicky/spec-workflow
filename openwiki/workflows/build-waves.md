@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves and Proof of Completion
+title: Implementation Waves and Local Proof
 description: How Spec Ralph takes an approved plan through environment preflight, worktree lanes, independent attestation, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-13T23:35:20.817Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -23,14 +23,20 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
+  - id: openwiki-source-5a72974a076970a0ac908bd1
+    resource: repo://plugins/spec-workflow/review-tracker/server/repro-evidence.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-3819f8de309ecbbbdcfbd053
+    resource: repo://plugins/spec-workflow/review-tracker/test/accept-fix.test.mjs
   - id: openwiki-source-7901cde0abce7b014956c7d1
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-e36eca066bfa699c6ef6f886
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
+  - id: openwiki-source-dc9c72142bc28d2561905450
+    resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs
   - id: openwiki-source-f80af30b4e2643ef65b56792
     resource: repo://plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs
   - id: openwiki-source-a013ab626b658be44cc0c0a2
@@ -45,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -95,12 +101,15 @@ sequenceDiagram
             M-->>O: New check results
             O->>T: Record replacement merge evidence
         end
-        O->>T: Open wave gate
-        opt Review needed
-            O->>G: Drive review on merged snapshot
-            G-->>O: Findings and fix attestations
+        O->>T: Open wave gate on merged revision
+        alt Fix-only scope lock
+            O->>G: Verify carried fixes and fix-diff regressions
+        else Regular review needed
+            O->>G: Run the selected full or light review
+        else No review needed
+            Note over O,T: No review workers launched
         end
-        O->>T: Record wave gate
+        O->>T: Record wave gate and route remaining fixes
     end
     O->>T: Close with outcome
     T-->>O: Local branch and report
@@ -129,13 +138,15 @@ The recorder hard-fails unauthorized changes to a check's own inputs or protecte
 
 ## From a review finding to a regression check
 
-With `repro_handoff` on by default, a `PARTIAL` or `NOT-FIXED` task attester can supply a new test file and its command. The tracker stores proposals on the task, not the lane. With citations enabled, proposals outside the task’s approved requirements can be filed as notes rather than checks; an adverse verdict can still finish the lane if all its blocks become notes, none is dropped as malformed, and no test-integrity flag is unanswered or says `PROBLEM`. This path still revalidates lane receipts.
+With `repro_handoff` on by default, a `PARTIAL` or `NOT-FIXED` task attester can supply a new test file and its command. The tracker stores proposals on the task, not the lane. With citations enabled, proposals outside the task’s approved requirements can be filed as notes rather than checks; an adverse verdict can still finish the lane if all its blocks become notes, none is dropped as malformed, and no test-integrity flag is unanswered or says `PROBLEM`. This path still revalidates lane receipts. On monotonic builds with container reproduction validation, notes-only closure additionally requires a `PARTIAL` verdict, passing carried reproduction checks, current lane receipts, no blocked convergence, and earlier findings either absent or all answered FIXED.
+
+Those same monotonic container builds can close some `PARTIAL` verdicts as `accepted_on_unconfirmed`, without upgrading the attester's verdict to `FIXED`. Earlier findings must all be answered FIXED, carried verified reproductions must pass, current lane proof must qualify, and there must be no malformed blocks, contradictory verdict, or missing or problematic integrity flag. A new confirmed reproduction prevents this closure. Refuted proposals and eligible command- or test-shape non-runs can converge as notes; infrastructure failures and unresolved Stakes-cited proposals do not qualify. For example, if a receipt shows that a corrected invoice total is right and earlier findings are fixed, a remaining non-Stakes concern supported only by an eligible zero-test proposal can be filed as unconfirmed rather than becoming a regression check.
 
 New rules-2 single-repo builds validate the stored test in the approved service on the reviewed head at `record_lane_attest`. Only a confirmed failure becomes an executor check; fix and merge replay the stored bytes and bind receipts to the environment, revision and attempt. Existing runs without container reproduction validation, legacy-rules runs, and workspace builds use the host lane runner before the next executor: only a demonstrated test failure is kept, not a timeout, infrastructure error, pass, or non-run. Edits and deletions of kept tests reach the next attester. These commands run without individual operator approval; disable handoff with `repro_handoff: false` if that trust is not appropriate.
 
 `closeTask` preserves the handoff when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran. `reproMergeRows` selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
 
-**What strict means.** In [check-delta.mjs](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs), a passing reproduction row needs a successful command **and** a recognized positive executed-test count. In recognized Node TAP reports, a top-level `ok` or `not ok` just after an unindented `1..0` (with an optional intervening `# Subtest:` line) is a file entry, not a test. The adapter subtracts it even for wrapped commands and ordinary Node rows; without the structural marker, detection can depend on filename heuristics. Strict Go checks exclude cached results, including replayed verbose or JSON events, and a package footer without a count is insufficient. Strict counting excludes recognizable skips and pending tests, so all-skipped output such as an all-skipped `unittest` run cannot pass. If the count is unknown, emit a supported reporter summary. These are output adapters, not instrumentation of test bodies. Ordinary host rows do not always apply the same Go and skip-counting rules, and static assertions do not require a test count unless converted to strict test rows by a shared reproduction command. For current handover and reporter limitations, see [Recovery](../operations/recovery.md#harness-realign-issues-signals-and-responses).
+**What strict means.** In [check-delta.mjs](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs), a passing reproduction row needs a successful command **and** a recognized positive executed-test count. In recognized Node TAP reports, a top-level `ok` or `not ok` just after an unindented `1..0` (with an optional intervening `# Subtest:` line) is a file entry, not a test. The adapter subtracts it even for wrapped commands and ordinary Node rows; without the structural marker, detection can depend on filename heuristics. Strict Go checks exclude cached results, including replayed verbose or JSON events, and a package footer without a count is insufficient. Strict counting excludes recognizable skips and pending tests, so all-skipped output such as an all-skipped `unittest` run cannot pass. If the count is unknown, emit a supported reporter summary. These host row adapters read test output. The separate Node reproduction verdict uses harness-collected TAP from the test runner, not console text, and does not credit file-level failures as failed test bodies. Missing or unusable runner evidence cannot earn credit. Ordinary host rows do not always apply the same Go and skip-counting rules, and static assertions do not require a test count unless converted to strict test rows by a shared reproduction command. For current handover and reporter limitations, see [Recovery](../operations/recovery.md#harness-realign-issues-signals-and-responses).
 
 **Zero tests is not acceptance.** A recognized zero-test Node report is rejected regardless of the check kind, including `static_assertion` and `manual_evidence`. The decision is based on the report text, so wrapping or relaying the report does not change the result. Static assertions that do not run tests do not normally need a test count; behavioral test rows do.
 
@@ -147,13 +158,23 @@ When all wave lanes are terminal, `assign_wave_merge` returns the [merge runner]
 
 If a record call asks for manual evidence, use the **build run ID** with `start_deployment`: pass `lane_id` for the lane snapshot or omit it for the merged worktree. Use `run_claim_check` for the exact claim IDs the tracker names. For an ordinary assertion receipt, the targeted check must exit successfully and print its expected assertion as an exact stdout line. Recognized non-runs and reported test failures block that receipt even on exit zero. Baselined Verification uses its separate delta verdict. Stop the deployment with `stop_deployment`, then retry the blocked record call rather than relaunching the worker. The recorder stores accepted receipt IDs under `runtime_evidence`. Receipts are matched to run, target, deployed source, and (for rules 2) approved environment hash; a lane receipt cannot stand in for merge proof. Recording a lane `FIXED` verdict also revalidates its required and recorded claims on that lane. A structured manual procedure with `phase: "final"` must name an `artifact_path`; lane and merge recorders do not wait for it. Collect it on the final merged snapshot before requesting `complete`.
 
-`open_wave_gate` targets the merged snapshot. Under standard policy, a small or tests/docs-only diff can use the verify lane alone; conflicts, protected-path changes and unmeasurable diffs require full review. An unchanged wave with nothing to attest can skip review lanes but still needs `record_wave_gate`. Drive the review run's `next_action`: reconcile structured reviews, cross-examine and adjudicate findings, and get carried fixes attested independently of the reporter. `record_wave_gate` can turn unresolved adopted MAJOR or CRITICAL findings into later work, optionally bundled with one owner per finding. A `finding_checks` command becomes a task check and, once fixed, a merge regression check.
+`open_wave_gate` targets the merged snapshot. Outside the fix-only override, under standard policy, a small or tests/docs-only diff can use the verify lane alone; conflicts, protected-path changes and unmeasurable diffs require full review. An unchanged wave with nothing to attest can skip review lanes but still needs `record_wave_gate`. Drive the review run's `next_action`: reconcile structured reviews, cross-examine and adjudicate findings, and get carried fixes attested independently of the reporter. `record_wave_gate` can turn unresolved adopted MAJOR or CRITICAL findings into later work, optionally bundled with one owner per finding. A `finding_checks` command becomes a task check and, once fixed, a merge regression check.
 
-`startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source.
+### When a fix-only wave gets a focused gate
+
+Spec Ralph requests `monotonic_gate: true` for every fresh build and stops before routing if the tracker does not echo it. Resumed builds keep the saved setting. The tracker copies it to the wave gate run.
+
+A wave qualifies for the scope lock only if **every routed or merged task** is a gate-finding fix and an earlier recorded full gate reviewed the last wave containing non-fix work or followed it. A feature task routed but returned without landing still counts as non-fix work. With a non-empty measurable diff, a verify lane, and no escalation, `open_wave_gate` returns `gate_scope.fix_only: true` and runs only the verify lane, even at a policy boundary or above the standard light size cap. Conflicts, protected edits, unresolved reproductions or a replan streak can force full review; a missing verify lane, unavailable diff or missing qualifying full gate also forces full review. The reason is in `gate_scope.why`. An empty diff does not take the lock. For the lock's escalation check, eligible reproduction concerns already settled as notes and the replan streak of a done task accepted on an unconfirmed verdict do not escalate.
+
+The locked reviewer checks carried fixes and regressions in the fix diff. New MAJOR reports must identify their diff scope; new MAJOR coverage and outside-diff reports are refused except for Stakes or gate defects. Carried findings, in-diff regressions, CRITICAL findings, Stakes and gate defects can still block. Pure test hardening on a monotonic gate is non-blocking: for example, suggesting another assertion for an already passing and non-vacuous invoice total test does not open a new repair task when there is no demonstrated product or gate defect. Leave findings listed in `gate_status.capped_non_blocking` alone: `record_wave_gate` settles them under `capped_settled`, without adjudication or a new task. See [fix-lock tests](../../plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs).
+
+### Attest a landed finding with merge evidence
+
+`startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source. For example, if `F-012` concerns a rounding error in an invoice total, the independent reviewer can cite the merge's `runtime_evidence["F-012"]` for the rounding check. A receipt for another invoice claim, a lane receipt, or a check run after the merge record was written does not substitute for it. If an earlier fix landed without the required receipt, the skill asks for an explicit operator ruling via `accept_fix`, not a fabricated attestation.
 
 ## Close and hand off
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4673-L4736) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4723-L4746) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

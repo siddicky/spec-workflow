@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Maps
-description: Run a feature procedure against an approved deployment, interpret its evidence and classification, and understand when a clean pass earns reusable credit.
+title: Verification Map Authoring and Maintenance
+description: Author and maintain feature procedures for approved deployments. Interpret deployment evidence and failure classifications, and know when a clean pass earns hash-bound credit.
 tags: [verification, deployments, evidence, credit]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
@@ -43,7 +43,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -56,7 +56,9 @@ Schema v1 is single-repo. The git-excluded `.spec-ralph/verification/manifest.js
 
 Both hashes are SHA-256. The map hash covers the raw manifest bytes. The feature hash concatenates, without separators, the JSON of the recursively key-sorted feature entry, the procedure document bytes, and the declared `path:sha256` for each helper in manifest order. This separates the identity of one procedure from the identity of the whole manifest.
 
-Use `/spec-environment <repo> --verification` on operator request or after the spec-flow Go, never from inside a build. Start with an approved recipe. Survey the user surface, existing harnesses, observable results, and isolation requirements; drive the real user path and verify the resulting state rather than using a test-only setter. Show the entry, procedure, and helpers with their digests before asking for **Write it**. That authorizes writing the map, not credit: check it, then run it with the feature hash prefix to earn credit. The [review-run lifecycle example](../../docs/verification-maps-first-feature.md) drives `create_run` over MCP stdio and checks both `tracker.json` creation and the recorded run ID.
+Use `/spec-environment <repo> --verification` on operator request or after the spec-flow Go, never from inside a build. Start with an approved recipe. Survey the user surface, existing harnesses, observable results, and isolation requirements without opening ignored environment files or secrets. Map the primary interface, prefer the repo's existing harnesses, and document if two deployments cannot run side by side. Drive the real user path and verify the resulting state rather than using a test-only setter. Use mocks only where production already isolates the external system, and prove what a dry run skips by observing it. If the seed data lacks a prerequisite, document it as a failure in `features/<id>.md`; do not weaken the procedure to pass. For a repo without a map, draft entries for the top three to five user-facing features and prove one before handoff; the others stay uncredited until they run.
+
+Show the entry, procedure, and helpers with their digests before **Write it**. In interactive mode the operator can choose **Write it**, **Change**, or **Stop**. `--auto` overrides the saved environment-stage setting, and `--no-auto` forces interactive confirmations. Auto mode still shows the draft, logs its selection of **Write it**, and runs the required check and approval run; it does not bypass safety stops. **Write it** authorizes writing the map, not credit. Never stage `.spec-ralph/verification/` with `git add`. Run `check <repo>`, then `run <repo> --feature <id> --approve --expect <sha8>` with the feature hash prefix reported by `check`. The [review-run lifecycle example](../../docs/verification-maps-first-feature.md) drives `create_run` over MCP stdio and checks both `tracker.json` creation and the recorded run ID.
 
 ## Run and diagnose
 
@@ -116,7 +118,27 @@ Cleanup looks under the execution's own run ID, including deployments not yet li
 
 Inventory is `draft` without matching feature credit. With matching credit it is `credited` if `source_paths` are unchanged between the credited revision and `HEAD`, or `stale` if they differ or Git cannot compare them. A changed recipe is reported separately rather than changing this inventory rule.
 
-Use `/spec-environment --verification --maintain` to rerun before deciding whether to revise: report `product_defect` without changing the procedure, seek **Write it** before revising and re-crediting `procedure_drift`, and route `environment_blocked` to recipe revision. Without `--feature`, maintenance checks the whole map and lists uncovered changed user-facing flows.
+## Maintain a map
+
+Use `/spec-environment <repo> --verification --maintain [--feature <id>]`. Maintenance runs the current procedure without `--approve` before deciding whether to edit it. Without `--feature`, it runs every manifest feature once in manifest order and lists uncovered user-facing routes, commands, or screens changed since the map's last credit, with their source paths. Offer those gaps for authoring; maintenance does not write them.
+
+```mermaid
+flowchart TD
+    A[Run current procedure without approval] --> B{Classification}
+    B -->|product_defect| C[Report defect without editing]
+    B -->|environment_blocked| D[Point to recipe revision]
+    B -->|instance_mismatch or unclassified or pass| E[Report and stop without editing]
+    B -->|procedure_drift| F[Show draft revision]
+    F --> G{Write it selected?}
+    G -->|Yes| H[Rerun revised procedure with approval]
+    G -->|No| I[Do not write this draft]
+    H --> J{All credit checks pass?}
+    J -->|Yes| K[Record credit]
+    J -->|No| L[Leave credit unchanged]
+```
+Maintenance classifies the current procedure first; only the drift branch can lead to a revised procedure and new credit.
+
+For `procedure_drift`, show the revision before **Write it**; auto mode selects that option but still requires a new approval run. A `product_defect` is not permission to revise the map: the same procedure passed on the credited revision. For `environment_blocked`, point to `/spec-environment --revise`; for `instance_mismatch`, report and stop. Auto mode does not continue past these classifications.
 
 In [the build workflow](build-waves.md), spec-flow lists credited coverage in the stage 3 brief without making it a blocker. Spec-ralph QA reruns credited features covering changed flows against the merged head, without crediting or editing maps. A pass covers that flow, a product defect goes back to bug routing, and uncovered flows or flows blocked by procedure, environment, or instance issues go to browser QA. Credit is a reusable known-good baseline, not acceptance of a new build.
 

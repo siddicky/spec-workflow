@@ -5,7 +5,7 @@ description: How spec-guard checks operator-selected known issues with bounded T
 tags: [spec workflow, model checking, known issues, evidence]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
@@ -13,6 +13,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs
   - id: openwiki-source-387f92d90d9e7d7da7d9808c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-drifted-pass.test.mjs
+  - id: openwiki-source-e95169b911869ffb0c220252
+    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs
+  - id: openwiki-source-6aafb7cebf90d270804fce6b
+    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-named-controls-preflight.test.mjs
+  - id: openwiki-source-3549b28bc5f53ad701339dd8
+    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -27,7 +33,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after a build closes `complete`. The operator chooses known issues from `.claude/specs/<slug>.known-issues.md` using their IDs, triggers, and signals. Start only on direct request or on the operator’s Go through `spec-flow`. This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
@@ -42,15 +48,19 @@ A credited pass needs three things from TLC:
 
 1. **Normal run:** all declared invariants hold under `Normal.cfg`.
 2. **Reachability witness:** the scenario actually occurs within those bounds. The runner substitutes `NotWitness == ~Witness` as the invariant and expects TLC to violate it. Otherwise a model that never retries could pass vacuously.
-3. **Negative control per rule:** `Broken.cfg` (and `Broken.<rule>.cfg` for further rules) changes exactly one guard constant and nothing else. TLC must violate the intended invariant; a deadlock, parse error, or different violation does not count.
+3. **Negative control per rule:** `Broken.cfg` must violate a rule named in `Normal.cfg`. For each remaining rule, TLC runs `Broken.<rule>.cfg` and must violate that specific rule. Each control changes exactly one guard constant and leaves the other directives intact. A deadlock, parse error, or violation of the wrong rule does not count.
 
-The runner uses pinned TLC through local Java or a pinned container for credited results. A pass is evidence about safety **in the model and within the stated bounds**, not liveness or proof that the implementation satisfies the rule. See the [modeling guide](../../plugins/spec-workflow/skills/spec-guard/property-checks.md) for the complete retry example.
+**Preflight comes before TLC.** The runner requires `Property.md`, `Rules.tla`, `Normal.cfg`, and `Broken.cfg`. If `Normal.cfg` names more than one rule, provide `Broken.<rule>.cfg` for **every** rule, including the one you expect `Broken.cfg` to violate. The runner validates the available named controls up front, even though it won't run the named control for the rule already credited by `Broken.cfg`. Use plain `Name = value` constant bindings (one per line), not `<-` substitutions or `[Module]` overrides. Missing required files or invalid control configurations produce `NOT CHECKED` without starting TLC for that check.
+
+A normal-run violation ends the check with `VIOLATED`; an unreachable witness after a clean normal run ends it with `NOT CHECKED`, not a pass or a counterexample. The runner checks TLC's completion output against its exit code: a clean result needs exit `0` and at least one distinct state; an invariant violation needs exit `12`. The recorder credits results only with the pinned TLC JAR, run through local Java or the container runner, and never through the `TLC_CMD` test hook. A pass is evidence about safety **in the model and within the stated bounds**, not liveness or proof that the implementation satisfies the rule. See the [modeling guide](../../plugins/spec-workflow/skills/spec-guard/property-checks.md) for the complete retry example.
 
 ## Bind and maintain the evidence
 
 Record once per entry with `guard-record.mjs <specs dir> <slug> <KI id> <model dir> <tracker file> [<fix slug>]`. The tracker must identify a closed `complete` build of the slug; workspace builds use their run-specific tracker. The recorder records the build revision and checkout HEAD and checks ancestry and worktree cleanliness outside `.claude/specs/`. For explicit binding, replace the tracker argument with `--commit <40-hex>`; the recorder resolves the commit and requires an approved spec. In a workspace supply `--commit <alias>=<sha>` for each repo.
 
-The recorder runs the skill’s checker on a private model snapshot. Each attempt under `<slug>.guards.evidence/<KI id>/<attempt>/` preserves `result.json` with revision, model and config digests, property and checker identity, and available runner output and raw TLC output and exit codes. A new attempt does not replace earlier attempts; the issue’s section in `<slug>.guards.md` shows its result and history.
+The recorder runs the skill’s checker on a private model snapshot. Each attempt under `<slug>.guards.evidence/<KI id>/<attempt>/` preserves `result.json` with revision, model and config digests, property and checker identity, and available runner output and raw TLC output and exit codes. The recorder checks that the runner’s outcome line agrees with its exit status. A pass needs raw `.out` and `.rc` files for the normal run, witness, and each credited negative control; a failure needs both files for the normal run. A standalone runner result can still be decided if evidence could not be written, but the recorder will block rather than credit a result with required files missing. A new attempt does not replace earlier attempts; the issue’s section in `<slug>.guards.md` shows its result and history.
+
+The [property preflight regression](../../plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs) checks that a missing `Property.md` produces `NOT CHECKED` without invoking TLC. The [full capture regression](../../plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs) uses stubbed Java to check that the capture workflow recreates the normal-violation and unreachable-witness output files with raw exit codes `12` and `0`, respectively. Those are TLC exit codes, not recorder statuses.
 
 **Model-only versus code-linked.** A model-only pass reports `model checked (coverage: none declared; drift not detected)`. A code-linked guard uses `Coverage.json` to name synced commits, definition anchors and hashed code ranges, and optionally patterns for writes to the state the rule observes. The model body cites the bound commit and mirrored source lines. A clean registry tells the recorder that the declared coverage still matches; it is not an implementation verifier. Once an attempt records coverage, removing the registry blocks later attempts rather than silently falling back to model-only evidence.
 

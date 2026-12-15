@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Multi-repository Builds
+title: Workspace and Multi-Repo Builds
 description: How workspace scope controls repo claims, recipe approval and preflight, check routing, combined deployments, and the handoff of integration branches.
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-13T23:35:20.817Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -63,7 +63,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 A workspace build has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
@@ -92,11 +92,11 @@ Use `/spec-ralph <plan> --workspace <root>` for a workspace plan. The skill can 
 
 See [Approved Environments](../architecture/approved-environments.md) for recipe format and general deployment rules. In a workspace, the critical choice is which checkouts to validate together.
 
-`spec-flow` checks environment readiness for the aliases in the plan's `## Repos`. If a recipe is missing, invalid, or unapproved, it offers [spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) and starts it only with the operator's go-ahead. Use `/spec-environment --workspace <root> --plan <plan.md>` for the plan's subset; without `--plan` the scope is the whole workspace. The skill stops if a build holds a target repo and warns about open reviews whose later deployments may be affected. Recipes live at `<repo>/.spec-ralph/environment.json` in the main checkouts, not in lane worktrees or in the workspace index. The skill shows the full draft before the operator authorizes writing it. Approval records live in the tracker state directory, keyed by checkout, and bind the SHA-256 of the exact recipe bytes. Editing the file invalidates approval until those bytes match again or the changed recipe is approved.
+`spec-flow` checks environment readiness for the aliases in the plan's `## Repos`. If a recipe is missing, invalid, or unapproved, it offers [spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md). In interactive mode the operator chooses whether to start it. With `--auto`, spec-flow selects the recipe offer without prompting only when the missing or unapproved recipe is the sole build blocker. Use `/spec-environment --workspace <root> --plan <plan.md>` for the plan's subset; without `--plan` the scope is the whole workspace. The skill stops if a build holds a target repo and warns about open reviews whose later deployments may be affected. Recipes live at `<repo>/.spec-ralph/environment.json` in the main checkouts, not in lane worktrees or in the workspace index. The skill shows the full draft before writing it. In interactive mode it waits for **Write it**; when auto mode is enabled, it logs and selects **Write it** itself, without skipping the safety stops or the trial. Approval records live in the tracker state directory, keyed by checkout, and bind the SHA-256 of the exact recipe bytes. Editing the file invalidates approval until those bytes match again or the changed recipe is approved.
 
 1. **Static check.** Pass the selected aliases as positional arguments to [check-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs) with `--workspace <root>`; the CLI does not read a plan itself. Its JSON reports each alias's recipe path, hash, approval, problems and warnings. It checks the recipe and `base_branch` tip, rejects unresolved `${...}` references, and validates the combined Compose model against a temporary snapshot of `HEAD` without running setup or starting containers. Union and Compose validation errors are shown across the selection; a warning for a listed service that neither builds from nor binds the snapshot is attributed to its repo. The check uses OrbStack even in static mode.
 2. **Trial and approve.** `--trial --expect api:<sha8>,web:<sha8>` reruns static validation and checks each selected alias against the expected hash prefix before entering the shared preflight runner in trial mode. The trial accepts valid drafts without prior approval and does not write a build pass. With `--approve`, a failed trial or a recipe hash that changed during the trial prevents approval writes. On a full pass the CLI rechecks the hashes and writes approvals for the trialled bytes per repo. These are separate writes, not a transaction: a write error can leave a partial set, so check the reported `approved` aliases. The skill uses this path; `approve-environment.mjs` is the operator's terminal path for a hand-written recipe.
-3. **Build preflight.** Call `preflight_impl_run` with the proposed `create_impl_run` arguments. Rules-2 builds require approval for every selected repo, `HEAD` at each recipe's `base_branch` tip, and runtime coverage (an automated check, manual procedure, or explicit `unprovable` reason) for each required claim. Setup comes from the recipes; build-request `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` overrides are refused. Only after the new-build checks clear does preflight run the approved recipes together. A full pass rechecks that approvals and base commits still match, then records a pass per checkout. Creation needs matching recipe hashes, base commits, `path_env`, the set of checkouts tested together, and the same Verification policy. Rules-2 preflight probes configured container checks for Verification by default and binds the pass to the Verification inputs and baseline evidence. Setting `preflight_verification: false` requires an operator `preflight_bypass_reason` and skips only the Verification probes, not environment preflight. Preflighting repos separately doesn't qualify the combined build. A new preflight supersedes prior passes for its selected checkouts, even if refused early; successful creation consumes them. Resuming an open matching run does not require a new environment pass.
+3. **Build preflight.** Call [`preflight_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4565-L4577) with the proposed `create_impl_run` arguments. Rules-2 builds require approval for every selected repo, `HEAD` at each recipe's `base_branch` tip, and runtime coverage (an automated check, manual procedure, or explicit `unprovable` reason) for each required claim. Setup comes from the recipes; build-request `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` overrides are refused. Only after the new-build checks clear does preflight run the approved recipes together. A full pass rechecks that approvals and base commits still match, then records a pass per checkout. Creation needs matching recipe hashes, base commits, `path_env`, the set of checkouts tested together, and the same Verification policy. Rules-2 preflight probes configured container checks for Verification by default and binds the pass to the Verification inputs and baseline evidence. Setting `preflight_verification: false` requires an operator `preflight_bypass_reason` and skips only the Verification probes, not environment preflight. Preflighting repos separately doesn't qualify the combined build. A new preflight supersedes prior passes for its selected checkouts, even if refused early; successful creation consumes them. Resuming an open matching run does not require a new environment pass.
 
 ```mermaid
 flowchart TD
@@ -138,7 +138,28 @@ flowchart TD
 ```
 *Figure: Repo-bound lanes converge at the wave merge; checks and the gate assess the combined workspace rather than independent repo releases.*
 
-When lanes are terminal, `assign_wave_merge` writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
+```mermaid
+sequenceDiagram
+    participant Build as Build tracker
+    participant Index as Workspace index
+    participant Worker as Wave merge worker
+    participant API as API repository
+    participant Web as Web repository
+    Build->>Index: Reserve api and web together
+    Build->>API: Create integration ref from API base
+    Build->>Web: Create integration ref from web base
+    Build->>Index: Sync run for discovery
+    Build->>Worker: Assign one manifest for both repos
+    Worker->>API: Merge eligible API lanes in API worktree
+    Worker->>Web: Merge eligible web lanes in web worktree
+    Worker->>Worker: Run setup and checks in the merged tree
+    Worker-->>Build: Write result with both heads
+    Build->>Build: Record result in the run tracker
+    Build->>Index: Refresh indexed heads
+```
+*Figure: The workspace index reserves aliases and summarizes progress; the per-run tracker records the wave's actual repo heads.*
+
+When lanes are terminal, [`assign_wave_merge`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7322-L7423) writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
 
 `record_wave_merge` stores per-repo bases and heads. Treat the workspace revision as a vector of commits, not as one Git SHA: a head may be unchanged in one repo while another advances. `open_wave_gate` uses one persistent gate run for the build: the wave snapshot joins `alias@<first 12 characters of head>` entries in alias order with `+`. If the label exceeds 300 characters, it becomes `repos@<SHA-256 of the label>`. The gate sees the repo diffs together; use the recorded per-repo heads, not the snapshot label, to identify Git commits. Reviewers can judge a cross-repo contract on that combined revision. An unchanged wave still records a gate outcome. It can skip opening a review cycle when no finding awaits attestation and no discovery is pending, subject to the review policy: reduced and adaptive policies do not skip at completion, and adaptive policy can escalate an empty wave with unresolved risk. A finding's fix and check go in one repo: specify `finding_repos` or a bundle repo, or let the tracker infer it from the finding's workspace-relative file reference or the only repo. If it can't infer an owner, bind the task in `route_wave` before it can run. `resolve_task` cannot hand work to a task in another repo. See [Build Waves](build-waves.md) for routing and gate mechanics.
 
@@ -161,7 +182,7 @@ For a lane runtime deployment, the target uses that lane's worktree plus sibling
 
 **Claims last until close, not until a wave finishes.** Workspace claims are reserved under `state.json.lock` before tracker creation; the index is replaced by rename. Overlapping workspace plans are refused by alias, while disjoint plans can run together. Workspace starts also check for open single-repo trackers in the selected checkouts; single-repo starts under a workspace check live claims by checkout path. A missing tracker gets a five-minute window for in-progress creation. Closed trackers or claims with a tracker still missing after the window are treated as stale on a live-claim check. The close path records final heads, writes the report and releases the run's claims; it does not push. Released claims do not remove old worktrees, which can still block a new run of the same plan. Inspect worktrees before removing them.
 
-`state.json` is a discovery index, not the authority for a run's outcome. The tracker is authoritative; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. For concurrent builds, use the probe to list run IDs, then call `impl_status` for the specific run; workspace status exposes `repos` keyed by alias with each integration branch and head, rather than a single integration head. If the index and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
+`<workspace>/.spec-ralph/state.json` is a discovery index, not the authority for a run's outcome. The authoritative state is `<workspace>/.spec-ralph/runs/<run8>/tracker.json`; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. For concurrent builds, use the probe to list run IDs, then call `impl_status` for the specific run; workspace status exposes `repos` keyed by alias with each integration branch and head, rather than a single integration head. If the index and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
 
 Workspace and single-repo runs under the same tracker state directory share a separate, locked `ports.json`. Each reservation is a ten-port block; `$SPEC_RALPH_PORT` is its first port. An open tracker retains the reservation while the lane is running, checking, attesting, or interrupted. The allocator normally probes only the starting port, not every port in the block. If probing is disabled or fails, the registry alone decides. If allocation fails, the lane falls back to per-run numbering, which can collide; inspect the run event and the listener before retrying.
 

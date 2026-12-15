@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Companion Runners
-description: Follow a tracker assignment from fixed provider settings or dynamic routing through companion launch and result recording. Distinguish review permissions, executor worktrees, independent attestation, and optional Rex terminals.
+title: Model Lanes and Effort Routing
+description: Follow a tracker assignment from fixed provider and model selection through effort routing, companion launch, and result recording. Distinguish visual verification, review permissions, independent attestation, and optional Rex terminals.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-13T23:35:20.817Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
@@ -47,6 +47,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/jev.mjs
   - id: openwiki-source-c4f0b4f5528f130bd550d3ef
     resource: repo://plugins/spec-workflow/review-tracker/server/model-config.mjs
+  - id: openwiki-source-b8d6b38d381d0daf79616bc2
+    resource: repo://plugins/spec-workflow/review-tracker/server/models.json
   - id: openwiki-source-c83c0c761a4bb47ab4a27be8
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -77,9 +79,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs
   - id: openwiki-source-58b0a71f534597ed2acf9114
     resource: repo://plugins/spec-workflow/review-tracker/test/test-rex.sh
+  - id: openwiki-source-ccb47191a10a438cc1e81cf8
+    resource: repo://plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-13T23:35:20.817Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -122,7 +126,7 @@ sequenceDiagram
 
 ## Fixed settings and dynamic routing
 
-**Fixed settings are the baseline, not the router's recommendation.** The [model configuration resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs) takes an explicit override first, then the provider's `*_COMPANION_MODEL` value, then the stage default (for instance, Claude plan review defaults to Opus rather than Sonnet). An exactly empty variable selects the CLI default in build only; whitespace alone uses the fallback. Review stages resolve an explicit ID and default effort to `high`; build can leave effort unset. Claude never inherits the caller's advisor: read-only tasks turn it off. The build tracker defaults a Claude executor's `executor_advisor_model` to `claude-opus-5-5`; set it to `null` to disable it. The runner passes a configured advisor explicitly.
+**Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. Build role overrides and the visual, light, and decider presets have their own resolution rules. Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-5`; set `executor_advisor_model` to `null` to disable it.
 
 | Routing mode | What the worker launches |
 | --- | --- |
@@ -130,7 +134,7 @@ sequenceDiagram
 | `shadow` | Fixed settings. Eligible assignments still request a recommendation and record what would have been routed. This is the default when no mode is requested and TypeSafe is available; otherwise the default is `off`. |
 | `live` | The selected menu settings for eligible assignments, subject to the fallback and guards below. |
 
-Build executor iterations and build attestations are routing points. Plan-review routing is limited to cycles 2 and 3; build gate reviews can route across cycles, but the closing gate stays fixed. Review assignments covering pending fix attestations, lanes without a vendor menu, and auxiliary review `attest`/`propose` tasks stay fixed without a request. A permitted custom review command bypasses routing. Live review overrides the pair for that attempt only; `record_result` compares the wrapper's banner to that pair, not to the lane's saved baseline.
+Build executor iterations, build attestations, plan-review turns (starting in cycle 1), and build gate turns (including closing gates with current gate facts) can route. Auxiliary `attest` and `propose` turns route from the targeted findings. Unsupported review stages, missing current gate facts, and lanes without a vendor menu stay fixed; a prior fixed review can also hold a live review at its baseline. A permitted custom review command bypasses routing. Live review applies the resolved settings for that attempt only; `record_result` compares the wrapper's banner to that pair, not to the lane's baseline.
 
 ```mermaid
 sequenceDiagram
@@ -155,9 +159,17 @@ sequenceDiagram
 
 **Bounded request.** The router builds an allowlisted state for each decision point. Build state includes task metadata, clipped step text and stakes, paths and review counters; attestations also carry diffstat rows. Review state carries role, lens, cycle, stakes, finding counts and diffstat, plus landed task IDs and titles and scope for build gates. The routing request does not send the full prompt or raw patch. The child makes a synchronous, deadline-bound request on behalf of the tracker (3.5 seconds under both saved policies); it can retry a 429 or 529 once if time remains.
 
-**Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to model and effort pairs for Claude, Codex, and agy. Its `executor_vendor` map defaults to `run` at every tier. A custom map can name a different vendor for the router's recommendation, but the build assignment only applies the decision's model and effort when its launch vendor matches the lane's executor. Otherwise the executor keeps its fixed settings. Attesters and reviewers keep their assigned vendor.
+**Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to effort for all five vendors. A model-family ladder takes precedence over the provider ladder: `standard` means `high` for Sonnet 5.5 but `medium` for Terra. The provider and model family stay fixed, though the literal model ID can change for an effort-suffixed family (for example, agy Neon). Legacy saved menus with model/effort entries are still supported; a legacy executor recommendation for another vendor does not replace the executor on the lane.
 
 **Fallback and replay.** Timeout, missing key or SDK, request errors, invalid input or answer, and low confidence normally keep the fixed settings. In live mode, a build attester or plan-review fallback with a prior minimum tier and a valid menu entry keeps that minimum rather than dropping to fixed. This routing fallback is separate from test-edit scoring below. The run saves its menu, ceiling and policy version; build resume cannot switch the policy and the build's gate inherits it. New shadow runs default to `routing-policy-v2`; live runs default to v1 unless explicitly set to v2. Older unversioned records use v1. V2 raises the high-tier and deep-reasoning thresholds and separates the stakes floors for executors and attesters. Decisions record the policy version, bounded state and hash, answers or failure, guard trace, and fixed, routed and launch choices. [Offline replay](../../plugins/spec-workflow/review-tracker/bin/routing.mjs) can check recorded decisions or compare a different policy without contacting TypeSafe; see [Experiment Capture](../operations/experiment-capture.md).
+
+## Visual verification selects a target before routing effort
+
+Build runs save `visual_provider` and `visual_model` (bundled: Codex and `gpt-6.1-terra`). Configure the preset through `stage_models.ralph.visual`, use `SPEC_WORKFLOW_VISUAL_MODEL` for the visual model, or supply explicit run inputs. General `CODEX_COMPANION_MODEL` does not select the visual preset. Resume keeps the saved visual target; changing it requires a new run.
+
+- **Executor:** Dedicated visual tasks get the visual executor. The tracker recognizes the `visual-parity` profile, explicit visual markers, and suitably dedicated browser checks or test paths. An ordinary UI implementation task need not change executor merely because it produces a screenshot.
+- **Attester:** Visual checks, paths, or visual receipts in the lane QA directory can qualify a task for visual attestation even when its executor was not a dedicated visual lane. The default uses the visual target only if its vendor differs from the executor's; otherwise the tracker uses a cross-vendor attester.
+- **Wave gate:** An all-visual wave can reuse an active verifier from the visual provider. Otherwise a visual wave gets a dedicated visual verifier, including when the ordinary roster has been narrowed for a light gate. The automatic lane sits out when visual coverage is no longer needed. Effort routing still uses the selected model family’s ladder.
 
 ## Review permissions and scoped hand-in
 
@@ -177,7 +189,11 @@ In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatche
 
 Build setup reports TypeSafe availability without making a network call. Install `@typesafe-ai/sdk` with `npm ci` in the tracker server directory and provide `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. With test hunks but no key or SDK, the tracker logs the reason and automatically runs deterministic rules on the same hunks: removed or commented-out assertions, obvious weakening, lowered assertion counts, and new skip/only markers. This can miss subtler weakening. A configured service that errors **refuses the record** instead of silently falling back; retry, or explicitly record with `jev:false` and `jev_skip_reason` to use the heuristic and retain the reason in the report.
 
-## Rex is optional
+## Session continuity and Rex
+
+A new tracker assignment starts a fresh CLI turn; retry and failover are new attempts, not requests to resume the last conversation. For manual companion use, `task --resume-last` looks up a provider session for the current repository and fails if none was saved. It is mutually exclusive with `--fresh`. This local conversation history is separate from resuming a tracker run, which keeps its persisted run settings and results.
+
+### Rex is optional
 
 The tracker writes lane metadata and passes `SPEC_LANE_META` only after confirming a live `REX_SESSION` (or `REX_BLOCK`); `REVIEW_TRACKER_REX=0` disables it. The companion checks again. Live review lanes share a run tab and build executors use a wave tab; a reused lane key replaces its pane. A terminal helper launches the same vendor with interactive flags and captures the answer via vendor turn-end events or supported transcript fallback, so the generated command still produces the normal output artifacts. `<output>.rex.json` records the block and outcome for the tracker to associate with the result. For agy, the companion installs a user-level `Stop` hook whose lane callback is enabled by the lane environment; the answer comes from that event or its transcript. When a session stays open after answering, Rex cleanup preserves the live CLI and its children but reaps tagged orphans. Run closure closes tracked tabs unless `REVIEW_TRACKER_REX_KEEP=1`.
 
@@ -190,6 +206,8 @@ Routing decisions and wrapper diagnostics describe what the tracker selected and
 The reviewer funnel comes from episode evaluations, not from the lane's exit status, verdict, or routing decision. The analyzer measures recognition only among episodes with artifact exposure and an applicable recognition outcome. Evidence generation and adjudication each have their own applicable denominators. Exposure and false-positive remediation use all episodes with funnel data; an empty denominator yields `null`, not zero. See [Experiment Capture](../operations/experiment-capture.md) for the offline workflow.
 
 ## Tests for these boundaries
+
+- [Visual routing tests](../../plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs) cover Terra’s effort ladder, automatic cross-vendor attestation, screenshot-triggered visual review, and visual gate roster changes across waves.
 
 - [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
 
