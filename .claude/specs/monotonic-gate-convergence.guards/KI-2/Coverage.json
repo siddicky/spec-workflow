@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "repo": {
+      "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e"
+    }
+  },
+  "items": [
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "recordMerge",
+      "definition": "^export function recordMerge\\(state, f, into\\) \\{$",
+      "lines": [
+        182,
+        186
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "reportsOfMember",
+      "definition": "^function reportsOfMember\\(m, chain, state\\) \\{$",
+      "lines": [
+        252,
+        272
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "reportKey",
+      "definition": "^export const reportKey = \\(r\\) => ",
+      "lines": [
+        284,
+        284
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "settlementsOf",
+      "definition": "^const settlementsOf = \\(root, members\\) => ",
+      "lines": [
+        286,
+        286
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "isCappableReport",
+      "definition": "^const isCappableReport = \\(r\\) => ",
+      "lines": [
+        288,
+        288
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "capOf",
+      "definition": "^function capOf\\(state, root, members, reports, live, severity\\) \\{$",
+      "lines": [
+        290,
+        310
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "buildDefect capped severity",
+      "definition": "^  const severity = capped && severityUncapped === \\\"MAJOR\\\" \\? \\\"MINOR\\\" : severityUncapped;$",
+      "lines": [
+        344,
+        344
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "buildDefect mustFix",
+      "definition": "^  const mustFix = isMustFixSev\\(severity\\);$",
+      "lines": [
+        370,
+        370
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "settleCapped",
+      "definition": "^  function settleCapped\\(gs, wave\\) \\{$",
+      "lines": [
+        8463,
+        8472
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+      "symbol": "link_duplicate refusals",
+      "definition": "^    if \\(f\\.merged_into\\) throw new ToolError\\(",
+      "lines": [
+        4826,
+        4828
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+      "symbol": "gate verdict",
+      "definition": "^    out\\.gate = out\\.reasons\\.length === 0 \\? \\\"OPEN\\\" : \\\"HELD\\\";$",
+      "lines": [
+        960,
+        960
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "symbol": "gateHolds unadjudicated",
+      "definition": "^  const unadjudicated = mustFix\\.filter\\(\\(d\\) => d\\.disposition === null\\);$",
+      "lines": [
+        566,
+        566
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+      "symbol": "gate unadjudicated hold",
+      "definition": "^  if \\(h\\.unadjudicated\\.length\\) \\{$",
+      "lines": [
+        828,
+        835
+      ]
+    }
+  ],
+  "writers": [
+    {
+      "repo": "repo",
+      "pattern": "capped_settled = \\{",
+      "label": "a settlement"
+    }
+  ],
+  "excluded_writers": [
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
+      "text": "  f.capped_settled = { cycle: 2, reason: \"fix_lock\", settled_report_keys: [planKey(2, \"L1\", f.seq, \"MAJOR\")] };",
+      "reason": "test fixture: P-6.1 settles a finding by hand to set up the settled-cap case"
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
+      "text": "    earlier.capped_settled = { cycle: 2, reason: \"fix_lock\", settled_report_keys: [planKey(2, \"L1\", earlier.seq, \"MAJOR\")] };",
+      "reason": "test fixture: the earlier of two hand-settled findings in the two-settlement case"
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
+      "text": "    later.capped_settled = { cycle: 3, reason: \"fix_lock\", settled_report_keys: [planKey(3, \"L2\", later.seq, \"MAJOR\")] };",
+      "reason": "test fixture: the later of two hand-settled findings in the two-settlement case"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+\* bound: 144cb99f46de8201fc7c3b0e0b13315a5844dc0e
+---- MODULE Attest ----
+EXTENDS Naturals
+
+CONSTANTS MaxIter, DemoteUnanswered
+
+\* One task worked by one lane on a flagged run. iter: iterations the lane recorded
+\* (each is a new head). laneStatus: the lane's status. taskStatus: the task's status.
+\* flagged: the current head carries one test-integrity flag (J-1) the attester must answer.
+\* assigned: an attestation is in flight. misses: that attestation's flag_misses.
+\* needsReattest: the last attestation was not recorded because J-1 went unanswered.
+\* reviewRule: the task has an agreed review rule (chosen once, at the start).
+\* lastUnanswered: the attestation recorded last left J-1 unanswered.
+\* repeatMiss: history flag, set when an attestation is recorded with J-1 unanswered.
+\* DemoteUnanswered: when a FIXED verdict with an unanswered flag is recorded as PARTIAL:
+\* "review_rule" (only on a task with an agreed review rule), "always", or "never".
+VARIABLES iter, laneStatus, taskStatus, flagged, assigned, misses, needsReattest,
+          reviewRule, lastUnanswered, repeatMiss
+vars == <<iter, laneStatus, taskStatus, flagged, assigned, misses, needsReattest,
+          reviewRule, lastUnanswered, repeatMiss>>
+
+Verdicts == {"FIXED", "PARTIAL", "NOT-FIXED"}
+Answers == {"OK", "PROBLEM", "NONE"}
+
+Init == /\ iter = 0
+        /\ laneStatus = "checking"
+        /\ taskStatus = "open"
+        /\ flagged = FALSE
+        /\ assigned = FALSE
+        /\ misses = 0
+        /\ needsReattest = FALSE
+        /\ reviewRule \in BOOLEAN
+        /\ lastUnanswered = FALSE
+        /\ repeatMiss = FALSE
+
+\* The executor records an iteration: a new head, which the integrity pass may flag.
+Iterate == /\ laneStatus = "checking"
+           /\ iter < MaxIter
+           /\ iter' = iter + 1
+           /\ laneStatus' = "attesting"
+           /\ flagged' \in BOOLEAN
+           /\ assigned' = FALSE
+           /\ misses' = 0
+           /\ needsReattest' = FALSE
+           /\ UNCHANGED <<taskStatus, reviewRule, lastUnanswered, repeatMiss>>
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:6689 "lane.status = "attesting";"
+
+\* assign_lane_attest: a re-attestation on the same head carries the miss count.
+AssignAttest == /\ laneStatus = "attesting"
+                /\ ~assigned
+                /\ assigned' = TRUE
+                /\ misses' = IF needsReattest THEN 1 ELSE 0
+                /\ needsReattest' = FALSE
+                /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:6845 "const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7019 "flag_misses: reattest ? prev.flag_misses ?? 1 : 0,"
+
+\* The first unanswered miss on a head: nothing is recorded, re-attest.
+FirstMiss(v) == /\ laneStatus = "attesting"
+                /\ assigned
+                /\ flagged
+                /\ misses < 1
+                /\ v \in Verdicts
+                /\ assigned' = FALSE
+                /\ needsReattest' = TRUE
+                /\ misses' = 1
+                /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7077 "if (unanswered.length && !(lane.attest.flag_misses >= 1)) {"
+
+\* record_lane_attest records the verdict. converges: the PARTIAL meets the notes-only or
+\* unconfirmed-PARTIAL conditions this model does not track (notes filed, repro classes).
+Record(v, a, converges) ==
+  LET unanswered == flagged /\ a = "NONE"
+      problem == flagged /\ a = "PROBLEM"
+      demoteUnanswered == v = "FIXED" /\ unanswered /\
+                          (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ reviewRule))
+      demoteProblem == v = "FIXED" /\ problem
+      contradiction == demoteUnanswered \/ demoteProblem
+      stance == IF contradiction THEN "PARTIAL" ELSE v
+      closes == stance = "FIXED" \/
+                (stance = "PARTIAL" /\ converges /\ ~contradiction /\ ~problem /\ ~unanswered)
+  IN /\ laneStatus = "attesting"
+     /\ assigned
+     /\ ~(unanswered /\ misses < 1)
+     /\ assigned' = FALSE
+     /\ lastUnanswered' = unanswered
+     /\ repeatMiss' = (repeatMiss \/ unanswered)
+     /\ taskStatus' = IF closes THEN "done" ELSE taskStatus
+     /\ laneStatus' = IF closes THEN "done" ELSE IF iter >= MaxIter THEN "returned" ELSE "checking"
+     /\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7100 "if (stance === "FIXED" && task.review_rule && unanswered.length) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7105 "if (stance === "FIXED" && problems.length) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7194 "const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7227 "const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7246 "if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7248 "task.status = "done";"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7256 "} else if (lane.iterations >= s.lane_iter_cap) {"
+
+\* A finished lane stays finished. The stutter is gated on the terminal state.
+Done == /\ laneStatus \in {"done", "returned"} /\ UNCHANGED vars
+
+Next == \/ Iterate
+        \/ AssignAttest
+        \/ \E v \in Verdicts : FirstMiss(v)
+        \/ \E v \in Verdicts, a \in Answers, c \in BOOLEAN : Record(v, a, c)
+        \/ Done
+
+Spec == Init /\ [][Next]_vars
+====

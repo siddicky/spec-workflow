@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "repo": { "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e" }
+  },
+  "items": [
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_iteration attesting", "definition": "^        lane\\.status = \"attesting\";$", "lines": [6689, 6689] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "assign_lane_attest reattest", "definition": "^      const reattest = prev\\?\\.needs_reattest && prev\\.snapshot === lane\\.last_head_sha \\? prev\\.needs_reattest : null;$", "lines": [6845, 6845] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "assign_lane_attest flag_misses", "definition": "^        flag_misses: reattest \\? prev\\.flag_misses \\?\\? 1 : 0,$", "lines": [7019, 7019] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest first miss", "definition": "^      if \\(unanswered\\.length && !\\(lane\\.attest\\.flag_misses >= 1\\)\\) \\{$", "lines": [7077, 7095] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest FIXED demotions", "definition": "^      if \\(stance === \"FIXED\" && task\\.review_rule && unanswered\\.length\\) \\{$", "lines": [7100, 7110] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest notesOnly", "definition": "^        const notesOnly = lane\\.attest\\.stance !== \"FIXED\" && !contradiction", "lines": [7194, 7198] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest unconfirmedPartial", "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer", "lines": [7227, 7229] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest closure", "definition": "^        if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$", "lines": [7246, 7265] }
+  ],
+  "writers": [
+    { "repo": "repo", "pattern": "task\\.status = \"done\"", "label": "the task's done status" }
+  ],
+  "excluded_writers": [
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "      task.status = \"done\";", "reason": "closeTask's gate closure (a task closed by the wave gate or resolve_task in another task's favour), not an attestation; no attester flag is involved" },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "    task.status = \"done\";", "reason": "resolve_task accepted: the operator's ruling closes the task, outside the attestation path this rule observes" }
+  ]
+}

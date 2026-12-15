@@ -7035,7 +7035,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -7097,9 +7097,11 @@ export function registerImplTools(tools, H) {
       let evidence = (hit[3] ?? "").trim() || null;
       const problems = flags.filter((f) => f.answer === "PROBLEM");
       let contradiction = null;
-      if (stance === "FIXED" && task.review_rule && unanswered.length) {
+      if (stance === "FIXED" && unanswered.length && (task.review_rule || s.monotonic_gate === true)) {
         stance = "PARTIAL";
-        contradiction = `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`;
+        contradiction = task.review_rule
+          ? `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`
+          : `recorded as PARTIAL: the verdict says FIXED but flag(s) ${unanswered.join(", ")} were left unanswered on the second attestation of this head`;
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
       if (stance === "FIXED" && problems.length) {
@@ -7163,10 +7165,11 @@ export function registerImplTools(tools, H) {
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(contradiction ? { contradiction } : {}),
       });
-      // The finding-to-test handoff. The reproduction flags this attestation was asked are answered now. The REPRO blocks of a
-      // PARTIAL / NOT-FIXED verdict are stored on the task (none for FIXED); a block that cannot be kept becomes a note, and
-      // nothing here refuses the verdict.
-      for (const f of flags.filter((x) => x.repro))
+      // The finding-to-test handoff. On unflagged runs every reproduction flag this attestation was asked is marked answered
+      // now; on flagged runs (monotonic_gate) only flags answered OK or PROBLEM are, so unanswered ones are asked again. The
+      // REPRO blocks of a PARTIAL / NOT-FIXED verdict are stored on the task (none for FIXED); a block that cannot be kept
+      // becomes a note, and nothing here refuses the verdict.
+      for (const f of flags.filter((x) => x.repro && (s.monotonic_gate !== true || x.answer === "OK" || x.answer === "PROBLEM")))
         for (const e of (task.repros ?? []).find((q) => q.id === f.repro)?.edits ?? []) if (e.key === f.key) e.answered = true;
       const finish = (ro) => {
         let reproAnswer = null;

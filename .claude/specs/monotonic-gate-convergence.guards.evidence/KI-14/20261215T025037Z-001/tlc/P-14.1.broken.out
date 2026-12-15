@@ -1,0 +1,57 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 75 and seed 3134673416684630302 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 95026] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.vSy8Dg/run3/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.vSy8Dg/run3/Converge.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Converge
+Semantic processing of module Rules
+Starting... (2026-12-14 19:50:39)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-14 19:50:39.
+Error: Invariant NoCloseWithoutCredit is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = FALSE
+/\ notesHeld = FALSE
+/\ laneStatus = "checking"
+/\ iter = 0
+
+State 2: <Iterate line 31, col 12 to line 36, col 59 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = FALSE
+/\ notesHeld = FALSE
+/\ laneStatus = "attesting"
+/\ iter = 1
+
+State 3: <Record line 52, col 6 to line 58, col 34 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = TRUE
+/\ notesHeld = FALSE
+/\ laneStatus = "checking"
+/\ iter = 1
+
+State 4: <Iterate line 31, col 12 to line 36, col 59 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = TRUE
+/\ notesHeld = FALSE
+/\ laneStatus = "attesting"
+/\ iter = 2
+
+State 5: <Record line 52, col 6 to line 58, col 34 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "done"
+/\ verified = TRUE
+/\ notesHeld = FALSE
+/\ laneStatus = "done"
+/\ iter = 2
+
+72 states generated, 13 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-12-14 19:50:39)

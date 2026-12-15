@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "entry": "KI-2",
+  "slug": "monotonic-gate-convergence",
+  "attempt": "20261215T025039Z-001",
+  "date": "2026-12-14",
+  "outcome": "pass",
+  "reason": "",
+  "fix_slug": "monotonic-gate-convergence-ki-2",
+  "bound_by": "build",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow",
+      "build_head": "ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f",
+      "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+      "specs_changes": [
+        ".claude/specs/monotonic-gate-convergence.known-issues.md",
+        ".claude/specs/bidirectional-reliability-eval.known-issues.md",
+        ".claude/specs/bidirectional-reliability-eval.md",
+        ".claude/specs/bidirectional-reliability-eval.plan.md",
+        ".claude/specs/build-review-loop-bound.known-issues.md",
+        ".claude/specs/build-review-loop-bound.md",
+        ".claude/specs/build-review-loop-bound.plan.md",
+        ".claude/specs/gate-finding-reachability.md",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.broken.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.broken.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.witness.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001/tlc/P-14.1.witness.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/tlc/P-20.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/tlc/P-20.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Settle.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Review.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Rules.tla",
+        ".claude/specs/pr59-review-fixes.md",
+        ".claude/specs/pr59-review-fixes.plan.md",
+        ".claude/specs/preflight-lifecycle-finish.known-issues.md",
+        ".claude/specs/preflight-lifecycle-finish.md",
+        ".claude/specs/preflight-lifecycle-finish.plan.md",
+        ".claude/specs/preflight-lifecycle.known-issues.md",
+        ".claude/specs/preflight-lifecycle.md",
+        ".claude/specs/preflight-lifecycle.plan.md",
+        ".claude/specs/preflight-lifecycle.trace.md",
+        ".claude/specs/regression-tier-preexisting-failures.trace.md"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Broken.cfg",
+      "sha256": "58cdca1699c567ead1317d170e7ba776d5d559afcf58e0d65ba60f0d95c41fa1"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "f075cb636eb3a4fa88ceaa76ebb87a80590080af983d8ae0bab938596768469f"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "7d5b8526964dbe84a6b048add209f3bfdbd59be75e1ba9e9d030771229dbe54c"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "795c1a6cd697a95aa39645ce7b80973ffe9b70201d422dc5b2f86fdb4cefc7dd"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "43915a3e08051a0e45b0aee3f72285c3f31360256f369b6b136097f48449dc94"
+    },
+    {
+      "path": "Settle.tla",
+      "sha256": "c9ae86ccfd1b8a473ca1bba9d460fa3ed3ed9bc089811e71d70a7f5c22ac2384"
+    }
+  ],
+  "model_digest": "98e6e6560302e12fa75e63ff76578ba38ee8093171cc52f5a58e8aaa38463795",
+  "configs": {
+    "Broken.cfg": "58cdca1699c567ead1317d170e7ba776d5d559afcf58e0d65ba60f0d95c41fa1",
+    "Normal.cfg": "7d5b8526964dbe84a6b048add209f3bfdbd59be75e1ba9e9d030771229dbe54c"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+        "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "recordMerge",
+        "synced_sha256": "86b9f1640ab040180aed1f4ee6fe80f69f079a7c1f7464a1dd5fde8de10e59a4",
+        "head_sha256": "86b9f1640ab040180aed1f4ee6fe80f69f079a7c1f7464a1dd5fde8de10e59a4",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 182,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "reportsOfMember",
+        "synced_sha256": "62b1bf5ad826e5db960cda905c08ed62b22204bfa9e388e10f415c7633f20287",
+        "head_sha256": "62b1bf5ad826e5db960cda905c08ed62b22204bfa9e388e10f415c7633f20287",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 252,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "reportKey",
+        "synced_sha256": "c54b7e5332ece10efe1ca26b70805c62090938b8b8696c8a108cc5555ec68868",
+        "head_sha256": "c54b7e5332ece10efe1ca26b70805c62090938b8b8696c8a108cc5555ec68868",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 284,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "settlementsOf",
+        "synced_sha256": "dfc429573ceb13b0c9f126ae53d29e57e6bf8e1532c40ffd51dedc5c0d8ca8e7",
+        "head_sha256": "dfc429573ceb13b0c9f126ae53d29e57e6bf8e1532c40ffd51dedc5c0d8ca8e7",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 286,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "isCappableReport",
+        "synced_sha256": "14f65ea60d00fa1cf5d8643fa2104c9af369037dca665126fe4485841fe49c73",
+        "head_sha256": "14f65ea60d00fa1cf5d8643fa2104c9af369037dca665126fe4485841fe49c73",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 288,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "capOf",
+        "synced_sha256": "24081796a5d23bf6260494b75344caca796daa6c5b07a659e0162a0ffc5f9a1a",
+        "head_sha256": "24081796a5d23bf6260494b75344caca796daa6c5b07a659e0162a0ffc5f9a1a",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 290,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "buildDefect capped severity",
+        "synced_sha256": "d6c7b453df2dac4bec022c9d59264dd5d6e9a5ff6b3683692f3dcdb1f6217553",
+        "head_sha256": "d6c7b453df2dac4bec022c9d59264dd5d6e9a5ff6b3683692f3dcdb1f6217553",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 344,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "buildDefect mustFix",
+        "synced_sha256": "b168b038bbf8e7608521ac81e665f1097f35b2172faa387d66629f32eaf67136",
+        "head_sha256": "b168b038bbf8e7608521ac81e665f1097f35b2172faa387d66629f32eaf67136",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 370,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "settleCapped",
+        "synced_sha256": "ec1ba4c748d2e2625edb8d4428403ec2a1561171bd202d8d01247755bd007507",
+        "head_sha256": "ec1ba4c748d2e2625edb8d4428403ec2a1561171bd202d8d01247755bd007507",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 8463,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "symbol": "link_duplicate refusals",
+        "synced_sha256": "68c73702f988280ece1bb2bcfabc41b49e4c5e35953a572ffe7a96ec5b7e93c6",
+        "head_sha256": "68c73702f988280ece1bb2bcfabc41b49e4c5e35953a572ffe7a96ec5b7e93c6",
+        "head_path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "head_line": 4826,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "symbol": "gate verdict",
+        "synced_sha256": "1fd06d0a1bbdc5385677bd31fca6393d4ea3f02f1b10a9d5c345ef8e99c7332b",
+        "head_sha256": "1fd06d0a1bbdc5385677bd31fca6393d4ea3f02f1b10a9d5c345ef8e99c7332b",
+        "head_path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "head_line": 960,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "symbol": "gateHolds unadjudicated",
+        "synced_sha256": "acf12cc83948e80809da98095ef1eb8007d35d651f137869fd36d02b38c3b6d8",
+        "head_sha256": "acf12cc83948e80809da98095ef1eb8007d35d651f137869fd36d02b38c3b6d8",
+        "head_path": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+        "head_line": 566,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "symbol": "gate unadjudicated hold",
+        "synced_sha256": "53ff110f75ff064f1285c7c9939c188a03f5ddfef544c48612d493bad82adf86",
+        "head_sha256": "53ff110f75ff064f1285c7c9939c188a03f5ddfef544c48612d493bad82adf86",
+        "head_path": "plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+        "head_line": 828,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "795c1a6cd697a95aa39645ce7b80973ffe9b70201d422dc5b2f86fdb4cefc7dd",
+    "sentence": "On a flagged run, a production MAJOR (not test-hardening, coverage or outside-diff) that no settlement recorded is never capped: its defect stays must-fix and the gate HELD, whichever way it was linked to a settled defect.",
+    "rules": [
+      {
+        "name": "NoSilencedBlocker",
+        "definition": "NoSilencedBlocker == \\A x \\in reports : (x.cls = \"production\" /\\ x.seq \\notin AllKeys) => (MustFix(Root(x.on)) /\\ Gate = \"HELD\")",
+        "definition_sha256": "62f74e12c6d8987aeb79a3d1ab41e5b471d77c128045d77c3be80d82186eae39",
+        "full_definition_sha256": "62f74e12c6d8987aeb79a3d1ab41e5b471d77c128045d77c3be80d82186eae39"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoSilencedBlocker: NoSilencedBlocker == \\A x \\in reports : (x.cls = \"production\" /\\ x.seq \\notin AllKeys) => (MustFix(Root(x.on)) /\\ Gate = \"HELD\")"
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "NF = 4",
+    "MaxSeq = 5",
+    "LaterOriginals = TRUE"
+  ],
+  "negative_controls": [
+    {
+      "rule": "NoSilencedBlocker",
+      "config": "Broken.cfg",
+      "constant": "LaterOriginals"
+    }
+  ],
+  "witness": "P-2.1: witness reached in the normal bounds: NewFinding, NewFinding, WaveGate, NextCycle, NewFinding, NewFinding, Link, Link",
+  "trace": null,
+  "runner": {
+    "status": 0,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal",
+    "witness",
+    "broken"
+  ]
+}
