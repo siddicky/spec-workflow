@@ -1,9 +1,9 @@
 # Files
 
-- [Build Waves and Proof of Completion](build-waves.md) - How Spec Ralph takes an approved plan through environment preflight, worktree lanes, independent attestation, and merged verification to a local branch and a revision-bound proof report.
-- [Multi-repository Builds](multi-repo-builds.md) - How workspace scope controls repo claims, recipe approval and preflight, check routing, combined deployments, and the handoff of integration branches.
-- [Plan Format and Review](plan-review.md) - How an approved spec becomes a reviewed plan, and how the tracker turns plan steps, acceptance criteria, and pins into build tasks and proof obligations.
-- [Pull Request Review](pr-review.md) - Follow an independent pull request review from revision selection through optional local deployment and cross-examination to operator-controlled draft delivery and cleanup.
+- [Implementation Waves and Local Proof](build-waves.md) - How Spec Ralph takes an approved plan through environment preflight, worktree lanes, independent attestation, and merged verification to a local branch and a revision-bound proof report.
+- [Workspace and Multi-Repo Builds](multi-repo-builds.md) - How workspace scope controls repo claims, recipe approval and preflight, check routing, combined deployments, and the handoff of integration branches.
+- [Plan Format, Review and Gate Convergence](plan-review.md) - How the tracker parses plans into tasks and proof obligations, and how the review ledger, fix evidence, and confirmation rules determine whether a plan is ready for operator approval.
+- [Pull Request Review and Draft Handoff](pr-review.md) - Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 - [Post-Build Property Guards](property-guards.md) - How spec-guard checks operator-selected known issues with bounded TLA+ models, binds evidence to revisions, and withdraws credit when checks cannot be maintained.
-- [Spec Lifecycle](spec-lifecycle.md) - Learn how spec-flow derives the next stage from artifacts, briefs the operator on unresolved work and build preconditions, and asks for Go. Covers local build delivery and optional post-build guards for deferred known issues.
-- [Verification Maps](verification-maps.md) - Run a feature procedure against an approved deployment, interpret its evidence and classification, and understand when a clean pass earns reusable credit.
+- [Spec Lifecycle and Consent Checkpoints](spec-lifecycle.md) - How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
+- [Verification Map Authoring and Maintenance](verification-maps.md) - Author and maintain feature procedures for approved deployments. Interpret deployment evidence and failure classifications, and know when a clean pass earns hash-bound credit.

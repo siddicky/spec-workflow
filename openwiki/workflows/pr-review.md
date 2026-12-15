@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Pull Request Review
-description: Follow an independent pull request review from revision selection through optional local deployment and cross-examination to operator-controlled draft delivery and cleanup.
+title: Pull Request Review and Draft Handoff
+description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-12T01:17:18.676Z
+    at: 2026-12-15T04:40:53.789Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
@@ -27,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-12T01:17:18.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -108,11 +108,11 @@ The usual [model lanes](../integrations/model-lanes.md) are three separate Claud
 
 Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The tracker checks for the role sentinel and unfilled placeholders. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision (it can normalize a matching hexadecimal prefix to the assigned SHA). Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
 
-Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs. Record independent reports of the same defect as duplicates, not as extra defects. Keep both tags: `[IN-DIFF]` or `[OUTSIDE-DIFF]` describes the anchor; `[NEW-IN-PR]` or `[PRE-EXISTING]` describes whether the PR caused the defect. Report pre-existing issues only on paths the PR touches. In a runtime run, mapping a report as new or duplicate is not adoption and needs no receipt; rejection needs contradiction evidence or an operator ruling, and deferral needs verified evidence. Map disputed reports now and decide them after checks.
+Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs. Record independent reports of the same defect as duplicates, not as extra defects. Keep both tags: `[IN-DIFF]` or `[OUTSIDE-DIFF]` describes the anchor; `[NEW-IN-PR]` or `[PRE-EXISTING]` describes whether the PR caused the defect. Report pre-existing issues only on paths the PR touches. In a runtime run, mapping a report as new or duplicate is not adoption and needs no receipt. If you reject a report during reconciliation, cite a `contradicted` receipt or quote the operator's ruling; deferring it requires a `verified` receipt. At this stage, receipts are matched to `<lane>/<local_id>`, not the ledger's `F-…` ID. Map disputed reports now and decide them after checks under their ledger IDs.
 
 ## Check locally, then cross-examine
 
-`create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, subject to snapshot exclusions. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the current source when validating a cited receipt. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts.
+`create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, subject to snapshot exclusions. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the live fingerprint when accepting a receipt as evidence. A receipt may still be listed in deployment history after the source drifts, but it cannot substantiate a finding on the changed source. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts.
 
 `start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash.
 

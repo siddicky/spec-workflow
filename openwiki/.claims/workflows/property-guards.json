@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:30e1e1b1990f3aacb57d64fb1f1216bd90f86b86e0d893f96bb28fa679bff42c",
+  "pageVersion": "sha256:cc707e81e20a995eeceab5bb2b13e8daecfa470e52653b0a0a02a11d978cac26",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
       "statement": "Spec-guard is an optional post-completion check of operator-selected known issues, invoked on request or Go through spec-flow, never as a build or shipping gate.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L208-L215",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L222-L229",
           "version": "repo-lines-v1:sha256:7ec327e0d742190524d67bbd450af310124eb714649aa3eefe47d9661c9cafe7:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjQ3MDIzNDhmYjUxODZjMDJhMGEyZTQ3Njk0OGY4M2MyYTUxYmJjMWU3YjU2YzU3NzczZTJjMzk0MjkzNzA3OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODNiNDdlNGFjZmQwOTNhN2I2MjMzZDIwN2QxNzYxNGUwNTNjNzE4ZDFjOTE3YmI2ZmMzNjdiMzNjYjNkNGJhZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmEzZTQ4MmJmMDVhMTAxYjkwOTllOTkwOTYxYWI5YTI0MTZkMDQyZTVmZTJhZWQ3MjE5ZWE4OTQ1Y2ZhNDBhZCJ9"
         },
         {
@@ -227,7 +227,7 @@
       "statement": "The tracker rejects new build plans with marked property pins, a Property files section, or selected build check commands naming tlc-check.sh, directing property checks to spec-guard. It does not inspect prose or the bodies of project commands.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3396-L3460",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3551-L3615",
           "version": "repo-lines-v1:sha256:de6986b59601c54e2bf021ddf9063757f98038af285d31d67844152750fe8e77:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2M2M1ZjgyOTk0ODFiZWU5ZTgxMjU0ZjE0ZGQ1OGVmNjNmMTBjYjA3NWQxODM3MDA1ZmU2NDNlYmI1MmE1YjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxN2JlNjYxM2EzZTdlNjdmZDdmODVjMzVhYjRlM2U5YWY0MjE2NzJhNjU5Njc2Y2ZkODcwZmQ3MjgxOWQxYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwMWViY2I5YmI4MDJjNTIxOGVkZjMyOGVjMTc1MTRlYjMyZDU0ZWRlOWJmNTY5MTkwZDFjNTQ5NzczZmE0ZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhMGZjMWJjNjJhNjc4OGI2MDc1YzU5M2UyZmU3N2VjNjdlM2FjZDAxZTU2ZjM1NmZkZTAyZTg2OTc1NzY2ZmUifQ"
         }
       ]
@@ -245,10 +245,98 @@
           "version": "repo-lines-v1:sha256:12ae61d8cc7bf4cc90eb859b9007157cad6805e499aec8c3c337035bce1fe356:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiY2I3NmU1NzMxZDE3ODg1ZGI3Y2UyMzgzMjc4YmNlNGExYmExYmUzZWZmMzIwYjBhMzc3MzkyNzFkYTdjNDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4YjkxMTg2MzhiZWRhZGY0NDU4OTIxYmVhODM1YzA2ZTcxMTM1YjVkN2UzMjQxNTllMjE4YTdkYzI2Y2Q4ZTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNkYzMyNWVjN2U1OTUyYWE4MjFlYzJlNzJmMTNjNjJhZDY4NjM2N2IwZjM2NzNhYzNkYjU4YzI3OGEzMWZjYWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
+    },
+    {
+      "id": "claim_05a02c3c9209428684cc49d31af4d379",
+      "statement": "The TLC runner preflights required model files including Property.md and validates plain constant bindings and control deltas before launching TLC; a file-based refusal yields NOT CHECKED without running TLC for that check.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs#L13-L43",
+          "version": "repo-lines-v1:sha256:0ea3b3c3843e1cd52445bc6b74457409970a07319cb27c375a447ebe3ded453b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExMzI3OGFiMWY0MDI4MjQ4YmNlM2M3NTkyZGYyMmI4YzkyODgxODgyZjFmNzA5NWEyNmIxYjBiNTc0NDVjMTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAwNzRlZDM1MjI1MTAzNWVhYzJjNGJlYjJlNmQzMjhhNzNkNDY3MTI4YzJkZTRjMTVkMWVlZDZiYTY0ZTBhNDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L695-L737",
+          "version": "repo-lines-v1:sha256:511f34debfcb04c21017043aad1f6c879b4e35fe92f3952bee2268f6ab4941a4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhNjc1OTNhZWQyMGE4MjM3ODUxMTc5MmY0NzllMjZkZTZhMDhjMzkzZTUwYWM3M2ZiYWRmNTQ0MmJmZGY5ZmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5YmE0OTYxYzc4ZmMzYmZjOTZkOTBiOWZkN2FmYTkzMDAzZjY0Yzc2Yzk2YTY1NTg3ZmE5NThkZjMxMGUxZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBjMmRkMzYxMzAwNzc1Zjc3Y2RlNGU0NzViNGM1MzJhNWIzOGMyNTY1NjAxZDViMWE0Y2U2OTQ4YzA0ODYwYTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVlNGJlOTBlNjg5OTc3NGZmNzJiYzg4OWVmNTZhMjg0ZjU1NzlmZGIzNmJkZjM2MTMzNjU2ZTUyMDU1ZmQzMTkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f9f900907d544bc4a4248cfb756506b9",
+      "statement": "Multi-rule preflight requires a named Broken.<rule>.cfg for every invariant even though the checker runs named controls only for rules not credited by the mandatory generic Broken.cfg.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/tlc-named-controls-preflight.test.mjs#L13-L64",
+          "version": "repo-lines-v1:sha256:8e53ff834e5f48451b2504ecbbd8f5df724a64b2001cd7d3e3e9d53770154768:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3OWI4MDM5ZjU0OTI4ZjRjOWM2YzgyNzM0NWJhZGM2MjQ4ODEwZjM2ZjczODQwMGNmNzAyYjZiMmU5Zjc1YWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAwNzRlZDM1MjI1MTAzNWVhYzJjNGJlYjJlNmQzMjhhNzNkNDY3MTI4YzJkZTRjMTVkMWVlZDZiYTY0ZTBhNDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L712-L731",
+          "version": "repo-lines-v1:sha256:9b44646f1569feea00fbc0fe0fa924fb299a842f2073e6eefdb140a05e2e4e42:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE0NjAxOWQ2NjliNzZlMGRiNzVjN2U2ZWQ1YWU2ZGEwZmI4YTE5ZDgxNzZjMTdmMmEzNjFiNjM4OTljM2VkMzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI0MGZmM2M4YjJmZDYxMjBhNjFjMmZjNTFiNzU2OGQwMjQyODRhYTBjMGMyODk5Y2UxM2ZkZGVjMDQ3ZmJkMmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkY2MwMTM1ZGJmOGFmZWFmMTFiZGNlMDI4ZGY3NDllODlmMDhhZTI5ZmQ4Y2IxNGY1YTg3MjM0ZDhmMTJjNDMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L786-L795",
+          "version": "repo-lines-v1:sha256:8311114507f2ef0eb11151ff5a172ebb0facfdcd8f3156b1ea31fb98a3031682:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhYWUwNTQwOTNmNTk2ZGYwNGNiYTQwNzM0OWZiMDUwY2Y0NGYzYWU5Y2Q0YzQ2YzUxY2E0N2JhY2UwMWQ4OWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmZTg0MzBiOGM0NjIwY2RkZjI1NmI3OWNlNDRkODk4YTYxZTFiYTljODQzN2FhY2IzZjYxOGZiNzY5YTE4MTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5MGVmMDg1M2U2Mzg2NzJjNTFmMDBlOTUwOGU3ZmU4YzViNmQ4OTViMTViMjkwNzA4NDZmYjViNGZmYzE5MGUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_eec43eade6dd4f9383514b8f178b5f30",
+      "statement": "TLC classification checks completion output and exit status: a clean run needs exit 0 and at least one distinct state and an invariant violation needs exit 12. A normal violation stops the check as VIOLATED, while a clean witness run means NOT CHECKED because the witness was never reached.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L550-L565",
+          "version": "repo-lines-v1:sha256:c56f34b36ff46b0743f0385952bb98655e262c1d0c8e8f8efa82901a0880a103:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1MDllYmU4YmE4ZTcwMDc5ZjBkMTZmMDI5YTJlYTYzNTU4NDYyODJlNzI5ZTQ3NDJhOTFkN2QxZThhNTljNTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5MjM2YWNmMGFkYzdiM2MzOTNkMTQ4OWNlNjM1NWMyNWE0ZTViNGM1ZGQwN2E1NjM5MDYxMGZlY2M5NmYxMWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhhMDQ0MDY4M2Q3MTc5YTg0MzRkYzU2OTVhY2NiNDExOWY3YTRkZjg0NTIyOTJjNWYwYWMwODcyZWM4MDJhNmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2ZGM0YmRkMGI2M2E3NzJjZDJlZTQ2NmFlOWFlYTY1MGU5Mzg1MTEwNmYxODVmODIzMjJiYmYyMGZmMDY3ODIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L747-L783",
+          "version": "repo-lines-v1:sha256:fe35809bdee96162969abd64d2829c09035b1dae5694d02aea2ed9f0ddb08290:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA0NTg0N2Q1MDBkM2I4YmNmOTRkMDFjZTBiMjVhNWI5MWZkNjQ5MTNjNzE1OWE4YWFiMzA0YzI0ZjE0NTkxMGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjMjI3MmZhNTIxMzE4MTg5YjkyOWQ3ZTg1NWFjMDVlNDZlZWNjY2NjOGQzZTM3MTEzYmU5NWNiNzdlMGJmNzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIxMGZkNjA0MTliZmU3NjA4ZjE0MzM0MTk3ZjRmYzc3ZmZmYmIxM2I4NzcwMWViZWRlYWY3YjZkYmI0NzBlODMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_409b00db125c43bbafe455612cb840f8",
+      "statement": "Recorder credit for holds or VIOLATED requires a pinned TLC JAR and a non-custom checker; the TLC_CMD substitution cannot earn credit.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs#L2059-L2063",
+          "version": "repo-lines-v1:sha256:7e75e6d6ca269fa4ff69d76ffef4725193960cd66989fd2baa599245c3593405:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGYwOWIyNjE0OWE3MjRjYTlkZDQ4MmQ4ZmExNzhhOGI4ZmEwMDQ3MDMyMGE4ZWVjZjRjNGVkNTg2OTllMTE1MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZGE0NzFmZGUwZDA4OWM0M2UwMTUyNDJkNmI5YzlhZjYyODdmZmNmNzhiZWVkMjA4NGRiMmE2YzZlMDAyOWM3YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODY0ZDFmYTVkZGZhZWM4NTZmNWIwNzk3YTBjYTYwN2Q3MGMwMjBlNzg4ZWE4ZTllYjUyM2M5YzIyNjkwNTRlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDQ2MTM3NmY1YWYxNDc5YmZkMDZhOTg5NjQ4Mzg5OTJjNWUzMzQ4Zjg4NzVjYmRlYzcwYzJlODZjOGVlMTQxMiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L167-L204",
+          "version": "repo-lines-v1:sha256:3f13a954485dc3ac7aceb9eaa8a51572d82dcdf13725face053eea4df5248012:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3YzAzMzc3YTNlY2QxMDBlN2MyNDFiOTYwYjYwZWU5MDU3MTM0MDhiZWY3ZDNkMDRhM2I1ZWFlM2M3OWFjN2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiZDdmNjI0OGI0YzUxOTkzNTYyNzMyMGNkYWUxOTdhNWFlZGFmMGEzY2I4MjI3NGEyMzkzZjk4YmY1ZDEzM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4YzZlMmE5NDdiYmQ2OGU4ODEwNDAxZmE2ZTAwZjhlN2I4NzQ4MTVkYTgyMjZiZDI5YTA2ZDU2NzA1ODdiMmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI2MTQzYjg5ZWViZjBjOTkxZWQ2NzM5MzVmNWVkMjRmZDI3YmYxNTY5ZDRmNmRhMWMwYWU3NDExNGY2ZDUxNWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c2ab195f952640299d041a1e6c71584d",
+      "statement": "The recorder requires a matching runner exit status and outcome, plus raw output and exit-code artifacts for normal, witness, and distinct credited control runs on pass, or for the normal run on failure. The standalone runner may still classify a run when it cannot write evidence, but missing required artifacts block recorder credit.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs#L1116-L1154",
+          "version": "repo-lines-v1:sha256:9154ad4aa1acdb0ef030123de5c997e1ad9781bf73e75f225c69e5a08d56e810:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxNTY3M2FlNjk3MzBlZDY5ZWFjY2U5ODM0ZWQ1NjUxZjUyM2QzZWQzYTk5MzY2YWUyMDViMzRiMzhmYTc1YmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3MDJiODdmZGMwZmIxZTdjZGJkZTFmZmJkZmJjNjZjYTZjZGE1MjdkNDAwMjg5MDNkZTA0MjFmNTRlYTkwYmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5YWQxNjNjZjE5Y2JlOWU2NzZjMmVhMjhhNjEzMzc4MzAzMWNjNzJiZWJlYTFiZjFlMTkyNGZjNWU0YTJhNWYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs#L2036-L2063",
+          "version": "repo-lines-v1:sha256:61f3ac84b182c29af1af22d2fdba209e0147ae17683147f3a3bb9726a79427ee:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlNTU5ZmY3YjE2YjI2YjFhZDQ5M2EyYzkwNmFjZWY5NmE3ZWEyNGQzODQ0NDc2MmIxNGYyZmMxYTRiOTE3MzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhNDcxZmRlMGQwODljNDNlMDE1MjQyZDZiOWM5YWY2Mjg3ZmZjZjc4YmVlZDIwODRkYjJhNmM2ZTAwMjljN2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1NTExNzdkYTE3Y2UyNTc4MDYyMjk2NjE4OGUwNGJlODE2ZmNhM2Q3N2Y0MGUxNzVhZWEyNzk0OTMxOTg5ZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA0NjEzNzZmNWFmMTQ3OWJmZDA2YTk4OTY0ODM4OTkyYzVlMzM0OGY4ODc1Y2JkZWM3MGMyZTg2YzhlZTE0MTIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh#L250-L278",
+          "version": "repo-lines-v1:sha256:bf945eade96a8792b0a37823a9c1cb76737c414ef274d3e77ccec0dbc2adbb87:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1ZDNhNWJkNGMwNWVlNDE4NTE5NWM2YjljYWRkZTE3ZDUyOWQ5MDA4NGU0MzliMzk5ZWJmY2I0ZTIwNjc3ZmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5MDkwMmI3OTc2NGJjY2M2ZDgxNmFiNDIyNGE0ODEyZmE3MTIyMTQxMjNjMDA2NjU4MDk0Y2VlYTg3ZWZkODMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlMmNlODgxODM0ZGU0YzYyOGRkOWM0OWFiNjA0NDQ2MDM5NGVlN2MyOGNjZmQ0YzE1MWM4OWJkOGEwY2Q1MTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY3OTczOTliN2ZhNmMzZjI4MDA1YWZhNzllMGU3YWM5OWMzMWU1M2NhZDc1MjY5MzRlMDIxODE3MjFkYmUxY2UifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e55d21e9f7b4474cb69f8442912fcd2d",
+      "statement": "The full-capture regression uses stubbed Java to exercise regeneration of normal-violation and unreachable-witness raw output artifacts, checking raw TLC exit codes 12 and 0 respectively.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs#L12-L69",
+          "version": "repo-lines-v1:sha256:595784502c4db184de127e960d225f64362f744338210301092de66df7baed29:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc0OTU3MzdkMzI5NzVmZWU3MzdkNWUzMDFkMzY0YzBkMzQ3MzFlMDM0NmIzMzc3MWQwMTA5Y2IyMjlkYjkyODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllZTM3ODEyNDI0NzQyYjk4NjA2ZDk1YjU3MTIxMDJkYmU5ZDJhNDYyNTBjNjM3NzMxZjM4NzFkYWEzODA0MDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-12T01:17:18.676Z"
+    "at": "2026-12-15T04:40:53.789Z"
   }
 }
