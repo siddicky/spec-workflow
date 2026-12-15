@@ -1,0 +1,12 @@
+{
+  "name": "spec-workflow-local",
+  "interface": { "displayName": "Spec Workflow Local" },
+  "plugins": [
+    {
+      "name": "spec-workflow",
+      "source": { "source": "local", "path": "./plugins/spec-workflow" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

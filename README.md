@@ -1,6 +1,6 @@
 # spec-workflow
 
-A spec-first pipeline for [Claude Code](https://claude.com/claude-code). An idea becomes an approved spec, the spec becomes a plan that other models have reviewed, and the plan is built in parallel git worktrees, merged and gate-reviewed wave by wave. You approve each file before the next stage starts.
+A spec-first pipeline for Codex, [Claude Code](https://claude.com/claude-code), and Antigravity CLI. An idea becomes an approved spec, the spec becomes a plan that other models have reviewed, and the plan is built in parallel git worktrees, merged and gate-reviewed wave by wave. You approve each file before the next stage starts.
 
 ```
 /spec-interview  idea  ─▶  .claude/specs/<slug>.md         spec, approved by you
@@ -35,6 +35,15 @@ Or in **Antigravity CLI (`agy`)**:
 ```sh
 agy plugin install <path to your clone>/plugins/spec-workflow
 ```
+
+For **Codex**, add the marketplace, then install the plugin.
+
+```sh
+codex plugin marketplace add /path/to/spec-workflow
+codex plugin add spec-workflow@spec-workflow-local
+```
+
+Start a new Codex session in the project you want to work on and enter `$spec-workflow:spec-flow <idea, spec path, plan path or slug>`. Codex uses the same specs and tracker state as the other clients. See the [Codex setup and usage guide](docs/getting-started.md#codex).
 
 The plugin bundles the `review-tracker` MCP server, which keeps run, lane, finding and gate state. Start a new CLI session after installing or updating it.
 

@@ -5,6 +5,8 @@ description: "Check the edge cases a build shipped with. After a spec-ralph buil
 
 # spec-guard
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 Stage 4 of the pipeline, after `/spec-interview` → `/spec-ralplan` → `/spec-ralph`. A build ships with known issues on purpose (`.claude/specs/<slug>.known-issues.md`). This stage takes the ones the operator picks and checks each against a stated rule, so "we shipped with this" becomes "this holds in these bounds" or "this fails, here is the trace".
 
 Run only on the operator's ask (`/spec-guard <slug>`) or when spec-flow starts it after the operator's Go. The stage is optional: it never runs from a build, and it is never a condition of one.

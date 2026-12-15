@@ -14,6 +14,8 @@ import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repo
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
+// A delegated lane uses its lane tools. Keep the orchestrator and its MCP servers out of that session.
+const WORKER_PLUGIN_CONFIG = 'plugins={"spec-workflow@spec-workflow-local"={enabled=false}}';
 // Model defaults, allowed effort levels, and aliases come from server/models.json (+ settings.json / CODEX_COMPANION_MODEL).
 const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS, aliases: MODEL_ALIASES } = loadCompanionDefaults("codex");
 const SCOPES = ["auto", "working-tree", "branch"];
@@ -255,6 +257,7 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
     if (useModel) args.push("--model", useModel);
     if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
     for (const c of configs ?? []) args.push("--config", c);
+    args.push("--config", WORKER_PLUGIN_CONFIG);
     args.push("-");
     // detached: child leads its own process group, so a timeout can kill the
     // whole tree (codex spawns shells) instead of only the direct child.
@@ -480,6 +483,7 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
   if (useModel) args.push("--model", useModel);
   if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
   for (const c of configs ?? []) args.push("--config", c);
+  args.push("--config", WORKER_PLUGIN_CONFIG);
   args.push("--config", `notify=${JSON.stringify([process.execPath, REX_TURN_END, files.events])}`);
   // an inline table: codex 0.175 splits a dotted -c key on every dot, quoted or not, so a path holding a dot
   // (.spec-ralph) became an unknown field and the session exited before its first turn

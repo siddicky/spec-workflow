@@ -89,6 +89,13 @@ test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor 
   assert.equal(JSON.parse(read(path.join(PLUGIN, ".antigravity-plugin", "plugin.json"))).version, "0.31.0");
   const entry = JSON.parse(read(path.join(REPO, ".claude-plugin", "marketplace.json"))).plugins.find((p) => p.name === "spec-workflow");
   assert.equal(entry.version, "0.31.0");
+  const codexManifest = JSON.parse(read(path.join(PLUGIN, "plugin.json")));
+  const codexOverlay = JSON.parse(read(path.join(PLUGIN, ".codex-plugin", "plugin.json")));
+  assert.equal(codexManifest.version, entry.version);
+  assert.equal(codexOverlay.version, entry.version);
+  const codexMarket = JSON.parse(read(path.join(REPO, ".agents", "plugins", "marketplace.json")));
+  assert.equal(codexMarket.name, "spec-workflow-local");
+  assert.equal(path.resolve(REPO, codexMarket.plugins.find((p) => p.name === entry.name).source.path), PLUGIN);
   assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.31.0");
   const V = "(\\d+\\.\\d+\\.\\d+)";
   const forms = [

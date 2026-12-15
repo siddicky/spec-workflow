@@ -6,6 +6,8 @@ argument-hint: "[show]"
 
 # Spec Settings
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 One menu for what every new run inherits. Default provider capabilities, stage/role model presets (including `stages.build.visual` = `codex:gpt-6.1-terra`), and model-aware effort ladders live in `review-tracker/server/models.json` and `review-tracker/server/routing-menu.json`; `~/.config/spec-workflow/settings.json` holds your overrides. Every change runs through `review-tracker/bin/spec-settings.mjs`, which validates against the tracker's own schemas before writing.
 
 The script is `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs` (below: `spec-settings`). It makes no tracker call and no model call.

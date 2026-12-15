@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "orbstack": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh",
+        "--orbstack"
+      ]
+    },
+    "review-tracker": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"
+      ]
+    }
+  }
+}

@@ -25,6 +25,21 @@ claude mcp remove review-tracker -s user
 
 After installing or updating the plugin, start a new CLI session: a running session keeps the server it started with, and the skills refuse to run against an older server.
 
+### Codex
+
+From a clone of this repository, add its local marketplace and install the plugin.
+
+```sh
+codex plugin marketplace add /path/to/spec-workflow
+codex plugin add spec-workflow@spec-workflow-local
+```
+
+Start Codex in the target project and enter `$spec-workflow:spec-flow add a --json flag to the export command`. Enter `$spec-workflow:spec-flow <slug>` to resume from a spec or a plan already in the project. Each stage is also available directly, such as `$spec-workflow:spec-interview`, `$spec-workflow:spec-ralplan` and `$spec-workflow:spec-ralph`. Use the plugin's skill picker in Codex to see all nine skills. You can also ask in plain language.
+
+Codex runs the attended workflow. Review and build workers still use the model CLIs in the approved brief. An explicitly authorized `--unattended` build uses the shared dispatcher, whose default headless decider needs Claude Code. PR reviews use the draft queue when connected and otherwise save a local `review.md` and `evidence.md` in the run directory.
+
+The packaged `review-tracker` and `orbstack` servers should appear in `/mcp` or `codex mcp list`. If either fails to start, check Node 22+ and remove or disable any duplicate standalone registration in Codex. To refresh a local install after updating the checkout, use `codex plugin remove spec-workflow@spec-workflow-local`, add the plugin again, and start a fresh session. Runs are stored outside the Codex plugin cache. The bundled launcher uses the shared tracker state directory and honors `REVIEW_TRACKER_STATE_DIR` when it is exported before starting Codex. Resume with the same project path and tracker state directory. For the marketplace format see the [Codex plugin packaging guide](https://developers.openai.com/plugins/build/plugins).
+
 ## Requirements
 
 | Needed for | What |

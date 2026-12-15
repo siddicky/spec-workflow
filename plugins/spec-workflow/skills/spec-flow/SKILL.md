@@ -1,10 +1,12 @@
 ---
 name: spec-flow
-description: "Lifecycle orchestrator for the spec pipeline /spec-interview → /spec-ralplan → /spec-ralph, with /spec-deep-dive in front when the cause of a problem has to be found first. Works out from the artifacts where an idea, spec or plan stands, briefs the operator at every stage boundary (what came out, what is still open, the exact next command, its cost), and starts the next stage only on an explicit go-ahead. Use whenever the user asks to run, plan or build a spec ('run the spec', 'build the plan', 'take this through spec-ralph', 'implement this spec across the api and web repos'), asks what's next for a spec or plan, wants to take an idea from spec through plan to build (in one repo or across several repos of a workspace), asks to resume or check a spec-ralplan review run or spec-ralph build, wants residue from one stage (an overridden gate, PARTIAL findings, open items, known issues) carried into the next, or reports that something a spec-flow build shipped has gone wrong in production ('that known issue just happened', 'the alert card broke in prod, deep dive it') — even if they never say 'spec-flow'. Not for one-off implement, fix or debug requests that need no spec and concern nothing this pipeline shipped."
+description: "Drive spec-workflow from idea or problem through interview, reviewed plan and gated build. Use to start, resume or check a spec, plan or build, find the next stage, build across repositories, or diagnose a production issue from a shipped build. Brief the operator and apply the workflow’s approval rules at each handoff. Skip for one-off changes outside spec-workflow."
 argument-hint: "[idea | problem | spec path | plan path | slug] [--auto | --no-auto] [--deep-dive] [--light] [--mode advisory|combo|adversary] [--lanes a:role,b:role] [--gate-lanes a:role,b:role] [--cycles N] [--max-lanes N] [--wave-cap N] [--unattended] [--replan-after N] [--repro-handoff on|off] [--experiment <manifest.json>]"
 ---
 
 # Spec Flow
+
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
 
 You are the layer between the operator and the harness. The harness is four stage skills, an optional investigation in front of them, and the review-tracker MCP:
 

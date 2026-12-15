@@ -1,10 +1,12 @@
 ---
 name: spec-deep-dive
-description: "Two-step entry to the spec pipeline for a problem whose cause is not known yet: trace it (three parallel read-only lanes, one hypothesis each, evidence for and against, a rebuttal round), then hand the findings to /spec-interview so the spec starts from evidence instead of guesses. It is also the fix loop after a build ships with known issues: when one shows up in production, deep-dive matches the report to the known-issues file, skips or shortens the trace, and takes a small fix spec down the light path. Use on an explicit ask (/spec-deep-dive, 'deep dive on X', 'trace this then spec the fix', 'this known issue just happened in prod', 'investigate why X before we plan') or when spec-flow routes a problem or production report here after the operator's go-ahead. Not for a request whose cause and fix are already clear (implement it), for an idea with nothing to investigate (/spec-interview), or for investigation with no change to follow."
+description: "Trace an unknown cause before writing a fix spec. Test three hypotheses with read-only lanes, review evidence for and against each, and hand the findings to spec-interview. Use for an explicit deep dive, a production report that needs a fix spec, or a known issue appearing in production. Skip when the cause and fix are already clear or the user only wants an investigation."
 argument-hint: "<problem, production report or slug> [--skip-trace] [--resume <trace path>]"
 ---
 
 # Spec Deep Dive
+
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
 
 Find out why before deciding what. The output is `.claude/specs/<slug>.trace.md` (the investigation) and, through `/spec-interview`, an approved `.claude/specs/<slug>.md` grounded in it. This skill writes only under `.claude/specs/`, launches no paid lane and changes no code.
 

@@ -7,6 +7,8 @@ allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 
 # Spec Ralph
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 Approved plan in, local integration branch out. You are the outer loop: the tracker (`mcp__plugin_spec-workflow_review-tracker__*`, bundled with this plugin at `${CLAUDE_SKILL_DIR}/../../review-tracker/`) holds all state, `route_wave` picks each wave by rules (no model call), lanes are background CLI processes in their own worktrees. Nothing is ever pushed and no PR is opened (AC-10); the result is `spec-ralph/<slug>-<run8>/integration` plus `<repo>/.spec-ralph/report.md`. A run keeps its lane, wave and gate output under `<repo>/.spec-ralph/<run8>/` (`tracker.json`, `report.md`, `worktrees/` and `qa/` stay at the top), so runs on one repo never share files; `create_impl_run` and `impl_status` return `output_dir`.
 
 A plan with a `## Repos` section changes several repos of a **workspace** (a directory holding the repos, marked by `.spec-workspace.json`; see "Workspace builds" below). It runs the same loop with one integration branch per repo, and keeps everything under `<workspace>/.spec-ralph/runs/<run8>/`.

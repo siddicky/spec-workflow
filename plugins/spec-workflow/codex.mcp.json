@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "orbstack": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh", "--orbstack"],
+      "env_vars": ["REVIEW_TRACKER_NODE", "REVIEW_TRACKER_STATE_DIR", "XDG_STATE_HOME"]
+    },
+    "review-tracker": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"],
+      "env_vars": [
+        "REVIEW_TRACKER_NODE",
+        "REVIEW_TRACKER_STATE_DIR",
+        "XDG_STATE_HOME",
+        "XDG_CONFIG_HOME",
+        "TYPESAFE_API_KEY",
+        "CODEX_BIN",
+        "CODEX_COMPANION_MODEL",
+        "CLAUDE_COMPANION_MODEL",
+        "AGY_COMPANION_MODEL",
+        "MUSE_COMPANION_MODEL",
+        "GROK_COMPANION_MODEL",
+        "REVIEW_TRACKER_REX",
+        "REVIEW_TRACKER_REX_KEEP",
+        "REX_BIN"
+      ]
+    }
+  }
+}

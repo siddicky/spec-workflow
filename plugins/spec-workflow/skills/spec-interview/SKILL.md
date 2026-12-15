@@ -6,6 +6,8 @@ argument-hint: "[--threshold PCT] [--resume <spec path>] [--trace <trace path>] 
 
 # Spec Interview
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 Turn an underspecified but real goal into `.claude/specs/<slug>.md`, a spec the user has approved and `/spec-ralplan` can plan from. Ask only what the code cannot answer, and measure what is left unknown after every round.
 
 Use it when the goal is real but unbounded ("make onboarding better", "port Y into this repo"). Breadth is not ambiguity: a big but clear task gets implemented, not interviewed. This skill never fires on its own judgment: the user named it, or spec-flow invoked it after the operator said go at a checkpoint.

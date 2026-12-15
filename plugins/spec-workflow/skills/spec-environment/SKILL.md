@@ -6,6 +6,8 @@ argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--aut
 
 # spec-environment
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 A spec-ralph build runs only from an approved `<repo>/.spec-ralph/environment.json` and from nothing else. This skill is the one place that file gets authored: once, outside any build, shown to the operator in full before it is written, run once before it is approved. Inside a build the recipe stays untouchable (spec-ralph: never derive, write, trim or edit a recipe to make a build pass).
 
 Run only on the operator's ask (`/spec-environment ...`) or when spec-flow starts it after the operator's Go. Never start it from a build or a review.

@@ -1,6 +1,6 @@
 # spec-workflow
 
-A spec-first pipeline for Claude Code. Each stage writes a file you approve before the next stage can start:
+A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, replace the slash shown in the examples with `$spec-workflow:`. See the [installation guide](../../docs/getting-started.md#codex). Each stage writes a file you approve before the next stage can start:
 
 1. `/spec-interview [--threshold PCT] [--resume <spec>] <idea>` runs a Socratic interview gated by a computed ambiguity score. It writes `.claude/specs/<slug>.md` and asks you to approve it.
 2. `/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. The default plan gate uses Codex verification and Claude blind discovery. Use `--mode combo` for a separate attack review and `--lanes` to opt into a different roster. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours the tests must cover.

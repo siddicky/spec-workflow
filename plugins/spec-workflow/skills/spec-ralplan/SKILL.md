@@ -7,6 +7,8 @@ allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 
 # Spec Ralplan
 
+**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+
 Spec in, adversarially reviewed plan out. Writes only `.claude/specs/<slug>.plan.md` and `review-run/` under the project root. Never implements, never commits to the user's repo, never enters plan mode.
 
 **Project root.** The git toplevel of the cwd, or, for a spec that changes several repos, the **workspace root**: the nearest directory above the spec holding `.spec-workspace.json` (`{"id": "<name>"}`; every immediate child that is a git repo is a repo of the workspace under its directory name, and `"repos": {"<alias>": "<path>"}` adds or renames one). A spec whose Fact base lists more than one repo is a multi-repo spec; if no marker exists above it, say so and ask the operator before writing one at the directory that holds the repos.
