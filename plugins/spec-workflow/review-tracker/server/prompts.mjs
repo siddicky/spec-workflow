@@ -60,10 +60,19 @@ const REACHABILITY = [
   "- A finding about a test, a check or the plan's text (not about what the product does) is marked coverage: true and needs no reachability.",
   "- For behaviour that exists today, the evidence calls the entry point as that caller; a grep of the code's shape does not show reachability.",
 ];
-const structuredReview = (reachability) =>
-  reachability ? [...STRUCTURED_REVIEW.slice(0, 3), ...REACHABILITY, ...STRUCTURED_REVIEW.slice(3)] : STRUCTURED_REVIEW;
-const contractVoting = (reachability) => [
-  ...structuredReview(reachability),
+const TEST_HARDENING = [
+  "- Test hardening: a critique whose only claim is that a hypothetical wrong implementation could still pass a test that already passes and is not vacuous (it runs, and it asserts the behaviour), with no defect in what the shipped production code does and no gate defect, is marked test_hardening: true. It is capped at MINOR (MINOR or NOTE, never CRITICAL or MAJOR): it does not hold the gate and ships as a known issue. It needs no reachability and never carries gate_defect: true.",
+  "- A test that can pass having run none, or whose result is credited to a revision other than the one it ran against, is a gate defect, not test hardening. A defect in what the shipped production code does is rated as usual, not as test hardening.",
+  "- This overrides the check-strength table and any other rule in this prompt that rates a weak check MAJOR: when the check's test already passes, is not vacuous and the production behaviour it covers is correct, the finding is test hardening.",
+];
+const structuredReview = (reachability, monotonicGate = false) => [
+  ...STRUCTURED_REVIEW.slice(0, 3),
+  ...(reachability ? REACHABILITY : []),
+  ...(monotonicGate ? TEST_HARDENING : []),
+  ...STRUCTURED_REVIEW.slice(3),
+];
+const contractVoting = (reachability, monotonicGate) => [
+  ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
@@ -72,8 +81,8 @@ const contractVoting = (reachability) => [
   "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
   "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
-const contractAttack = (reachability) => [
-  ...structuredReview(reachability),
+const contractAttack = (reachability, monotonicGate) => [
+  ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Up to 5 supported attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
   "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. A gate defect (a check meant to run tests that can pass having run none, or a result credited to a revision other than the one it ran against) is always EXPECTED and, when it is the evidence for an AC or a gate, at least MAJOR with gate_defect: true. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
@@ -128,6 +137,23 @@ const TEST_INTEGRITY = [
   "- a new test that only restates the change (a constant, a string, that a function was called) instead of checking behaviour;",
   "- a check script or fixture edited so that a check passes;",
   "- in any changed file, a checker suppression added so that a required check passes without enforcing its requirement: name the directive, the check and the behaviour it now accepts. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a finding.",
+];
+
+const FIX_ONLY_GATE_VERIFY = [
+  "## Your stance: verify fixes and fix-diff regressions (fix-only wave)",
+  "1. For each entry in the fix ledger, judge whether the merged diff fixes it: GENUINE, PARTIAL or COSMETIC, with the file:line that shows it.",
+  "2. Read the fix diff for production regressions it introduces: behaviour that worked before this wave and that a changed hunk now breaks.",
+  "3. Test integrity:",
+  ...TEST_INTEGRITY,
+];
+
+const FIX_ONLY_SCOPE = [
+  "## Scope of this cycle: fix-only verification (scope lock)",
+  "Every task in this wave fixes a finding an earlier gate adopted, and a full gate already reviewed the change before it. This cycle verifies those fixes; it does not re-review the whole change.",
+  "- Verify each carried fix in the fix ledger, and check only for IN-DIFF production regressions: defects the fix diff (this wave's diff, the command under Inputs) introduced in what the production code does.",
+  '- Tag every MAJOR finding, other than one with gate_defect: true or scope_kind: "stakes", with diff_scope: "IN-DIFF" (in a changed hunk of the fix diff, or a defect the fix caused) or diff_scope: "OUTSIDE-DIFF" (in code the fix diff does not touch).',
+  '- Do not submit a new MAJOR finding with coverage: true or with diff_scope: "OUTSIDE-DIFF". Report such a concern as MINOR or NOTE; it ships as a known issue.',
+  '- These remain valid blockers: CRITICAL findings, findings with scope_kind: "stakes", gate defects (gate_defect: true), and IN-DIFF production regressions.',
 ];
 
 const LENSES = {
@@ -228,12 +254,20 @@ const VENDOR_ADDENDA = {
 // with the command filled in.
 // workspace: a gate over a workspace run (several repos): the lane starts in the merged workspace, where each repo's
 // merged worktree sits at its path relative to the workspace, and {{DIFF_CMD}} is one git diff per repo.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false }) {
+// monotonicGate: a monotonic_gate run; every contract carries the test_hardening rule.
+// fixOnly: a fix-only (scope-locked) gate cycle; only the gate verify skeleton changes, to the fix-only body and scope.
+// With both false the output is the legacy skeleton, byte for byte.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
-  const body = stageLenses[role];
-  if (!body) return null;
-  const scope = planDiffCmd && stage === "ralplan" && role === "discover" ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))] : [];
+  if (!stageLenses[role]) return null;
+  const fixOnlyVerify = stage === "gate" && role === "verify" && fixOnly === true;
+  const body = fixOnlyVerify ? FIX_ONLY_GATE_VERIFY : stageLenses[role];
+  const scope = fixOnlyVerify
+    ? ["", ...FIX_ONLY_SCOPE]
+    : planDiffCmd && stage === "ralplan" && role === "discover"
+    ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))]
+    : [];
   const cli = String(lane ?? "").split("-")[0];
   const inputs =
     stage === "gate" && workspace
@@ -281,7 +315,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     "",
     ...toolsAndReach(role, servers),
     "",
-    ...(role === "attack" ? contractAttack(reachability) : contractVoting(reachability)),
+    ...(role === "attack" ? contractAttack(reachability, monotonicGate === true) : contractVoting(reachability, monotonicGate === true)),
     ...(VENDOR_ADDENDA[cli] ?? []),
     "",
   ].join("\n");

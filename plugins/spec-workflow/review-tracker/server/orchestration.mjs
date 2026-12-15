@@ -212,11 +212,11 @@ export function executorSection(s, task, laneDir) {
 
 // The same findings in an attester's prompt, with the PRIOR line it is asked to write for each. [] when there are none.
 export function attesterSection(s, task, laneDir) {
-  const after = replanAfterOf(s);
-  if (!after) return { lines: [], ids: [] };
+  const monotonic = s?.monotonic_gate === true;
+  if (!monotonic && !replanAfterOf(s)) return { lines: [], ids: [] };
   const st = reviewStatus(s, task, laneDir);
   if (!st.streak) return { lines: [], ids: [] };
-  const list = shown(st.since);
+  const list = monotonic ? monotonicAsked(s, task, laneDir, st) : shown(st.since);
   const ids = list.map(findingId);
   return {
     ids,
@@ -247,6 +247,38 @@ export function parsePrior(text) {
 }
 
 const PRIOR_STATUS = { FIXED: "fixed", "STILL-BROKEN": "still_broken", "NOT-CHECKED": "not_checked" };
+
+function latestPriorStatus(recs, f) {
+  const idx = recs.indexOf(f);
+  for (let j = recs.length - 1; j > idx; j--) {
+    const say = recs[j].prior.find((p) => p.lane === f.lane && p.iter === f.iter);
+    if (say) return PRIOR_STATUS[say.verdict] ?? "no_answer";
+  }
+  return "no_answer";
+}
+
+// Every finding of the current streak except the newest, judged by the latest PRIOR line a later review wrote about it,
+// over the whole streak (no REPLAN_LIST_CAP window) and whatever replan_after is. all_fixed is false when there are none.
+export function priorHistoryStatus(s, task, laneDir, status = null) {
+  const st = status ?? reviewStatus(s, task, laneDir);
+  const recs = st.records;
+  const earlier = st.since
+    .filter((f) => recs.indexOf(f) !== recs.length - 1)
+    .map((f) => ({ id: findingId(f), lane: f.lane, iter: f.iter, verdict: f.verdict, status: latestPriorStatus(recs, f) }));
+  return {
+    earlier_count: earlier.length,
+    all_fixed: earlier.length > 0 && earlier.every((e) => e.status === "fixed"),
+    standing: earlier.filter((e) => e.status !== "fixed").map((e) => e.id),
+    earlier,
+  };
+}
+
+function monotonicAsked(s, task, laneDir, st) {
+  if (st.since.length <= REPLAN_LIST_CAP) return shown(st.since);
+  const standing = new Set(priorHistoryStatus(s, task, laneDir, st).standing);
+  const recent = new Set(st.since.slice(-REPLAN_LIST_CAP));
+  return shown(st.since.filter((f) => recent.has(f) || standing.has(findingId(f))), Infinity);
+}
 // Per open task with a streak: which earlier findings still stand. A later review's PRIOR line decides (the latest
 // one wins); a finding no later review spoke to is "no_answer", and the newest finding is "latest" (nothing has reviewed
 // a repair of it yet). A fresh finding in another area shows as "latest" while the older ones read "fixed".

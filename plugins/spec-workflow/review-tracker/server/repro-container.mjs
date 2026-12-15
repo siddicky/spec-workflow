@@ -42,6 +42,7 @@ export function overlayFor(reproductions) {
 export async function runSet({ s, task, target, reps, phase, attempt, outDir, store, git, deploy, environmentHash }) {
   const results = [];
   if (!reps.length) return results;
+  const monotonicGate = s.monotonic_gate === true;
   const repo = target.repos[0];
   const clean = repo && target.heads && git(repo.dir, ["rev-parse", "HEAD"], { allowFail: true }) === repo.head
     && git(repo.dir, ["status", "--porcelain", "--untracked-files=normal"], { allowFail: true }) === "";
@@ -49,19 +50,22 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
     const input = {
       task, id: rep.id, phase, attempt, cmd: rep.cmd, service: s.repro_container.service,
       oracle: { path: rep.file, sha256: rep.content_sha256 }, requested_heads: target.heads,
-      environment_sha256: environmentHash, timeout_sec: s.check_timeout_sec,
+      environment_sha256: environmentHash, timeout_sec: s.check_timeout_sec, ...(monotonicGate ? { monotonic_gate: true } : {}),
     };
+    const kind = (unresolved_kind) => (monotonicGate ? { unresolved_kind } : {});
     const { overlay, mismatched } = overlayFor([rep]);
-    const problem = !clean ? "worktree not clean at the requested head"
+    const infraProblem = !clean ? "worktree not clean at the requested head"
       : !input.service ? s.repro_container.reason
       : mismatched.length > 0 ? "stored bytes do not match content_sha256"
-      : cmdProblem(rep.cmd, rep.file, {
-        isTest: (file) => isTestPath(file, s.test_paths ?? []),
-        exists: (file) => fs.existsSync(path.resolve(repo.dir, file)),
-      });
+      : null;
+    const commandProblem = infraProblem ? null : cmdProblem(rep.cmd, rep.file, {
+      isTest: (file) => isTestPath(file, s.test_paths ?? []),
+      exists: (file) => fs.existsSync(path.resolve(repo.dir, file)),
+    });
     let proof;
     let log;
-    if (problem) proof = store.blockedRepro(s.run_id, { ...input, reason: problem });
+    if (infraProblem) proof = store.blockedRepro(s.run_id, { ...input, reason: infraProblem, ...kind("infra") });
+    else if (commandProblem) proof = store.blockedRepro(s.run_id, { ...input, reason: commandProblem, ...kind("command_shape") });
     else {
       let deployment;
       try {
@@ -71,7 +75,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
         log = path.join(outDir, `repro-container-${rep.id}-${randomUUID()}.log`);
         proof = await store.runRepro(s.run_id, { ...input, deployment_id: deployment.deployment_id, log_file: log }, s.claim_check_ceiling_sec);
       } catch {
-        proof = store.blockedRepro(s.run_id, { ...input, reason: "approved environment deployment or reproduction execution failed" });
+        proof = store.blockedRepro(s.run_id, { ...input, reason: "approved environment deployment or reproduction execution failed", ...kind("infra") });
       } finally {
         if (deployment) await store.stop(s.run_id, deployment.deployment_id);
       }
@@ -80,6 +84,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
     results.push({
       id: rep.id, evidence_id: receipt.evidence_id, receipt_sha256, oracle_sha256: receipt.repro.oracle_sha256,
       heads: receipt.source?.heads, attempt, phase, class: receipt.repro.class, reason: receipt.reason,
+      ...(monotonicGate && receipt.repro.unresolved_kind ? { unresolved_kind: receipt.repro.unresolved_kind } : {}),
       ...(log && fs.existsSync(log) ? { log_file: log } : {}),
     });
   }
@@ -88,7 +93,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
 
 export function openRisks(s) {
   return [
-    ...s.tasks.flatMap((task) => (task.repros ?? []).filter((rep) => rep.status === "unresolved").map((rep) => ({
+    ...s.tasks.flatMap((task) => (task.repros ?? []).filter((rep) => rep.status === "unresolved" && !rep.converged_note_id).map((rep) => ({
       kind: "unresolved", task: task.id, id: rep.id, reason: rep.unresolved_reason,
       evidence_id: rep.runs?.at(-1)?.evidence_id, ...(rep.cites ? { citation: rep.cites } : {}),
     }))),
