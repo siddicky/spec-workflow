@@ -343,7 +343,7 @@ Falsifying example: a command first runnable at wave 2 receives a baseline captu
 - **Runs:**
   - `r-8a10d97c-29fc-4d60-a1b4-65545d5ea63f`: mode adversary, consensus gate, diff-scoped confirmation, 3 cycles (cap reached), closed HELD.
   - `r-27c055e9-27d8-429b-abd8-7720d93b3bd2`: a restart with the ledger carried over, 2 cycles (cap reached), closed HELD. Tracker 1.29.0 with runtime evidence.
-- **Lanes:** codex verify (gpt-6.2-sol, high) and claude-blind discover (claude-opus-5-5, high). This is **two lanes, below the usual three**, and claude-blind is the same vendor as the plan author.
+- **Lanes:** codex verify (gpt-6.2-sol, high) and claude-blind discover (claude-opus-5-5, high). This is **two lanes, below the usual three**. 
 - **Findings:** F-001..F-105. New must-fix per cycle: about 10, holding steady rather than falling (11, 10, 10). Each round's findings were narrower test gaps than the last.
 - **Late findings** (reported outside a confirmation diff, then fixed and attested): F-038. It was reopened by the restart run and resolved by the pin-gate prerequisite.
 - **Not reviewed** (fixed after the final cap in revision 4b726456, with no attestation and no blind review): F-092..F-101 (MAJOR), F-102..F-105 (MINOR).
