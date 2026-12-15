@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "entry": "KI-14",
+  "slug": "monotonic-gate-convergence",
+  "attempt": "20261215T025037Z-001",
+  "date": "2026-12-14",
+  "outcome": "pass",
+  "reason": "",
+  "fix_slug": "monotonic-gate-convergence-ki-14",
+  "bound_by": "build",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow",
+      "build_head": "ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f",
+      "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+      "specs_changes": [
+        ".claude/specs/monotonic-gate-convergence.known-issues.md",
+        ".claude/specs/bidirectional-reliability-eval.known-issues.md",
+        ".claude/specs/bidirectional-reliability-eval.md",
+        ".claude/specs/bidirectional-reliability-eval.plan.md",
+        ".claude/specs/build-review-loop-bound.known-issues.md",
+        ".claude/specs/build-review-loop-bound.md",
+        ".claude/specs/build-review-loop-bound.plan.md",
+        ".claude/specs/gate-finding-reachability.md",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/tlc/P-20.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001/tlc/P-20.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Settle.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Review.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Rules.tla",
+        ".claude/specs/pr59-review-fixes.md",
+        ".claude/specs/pr59-review-fixes.plan.md",
+        ".claude/specs/preflight-lifecycle-finish.known-issues.md",
+        ".claude/specs/preflight-lifecycle-finish.md",
+        ".claude/specs/preflight-lifecycle-finish.plan.md",
+        ".claude/specs/preflight-lifecycle.known-issues.md",
+        ".claude/specs/preflight-lifecycle.md",
+        ".claude/specs/preflight-lifecycle.plan.md",
+        ".claude/specs/preflight-lifecycle.trace.md",
+        ".claude/specs/regression-tier-preexisting-failures.trace.md"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Broken.cfg",
+      "sha256": "6a9a8fb6d795aa5d354c5778ef5ecfff3723ee072de3fbec34ba62b465dc34e1"
+    },
+    {
+      "path": "Converge.tla",
+      "sha256": "54124e52a81ffe2bd43af7f02506d00c550fadb27e0a432ec7f76a6da32b47d2"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "f86437736bd8915aec178b5695acc16812ba5c9c83884979d18cb1ce497bbfa2"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "9745f73d7dc4e713ef53af092e09681e9d63e433ba976be618016cedc5ca1f0e"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "e53deebff3f8a959a4a09482ccf0ec7fe4ec7f5baa0b349da5116a98f6a3c458"
+    }
+  ],
+  "model_digest": "ffb2fe7fc1815050e07e41f9a7daa503e4936acadda1f7c9a0d3c5ff72b223de",
+  "configs": {
+    "Broken.cfg": "6a9a8fb6d795aa5d354c5778ef5ecfff3723ee072de3fbec34ba62b465dc34e1",
+    "Normal.cfg": "8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+        "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "priorVerifiedPass",
+        "synced_sha256": "35ce8addfb3510c0cb23d34ef8a336da4c8c1187424ab1051c6e7c225293511b",
+        "head_sha256": "35ce8addfb3510c0cb23d34ef8a336da4c8c1187424ab1051c6e7c225293511b",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5428,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration fix runs",
+        "synced_sha256": "3223f92bb60e837b0337e1ada439604681a34901ef21466de163114954fc42cc",
+        "head_sha256": "3223f92bb60e837b0337e1ada439604681a34901ef21466de163114954fc42cc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 6549,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest container FIXED demotion",
+        "synced_sha256": "55d0bc6b1155dc07c34dda634ce0a230faa428d234bde452ff21960e1ea9b8a4",
+        "head_sha256": "55d0bc6b1155dc07c34dda634ce0a230faa428d234bde452ff21960e1ea9b8a4",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7111,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest convergence inputs",
+        "synced_sha256": "812454eef0d60f04a1d3c3cb1290d7a7287dcae6d2c8465f2b586f5a2820492d",
+        "head_sha256": "812454eef0d60f04a1d3c3cb1290d7a7287dcae6d2c8465f2b586f5a2820492d",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7187,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest unconfirmedPartial",
+        "synced_sha256": "08c3666d5e6f9b1dfadaaedf54fa56fc2f5ea781cc16007136de34edea323396",
+        "head_sha256": "08c3666d5e6f9b1dfadaaedf54fa56fc2f5ea781cc16007136de34edea323396",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7227,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest closure",
+        "synced_sha256": "0edd85df5c7a382837931e10a8f87041a6c0639b7f785bfffe9ee240b0e3ce02",
+        "head_sha256": "0edd85df5c7a382837931e10a8f87041a6c0639b7f785bfffe9ee240b0e3ce02",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7246,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "9745f73d7dc4e713ef53af092e09681e9d63e433ba976be618016cedc5ca1f0e",
+    "sentence": "On a flagged run with container reproductions, a task never closes done while a reproduction verified in an earlier attestation has no credited passing run on the lane's current head.",
+    "rules": [
+      {
+        "name": "NoCloseWithoutCredit",
+        "definition": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\"",
+        "definition_sha256": "ab7b26cd0a2d4d5e75cf36939a8059a2dc0a178e38042f8b02cc44d1248c3d1e",
+        "full_definition_sha256": "ab7b26cd0a2d4d5e75cf36939a8059a2dc0a178e38042f8b02cc44d1248c3d1e"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoCloseWithoutCredit: NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\""
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxIter = 3",
+    "NotesCredit = TRUE"
+  ],
+  "negative_controls": [
+    {
+      "rule": "NoCloseWithoutCredit",
+      "config": "Broken.cfg",
+      "constant": "NotesCredit"
+    }
+  ],
+  "witness": "P-14.1: witness reached in the normal bounds: Iterate, Record, Iterate, Record",
+  "trace": null,
+  "runner": {
+    "status": 0,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal",
+    "witness",
+    "broken"
+  ]
+}

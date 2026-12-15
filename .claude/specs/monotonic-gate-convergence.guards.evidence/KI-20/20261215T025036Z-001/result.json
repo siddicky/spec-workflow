@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "entry": "KI-20",
+  "slug": "monotonic-gate-convergence",
+  "attempt": "20261215T025036Z-001",
+  "date": "2026-12-14",
+  "outcome": "failed",
+  "reason": "P-20.1: VIOLATED",
+  "fix_slug": "monotonic-gate-convergence-ki-20",
+  "bound_by": "build",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow",
+      "build_head": "ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f",
+      "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+      "specs_changes": [
+        ".claude/specs/bidirectional-reliability-eval.known-issues.md",
+        ".claude/specs/bidirectional-reliability-eval.md",
+        ".claude/specs/bidirectional-reliability-eval.plan.md",
+        ".claude/specs/build-review-loop-bound.known-issues.md",
+        ".claude/specs/build-review-loop-bound.md",
+        ".claude/specs/build-review-loop-bound.plan.md",
+        ".claude/specs/gate-finding-reachability.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-14/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Rules.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-2/Settle.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Broken.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Coverage.json",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Normal.cfg",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Review.md",
+        ".claude/specs/monotonic-gate-convergence.guards/KI-20/Rules.tla",
+        ".claude/specs/pr59-review-fixes.md",
+        ".claude/specs/pr59-review-fixes.plan.md",
+        ".claude/specs/preflight-lifecycle-finish.known-issues.md",
+        ".claude/specs/preflight-lifecycle-finish.md",
+        ".claude/specs/preflight-lifecycle-finish.plan.md",
+        ".claude/specs/preflight-lifecycle.known-issues.md",
+        ".claude/specs/preflight-lifecycle.md",
+        ".claude/specs/preflight-lifecycle.plan.md",
+        ".claude/specs/preflight-lifecycle.trace.md",
+        ".claude/specs/regression-tier-preexisting-failures.trace.md"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Attest.tla",
+      "sha256": "817c10adbc725a3bf1daa83d5fcc07b48b33187a0d9e24edae96deb0bd5a18e1"
+    },
+    {
+      "path": "Broken.cfg",
+      "sha256": "8b1a4274f563c8fb304ad7ef0f0521b97824db5b6c0f7533ffaea533fa19c4b7"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "9aaabf110afa7fb1101c87c7beabfbb415a399ebe1dc39db80f93b17b29d58b1"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "540bf167f1ef2749a3efdeb0f469a905e70503baf2e1d2cfda51ea3152cafab0"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33"
+    },
+    {
+      "path": "Review.md",
+      "sha256": "ea0d33028dfe6ac0c2845e02983c4fd9ae450b9071dad75cb4828620f6a2c53e"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "eefd55699486300893e439cdf4a6fd2ca20a08c61e2679c6f0ad6f625282ac49"
+    }
+  ],
+  "model_digest": "db796148a5425a1f678b001f60a6e5787177844d84121a202ac4c257f912d91d",
+  "configs": {
+    "Broken.cfg": "8b1a4274f563c8fb304ad7ef0f0521b97824db5b6c0f7533ffaea533fa19c4b7",
+    "Normal.cfg": "540bf167f1ef2749a3efdeb0f469a905e70503baf2e1d2cfda51ea3152cafab0"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e",
+        "head": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration attesting",
+        "synced_sha256": "f28b311b178c14084b0af9489a318054f6b0d9959c45cbb62060c0091e81b2f3",
+        "head_sha256": "f28b311b178c14084b0af9489a318054f6b0d9959c45cbb62060c0091e81b2f3",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 6689,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "assign_lane_attest reattest",
+        "synced_sha256": "714ffec8aa6282cd586459a09654adeaeb1d55b1dbe684f669fc16c6fb70f81d",
+        "head_sha256": "714ffec8aa6282cd586459a09654adeaeb1d55b1dbe684f669fc16c6fb70f81d",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 6845,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "assign_lane_attest flag_misses",
+        "synced_sha256": "e02db23d9b3ac6f91d614dacaafe873ce3997d3877f5d1861f409f7acf993537",
+        "head_sha256": "e02db23d9b3ac6f91d614dacaafe873ce3997d3877f5d1861f409f7acf993537",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7019,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest first miss",
+        "synced_sha256": "5e38e22d6b395e503b5186a86e37a2ddbbe3ed4b00608c86dddc3d66b0e29f29",
+        "head_sha256": "5e38e22d6b395e503b5186a86e37a2ddbbe3ed4b00608c86dddc3d66b0e29f29",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7077,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest FIXED demotions",
+        "synced_sha256": "4022d71505c02b6c5ef6d2a69e67b63cc79d89b839af9c141552dcf791e6781e",
+        "head_sha256": "4022d71505c02b6c5ef6d2a69e67b63cc79d89b839af9c141552dcf791e6781e",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7100,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest notesOnly",
+        "synced_sha256": "6b579d58e3c9601c9315d2012e1afd085d576c74129f25e1c9d4acef62fe8f44",
+        "head_sha256": "6b579d58e3c9601c9315d2012e1afd085d576c74129f25e1c9d4acef62fe8f44",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7194,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest unconfirmedPartial",
+        "synced_sha256": "08c3666d5e6f9b1dfadaaedf54fa56fc2f5ea781cc16007136de34edea323396",
+        "head_sha256": "08c3666d5e6f9b1dfadaaedf54fa56fc2f5ea781cc16007136de34edea323396",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7227,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest closure",
+        "synced_sha256": "0edd85df5c7a382837931e10a8f87041a6c0639b7f785bfffe9ee240b0e3ce02",
+        "head_sha256": "0edd85df5c7a382837931e10a8f87041a6c0639b7f785bfffe9ee240b0e3ce02",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7246,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33",
+    "sentence": "On a flagged run, a task never closes done on an attestation that left a test-integrity flag unanswered.",
+    "rules": [
+      {
+        "name": "NoCloseOnUnanswered",
+        "definition": "NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered",
+        "definition_sha256": "bb6425654acc3bcd0f9ea51cd060e05f206054af590e9dae2ae3d9cc626a1042",
+        "full_definition_sha256": "bb6425654acc3bcd0f9ea51cd060e05f206054af590e9dae2ae3d9cc626a1042"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoCloseOnUnanswered: NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered"
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxIter = 2",
+    "DemoteUnanswered = \"review_rule\""
+  ],
+  "negative_controls": [],
+  "witness": null,
+  "review": {
+    "status": "valid",
+    "steps": 5,
+    "rows": [
+      {
+        "step": 1,
+        "action": "Iterate",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 6689,
+        "verdict": "Real bug",
+        "note": "The lane records an iteration; the integrity pass flags a test edit on the new head (J-1). The task has no agreed review rule."
+      },
+      {
+        "step": 2,
+        "action": "AssignAttest",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 7019,
+        "verdict": "Real bug",
+        "note": "The attestation is assigned with flag_misses 0."
+      },
+      {
+        "step": 3,
+        "action": "FirstMiss",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 7077,
+        "verdict": "Real bug",
+        "note": "The attester leaves J-1 unanswered; nothing is recorded and the lane must re-attest."
+      },
+      {
+        "step": 4,
+        "action": "AssignAttest",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 6845,
+        "verdict": "Real bug",
+        "note": "The re-attestation on the same head carries flag_misses 1."
+      },
+      {
+        "step": 5,
+        "action": "Record",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 7100,
+        "verdict": "Real bug",
+        "note": "The attester says FIXED and leaves J-1 unanswered again. The demotion to PARTIAL needs task.review_rule, which this task lacks, so FIXED stands and line 7248 sets the task done with the flag unanswered."
+      }
+    ],
+    "real_bug": 5,
+    "unverified": 0,
+    "model_artifact": 0,
+    "not_modeled": "reproduction storage and container credit (the container check at impl.mjs:7111 demotes FIXED only for a verified reproduction without credit, not for an unanswered flag), runtime claims, resolve_task, KI-20 R-2 and R-3.",
+    "bounds": "one task, one lane, up to 2 iterations, one test-integrity flag per head, answers OK, PROBLEM or none, verdicts FIXED, PARTIAL, NOT-FIXED, with or without an agreed review rule."
+  },
+  "trace": "State 1: [Init] flagged = FALSE /\\ taskStatus = \"open\" /\\ reviewRule = FALSE /\\ misses = 0 /\\ repeatMiss = FALSE /\\ needsReattest = FALSE /\\ laneStatus = \"ch...\nState 2: [Iterate] flagged = TRUE /\\ laneStatus = \"attesting\" /\\ iter = 1\nState 3: [AssignAttest] assigned = TRUE\nState 4: [FirstMiss] misses = 1 /\\ needsReattest = TRUE /\\ assigned = FALSE\nState 5: [AssignAttest] needsReattest = FALSE /\\ assigned = TRUE\nState 6: [Record] taskStatus = \"done\" /\\ repeatMiss = TRUE /\\ laneStatus = \"done\" /\\ assigned = FALSE /\\ lastUnanswered = TRUE",
+  "runner": {
+    "status": 1,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal"
+  ]
+}

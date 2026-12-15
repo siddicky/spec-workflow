@@ -1,0 +1,289 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 73 and seed -2493942584025087871 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 97969] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.ujgjC3/run2/TlcWitnessCheck.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.ujgjC3/run2/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.ujgjC3/run2/Settle.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Settle
+Semantic processing of module Rules
+Semantic processing of module TlcWitnessCheck
+Starting... (2026-12-14 19:51:17)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-14 19:51:17.
+Error: Invariant NotWitness is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 0
+/\ cycle = 1
+/\ reports = {}
+/\ findings = << [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 2: <NewFinding line 62, col 3 to line 67, col 56 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 1
+/\ cycle = 1
+/\ reports = {[cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1]}
+/\ findings = << [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 3: <NewFinding line 62, col 3 to line 67, col 56 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 2
+/\ cycle = 1
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1] }
+/\ findings = << [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 4: <WaveGate line 97, col 3 to line 103, col 63 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = TRUE
+/\ seq = 2
+/\ cycle = 1
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 5: <NextCycle line 106, col 14 to line 107, col 77 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 2
+/\ cycle = 2
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 6: <NewFinding line 62, col 3 to line 67, col 56 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 3
+/\ cycle = 2
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1],
+  [cls |-> "production", seq |-> 3, on |-> 3, kind |-> "original", cyc |-> 2] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 2 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> FALSE,
+     cyc |-> 0 ] >>
+
+State 7: <NewFinding line 62, col 3 to line 67, col 56 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = FALSE
+/\ gated = FALSE
+/\ seq = 4
+/\ cycle = 2
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1],
+  [cls |-> "production", seq |-> 3, on |-> 3, kind |-> "original", cyc |-> 2],
+  [cls |-> "production", seq |-> 4, on |-> 4, kind |-> "original", cyc |-> 2] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 2 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 2 ] >>
+
+State 8: <Link line 84, col 6 to line 90, col 48 of module Settle>
+/\ settledOut = FALSE
+/\ intoSettled = TRUE
+/\ gated = FALSE
+/\ seq = 4
+/\ cycle = 2
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1],
+  [cls |-> "production", seq |-> 3, on |-> 3, kind |-> "original", cyc |-> 2],
+  [cls |-> "production", seq |-> 4, on |-> 4, kind |-> "original", cyc |-> 2] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 1,
+     ex |-> TRUE,
+     cyc |-> 2 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 2 ] >>
+
+State 9: <Link line 84, col 6 to line 90, col 48 of module Settle>
+/\ settledOut = TRUE
+/\ intoSettled = TRUE
+/\ gated = FALSE
+/\ seq = 4
+/\ cycle = 2
+/\ reports = { [cls |-> "hardening", seq |-> 1, on |-> 1, kind |-> "original", cyc |-> 1],
+  [cls |-> "hardening", seq |-> 2, on |-> 2, kind |-> "original", cyc |-> 1],
+  [cls |-> "production", seq |-> 3, on |-> 3, kind |-> "original", cyc |-> 2],
+  [cls |-> "production", seq |-> 4, on |-> 4, kind |-> "original", cyc |-> 2] }
+/\ findings = << [ st |-> [keys |-> {1}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {2}, has |-> TRUE, c |-> 1],
+     cls |-> "hardening",
+     into |-> 4,
+     ex |-> TRUE,
+     cyc |-> 1 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 1,
+     ex |-> TRUE,
+     cyc |-> 2 ],
+   [ st |-> [keys |-> {}, has |-> FALSE, c |-> 0],
+     cls |-> "production",
+     into |-> 0,
+     ex |-> TRUE,
+     cyc |-> 2 ] >>
+
+122716 states generated, 77188 distinct states found, 50575 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 3 (minimum is 0, the maximum 21 and the 95th percentile is 11).
+Finished in 01s at (2026-12-14 19:51:18)

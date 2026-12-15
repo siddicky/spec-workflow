@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "repo": { "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e" }
+  },
+  "items": [
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "priorVerifiedPass", "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$", "lines": [5428, 5434] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_iteration fix runs", "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(", "lines": [6549, 6549] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest container FIXED demotion", "definition": "^      if \\(s\\.repro_container\\?\\.on && stance === \"FIXED\"\\) \\{$", "lines": [7111, 7122] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest convergence inputs", "definition": "^        const monotonicContainer = s\\.monotonic_gate === true && Boolean\\(s\\.repro_container\\?\\.on\\);$", "lines": [7187, 7198] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest unconfirmedPartial", "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer", "lines": [7227, 7229] },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest closure", "definition": "^        if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$", "lines": [7246, 7265] }
+  ],
+  "writers": [
+    { "repo": "repo", "pattern": "task\\.status = \"done\"", "label": "the task's done status" }
+  ],
+  "excluded_writers": [
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "      task.status = \"done\";", "reason": "closeTask's gate closure (a task closed by the wave gate or resolve_task in another task's favour), not an attestation closure" },
+    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "    task.status = \"done\";", "reason": "resolve_task accepted: the operator's ruling closes the task, outside the attestation path this rule observes" }
+  ]
+}

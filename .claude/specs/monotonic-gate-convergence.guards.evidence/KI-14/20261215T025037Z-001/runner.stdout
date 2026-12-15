@@ -1,0 +1,13 @@
+tlc-check: TLC 2.19 (tla2tools 1.7.4) with local java
+tlc-check: checker mode local
+tlc-check: checker jar sha256 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
+tlc-check: checker runtime openjdk version "27.0.1.1" 2026-11-17
+P-14.1: model in /Users/siddicky/Projects/spec-workflow/.claude/specs/monotonic-gate-convergence.guards/KI-14, rule: NoCloseWithoutCredit
+P-14.1: evidence normal
+P-14.1: normal config: no rule violated (34 distinct states)
+P-14.1: evidence witness
+P-14.1: witness reached in the normal bounds: Iterate, Record, Iterate, Record
+P-14.1: evidence broken
+P-14.1: broken config violates rule NoCloseWithoutCredit: Iterate, Record, Iterate, Record
+P-14.1: negative control: NoCloseWithoutCredit <- Broken.cfg (constant NotesCredit)
+P-14.1: holds
