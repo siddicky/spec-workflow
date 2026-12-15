@@ -71,6 +71,21 @@ jobs:
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
 
+      - name: Deploy wiki site to specflow.siddicky.ca
+        # Exports the static visualizer and deploys it to the Vercel project
+        # behind specflow.siddicky.ca. Runs after a partial failure too, so the
+        # site always shows what was just committed.
+        if: ${{ !cancelled() }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: team_jdRpuzTRAuhpD7wqZrDdcwc7
+          VERCEL_PROJECT_ID: prj_vgq5bWoTxpda9Ou0tnzjCXPK5uCu
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then echo "::warning::VERCEL_TOKEN not set; skipping site deploy."; exit 0; fi
+          site="$RUNNER_TEMP/openwiki-site"
+          openwiki visualize openwiki --export "$site"
+          npx --yes vercel@68 deploy "$site" --prod --yes --token "$VERCEL_TOKEN"
+
       - name: Propagate OpenWiki failure
         if: ${{ steps.openwiki.outcome == 'failure' }}
         run: exit 1
