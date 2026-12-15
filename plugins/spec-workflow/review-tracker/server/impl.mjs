@@ -7097,9 +7097,11 @@ export function registerImplTools(tools, H) {
       let evidence = (hit[3] ?? "").trim() || null;
       const problems = flags.filter((f) => f.answer === "PROBLEM");
       let contradiction = null;
-      if (stance === "FIXED" && task.review_rule && unanswered.length) {
+      if (stance === "FIXED" && unanswered.length && (task.review_rule || s.monotonic_gate === true)) {
         stance = "PARTIAL";
-        contradiction = `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`;
+        contradiction = task.review_rule
+          ? `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`
+          : `recorded as PARTIAL: the verdict says FIXED but flag(s) ${unanswered.join(", ")} were left unanswered on the second attestation of this head`;
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
       if (stance === "FIXED" && problems.length) {
@@ -7163,10 +7165,11 @@ export function registerImplTools(tools, H) {
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(contradiction ? { contradiction } : {}),
       });
-      // The finding-to-test handoff. The reproduction flags this attestation was asked are answered now. The REPRO blocks of a
-      // PARTIAL / NOT-FIXED verdict are stored on the task (none for FIXED); a block that cannot be kept becomes a note, and
-      // nothing here refuses the verdict.
-      for (const f of flags.filter((x) => x.repro))
+      // The finding-to-test handoff. On unflagged runs every reproduction flag this attestation was asked is marked answered
+      // now; on flagged runs (monotonic_gate) only flags answered OK or PROBLEM are, so unanswered ones are asked again. The
+      // REPRO blocks of a PARTIAL / NOT-FIXED verdict are stored on the task (none for FIXED); a block that cannot be kept
+      // becomes a note, and nothing here refuses the verdict.
+      for (const f of flags.filter((x) => x.repro && (s.monotonic_gate !== true || x.answer === "OK" || x.answer === "PROBLEM")))
         for (const e of (task.repros ?? []).find((q) => q.id === f.repro)?.edits ?? []) if (e.key === f.key) e.answered = true;
       const finish = (ro) => {
         let reproAnswer = null;
