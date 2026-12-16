@@ -252,9 +252,23 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, 
   return unresolved("test report does not agree with exit status", executed);
 }
 
+// Runner options whose next word is a value (a project or working directory, a config, a name filter), not a file the
+// command runs: `uv run --project harness pytest harness/tests/test_x.py` names one file, not two. Their `--opt=value`
+// form is one word and never looks like a path. A bare directory positional still counts (it makes the runner run more).
+const VALUE_OPTIONS = new Set([
+  // uv, npm, pnpm, yarn, bun, cargo, go
+  "--project", "--directory", "--with", "--python", "--group", "--extra", "--package", "--env-file",
+  "--prefix", "-w", "--workspace", "-C", "--dir", "--filter", "--cwd", "--manifest-path", "-run",
+  // vitest and jest (also behind `encore test` and `npm test --`), pytest
+  "-t", "--testNamePattern", "--reporter", "--outputFile", "--config", "-c", "--root", "-r",
+  "-k", "-m", "-p", "-o", "--rootdir", "--confcutdir", "--basetemp",
+]);
+
 export function cmdProblem(cmd, file, { isTest, exists }) {
   const tokens = cmd.match(/[^\s"';&|]+|"[^"]*"|'[^']*'/g) ?? [];
-  const paths = tokens.map((token) => token.replace(/^['"]|['"]$/g, "").replace(/^\.\//, ""));
+  const words = tokens.map((token) => token.replace(/^['"]|['"]$/g, "").replace(/^\.\//, ""));
+  // drop each option value (the word after a VALUE_OPTIONS flag) unless it is the oracle itself
+  const paths = words.filter((word, i) => i === 0 || !VALUE_OPTIONS.has(words[i - 1]) || word === file || word.startsWith("-"));
   if (!paths.includes(file)) return "reproduction command does not explicitly name its oracle file";
   if (paths.some((token) => token !== file && (isTest(token) || exists(token))))
     return "reproduction command names another test or repository file";

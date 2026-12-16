@@ -102,3 +102,28 @@ test("P-5.8 every S05 acceptance pin is named by exactly one leaf test", () => {
       assert.equal([...text.matchAll(new RegExp(`\\btest\\(["'\`]${pin.replace(".", "\\.")} `, "g"))].length, 1, pin);
   }
 });
+
+test("a runner option's value is not a second file: `uv run --project harness pytest <oracle>` names one file", () => {
+  const dirs = new Set(["harness", "web", "apps/api"]);
+  const rules = { exists: (file) => dirs.has(file) || file === "vitest.config.ts", isTest: (file) => /(^|\/)test_[^/]+\.py$|\.test\.ts$/.test(file) };
+  const oracle = "harness/tests/test_t1_graph.py";
+  for (const command of [
+    `uv run --project harness pytest ${oracle}`,
+    `uv run --directory harness pytest ${oracle} -k graph`,
+    `cd /app && uv run --project=harness pytest ${oracle}`,
+  ]) assert.equal(cmdProblem(command, oracle, rules), null, command);
+  for (const command of [
+    "npm --prefix web test -- web/src/a.test.ts",
+    "pnpm -C web vitest run web/src/a.test.ts",
+    "CI=true encore test web/src/a.test.ts -t 'P-1.1' --config vitest.config.ts",
+  ]) assert.equal(cmdProblem(command, "web/src/a.test.ts", rules), null, command);
+  // a directory or a second test as a positional still runs more than the oracle
+  assert.ok(cmdProblem(`uv run --project harness pytest harness ${oracle}`, oracle, rules));
+  assert.ok(cmdProblem(`uv run --project harness pytest ${oracle} harness/tests/test_other.py`, oracle, rules));
+  // and the command still has to name the oracle outside an option value's place
+  assert.ok(cmdProblem("uv run --project harness pytest", oracle, rules));
+  // the next stage counts pytest's own summary for this command shape: a failing reproduction is confirmed
+  const failed = classifyRun({ phase: "validate", exit: 1, cmd: `uv run --project harness pytest ${oracle}`,
+    text: `============ 1 failed, 2 passed in 0.12s ============\nFAILED ${oracle}::test_graph - AssertionError` });
+  assert.equal(failed.class, "confirmed");
+});
