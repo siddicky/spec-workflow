@@ -2590,6 +2590,52 @@ function routeAuxAssignment(state, laneName, lane, taskId, kind, findings) {
   return decision;
 }
 
+// The default attest/propose prompt, rendered when assign_task gets no prompt_file: the findings with their claims, what
+// the lane is pointed at, and the output contract record_result parses. On a runtime run it names the receipt ids a FIXED
+// line may cite (the adoption baseline, and on a gate run the build's merge-recorded finding check), because a FIXED line
+// without its E- id is refused and costs a second paid attestation.
+function mergeRecordedChecks(state, id) {
+  if (!state.gate_for) return [];
+  try {
+    const build = loadRun(state.gate_for, { kind: "implement" });
+    return [...new Set((build.waves ?? []).map((w) => w.merge?.runtime_evidence?.[id]).filter(Boolean))];
+  } catch { return []; }
+}
+
+function renderAuxPrompt(state, kind, findings) {
+  const out = [];
+  const target = state.gate_for ? `the merged head ${gatedSnapshot(state) ?? "(not recorded)"} of build ${state.gate_for}` :
+    state.artifact_path ? `${state.artifact_path}${gatedSnapshot(state) ? ` (revision ${gatedSnapshot(state)})` : ""}` : gatedSnapshot(state) ? `revision ${gatedSnapshot(state)}` : "the reviewed artifact";
+  out.push(kind === "attest"
+    ? `# Cross-examination (cycle ${state.cycle})\n\nCheck each finding below against ${target}. Read or run what you need; do not trust the description.`
+    : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
+  if (kind === "attest" && state.runtime)
+    out.push("This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
+  for (const f of findings) {
+    const d = G.defectOf(state, f.id);
+    const fix = d.disposition === "ADOPTED";
+    const lines = [`## ${f.id} (${d.severity ?? f.severity}, ${d.disposition ?? "unadjudicated"})`, "", f.description];
+    if (f.ref) lines.push(`- ref: ${f.ref}`);
+    for (const key of ["scope_ref", "trigger", "consequence", "evidence"]) if (f.claim?.[key]) lines.push(`- ${key}: ${f.claim[key]}`);
+    if (f.repro) lines.push(`- repro: ${f.repro}`);
+    if (f.fix) lines.push(`- suggested fix: ${f.fix}`);
+    if (kind === "attest") {
+      lines.push("", fix
+        ? `Answer \`ATTEST ${f.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` (its fix has landed: does the original claim still hold?).`
+        : `Answer \`ATTEST ${f.id}: CONFIRM|REFUTE|CANNOT-VERIFY — evidence\` (is the claim true?).`);
+      if (state.runtime && fix) {
+        const ids = [...new Set([f.runtime_disposition, ...mergeRecordedChecks(state, f.id)].filter(Boolean))];
+        if (ids.length) lines.push(`A FIXED line cites one of ${ids.join(", ")} verbatim, e.g. \`ATTEST ${f.id}: FIXED — ${ids.at(-1)}: <what it shows>\`.`);
+      }
+    }
+    out.push(lines.join("\n"));
+  }
+  out.push(kind === "attest"
+    ? "## Output\n\nOne line per finding, each on its own line starting at column 1, exactly:\n\n`ATTEST F-NNN: STANCE — evidence`\n\nSTANCE is CONFIRM, REFUTE or CANNOT-VERIFY for an open finding and FIXED, PARTIAL or NOT-FIXED for an adopted one. A REFUTE needs evidence."
+    : "## Output\n\nFor each finding: a heading with its id, then the patch as a unified diff or exact replacement blocks. Nothing else is applied.");
+  return out.join("\n\n") + "\n";
+}
+
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
     throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
@@ -2605,11 +2651,17 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   }
   // Each aux task has its own id: a lane can run several at once (one per batch of findings),
   // and recording one never touches another. No slot, so no force needed to assign the next.
-  const promptFile = checkPromptFile(state, params.prompt_file);
   const attempt =
     lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + lane.aux_tasks.filter((t) => t.kind === kind).length + 1;
   const dir = reviewCycleDir(state, lane);
   fs.mkdirSync(dir, { recursive: true });
+  // no prompt_file: render the default prompt (findings + output contract) into the cycle dir
+  const rendered = params.prompt_file === undefined;
+  let promptFile;
+  if (rendered) {
+    promptFile = path.join(dir, `${kind}-${laneSlug(laneName)}-${crypto.randomUUID()}.prompt.md`);
+    atomicWrite(promptFile, renderAuxPrompt(state, kind, findings));
+  } else promptFile = checkPromptFile(state, params.prompt_file);
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.md`));
   const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.err`));
   if (params.command !== undefined && params.output_file === undefined)
@@ -2652,6 +2704,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     prompt_file: promptFile,
     output_file: outputFile,
     err_file: errFile,
+    ...(rendered ? { prompt_rendered: true } : {}),
     output_contract:
       kind === "attest"
         ? "one line per finding: `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` (open findings) or `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence` (adopted fixes); record_result kind=attest parses them"
@@ -2662,14 +2715,14 @@ function assignAuxTask(state, laneName, lane, params, kind) {
 
 tools.assign_task = {
   description:
-    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
+    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). For attest/propose, prompt_file is optional: without it the tracker renders the prompt from finding_ids. Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
   schema: {
     type: "object",
     required: ["run_id", "lane"],
     properties: {
       run_id: { type: "string" },
       lane: { type: "string", description: "lane id as created (<cli> or <cli>-<tag>)" },
-      prompt_file: { type: "string", description: "An existing prompt. For review tasks, prompt_values can render the current skeleton instead." },
+      prompt_file: { type: "string", description: "An existing prompt. For review tasks, prompt_values can render the current skeleton instead. For attest/propose, leave it out and the tracker renders one from finding_ids (each finding's claim, the stance to answer, the receipt ids a FIXED line may cite, and the ATTEST output contract); a prompt_file you pass replaces that and must carry the same contract" },
       prompt_values: { type: "object", description: "Review only. Map each placeholder name (without braces) to its text. The tracker inserts its ledger when applicable." },
       kind: { type: "string", enum: TASK_KINDS, description: "default review" },
       finding_ids: { type: "array", items: { type: "string" }, description: "required for attest/propose" },
@@ -4417,7 +4470,7 @@ function nextActionsCore(state) {
           why: `every other lane has examined it: decide (ADOPTED needs evidence for a CRITICAL/MAJOR; ADJUDICATED-INVALID if refuted)${d.reported_again ? `; it was adjudicated ${f.disposition} and then reported again, so adjudicate again with a note` : ""}`,
         });
     }
-    for (const [lane, ids] of byLane) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "cross-examine: agreement between models is weak evidence; ask for CONFIRM/REFUTE with evidence", needs: "prompt_file listing the findings and the ATTEST output contract" });
+    for (const [lane, ids] of byLane) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "cross-examine: agreement between models is weak evidence; ask for CONFIRM/REFUTE with evidence", needs: "nothing more: the tracker renders the attest prompt from finding_ids (or pass prompt_file with the ATTEST output contract)" });
     return { phase: "adjudicate", strategy, now, waiting, gate: null };
   }
 
