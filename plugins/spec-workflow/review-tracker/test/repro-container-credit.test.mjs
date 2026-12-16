@@ -156,6 +156,20 @@ test("P-9.3 a passing host merge row still needs independent container credit", 
   assert.equal(on(h, "merge").class, "failed");
 });
 
+test("a container-judged reproduction's merge row is not run on the host; its container merge receipt decides it", async (t) => {
+  const h = await fixed(t);
+  await h.attest("", "FIXED");
+  const assignment = await h.d.assignMerge(h.build);
+  const row = read(assignment.result_path).merge_checks.find((r) => r.repro);
+  assert.equal(row.container_only, true);
+  assert.equal(row.host_skipped, "judged in the container");
+  assert.equal(row.log, null, "wave-merge never ran the reproduction's command on the host");
+  const merged = await h.d.call("record_wave_merge", h.args);
+  assert.equal(merged.all_checks_passed, true);
+  assert.equal(h.reps()[0].merge.passed, true);
+  assert.equal(on(h, "merge").class, "passed");
+});
+
 test("P-9.4 a confirmed replacement takes over fix and merge checks", async (t) => {
   const h = await verified(t, block("R-1") + block("R-2"));
   await disposition(h, "R-2");

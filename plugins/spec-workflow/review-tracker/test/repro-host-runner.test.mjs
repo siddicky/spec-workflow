@@ -104,7 +104,7 @@ test("the tracker skips blocked host reproduction rows, and every host run when 
   assert.equal(hostReproSkipped({ repro_container: { on: true } }, { ac: "AC-1", exit: 1 }), false, "a plan check is never skipped");
 });
 
-test("record_lane_iteration: a blocked reproduction is an open-risk note, and the lane is attested", async (t) => {
+test("record_lane_iteration: a blocked reproduction returns the task to routing with the reason, not a failed check", async (t) => {
   const HEAD = "1".repeat(40), NEXT = "2".repeat(40);
   const outDir = "/fixture/lane-1/iter-1";
   const check = { ac: "AC-1", cmd: "true" };
@@ -126,8 +126,19 @@ test("record_lane_iteration: a blocked reproduction is an open-risk note, and th
     requireOpen() {}, requireString: (v) => v, nowIso: () => "2026-01-01T00:00:00.000Z", pushEvent() {}, git: () => NEXT,
   });
   const answer = await tools.record_lane_iteration.run({ run_id: "fixture", lane_id: "L-1", jev: false, jev_skip_reason: "fixture" });
-  assert.equal(answer.lane_status, "attesting");
-  assert.deepEqual(answer.failing, []);
+  assert.equal(answer.lane_status, "returned", "never attested with the reproduction unrun");
+  assert.equal(answer.task_status, "returned");
+  assert.deepEqual(answer.failing, [], "not recorded as a failed check");
   assert.equal(answer.repro_blocked[0].id, "R-6");
-  assert.ok(JSON.stringify(state.tasks[0]).includes("reproduction R-6 was not run on the host"), "the task carries the open-risk note");
+  assert.match(answer.next, /reproduction R-6 could not start on the host .*This version of PHPUnit requires PHP >= 8\.4\.1/);
+  assert.equal(state.lanes[0].history.at(-1).repro_blocked[0].id, "R-6");
+});
+
+test("wave-merge runs every merge row on the host except container_only ones, keeping manifest order", async () => {
+  const { runMergeList } = await import("../bin/wave-merge.mjs");
+  const launched = [];
+  const rows = await runMergeList([{ ac: "AC-1", cmd: "a" }, { ac: null, cmd: "phpunit x", repro: "T-1/R-6", container_only: true }, { ac: "AC-2", cmd: "b" }],
+    async (list) => list.map((c) => { launched.push(c.cmd); return { ...c, exit: 1 }; }));
+  assert.deepEqual(launched, ["a", "b"]);
+  assert.deepEqual(rows.map((r) => [r.cmd, r.exit, r.host_skipped ?? null]), [["a", 1, null], ["phpunit x", 0, "judged in the container"], ["b", 1, null]]);
 });
