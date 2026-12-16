@@ -11,6 +11,7 @@ build-loop-e2e.test.mjs
 build-loop-next-hint.test.mjs
 build-loop-realism.test.mjs
 build-loop-vendored-commit.test.mjs
+claim-check-ceiling.test.mjs
 companion-protocol.test.mjs
 container-failed-iteration.test.mjs
 deployment-snapshot-recipe-files.test.mjs

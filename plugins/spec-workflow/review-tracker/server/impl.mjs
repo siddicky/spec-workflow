@@ -2383,8 +2383,14 @@ export function registerImplTools(tools, H) {
     const { missing } = runtimeReceiptSet(s, target, claims);
     const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
     if (!configured.length) return;
+    const ceiling = Orb.claimCheckCeiling(s);
     let deployment;
     try {
+      // Prewarming executes commands, so validate the entire batch before starting it.
+      for (const claim of configured) {
+        const problem = Orb.claimCheckProblem({ ...s.runtime.checks[claim], claim, verdict: "verified" }, ceiling);
+        if (problem) throw new Error(`runtime.checks[${claim}]: ${problem}`);
+      }
       deployment = await startDeployment(s, target, {});
       const proofBatch = new Map();
       // Group claims by service so independent containers (e.g. ms-backend and legacy-php) run concurrently
@@ -2405,17 +2411,17 @@ export function registerImplTools(tools, H) {
       onProgress?.({ ...progress, services: structuredClone(progress.services) });
       await Promise.all([...byService.entries()].map(async ([service, defs]) => {
         if (typeof H.runtimeStore.prewarmFileBatch === "function") {
-          const maxTimeout = Math.max(120, ...defs.map((d) => Number(d.timeout_sec) || 120));
           await H.runtimeStore.prewarmFileBatch(s.run_id, {
             deployment_id: deployment.deployment_id,
             service,
             checks: defs,
-            timeout_sec: Math.min(maxTimeout, s.claim_check_ceiling_sec ?? 600),
+            timeout_sec: Math.max(...defs.map((d) => d.timeout_sec ?? 120)),
+            ceiling,
             php_concurrency: phpConcurrency,
           }, proofBatch);
         }
         for (const def of defs) {
-          await H.runtimeStore.check(s.run_id, def, s.claim_check_ceiling_sec, proofBatch);
+          await H.runtimeStore.check(s.run_id, def, ceiling, proofBatch);
           progress.completed_claims++;
           progress.services[service].completed++;
           onProgress?.({ ...progress, services: structuredClone(progress.services) });
@@ -4109,7 +4115,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [], verificationObligations: s.verification_obligations ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec, s.task_claims === 1);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, Orb.claimCheckCeiling(s), s.task_claims === 1);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
@@ -4404,7 +4410,7 @@ export function registerImplTools(tools, H) {
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
-      const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", 600, 120, 86400);
+      const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", Orb.DEFAULT_CLAIM_CHECK_CEILING, 120, 86400);
       const executorEffort = params.executor_effort ?? buildEffortFor(executor);
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
       const executorModel = params.executor_model !== undefined
@@ -4614,6 +4620,7 @@ export function registerImplTools(tools, H) {
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
+          claim_check_ceiling_sec: claimCheckCeiling,
           ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
           ...(cfg.executorGuidance !== "off" ? { executor_guidance: cfg.executorGuidance } : {}),
           repro_handoff: reproHandoff,
@@ -9671,7 +9678,7 @@ export function registerImplTools(tools, H) {
       if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
       const { service, argv, expected, observation, level } = fixed;
       const definition = { service, argv, expected, observation, ...(level ? { level } : {}) };
-      const problem = Orb.claimCheckProblem({ ...definition, claim: view.id }, s.claim_check_ceiling_sec);
+      const problem = Orb.claimCheckProblem({ ...definition, claim: view.id }, Orb.claimCheckCeiling(s));
       if (problem) throw new ToolError(problem);
       const shellCommand = argv.map(H.shq).join(" ");
       const cmd = withRepo(multi(s) ? taskRepo(s, task) : null,

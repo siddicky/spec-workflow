@@ -734,6 +734,7 @@ export async function prewarmServiceSteps({
   fingerprint,
   steps,
   timeoutSec = 300,
+  ceiling = timeoutSec,
   phpConcurrency = 2,
   batch,
   execInService,
@@ -784,7 +785,8 @@ export async function prewarmServiceSteps({
       const batchId = "E-" + crypto.randomBytes(16).toString("hex");
       const files = remaining.map((x) => x.step.file);
       const argv = buildVitestRunnerArgv({ kind: group.kind, cwd: group.cwd, prefix: group.prefix, files, batched: true });
-      const batchTimeout = Math.min(Math.max(timeoutSec, files.length * 30), 900);
+      // Keep the historical 900-second batch allowance even for shorter individual checks.
+      const batchTimeout = Math.min(Math.max(timeoutSec, files.length * 30), Math.max(ceiling, 900));
       const run = await execInService(argv, batchTimeout);
       stats.executed++;
       stats.batched++;

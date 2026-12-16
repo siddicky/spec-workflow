@@ -6279,7 +6279,7 @@ const deploymentToolNames = Orb.registerDeploymentTools(tools, {
     const entry = loadIndex()[runId];
     if (!entry) return undefined;
     const state = loadRun(runId, { kind: entry.kind === "implement" ? "implement" : "review" });
-    return state.gate_for ? loadRun(state.gate_for, { kind: "implement" }).claim_check_ceiling_sec : state.claim_check_ceiling_sec;
+    return Orb.claimCheckCeiling(state.gate_for ? loadRun(state.gate_for, { kind: "implement" }) : state);
   },
   store: runtimeStore, ToolError,
   startDeployment(params) {
