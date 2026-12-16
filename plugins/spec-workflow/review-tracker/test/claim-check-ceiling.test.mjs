@@ -36,11 +36,15 @@ test("short legacy checks preserve the 600-second allowance for later finding ch
   assert.equal(claimCheckCeiling({ runtime, claim_check_ceiling_sec: 180 }), 180);
 });
 
-test("Vitest batches scale by file up to the run ceiling while solo retries keep the check timeout", async () => {
+test("Vitest batches scale up to the higher of 900 seconds and the run ceiling while solo retries keep the check timeout", async () => {
   for (const [files, timeoutSec, ceiling, expectedBatch] of [
     [2, 1800, 1800, 1800],
     [8, 120, 600, 240],
-    [8, 120, 180, 180],
+    [8, 120, 180, 240],
+    [24, 120, 600, 720],
+    [26, 120, 600, 780],
+    [40, 120, 600, 900],
+    [40, 120, 1000, 1000],
     [40, 120, 1800, 1200],
   ]) {
     const timeouts = [];
