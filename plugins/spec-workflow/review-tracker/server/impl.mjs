@@ -3891,6 +3891,7 @@ export function registerImplTools(tools, H) {
       claimCeiling: cfg.claimCheckCeiling, runtimeChecks: preflightChecks(cfg),
     });
     const environment = [...result.environment];
+    if (Array.isArray(parsed?.warnings)) for (const w of result.warnings ?? []) if (!parsed.warnings.includes(w)) parsed.warnings.push(w);
     if (result.ok) {
       // a recipe re-approved or a branch moved while the checks ran: what passed is not what a build would start from
       const moved = Object.entries(repos).filter(([alias, repo]) => approvedRecipe(stateDir, repo).sha256 !== result.recipes[alias] || git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) !== result.base[alias]);
