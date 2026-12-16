@@ -9617,6 +9617,43 @@ export function registerImplTools(tools, H) {
     attester_effort: s.attester_effort ?? null,
   });
 
+  tools.set_wave_cap = {
+    description:
+      "Change an open run's wave_cap, the number of waves it may route before close_impl_run outcome=wave_cap (create_impl_run's resume does not change it). Raising it lets a run that reached its cap route again; lowering it is refused below the current wave. A reason is required. The gate run's cycle cap is raised with it when it would fall short (3 per wave, as at creation). Each change is kept in wave_cap_changes [{at, by, reason, from, to}] and the event log. Works on a paused run. The same value again changes nothing (changed: false).",
+    schema: {
+      type: "object",
+      required: ["run_id", "wave_cap", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "the new cap: at least the current wave, at most 50" },
+        reason: { type: "string", maxLength: 2000, description: "why (kept in wave_cap_changes and the event log)" },
+        by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
+      const to = params.wave_cap;
+      if (!Number.isInteger(to) || to < 1 || to > 50) throw new ToolError("wave_cap must be an integer from 1 through 50");
+      if (to < s.wave) throw new ToolError(`wave_cap ${to} is below the current wave ${s.wave}: a cap can be lowered to ${s.wave} at most`);
+      const from = s.wave_cap;
+      if (to === from) return { run_id: s.run_id, wave_cap: from, wave: s.wave, changed: false };
+      const change = { at: H.nowIso(), by: params.by ?? "operator", reason: params.reason, from, to };
+      (s.wave_cap_changes ??= []).push(change);
+      s.wave_cap = to;
+      if (s.gate_run_id) {
+        const gate = H.loadRun(s.gate_run_id);
+        const need = s.review_contract_version === 0 ? to : to * 3;
+        if (gate.cycle_cap < need) { gate.cycle_cap = need; H.saveRun(gate); }
+      }
+      H.pushEvent(s, `wave_cap ${from} -> ${to} by ${change.by}: ${params.reason}`);
+      H.saveRun(s);
+      return { run_id: s.run_id, wave_cap: to, wave: s.wave, changed: true, change };
+    },
+  };
+
   tools.set_run_executor = {
     description:
       "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",

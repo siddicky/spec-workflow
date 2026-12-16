@@ -257,5 +257,5 @@ A run with `impl_status.unattended: true` can go on without a chat session. The 
 - A bound-file conflict on a property pin (a run created before 1.26.0): it leaves the run paused (pausing it with the file and the reason if the tracker has not) and decides nothing, not even to restore a file or to unpause.
 - Residue the skill leaves to the operator: `resolve_task waived` or `accepted`, or dropping a task, `approve_review_scope`, `jev: false` or going on without a configured TypeSafe, another executor or attester, a plan that has to change.
 - Closing the run with an outcome other than `complete` (`wave_cap`, `aborted`).
-- Changing a cap or a setting: `wave_cap`, `max_lanes`, `lane_iter_cap`, `replan_after`, `executor_timeout_sec`, the roster.
+- Changing a cap or a setting: `wave_cap`, `max_lanes`, `lane_iter_cap`, `replan_after`, `executor_timeout_sec`, the roster. On the operator's answer, raise `wave_cap` with `set_wave_cap {run_id, wave_cap, reason, by}` (never below the current wave), never by editing tracker.json.
 - Anything destructive or outward: `git push`, `gh`, removing a worktree or a branch, `git reset` or `git checkout`, editing a lane worktree or a tracker file by hand.
