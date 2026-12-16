@@ -9637,7 +9637,7 @@ export function registerImplTools(tools, H) {
     fs.copyFileSync(resultPath, spoiledPath);
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
-    const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath };
+    const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
     const folded = { ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked), checks_rerun: record };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
     delete lane.checks_rerun;
@@ -9669,7 +9669,7 @@ export function registerImplTools(tools, H) {
 
   tools.rerun_lane_checks = {
     description:
-      "Run a lane's plan checks again on the unchanged head its finished, not yet recorded iteration left, when those checks were spoiled by infrastructure (an OOM-killed test database, a service that went away mid-run), not by the code. Needs a reason. Refused: a lane whose iteration is not finished and unrecorded (status running with its result.json), a conflict lane, an iteration that made no new commit (that rule stays: rerunning checks cannot make an executor's empty iteration pass), a worktree whose HEAD moved from the result's head, an iteration with no failing check, a failing reproduction row, and a failing check whose log shows a code failure (a failure line that is not a service-connection error, or none at all) unless accept_unclassified: true, which is kept in the record and the lane history so reviewers see it. Returns the command: lane-iter --checks-only runs setup and the checks in the lane's worktree, with no executor, baseline or reproductions, into <out_dir>/rerun-<n>/. Then record_lane_iteration records the iteration with the rerun's check rows in place of the spoiled ones (the executor's commit facts and everything else kept; the spoiled result is kept as result.spoiled-<n>.json, and the history row carries checks_rerun {reason, by, spoiled, unclassified}). Each call is in the event log.",
+      "Run a lane's plan checks again on the unchanged head its finished, not yet recorded iteration left, when those checks were spoiled by infrastructure (an OOM-killed test database, a service that went away mid-run), not by the code. Needs a reason. Refused: a lane whose iteration is not finished and unrecorded (status running with its result.json), a conflict lane, an iteration that made no new commit (that rule stays: rerunning checks cannot make an executor's empty iteration pass), a worktree whose HEAD moved from the result's head, an iteration with no failing check, a failing reproduction row, and a failing check whose log shows a code failure (a failure line that is not a service-connection error, or none at all) unless accept_unclassified: true, and a pending rerun that has not finished. A finished rerun that was spoiled again (the database died twice) can be replaced by calling this again: the new call judges that rerun's rows, and the record lists the superseded reruns, which is kept in the record and the lane history so reviewers see it. Returns the command: lane-iter --checks-only runs setup and the checks in the lane's worktree, with no executor, baseline or reproductions, into <out_dir>/rerun-<n>/. Then record_lane_iteration records the iteration with the rerun's check rows in place of the spoiled ones (the executor's commit facts and everything else kept; the spoiled result is kept as result.spoiled-<n>.json, and the history row carries checks_rerun {reason, by, spoiled, unclassified}). Each call is in the event log.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id", "reason"],
@@ -9697,8 +9697,18 @@ export function registerImplTools(tools, H) {
         if (pre?.head_sha && now !== pre.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${now ?? "(unreadable)"} is not the iteration's head ${pre.head_sha}: the head moved`);
       }
       if (!laneFinishedUnrecorded(s, lane)) throw new ToolError(`lane ${lane.id} is ${lane.status}${lane.status === "running" ? " with no usable result.json" : ""}: only a finished, unrecorded iteration's checks can be rerun (record_lane_iteration records a finished one)`);
-      if (lane.checks_rerun?.pending) throw new ToolError(`lane ${lane.id} already has rerun ${lane.checks_rerun.n} pending: run its command, then record_lane_iteration`);
-      const r = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
+      // a pending rerun that finished and was spoiled again (the database died twice) is replaced by a new one, judged on
+      // the pending rerun's own rows; one still running (no result yet) is not
+      const prior = lane.checks_rerun?.pending ? lane.checks_rerun : null;
+      const priorPath = prior ? path.join(prior.dir, "result.json") : null;
+      if (prior && !fs.existsSync(priorPath)) throw new ToolError(`lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
+      const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
+      let r = original;
+      if (prior) {
+        const re = readJson(priorPath, `checks rerun ${prior.n} result`);
+        if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
+        r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
+      }
       const noCommit = executorRunFailure(r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
       const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
@@ -9711,7 +9721,8 @@ export function registerImplTools(tools, H) {
       const unclassified = judged.filter((j) => !j.infra);
       if (unclassified.length && params.accept_unclassified !== true)
         throw new ToolError(`lane ${lane.id}: ${unclassified.map((j) => `\`${String(j.cmd).slice(0, 80)}\`: ${j.why}`).join("; ")}. Not rerun: the failure may be the code's. Pass accept_unclassified: true to rerun anyway (recorded with the reason)`);
-      const n = (lane.checks_reruns ?? []).length + 1;
+      const n = Math.max((lane.checks_reruns ?? []).length, prior?.n ?? 0) + 1;
+      const superseded = prior ? [...(prior.superseded ?? []), { n: prior.n, dir: prior.dir, reason: prior.reason, at: prior.at }] : [];
       const dir = path.join(lane.out_dir, `rerun-${n}`);
       fs.mkdirSync(dir, { recursive: true });
       const drop = new Set(["--baseline", "--repros-file", "--place-file", "--out-dir"]);
@@ -9722,7 +9733,8 @@ export function registerImplTools(tools, H) {
       args.push("--out-dir", dir, "--checks-only", "1", "--expect-head", head);
       const spec = { bin: "lane-iter.mjs", args, out: path.join(dir, "lane-iter.out"), err: path.join(dir, "lane-iter.err") };
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
-        spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec };
+        spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
+        ...(superseded.length ? { superseded } : {}) };
       lane.checks_rerun = entry;
       H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
       H.saveRun(s);

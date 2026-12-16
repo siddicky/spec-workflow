@@ -67,14 +67,21 @@ test("an infrastructure-spoiled iteration is rerun on its head and recorded with
   await assert.rejects(async () => call(), /the head moved/);
   git(l.worktree, "reset", "-q", "--hard", "HEAD~1");
 
-  // the database is back: rerun, run the command, record
+  // the database dies again during the first rerun: a second call replaces it (a pending rerun with no result is refused)
+  const first = await call({ by: "Sid" });
+  assert.equal(first.rerun, 1);
+  await assert.rejects(async () => call(), /rerun 1 pending with no result yet/);
+  sh(first.command);
+  assert.equal(read(path.join(first.out_dir, "result.json")).all_passed, false, "the first rerun was spoiled too");
+
+  // the database is back: rerun again, run the command, record
   fs.rmSync(flag);
   const rerun = await call({ by: "Sid" });
-  assert.equal(rerun.rerun, 1);
+  assert.equal(rerun.rerun, 2);
   assert.match(rerun.command, /--checks-only/);
   assert.doesNotMatch(rerun.command, /--baseline/);
   assert.ok((await D.call("impl_status", { run_id: run.run_id })).lanes.find((x) => x.id === lane.lane_id).checks_rerun, "impl_status shows the pending rerun");
-  await assert.rejects(async () => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id }), /checks rerun 1 has no result yet/);
+  await assert.rejects(async () => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id }), /checks rerun 2 has no result yet/);
   sh(rerun.command);
   const rec = await D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
   s = read(run.state_file);
@@ -83,8 +90,9 @@ test("an infrastructure-spoiled iteration is rerun on its head and recorded with
   const row = l.history.at(-1);
   assert.equal(row.checks_rerun.reason, "as-spec-mysql was OOM-killed mid-run");
   assert.equal(row.checks_rerun.by, "Sid");
-  assert.ok(fs.existsSync(path.join(l.out_dir, "result.spoiled-1.json")), "the spoiled result is kept");
+  assert.ok(fs.existsSync(path.join(l.out_dir, "result.spoiled-2.json")), "the spoiled result is kept");
+  assert.equal(row.checks_rerun.superseded.length, 1, "the spoiled first rerun is listed");
   assert.equal(read(path.join(l.out_dir, "result.json")).committed, true, "the executor's commit facts are kept");
-  assert.ok(s.events.some((e) => /checks rerun 1 on .* by Sid: as-spec-mysql was OOM-killed mid-run/.test(e.what ?? e)));
-  assert.ok(s.events.some((e) => /checks rerun 1 folded in \(all checks passed\)/.test(e.what ?? e)));
+  assert.ok(s.events.some((e) => /checks rerun 2 on .* by Sid: as-spec-mysql was OOM-killed mid-run/.test(e.what ?? e)));
+  assert.ok(s.events.some((e) => /checks rerun 2 folded in \(all checks passed\)/.test(e.what ?? e)));
 });
