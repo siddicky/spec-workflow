@@ -64,4 +64,8 @@ test("outputTail keeps the last characters of each stream and applies the scrubb
   assert.ok(tail.stdout.endsWith("END"));
   assert.equal(tail.stderr, "SHORT");
   assert.equal(tail.truncated, true);
+  // a credential line that straddles the cut is redacted before the cut, so no part of it survives
+  const secret = "password=" + "s".repeat(50);
+  const leaked = outputTail({ stdout: secret + "\n" + "b".repeat(OUTPUT_TAIL_CHARS - 20) }, (v) => v.split("\n").map((l) => /password/.test(l) ? "[redacted line]" : l).join("\n"));
+  assert.doesNotMatch(leaked.stdout, /s{10}/);
 });

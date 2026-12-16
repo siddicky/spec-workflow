@@ -6655,7 +6655,7 @@ export function registerImplTools(tools, H) {
       // iteration's commit). A timeout that still committed is reviewed as before (the attester sees the timeout), and
       // a lane whose whole diff is empty keeps the empty-diff rules below; a conflict lane may legitimately commit nothing.
       const executorFailure = executorRunFailure(r, preLane);
-      const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk) && !executorFailure
+      const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk) && !executorFailure?.bad_exit
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a

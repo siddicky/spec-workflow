@@ -5323,6 +5323,8 @@ const SERVER_CAPABILITIES = Object.freeze([
   "effort_only_routing",
   "visual_verification_routing",
   "auto_mode_audit",
+  // structured Vitest runtime checks ({runner, files, pins?}) generate the strict per-file and per-pin predicate
+  "strict_structured_checks",
 ]);
 
 tools.list_runs = {

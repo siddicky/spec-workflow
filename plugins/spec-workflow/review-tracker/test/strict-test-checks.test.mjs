@@ -85,3 +85,36 @@ test("creation warns on a hand-written report predicate that never counts passed
   assert.match(warnings[0], /^runtime\.checks\[AC-1\]: .*structured form/);
   assert.deepEqual(weakReportPredicates(undefined), []);
 });
+
+test("a failing strict check names each failed test, so two different failures have different signatures", async (t) => {
+  const run = harness(t);
+  const { observationOf } = await import("../bin/check-delta.mjs");
+  const def = { runner: "encore-vitest", files: ["m/a.test.ts"] };
+  const one = run(def, [["m/a.test.ts", [["passed", "keeps x"], ["failed", "suite > drops y"]]]]);
+  const two = run(def, [["m/a.test.ts", [["passed", "keeps x"], ["failed", "suite > drops z"]]]]);
+  assert.match(one.stdout, /^FAIL {2}m\/a\.test\.ts > suite > drops y$/m);
+  const sigs = (r) => observationOf({ exit: r.status, output: r.stdout }).sigs;
+  assert.notDeepEqual(sigs(one), sigs(two));
+});
+
+test("the preflight probe runs the generated command of a structured definition", async (t) => {
+  const { deploymentStore } = await import("../server/orbstack.mjs");
+  const { installFakeDocker, makeRepo, tmpRoot } = await import("./helpers/realign.mjs");
+  const root = tmpRoot("strict-probe-");
+  const pathBefore = process.env.PATH;
+  t.after(() => { process.env.PATH = pathBefore; fs.rmSync(root, { recursive: true, force: true }); });
+  const state = path.join(root, "state");
+  const dock = installFakeDocker(root, { exec: [{ when: "encore test 'm/a.test.ts' --reporter=json", stdout: "strict: 1 file(s), 2 passed, 0 skipped, 0 failed\nAC-1 passed\n" }] });
+  const repo = makeRepo(root, "candidate", { stateDir: state });
+  const store = deploymentStore(state);
+  const run = "i-11111111-2222-4333-8444-555555555555";
+  const dep = await store.start(run, { key: "merge:1", repos: [{ dir: repo }] });
+  try {
+    const result = await store.probe(run, dep.deployment_id, { service: "web", runner: "encore-vitest", files: ["m/a.test.ts"], expected: "AC-1 passed", observation: "a passes" }, 600);
+    assert.equal(result.observation_class, "passed");
+    const exec = dock.calls().find(({ sub }) => sub === "exec");
+    assert.match(exec.args.join(" "), /node -e/);
+  } finally {
+    await store.stop(run, dep.deployment_id);
+  }
+});

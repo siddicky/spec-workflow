@@ -1336,7 +1336,9 @@ export function deploymentStore(stateDir) {
   // display form of the failure signatures; a captured baseline's digests of its raw signatures, keyed with the state
   // directory's key, are kept in the run directory.
   const probe = async (run, id, definition, ceiling) => {
-    const { service, argv, timeout_sec = 120 } = definition;
+    const { service, timeout_sec = 120 } = definition;
+    // a structured definition ({runner, files}) runs the command store.check generates for it, so the capture binds to it
+    const argv = synthesizeCheckArgv(definition) ?? definition.argv;
     const dir = location(run, id);
     const info = metadata(dir);
     if (info.status !== "ready") throw new Error("deployment is not ready");
@@ -1945,11 +1947,12 @@ export function runtimeConfig(value, ToolError) {
   return value;
 }
 
-// The last OUTPUT_TAIL_CHARS of each stream of a check, each redacted: {stdout, stderr, truncated}.
+// The last OUTPUT_TAIL_CHARS of each stream of a check, redacted before the cut: {stdout, stderr, truncated}.
 export const OUTPUT_TAIL_CHARS = 4000;
 export function outputTail({ stdout = "", stderr = "" } = {}, scrub = (value) => value) {
-  const cut = (text) => { const t = String(text ?? ""); return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t; };
-  return { stdout: scrub(cut(stdout)), stderr: scrub(cut(stderr)),
+  // scrub the whole stream first, then cut: a secret or credential line across the cut would otherwise lose its match
+  const cut = (text) => { const t = scrub(String(text ?? "")); return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t; };
+  return { stdout: cut(stdout), stderr: cut(stderr),
     truncated: String(stdout ?? "").length > OUTPUT_TAIL_CHARS || String(stderr ?? "").length > OUTPUT_TAIL_CHARS };
 }
 

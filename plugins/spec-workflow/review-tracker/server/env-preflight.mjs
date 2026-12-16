@@ -21,6 +21,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
 import { deploymentStore, setupProduced } from "./orbstack.mjs";
+import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
 const TOOL_TIMEOUT_SEC = 600;
@@ -353,7 +354,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           const executed = new Map();
           for (const obligation of verification) {
             const row = await verificationItem(obligation, async (definition) => {
-              const key = JSON.stringify([definition.service, definition.argv, definition.timeout_sec ?? 120]);
+              const key = JSON.stringify([definition.service, synthesizeCheckArgv(definition) ?? definition.argv, definition.timeout_sec ?? 120]);
               if (!executed.has(key)) executed.set(key, await store.probe(runId, deploymentId, definition, claimCeiling));
               return executed.get(key);
             });
