@@ -285,6 +285,19 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         environment.push(item("setup_cmd", cmd, o.ok, o.detail, label(alias)));
       }
       try { tree.clean_setup_output = setupCmds.length ? setupProduced(dir, secrets) : []; } catch { tree.clean_setup_output = []; }
+      // (b2) a trial runs a passing setup a second time in the same worktree: a lane reruns setup in its worktree after a
+      // failed iteration, so a command that fails once its git-ignored output exists (`cp -n` exits 1 on macOS when the
+      // target is there) breaks every rerun (AC-14 L-23). Flagged here; the recipe is the repo's to fix.
+      const firstRun = environment.slice(-setupCmds.length);
+      if (trial && setupCmds.length && firstRun.every((x) => x.ok)) {
+        for (const cmd of setupCmds) {
+          const log = logFile();
+          const r = await runLogged("/bin/sh", ["-c", cmd], { cwd: dir, env, log, timeoutSec: SETUP_TIMEOUT_SEC });
+          const o = outcome(r, log);
+          environment.push(item("setup_rerun", cmd, o.ok, o.ok ? "a second run in the same worktree passes"
+            : `setup is not idempotent: a second run in the same worktree failed (${o.detail}). Lanes rerun setup in their worktree after a failed iteration, so every rerun would fail; make the command safe to repeat (e.g. cp -f, or [ -e target ] || cp ...)`, label(alias)));
+        }
+      }
       for (const tool of approved[alias].recipe.tools ?? []) {
         const log = logFile();
         const r = await runLogged(tool.argv[0], tool.argv.slice(1), { cwd: dir, env, log, timeoutSec: TOOL_TIMEOUT_SEC });
