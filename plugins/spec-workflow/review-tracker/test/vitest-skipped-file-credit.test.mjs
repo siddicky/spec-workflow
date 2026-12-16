@@ -38,3 +38,10 @@ test("vitestSummary sums several runs and returns null without a summary", () =>
   assert.deepEqual(vitestSummary(summary("1 passed (1)", "3 passed (3)") + summary("1 passed (1)", "2 failed | 1 passed (3)")), { executed: 6, selected: 6 });
   assert.equal(vitestSummary("=== 3 passed in 0.1s ==="), null);
 });
+
+test("AC-14 F-032 / KI-13: 24 files and 522 tests is 522 executed, not 546", () => {
+  const r = run(summary("24 passed (24)", "522 passed (522)"));
+  assert.equal(r.runner_adapter, "vitest");
+  assert.equal(r.executed_count, 522);
+  assert.equal(r.selected_count, 522);
+});
