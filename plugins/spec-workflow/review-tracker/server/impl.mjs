@@ -7640,14 +7640,31 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // The failing checks' identity: kind, command, exit and recognised failure lines (volatile parts normalised by the
+  // signature reader). null when any failing row timed out, has no log, or yields no recognised or a capped signature list.
+  function verificationFailureSignature(failing) {
+    if (!failing.length || !failureSignatureList) return null;
+    const rows = [];
+    for (const c of failing) {
+      if (c.timed_out || !c.log) return null;
+      let list;
+      try { list = failureSignatureList(c.log); } catch { return null; }
+      if (!list?.recognized || list.capped || !list.sigs.length) return null;
+      rows.push({ kind: c.kind, cmd: c.cmd, ac: c.ac ?? null, exit: c.exit, sigs: [...list.sigs].sort() });
+    }
+    rows.sort((a, b) => `${a.kind}\0${a.cmd}\0${a.ac}`.localeCompare(`${b.kind}\0${b.cmd}\0${b.ac}`));
+    return crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+  }
+
   tools.retry_wave_verification = {
-    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task.",
+    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task. A retry that reruns the same head and fails with the same failure lines (same checks, exits and recognised failure lines) is deterministic: record_wave_merge then opens the repair task at once instead of asking for the second retry.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s); noPause(s);
       const wave = needWave(s);
       if (!wave.merge) throw new ToolError("record the current merge first");
       if ((wave.verification_attempts?.length ?? 0) >= 2) throw new ToolError("verification retry budget exhausted");
+      if (wave.merge.deterministic_failure) throw new ToolError("the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
       if (s.gate_run_id && wave.gate_cycle) {
         const gate = H.loadRun(s.gate_run_id);
         if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) throw new ToolError("gate reviews are in flight; finish recording them before verification retry");
@@ -7970,7 +7987,15 @@ export function registerImplTools(tools, H) {
         if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
         return false;
       });
-      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2;
+      // A deterministic failure needs no second retry: when a retry reran the same head and every failing check failed
+      // again with the same exit and the same recognised failure lines, a further rerun cannot change the outcome, so
+      // the repair task opens now. A timeout or a log with no recognised failure line has no signature: it retries as before.
+      const failureSignature = verificationFailureSignature(failing);
+      const priorMerge = wave.verification_attempts?.at(-1)?.merge;
+      const mergedHead = multi(s) ? headsSnapshot(heads) : r.head_sha;
+      const deterministic = Boolean(failureSignature && priorMerge?.failure_signature === failureSignature && priorMerge.head_sha === mergedHead);
+      if (deterministic) H.pushEvent(s, `wave ${wave.n} verification failed again on ${String(mergedHead).slice(0, 12)} with the same failure lines: repair task now, no further retry`);
+      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2 && !deterministic;
       const unownedFailures = failing.filter(({ cmd }) => !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
       for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
@@ -8011,6 +8036,8 @@ export function registerImplTools(tools, H) {
         base_sha: multi(s) ? headsSnapshot(bases) : r.base_sha,
         head_sha: multi(s) ? headsSnapshot(heads) : r.head_sha,
         ...(multi(s) ? { bases, heads } : {}),
+        ...(failureSignature ? { failure_signature: failureSignature } : {}),
+        ...(deterministic ? { deterministic_failure: true } : {}),
         merged: (r.merged ?? []).map((m) => m.lane),
         already: (r.already ?? []).map((m) => m.lane),
         conflicts,
