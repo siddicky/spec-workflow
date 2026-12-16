@@ -2938,12 +2938,19 @@ function applyAttestation(state, laneName, att, source, force) {
         const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
         if (att.stance === "FIXED") {
           const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
-          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected)
+          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected) {
+            // Name the receipt that would qualify. A baseline taken on this same source (a rebaseline on the already-fixed
+            // head) can never differ from a replay here, so repeating the replay is pointless (4K F-001, five attempts).
+            const usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt);
+            const sameSource = before && JSON.stringify(before.source) === JSON.stringify(receipt.source) && before.expected === receipt.expected;
             throw new ToolError(
               `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
-              (state.gate_for ? `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks)` : "") +
-              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way`,
+              (sameSource ? `; ${before.evidence_id} was itself taken on this source, so no replay here can differ from it` : "") +
+              (state.gate_for ? usable.length ? `, or cite ${usable.join(" or ")}: the build's verified finding-check receipt for ${f.id} that a wave merge recorded on this merged head`
+                : `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks; no wave merge has recorded a valid one for ${f.id} on this head yet)` : "") +
+              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way, taken on the defective revision, not on the fixed head`,
             );
+          }
         }
       }
     }
