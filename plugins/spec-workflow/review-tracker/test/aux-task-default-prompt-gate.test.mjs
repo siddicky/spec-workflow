@@ -39,15 +39,27 @@ test("a gate run's rendered attest prompt lists the baseline and merge-recorded 
   await tools.stop_deployment.run({ run_id: gateId, deployment_id: dep.deployment_id });
   await D.call("adjudicate", { run_id: gateId, finding_id: finding.id, disposition: "ADOPTED", evidence: baseline.evidence_id });
 
+  // a stale merge record (an id that is no receipt) and the real verified finding check of the build on this head
+  const built = await tools.start_deployment.run({ run_id: run.run_id });
+  const check = await tools.run_claim_check.run({ run_id: run.run_id, deployment_id: built.deployment_id, claim: finding.id, service: "web",
+    argv: ["echo", `${finding.id}: ok`], expected: `${finding.id}: ok`, observation: "fixed" });
+  await tools.stop_deployment.run({ run_id: run.run_id, deployment_id: built.deployment_id });
   const state = read(run.state_file);
-  const merge = state.waves.at(-1).merge;
-  merge.runtime_evidence = { ...(merge.runtime_evidence ?? {}), [finding.id]: "E-feedc0de" };
+  state.waves[0].merge.runtime_evidence = { ...(state.waves[0].merge.runtime_evidence ?? {}), [finding.id]: check.evidence_id };
   write(run.state_file, state);
+  await D.call("adjudicate", { run_id: gateId, finding_id: finding.id, disposition: "ADOPTED", force: true, note: "fixed in wave 1", cycle_fixed: 1, evidence: baseline.evidence_id });
 
   const laneName = Object.keys((await D.call("get_run", { run_id: gateId })).lanes)[0];
   const task = await D.call("assign_task", { run_id: gateId, lane: laneName, kind: "attest", finding_ids: [finding.id] });
   const prompt = fs.readFileSync(task.prompt_file, "utf8");
   assert.match(prompt, /cites the E- id of an OrbStack receipt/);
-  assert.match(prompt, new RegExp(`A FIXED line cites one of ${baseline.evidence_id}, E-feedc0de verbatim`));
-  assert.match(prompt, new RegExp(`ATTEST ${finding.id}: FIXED — E-feedc0de:`));
+  assert.match(prompt, new RegExp(`A FIXED line may cite ${check.evidence_id} verbatim`));
+  assert.match(prompt, new RegExp(`Or a replay of the adoption command ${baseline.evidence_id} with run_claim_check \\(claim ${finding.id}, verdict contradicted`));
+  assert.doesNotMatch(prompt, new RegExp(`cite ${baseline.evidence_id}`), "the verified baseline is never offered as FIXED evidence");
+
+  // round trip: an answer in the rendered format, citing the id the prompt named, is applied
+  write(task.output_file, `ATTEST ${finding.id}: FIXED — ${check.evidence_id}: the finding check passes on the merged head\n`);
+  const rec = await D.call("record_result", { run_id: gateId, lane: laneName, kind: "attest", task_id: task.task_id, exit_code: 0 });
+  const f = (await D.call("get_run", { run_id: gateId })).findings.find((x) => x.id === finding.id);
+  assert.ok(f.attestations.some((a) => a.lane === laneName && a.stance === "FIXED"), JSON.stringify(rec).slice(0, 600));
 });

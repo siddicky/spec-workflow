@@ -2633,8 +2633,11 @@ function renderAuxPrompt(state, kind, findings) {
         ? `Answer \`ATTEST ${f.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` (its fix has landed: does the original claim still hold?).`
         : `Answer \`ATTEST ${f.id}: CONFIRM|REFUTE|CANNOT-VERIFY — evidence\` (is the claim true?).`);
       if (state.runtime && fix) {
-        const ids = [...new Set([f.runtime_disposition, ...mergeRecordedChecks(state, f.id)].filter(Boolean))];
-        if (ids.length) lines.push(`A FIXED line cites one of ${ids.join(", ")} verbatim, e.g. \`ATTEST ${f.id}: FIXED — ${ids.at(-1)}: <what it shows>\`.`);
+        // only receipts the tracker will take: a merge-recorded finding check valid on this head; otherwise a fresh replay
+        let usable = [];
+        try { usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt); } catch {}
+        if (usable.length) lines.push(`A FIXED line may cite ${usable.join(" or ")} verbatim (the build's finding check on this head), e.g. \`ATTEST ${f.id}: FIXED — ${usable[0]}: <what it shows>\`.`);
+        if (f.runtime_disposition) lines.push(`${usable.length ? "Or" : "A FIXED line needs"} a replay of the adoption command ${f.runtime_disposition} with run_claim_check (claim ${f.id}, verdict contradicted, the line it prints now as expected, which must differ from the adoption line); cite the new E- id.`);
       }
     }
     out.push(lines.join("\n"));
