@@ -31,6 +31,10 @@ function write(file, value) {
 }
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
 const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: 16 * 1024 * 1024 });
+export function gitCommonDir(dir) {
+  return fs.realpathSync(git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).toString().trim());
+}
+
 export function gitRepo(dir) {
   return git(dir, ["rev-parse", "--show-toplevel"]).toString().trim();
 }
@@ -85,10 +89,18 @@ const TICK_EVERY = 400;
 
 function* snapshotSteps(repos, destination, { setupOutput = false, pathEnv, setupCacheDir, recipeSha } = {}) {
   const heads = {}, contents = {};
+  const repoPaths = new Map(repos.map(({ dir, rel = "." }) => [path.resolve(dir), rel]));
   for (const { dir, rel = ".", exclude = [], clean_setup_output } of repos) {
     heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
     const realDir = fs.realpathSync(dir);
     const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
+    // A gitlink is represented by the registered child snapshot, at the exact
+    // path and revision pinned by the parent's index. Detect uninitialized links too.
+    const gitlinks = new Map();
+    for (const entry of git(dir, ["ls-files", "--stage", "-z"]).toString().split("\0")) {
+      const match = /^160000 ([a-f0-9]+) (\d)\t([\s\S]+)$/.exec(entry);
+      if (match) gitlinks.set(match[3], { sha: match[1], stage: match[2] });
+    }
     const hash = crypto.createHash("sha256");
     const written = [];
     const parentOk = new Set(), madeDirs = new Set();
@@ -99,6 +111,17 @@ function* snapshotSteps(repos, destination, { setupOutput = false, pathEnv, setu
       const from = path.resolve(dir, name);
       if (exclude.includes(from)) continue;
       if (!inside(dir, from)) throw new Error("invalid path in Git snapshot");
+      const link = gitlinks.get(name);
+      if (link) {
+        if (repoPaths.get(from) !== path.join(rel, name))
+          throw new Error(`snapshot requires checked-in files at ${name}; submodules need an explicit workspace repo at that path`);
+        if (!fs.existsSync(path.join(from, ".git")) || fs.realpathSync(gitRepo(from)) !== fs.realpathSync(from))
+          throw new Error(`initialize registered submodule ${name} before reviewing`);
+        if (link.stage !== "0" || git(from, ["rev-parse", "HEAD"]).toString().trim() !== link.sha)
+          throw new Error(`registered submodule ${name} must be checked out at its pinned commit ${link.sha}`);
+        hash.update(JSON.stringify([name, "gitlink", link.sha]));
+        continue;
+      }
       const st = fs.lstatSync(from, { throwIfNoEntry: false });
       if (!st) continue;
       if (!parentOk.has(path.dirname(from))) {
@@ -615,7 +638,13 @@ const maxOutput = 512 * 1024;
 export function fingerprint(target) {
   perf.fingerprint++;
   const current = snapshot(target.repos);
-  if (target.baseline && JSON.stringify(current) !== JSON.stringify(target.baseline)) throw new Error("review baseline changed; restore the source snapshot or restart the review");
+  if (target.baseline && JSON.stringify(current) !== JSON.stringify(target.baseline)) {
+    const moved = Object.entries(current.heads)
+      .filter(([rel, head]) => target.baseline.heads[rel] !== head)
+      .map(([rel, head]) => `${rel}: ${target.baseline.heads[rel] ?? "absent"} -> ${head}`);
+    const detail = moved.length ? moved.join(", ") : `content fingerprint ${target.baseline.digest} -> ${current.digest} (${Object.keys(current.heads).join(", ")})`;
+    throw new Error(`review baseline changed; restore the source snapshot or restart the review. ${detail}`);
+  }
   if (target.heads && JSON.stringify(current.heads) !== JSON.stringify(target.heads)) throw new Error("worktree HEAD does not match the tracker result");
   return current;
 }
@@ -1831,7 +1860,26 @@ export function manualReceiptMatches(procedure, receipt) {
     procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix }, ceiling = 600) {
+export function prerequisiteProblem(prerequisites) {
+  if (prerequisites === undefined) return null;
+  if (!prerequisites || typeof prerequisites !== "object" || Array.isArray(prerequisites)) return "prerequisites must be an object";
+  for (const [kind, entries] of Object.entries(prerequisites)) {
+    if (!["files", "executables"].includes(kind) || !Array.isArray(entries) || entries.length > 100)
+      return "prerequisites allows files and executables arrays (up to 100 entries each)";
+    for (const entry of entries) {
+      const name = typeof entry === "string" ? entry : kind === "executables" ? entry?.name : null;
+      if (typeof name !== "string" || !/^(?:\.\/|\/)?[A-Za-z0-9._/+-]+$/.test(name) || name.startsWith("-") || name.split("/").includes(".."))
+        return `invalid prerequisites.${kind} path or name`;
+      if (typeof entry !== "string" && (typeof entry.version !== "string" || !/^[0-9][A-Za-z0-9.+_-]{0,79}$/.test(entry.version)))
+        return "a versioned executable requires a name and version";
+    }
+  }
+  return null;
+}
+
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix, prerequisites }, ceiling = 600) {
+  const prerequisiteError = prerequisiteProblem(prerequisites);
+  if (prerequisiteError) return prerequisiteError;
   if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
     return `timeout_sec must be an integer from 1 through ${ceiling}`;
   const structProblem = structuredCheckProblem({ runner, files, cwd, prefix });
@@ -1854,7 +1902,7 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
 
 export const runtimeProperty = {
   type: "object",
-  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?} for automatic build verification.",
+  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification. Declare container prerequisites as files and executables (names or {name, version}).",
   properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" }, manual_checks: { type: "object", description: "claim ID to procedure for producing its revision-bound OrbStack receipt manually" } },
 };
 
