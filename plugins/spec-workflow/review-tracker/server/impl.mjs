@@ -9903,34 +9903,66 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // replace_finding_check's second accepted shape: the new procedure shows the defect on the original base (the run's
+  // base, or the base of the wave the task's lane was routed in) and the fix on the current merged head or on the task's
+  // own lane head. A broken finding check blocks its own fix from merging (AC-14 F-018), and a done task's check may have
+  // no receipt on the source it was adopted on (F-030), so neither needs a receipt on the adoption source.
+  function baseReplacementProblem(s, task, baseline, fixed, mergedSource) {
+    if (!baseline || !fixed) return "both receipts must exist (in the gate run or this build run)";
+    if (baseline.outcome !== "verified") return `${baseline.evidence_id} is ${baseline.outcome}: the baseline receipt must be verified (its expected line shows the defect)`;
+    if (fixed.outcome !== "verified") return `${fixed.evidence_id} is ${fixed.outcome}: the fixed receipt must be verified (the new check passes there)`;
+    if (baseline.claim !== fixed.claim || baseline.service !== fixed.service || !isDeepStrictEqual(baseline.argv, fixed.argv))
+      return "the two receipts must run the same procedure (claim, service and argv)";
+    if (baseline.expected === fixed.expected) return "the two receipts must observe different lines (defect vs fixed)";
+    if (baseline.environment_sha256 !== fixed.environment_sha256) return "the two receipts ran in different environments";
+    const lanes = s.lanes.filter((l) => l.task_id === task.id);
+    const waves = uniq(lanes.map((l) => l.wave));
+    const bases = (id) => uniq([multi(s) ? repoOf(s, id).base_sha : s.base_sha, ...waves.map((n) => waveBase(s, s.waves.find((w) => w.n === n), id))].filter(Boolean));
+    const heads = baseline.source?.heads ?? {};
+    const onBase = repoIds(s).every((id) => bases(id).includes(heads[multi(s) ? repoOf(s, id).rel : "."]));
+    if (!onBase) return `${baseline.evidence_id} was not taken on the original base (${repoIds(s).map((id) => `${repoTag(s, id)}${bases(id).map((b) => b.slice(0, 12)).join(" or ")}`).join(", ")})`;
+    if (mergedSource && isDeepStrictEqual(fixed.source, mergedSource)) return null;
+    const lane = lanes.find((l) => String(fixed.target ?? "").startsWith(`lane:${l.id}:`));
+    if (lane && fixed.source?.heads?.[multi(s) ? repoOf(s, laneRepo(s, lane)).rel : "."] === lane.last_head_sha) return null;
+    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of a lane of ${task.id}`;
+  }
+
   tools.replace_finding_check = {
-    description: "Replace an adopted finding check using two receipts for the same procedure on the original and current source.",
+    description: "Replace an adopted finding check using two receipts for the same procedure. Either: a verified baseline on the original defective (adoption) source and a receipt on the current merged source with a different observation. Or: a verified baseline on the original base (the run's base, or the base of the wave the task's lane ran in) that shows the defect, and a verified receipt that passes on the current merged head or on the last head of this task's own lane; that shape needs no receipt on the adoption source (a done task's check), and with a lane receipt it is allowed mid-wave while the lane is not running its executor or attesting (a broken check that blocks its own fix). Receipts are looked up in the gate run, then this build run.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "finding_id", "baseline_receipt", "fixed_receipt"],
       properties: { ...decisionFields, finding_id: { type: "string" }, baseline_receipt: { type: "string" }, fixed_receipt: { type: "string" } },
     },
     run(params) {
+      // mid-wave: allowed while no lane of the task runs its executor or has an attester at work on its head (an
+      // 'attesting' lane still waiting for assign_lane_attest is idle); the receipts decide the rest
+      const attesterAtWork = (l) => l.status === "attesting" && l.attest && l.attest.snapshot === l.last_head_sha && l.attest.stance == null;
+      const laneIdle = (owner, state) => !state.lanes.some((l) => l.task_id === owner.id && (l.status === "running" || attesterAtWork(l)));
       const { s, task, existing } = decisionTask(params, (owner, state) => {
         const saved = state.finding_check_replacements?.[params.finding_id];
         return saved?.task_id === owner.id && saved.baseline_receipt === params.baseline_receipt &&
           saved.fixed_receipt === params.fixed_receipt && saved.reason === params.reason && saved.decision_ref === params.decision_ref ? saved : null;
-      });
+      }, laneIdle);
       if (existing) return existing;
-      if (!s.runtime || !s.gate_run_id || !curWave(s)?.merge) throw new ToolError("a recorded runtime gate merge is required");
+      if (!s.runtime || !s.gate_run_id) throw new ToolError("a runtime gate run is required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
       if (!view || view.disposition !== "ADOPTED" || findingOwner(s, view.id)?.id !== task.id) {
         throw new ToolError("name an adopted finding owned by this task");
       }
       const previous = s.finding_check_replacements?.[view.id];
+      const receiptOf = (id) => H.runtimeStore.evidence(gate.run_id, id) ?? H.runtimeStore.evidence(s.run_id, id);
       const original = H.runtimeStore.evidence(gate.run_id, view.root.runtime_disposition);
-      const baseline = H.runtimeStore.evidence(gate.run_id, params.baseline_receipt);
-      const fixed = H.runtimeStore.evidence(gate.run_id, params.fixed_receipt);
-      const target = implRuntimeTarget(s);
-      const source = Orb.fingerprint(target);
-      if (!findingCheckReplacementMatches(original, baseline, fixed, source) || fixed.claim !== view.id) {
-        throw new ToolError("replacement must demonstrate distinct observations on the original defective and current merged sources");
+      const baseline = receiptOf(params.baseline_receipt);
+      const fixed = receiptOf(params.fixed_receipt);
+      const wave = curWave(s);
+      const settled = Boolean(wave?.merge && wave.gate);
+      const source = wave?.merge ? Orb.fingerprint(implRuntimeTarget(s)) : null;
+      const adoptionShape = settled && findingCheckReplacementMatches(original, baseline, fixed, source);
+      const baseProblem = adoptionShape ? null : baseReplacementProblem(s, task, baseline, fixed, settled ? source : null);
+      if ((!adoptionShape && baseProblem) || fixed?.claim !== view.id) {
+        throw new ToolError(`replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the current merged source, or a baseline on the original base and a receipt on the current merged head or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
       }
       const env = s.rules === 2 ? requiredEnvironment(s) : null;
       if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
