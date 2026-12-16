@@ -1872,6 +1872,8 @@ export function prerequisiteProblem(prerequisites) {
         return `invalid prerequisites.${kind} path or name`;
       if (typeof entry !== "string" && (typeof entry.version !== "string" || !/^[0-9][A-Za-z0-9.+_-]{0,79}$/.test(entry.version)))
         return "a versioned executable requires a name and version";
+      if (typeof entry !== "string" && entry.version_arg !== undefined && !["--version", "-version"].includes(entry.version_arg))
+        return "version_arg must be --version or -version";
     }
   }
   return null;
@@ -1902,7 +1904,7 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
 
 export const runtimeProperty = {
   type: "object",
-  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification. Declare container prerequisites as files and executables (names or {name, version}).",
+  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification. Declare container prerequisites as files and executables (names or {name, version, version_arg?}).",
   properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" }, manual_checks: { type: "object", description: "claim ID to procedure for producing its revision-bound OrbStack receipt manually" } },
 };
 

@@ -232,3 +232,27 @@ test("P-6.9 a step whose Files name a protected path while its iteration changes
   assert.deepEqual(rows, [{ path: "tests/a.test.mjs", added: 1, removed: 0 }]);
   pinRan(t, "P-6.9");
 });
+
+test("a live Neon executor caps xhigh at the stored high effort and replays that launch", async () => {
+  resetRouting();
+  setFake({ complexity: 4, capability: 4, stakes: 1 });
+  const { defaultMenu, replayDecision, replayDifferences } = await import("../server/router.mjs");
+  const menu = defaultMenu();
+  menu.models = { ...(menu.models ?? {}), "gemini-4-neon": [
+    { tier: "quick", effort: "medium" }, { tier: "standard", effort: "high" }, { tier: "high", effort: "xhigh" },
+  ] };
+  const b = await F.build("neon-cap", PLAN_PROT_STEP, {
+    routing: "live", executor: "agy", executor_model: "gemini-4-neon", executor_effort: "high", routing_menu: menu,
+  });
+  await F.route(b);
+  const lane = await F.assignIteration(b);
+  const [decision] = F.decisionsOf(b, "executor");
+  assert.equal(decision.routed.effort, "xhigh");
+  assert.equal(decision.ran.effort, "high");
+  assert.equal(decision.ran.model, "gemini-4-neon-high");
+  assert.deepEqual(lane.effort_clamp, { requested: "xhigh", effective: "high", ceiling: "high", reason: "saved executor effort" });
+  assert.deepEqual(F.launchOf(F.laneOf(b, lane.lane_id).launch_spec.args), {
+    "--executor-lane": "agy", "--executor-model": "gemini-4-neon-high", "--executor-effort": "high",
+  });
+  assert.deepEqual(replayDifferences(decision, replayDecision(decision, null, { menu })), []);
+});

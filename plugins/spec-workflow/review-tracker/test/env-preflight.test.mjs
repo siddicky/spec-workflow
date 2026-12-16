@@ -489,3 +489,26 @@ test("a recipe with no base_branch is invalid: the loader names it, the approval
 function read_text(file) {
   return fs.readFileSync(file, "utf8").trim();
 }
+
+test("preflight blocks missing doc and version prerequisites without running the acceptance claims", async () => {
+  const repo = makeRepo(root, "claim-prerequisites", { stateDir });
+  const plan = writePlan(root, "claim-prerequisites", { steps: 1 });
+  const args = callFor(repo, plan, { steps: 1 });
+  args.runtime.checks["AC-1"].prerequisites = {
+    files: [".claude/rules/media-library.md"],
+    executables: [{ name: "/usr/local/bin/ffmpeg", version: "4.4.1", version_arg: "-version" }],
+  };
+  dock.setControl({ exec: [{ when: "command -v", status: 0 }] });
+  try {
+    const result = await tools.preflight_impl_run.run(args);
+    assert.equal(result.ready, false, JSON.stringify(result));
+    const gaps = failedOf(result).filter((row) => row.kind === "claim-prerequisite");
+    assert.equal(gaps.length, 2, JSON.stringify(result));
+    assert.match(gaps[0].item, /\.claude\/rules\/media-library\.md/);
+    assert.match(gaps[1].item, /ffmpeg 4\.4\.1/);
+    assert.deepEqual(gaps.map(({ claims }) => claims), [["AC-1"], ["AC-1"]]);
+    assert.ok(dock.calls().some((call) => call.argv?.includes("/usr/local/bin/ffmpeg") && call.argv.at(-1) === "-version"));
+    assert.ok(result.timings.prerequisites_ms >= 0);
+    assert.equal(fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json")), false);
+  } finally { dock.setControl({}); }
+});

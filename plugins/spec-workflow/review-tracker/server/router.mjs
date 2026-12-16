@@ -15,7 +15,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { jevAvailability } from "./jev.mjs";
-import { effortRank, inferVendorForModel, modelFamilyEffortError, normalizeModelFamily, providerEffortError, resolveModelForEffort } from "./model-config.mjs";
+import { EFFORT_ORDER, effortRank, inferVendorForModel, modelFamilyEffortError, normalizeModelFamily, providerEffortError, resolveModelForEffort } from "./model-config.mjs";
 import { effortError } from "./prompts.mjs";
 import {
   ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEGACY_MENU_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, REVIEW_VENDORS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
@@ -775,6 +775,24 @@ function noAnswerReason(d, stored, policy = ROUTING_POLICY) {
   return UNSUPPORTED;
 }
 
+// Apply the saved budget to the actual launch choice. Keep the routing recommendation
+// intact so the operator can see why the launch differs and offline replay can verify it.
+export function capExecutorEffort(choice, ceiling) {
+  const limit = effortRank(ceiling);
+  if (limit < 0 || effortRank(choice.effort) <= limit) return { choice };
+  for (let rank = limit; rank >= 0; rank--) {
+    const effort = EFFORT_ORDER[rank];
+    if (providerEffortError(choice.vendor, effort)) continue;
+    const resolved = resolveModelForEffort(choice.vendor, choice.model, effort);
+    if (effortRank(resolved.effort) > limit) continue;
+    return {
+      choice: { ...choice, ...resolved },
+      clamp: { requested: choice.effort, effective: resolved.effort, ceiling, reason: "saved executor effort" },
+    };
+  }
+  throw new Error(`${choice.vendor} cannot run ${choice.model ?? "its default model"} at or below executor effort ${ceiling}`);
+}
+
 // Recomputes trace, fallback, routed and ran from a stored decision with no client and no child process. `ctx` is
 // {menu, ceiling}: the run's stored routing.menu and routing.ceiling (a decision does not hold them). A decision with
 // `answers: null` is recomputed with routed (and ran) equal to its fixed_choice, except that a `fallback` (never a `fixed`
@@ -784,7 +802,13 @@ export function replayDecision(decision, policy = null, ctx = {}) {
   const fixed = validate(FIXED_SCHEMA, rd(decision, "fixed_choice"), { point: "gate" }).value ?? { vendor: null, model: null, effort: null };
   const fixedChoice = { vendor: fixed.vendor ?? null, model: fixed.model ?? null, effort: fixed.effort ?? null, tier: null };
   try {
-    return replayInner(decision, policy ?? policyOfDecision(decision), ctx, fixedChoice);
+    const replayed = replayInner(decision, policy ?? policyOfDecision(decision), ctx, fixedChoice);
+    if (rd(decision, "point") === "executor" && rd(decision, "effort_ceiling")) {
+      const capped = capExecutorEffort(replayed.ran, rd(decision, "effort_ceiling"));
+      replayed.ran = capped.choice;
+      if (capped.clamp) replayed.effort_clamp = capped.clamp;
+    }
+    return replayed;
   } catch (err) {
     return { trace: emptyTrace(), fallback: "error", routed: copyChoice(fixedChoice), ran: copyChoice(fixedChoice), error_detail: errText(err) };
   }
@@ -864,7 +888,7 @@ function replayInner(d, policy, ctx, fixedChoice) {
 // without an answer whose reason its own evidence does not support always differs in `fallback`, whatever was stored there.
 export function replayDifferences(decision, replayed) {
   const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
-  const diff = ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
+  const diff = ["routed", "ran", "fallback", "effort_clamp"].filter((k) => !same(rd(decision, k), replayed[k]));
   if (replayed?.unsupported && !diff.includes("fallback")) diff.push("fallback");
   return diff;
 }

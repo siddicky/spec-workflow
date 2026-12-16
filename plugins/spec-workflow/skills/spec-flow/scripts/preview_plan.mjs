@@ -9,8 +9,14 @@ import { spawn, spawnSync } from "node:child_process";
 // (default: the nearest .spec-workspace.json above the plan); otherwise it is the repo (default: the plan's git toplevel).
 const args = process.argv.slice(2);
 const contested = args.includes("--contested");
-const [plan, rootArg] = args.filter((arg) => arg !== "--contested");
-if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace] [--contested]"); process.exit(2); }
+const laneArgs = args.filter((arg) => arg.startsWith("--max-lanes="));
+const maxLanes = laneArgs.length ? Number(laneArgs[0].slice("--max-lanes=".length)) : undefined;
+if (laneArgs.length > 1 || (maxLanes !== undefined && (!Number.isInteger(maxLanes) || maxLanes < 1 || maxLanes > 8))) {
+  console.error("--max-lanes requires one integer between 1 and 8");
+  process.exit(2);
+}
+const [plan, rootArg] = args.filter((arg) => arg !== "--contested" && !arg.startsWith("--max-lanes="));
+if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace] [--contested] [--max-lanes=N]"); process.exit(2); }
 // The login shell's PATH, which the plan's commands are resolved against. It costs a login shell start, so it runs in the
 // background while the modules load and the repo is found, and is awaited just before the parser needs it.
 const loginPath = (() => {
@@ -29,7 +35,7 @@ const loginPath = (() => {
 })();
 loginPath.catch(() => {});
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
-const { parsePlan, planRepos, previewBase, STEP_CLIP } = await import("../../../review-tracker/server/impl.mjs");
+const { parsePlan, planRepos, previewBase, selectWave, STEP_CLIP } = await import("../../../review-tracker/server/impl.mjs");
 const { findWorkspace, workspaceRepos } = await import("../../../review-tracker/server/workspace.mjs");
 const { engineeringProfiles } = await import("../../../review-tracker/server/verification-tier.mjs");
 const { planningProfile } = await import("../../../review-tracker/server/planning-profile.mjs");
@@ -58,6 +64,7 @@ const pathEnv = await loginPath;
   const r = parsePlan(text, pathEnv, repo, ws, base);
   for (const [a, b] of Object.entries(checked)) if (!b.commit) r.problems.push(`${ws ? `repo ${a}` : "the repo"}: no base commit to check "Builds on:" paths in (${b.source})`);
   const engineering = engineeringProfiles(text, r.acs, r.tasks);
+  const wave = selectWave(r.tasks, { maxLanes });
   console.log(JSON.stringify({
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
     planning_profile: planningProfile(r, { contested }),
@@ -66,9 +73,8 @@ const pathEnv = await loginPath;
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
     verification_bullets_skipped: r.skippedVerification,
     tasks: r.tasks.map((t) => ({ id: t.id, title: t.title, ...(t.acceptance ? { acceptance: t.acceptance } : {}), ...(t.repo !== undefined ? { repo: t.repo } : {}), depends_on: t.depends_on, checks: t.local_checks.map((c) => `${c.ac}: ${c.cmd}`), attest_only: t.attest_only, ...(t.step_text.length >= STEP_CLIP ? { clipped: `step text cut at ${STEP_CLIP} chars; lanes and attesters see only that` } : {}) })),
-    // tasks route_wave can start at once (no dependencies), in plan order; the first wave takes up to max_lanes of
-    // them that declare no shared file
-    wave_1: r.tasks.filter((t) => !t.depends_on.length).map((t) => t.id),
+    wave_1: wave.picked.map(({ task }) => task.id),
+    wave_1_reasons: wave.reasons,
     // the pins of every AC: no lane writes them first; the wave gate's verify lane is shown them as required coverage
     gate_pins: r.acs.filter((a) => a.pins?.length).map((a) => ({ ac: a.ac, pins: a.pins.map((p) => `${p.id}: ${p.text}`) })),
     // ACs without a pin: a "no test:" line gives the reason; null means the plan says nothing about testing the AC

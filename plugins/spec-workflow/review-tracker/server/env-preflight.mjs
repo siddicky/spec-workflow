@@ -115,10 +115,74 @@ function serviceItem(name, rows, repo) {
   return item("service", name, true, mine.every((row) => row.health === "healthy") ? "running, healthy" : "running", repo);
 }
 
+// Do not run the claim to check its environment. It may be red on the base
+// by design, or require task output that does not exist yet.
+export function prerequisiteProbes(checks) {
+  const probes = new Map();
+  const unknown = [];
+  for (const [claim, definition] of Object.entries(checks)) {
+    const { service, argv, prerequisites } = definition;
+    const entries = [
+      ...(prerequisites?.files ?? []).map((name) => ({ kind: "file", name })),
+      ...(prerequisites?.executables ?? []).map((exe) => typeof exe === "string"
+        ? { kind: "executable", name: exe }
+        : { kind: "version", name: exe.name, version: exe.version, versionArg: exe.version_arg ?? "--version" }),
+    ];
+    if (prerequisites && argv?.[0] && !argv[0].startsWith("./")) entries.push({ kind: "executable", name: argv[0] });
+    if (!prerequisites)
+      unknown.push({ ...item("claim-prerequisite", claim, true, "command dependencies could not be inferred; declare prerequisites for environment inputs"), claim, disposition: "unknown" });
+    for (const entry of entries) {
+      const key = JSON.stringify([service, entry]);
+      if (!probes.has(key)) probes.set(key, { service, ...entry, claims: [] });
+      probes.get(key).claims.push(claim);
+    }
+  }
+  return { probes: [...probes.values()], unknown };
+}
+
+async function checkPrerequisites(store, runId, deploymentId, checks, ceiling) {
+  const { probes, unknown } = prerequisiteProbes(checks);
+  const rows = [];
+  const script = {
+    file: 'test -f "$1" && test -r "$1"',
+    executable: 'command -v -- "$1" >/dev/null',
+    version: 'out=$("$1" "$3" 2>&1) && printf "%s\n" "$out" | grep -Eq "(^|[^[:alnum:]_.-])$2($|[^[:alnum:]_.-])"',
+  };
+  async function worker() {
+    for (;;) {
+      const index = cursor++;
+      if (index >= probes.length) return;
+      const { kind, name, version, versionArg, service, claims } = probes[index];
+      const versionPattern = version?.replace(/[.+]/g, "\\$&") ?? "";
+      const probe = {
+        service, argv: ["sh", "-c", script[kind], "preflight", name, versionPattern, versionArg ?? ""],
+        timeout_sec: 15, expected: "prerequisite available", observation: "Read-only environment prerequisite",
+      };
+      const start = performance.now();
+      let detail;
+      let ok = false;
+      try {
+        const result = await store.probe(runId, deploymentId, probe, ceiling);
+        ok = result.exit === 0 && result.disposition === "ready";
+        detail = ok ? "available" : result.detail;
+      } catch (err) { detail = err.message; }
+      rows[index] = {
+        ...item("claim-prerequisite", `${service}: ${kind} ${name}${version ? ` ${version}` : ""}`, ok, detail),
+        claims, duration_ms: Math.round(performance.now() - start),
+      };
+    }
+  }
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(4, probes.length) }, worker));
+  return [...rows, ...unknown];
+}
+
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], claimCeiling }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], runtimeChecks = {}, claimCeiling }) {
+  const startedAt = performance.now();
+  const timings = {};
   const trial = mode === "trial"; // bin/check-environment.mjs --trial: runs a valid recipe that has no approval yet; only that script passes it
   const environment = [];
   const aliases = Object.keys(repos).sort();
@@ -239,6 +303,11 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           environment.push(rows ? serviceItem(name, rows, alias && label(alias)) : item("service", name, false, "the deployment did not start", alias && label(alias)));
         }
         if (deploymentId && rows && !stopFailed) {
+          timings.setup_and_deployment_ms = Math.round(performance.now() - startedAt);
+          const prerequisitesStarted = performance.now();
+          environment.push(...await checkPrerequisites(store, runId, deploymentId, runtimeChecks, claimCeiling));
+          timings.prerequisites_ms = Math.round(performance.now() - prerequisitesStarted);
+          const verificationStarted = performance.now();
           const executed = new Map();
           for (const obligation of verification) {
             const row = await verificationItem(obligation, async (definition) => {
@@ -248,6 +317,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
             });
             environment.push(row);
           }
+          timings.verification_ms = Math.round(performance.now() - verificationStarted);
         }
       } else {
         for (const { name, alias } of listed) environment.push(item("service", name, false, "no deployment model", label(alias)));
@@ -256,6 +326,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
   } catch (err) {
     environment.push(item("preflight", "internal", false, tail(err.message)));
   } finally {
+    const cleanupStarted = performance.now();
     if (store && deploymentId && !stopFailed) {
       try {
         await store.stop(runId, deploymentId);
@@ -269,6 +340,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
     fs.rmSync(tmp, { recursive: true, force: true });
     const failed = environment.some((e) => !e.ok);
     if (!failed) fs.rmSync(logs, { recursive: true, force: true });
+    timings.cleanup_ms = Math.round(performance.now() - cleanupStarted);
   }
-  return { ok: environment.every((e) => e.ok), environment, base, recipes, ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
+  return { ok: environment.every((e) => e.ok), environment, base, recipes, timings: { ...timings, total_ms: Math.round(performance.now() - startedAt) }, ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
 }
