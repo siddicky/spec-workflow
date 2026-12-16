@@ -217,13 +217,13 @@ Cost: one review call plus one attest call per batch of fixes, usually two or th
 
 ## 4. Approval gate
 
-Write the known issues first: `.claude/specs/<slug>.known-issues.md` (create it; append when it exists, ids continue), one row per finding recorded `[EDGE]` and per accepted residual, in the format of spec-deep-dive section 6 (`| KI | From | Trigger | Signal in production | Fix if it happens | Status |`, `From` = `plan F-NNN`, status `open`). It is a separate file because the plan is hash-locked once a build starts and the wave gates append to the same list. The approval question states the count and the three most likely ones ("Approving ships with N known issues").
+Prepare the known-issue rows before asking for approval. Write them to `.claude/specs/<slug>.known-issues.md` after closing the review. Continue the IDs if the file exists. Include a row for every finding recorded `[EDGE]` and every accepted residual, in the format of spec-deep-dive section 6 (`| KI | From | Trigger | Signal in production | Fix if it happens | Status |`, `From` = `plan F-NNN`, status `open`). It is a separate file because the plan is hash-locked once a build starts and the wave gates append to the same list. The approval question states the count and the three most likely ones ("Approving ships with N known issues").
 
 Prepare a **Review record** for the approval question. Append it after closing the run. Include run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `carry_from` run id if any; late findings (each F-id, severity, title); escalated rejections (each id and the user's ruling); the confirmation scope; `coverage_not_independent` if any lens ran in-session; unreviewed residue; the known-issues file path and its count; lane count, flagged if under 3.
 
 `AskUserQuestion`: **Approve (Recommended)** · **Request changes** · **Cancel** (when gate is `OPEN`).
 
-- **Under `--auto`:** when the gate is **`OPEN`** (and in advisory mode with no unresolved blockers), print the full review record and known-issues count, log `[auto] Selected recommended: Approve (gate OPEN)`, finalize the review below, then set the plan status to `> Status: APPROVED by user on <YYYY-MM-DD> (auto-approved via --auto; gate OPEN)`, and return to `spec-flow`.
+- **Under `--auto`:** when the gate is **`OPEN`** (and in advisory mode with no unresolved blockers), print the full review record and known-issues count, log `[auto] Selected recommended: Approve (gate OPEN)`, finalize the review below, then write the known issues and Review record and set the plan status to `> Status: APPROVED by user on <YYYY-MM-DD> (auto-approved via --auto; gate OPEN)`. Return to `spec-flow`.
 - Gate HELD in combo/adversary: Approve is an override. Say so in the question, **always pause and ask the operator even under `--auto`**, and record the override in the plan.
 - Request changes: small edits → apply, list as unreviewed; material changes → another cycle if the cap allows. Then ask again.
 

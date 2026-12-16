@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PassThrough } from "node:stream";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   tmpRoot, write, read, git, makeRepo, makeWorkspace, writePlan, claimsOf, runtimeFor, execRules, createNewRulesBuild,
@@ -510,5 +511,50 @@ test("preflight blocks missing doc and version prerequisites without running the
     assert.ok(dock.calls().some((call) => call.argv?.includes("/usr/local/bin/ffmpeg") && call.argv.at(-1) === "-version"));
     assert.ok(result.timings.prerequisites_ms >= 0);
     assert.equal(fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json")), false);
+  } finally { dock.setControl({}); }
+});
+
+test("implementation status asks for manual runtime claims before recording the lane and merge", async () => {
+  const repo = makeRepo(root, "manual-claim-order", { stateDir });
+  const procedure = { phase: "each_merge", service: "web", argv: ["echo", "AC-1: ok"], expected: "AC-1: ok", observation: "AC-1 holds" };
+  const run = await createNewRulesBuild(tools, root, {
+    name: "manual-claim-order", repo, plan_opts: { steps: 1 },
+    runtime: { checks: {}, manual_checks: { "AC-1": procedure } },
+  });
+  await tools.route_wave.run({ run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
+  const lane = await tools.assign_lane_iteration.run({ run_id: run.run_id, task_id: "T-1" });
+  const done = spawnSync("/bin/sh", ["-c", lane.command], {
+    encoding: "utf8", env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: "mkdir -p src && echo 1 > src/f1.txt" },
+  });
+  assert.equal(done.status, 0, done.stderr);
+  const status = await tools.impl_status.run({ run_id: run.run_id });
+  const action = status.next_actions.find(({ tool }) => tool === "record_lane_iteration");
+  assert.equal(action.mechanical, false);
+  assert.deepEqual(action.runtime_evidence[0].deployment.args, { run_id: run.run_id, lane_id: lane.lane_id });
+  const { phase, ...definition } = procedure;
+  assert.deepEqual(action.runtime_evidence[0].before.args, { ...definition, run_id: run.run_id, claim: "AC-1", verdict: "verified" });
+
+  const prove = async ({ deployment, before }) => {
+    const deployed = await tools.start_deployment.run(deployment.args);
+    const args = { ...before.args, deployment_id: deployed.deployment_id };
+    try {
+      const evidence = await tools.run_claim_check.run(args);
+      assert.equal(evidence.outcome, "verified");
+    } finally { await tools.stop_deployment.run({ run_id: run.run_id, deployment_id: deployed.deployment_id }); }
+  };
+  dock.setControl({ exec: execRules(["AC-1"]) });
+  try {
+    await prove(action.runtime_evidence[0]);
+    const ready = await tools.impl_status.run({ run_id: run.run_id });
+    assert.equal(ready.next_actions.find(({ tool }) => tool === "record_lane_iteration").mechanical, true);
+    await tools.record_lane_iteration.run(action.args);
+    await D.attest(run, lane.lane_id, "T-1");
+    await D.assignMerge(run);
+    const merged = await tools.impl_status.run({ run_id: run.run_id });
+    const record = merged.next_actions.find(({ tool }) => tool === "record_wave_merge");
+    assert.equal(record.mechanical, false);
+    assert.deepEqual(record.runtime_evidence[0].deployment.args, { run_id: run.run_id });
+    await prove(record.runtime_evidence[0]);
+    assert.equal((await tools.record_wave_merge.run(record.args)).all_checks_passed, true);
   } finally { dock.setControl({}); }
 });

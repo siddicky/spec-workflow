@@ -44,15 +44,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -1419,9 +1419,31 @@ const taskNames = (task, file) => typeof task.names_text === "string"
   : stepNames(task.step_text, file);
 // The routing form: the paths a task declares are stored on it at parse time (task.files), for the same reason as names_text. A
 // task without the field (an open run's saved state, or a task made by the harness, whose step_text is whole) falls back to step_text.
+function tapFailureSignature(check, logRoot) {
+  if (!check.log || !logRoot || !nodeFailedEntries) return null;
+  try {
+    const log = fs.realpathSync(check.log);
+    const root = fs.realpathSync(logRoot);
+    if (!log.startsWith(root + path.sep)) return null;
+    const stat = fs.statSync(log);
+    if (!stat.isFile() || stat.size > 512 * 1024) return null;
+    const text = fs.readFileSync(log, "utf8");
+    const failures = nodeFailedEntries(text);
+    // The final counters show the log ran to completion. Skip wrapper and
+    // infrastructure failures. Ordinary acceptance rows may have no saved signatures.
+    const lines = text.split("\n");
+    if (!failures?.bodies || failures.wrappers || !lines.some((line) => line.trimEnd() === `# fail ${failures.bodies}`) ||
+        !lines.some((line) => /^# duration_ms [0-9.]+$/.test(line.trimEnd()))) return null;
+    const normalized = lines.filter((line) => !/^(?: +duration_ms:|# duration_ms) [0-9.]+$/.test(line.trimEnd())).join("\n");
+    return sha256(normalized);
+  } catch {
+    return null;
+  }
+}
+
 // Commands with identical, complete failure evidence on the same tree can
 // share a repair. Preserve the commands because each must pass independently.
-export function groupVerificationFailures(rows, deltas = new Map()) {
+export function groupVerificationFailures(rows, deltas = new Map(), logRoot = null) {
   const commands = new Map();
   for (const row of rows) {
     if (!commands.has(row.cmd)) commands.set(row.cmd, []);
@@ -1433,9 +1455,12 @@ export function groupVerificationFailures(rows, deltas = new Map()) {
     const signatures = checks.map((check) => {
       const evidence = check.failure_evidence;
       if (delta?.refused || check.acceptance_valid === false || check.non_run || check.timed_out ||
-          check.exit !== 1 || !evidence?.complete || evidence.truncated || evidence.infrastructure_failure) return null;
+          check.exit !== 1 || evidence?.truncated || evidence?.infrastructure_failure) return null;
+      const tapSignature = tapFailureSignature(check, logRoot);
+      if (tapSignature) return `tap:${tapSignature}`;
+      if (!evidence?.complete) return null;
       const sigs = [...new Set(delta?.new_sigs ?? evidence.sigs ?? [])].sort();
-      return sigs.length ? JSON.stringify(sigs) : null;
+      return sigs.length && sigs.every((line) => !line.includes("[redacted")) ? JSON.stringify(sigs) : null;
     });
     const sameFailure = signatures[0] && signatures.every((signature) => signature === signatures[0]);
     const key = sameFailure ? JSON.stringify([checkRepo(cmd), signatures[0]]) : cmd;
@@ -7549,6 +7574,29 @@ export function registerImplTools(tools, H) {
     }
   };
 
+  function mergeRuntimeProof(s, wave, result) {
+    if (!s.runtime || result.errors?.length || result.conflicts?.length) return { claims: [], passing: false };
+    const manifest = readJson(wave.merge_assigned.manifest_file, "merge manifest");
+    const rows = Object.values(manifest.checks).flat().filter((row) => !s.repro_container?.on || !row.repro || row.ac);
+    const deferred = new Set(wave.merge_assigned.deferred_merge_checks?.map((check) => check.ac));
+    const completed = liveAcs(s).filter((ac) => !deferred.has(ac.ac) && !openTasks(s).some((task) => deliversAcs(task).includes(ac.ac)));
+    const claims = withoutFinalManual(s, [
+      ...Orb.runtimeClaims(liveAcs(s), [...rows, ...completed]),
+      ...(s.manual_verification ?? []),
+      ...uncheckedPlanSteps(s).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id),
+    ]);
+    // A failure already present on the base still allows the runtime checks.
+    const baseline = s.verification_baseline ?? (Array.isArray(result.baseline)
+      ? { checks: result.baseline.map((row) => ({ ...row, sigs: row.sigs ?? [] })) } : null);
+    const verified = (result.verification ?? []).every((row) => {
+      if (checkOk(row)) return true;
+      const delta = row.exit !== 0 ? verificationDelta(s, baseline, row) : null;
+      return delta && !delta.refused && delta.new_sigs.length === 0;
+    });
+    const passing = verified && [...(result.merge_checks ?? []), ...(result.local_checks ?? []), ...(result.activated_verification ?? [])].every(checkOk);
+    return { claims, passing };
+  }
+
   tools.record_wave_merge = {
     description:
       "Record the wave merge from wave-merge's result.json. The tracker runs configured runtime checks automatically. For a manual claim due at this merge, run_claim_check on the merged target before recording. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
@@ -7648,22 +7696,8 @@ export function registerImplTools(tools, H) {
       const heads = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].head_sha])) : null;
       const bases = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].base_sha])) : null;
       const expected = heads ?? r.head_sha;
-      let claims = [];
-      if (pre.runtime && !(r.errors?.length || r.conflicts?.length)) {
-        const manifest = readJson(initialWave.merge_assigned.manifest_file, "merge manifest");
-        const rows = Object.values(manifest.checks).flat().filter((row) => !pre.repro_container?.on || !row.repro || row.ac);
-        const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
-        claims = Orb.runtimeClaims(liveAcs(pre), [...rows, ...liveAcs(pre).filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
-        claims.push(...(pre.manual_verification ?? []));
-        claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
-        claims = withoutFinalManual(pre, claims);
-        // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
-        // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
-        const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
-        const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
-        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? []), ...(r.activated_verification ?? [])].every(checkOk))
-          await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims, onProgress);
-      }
+      const { claims, passing: hostChecksPass } = mergeRuntimeProof(pre, initialWave, r);
+      if (hostChecksPass && claims.length) await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims, onProgress);
       let reproProof = null;
       if (pre.repro_container?.on && (r.merge_checks ?? []).some((row) => namedRepros(row).length)) {
         const target = implRuntimeTarget(pre, null, expected);
@@ -7815,7 +7849,7 @@ export function registerImplTools(tools, H) {
       wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2;
       const unownedFailures = failing.filter(({ cmd }) => !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
-      for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas)) {
+      for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
         const repairs = group.map(([cmd, rows]) => {
           const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
           const judged = deltas.get(cmd);
@@ -9176,6 +9210,55 @@ export function registerImplTools(tools, H) {
     return out;
   };
 
+  function guideManualRuntimeChecks(s, actions) {
+    const manual = s.runtime?.manual_checks ?? {};
+    if (!Object.keys(manual).length) return actions;
+    for (const action of actions) {
+      try {
+        let claims;
+        let target;
+        let laneId;
+        if (action.tool === "record_lane_iteration") {
+          const lane = laneOf(s, action.args.lane_id);
+          const task = taskOf(s, lane.task_id);
+          const result = readJson(path.join(lane.out_dir, "result.json"), "iteration result");
+          if (!result.all_passed || !result.checks.every(checkOk)) continue;
+          claims = withoutFinalManual(s, laneRuntimeClaims(s, task, result.checks));
+          laneId = lane.id;
+          target = implRuntimeTarget(s, laneId, result.head_sha);
+        } else if (action.tool === "record_wave_merge" && !activeMergeJob(s.run_id)) {
+          const wave = curWave(s);
+          const result = readJson(wave.merge_assigned.result_path, "wave-merge result");
+          const proof = mergeRuntimeProof(s, wave, result);
+          if (!proof.passing) continue;
+          claims = proof.claims;
+          const head = multi(s) ? Object.fromEntries(repoIds(s).map((id) => [id, result.repos[id].head_sha])) : result.head_sha;
+          target = implRuntimeTarget(s, null, head);
+        } else continue;
+        const pending = [...new Set(needsReceipt(s, claims))].filter((claim) => Object.hasOwn(manual, claim));
+        if (!pending.length) continue;
+        const { missing } = runtimeReceiptSet(s, target, pending);
+        if (!missing.length) continue;
+        action.mechanical = false;
+        action.runtime_evidence = missing.map((claim) => {
+          const { phase, prerequisites, ...definition } = manual[claim];
+          return {
+            target: target.key,
+            deployment: { tool: "start_deployment", args: { run_id: s.run_id, ...(laneId ? { lane_id: laneId } : {}) } },
+            before: {
+              tool: "run_claim_check",
+              args: { ...definition, run_id: s.run_id, claim, verdict: "verified" },
+              needs: "Use the deployment_id for this exact target.",
+            },
+          };
+        });
+      } catch {
+        // Status is read-only guidance. The record call still validates the artifact and target.
+      }
+    }
+    return actions;
+  }
+
   tools.impl_status = {
     description:
       "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), completion_blockers (every reason close_impl_run outcome=complete would refuse now, in order: its refusal names the first; [] once the run is closed), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
@@ -9311,7 +9394,7 @@ export function registerImplTools(tools, H) {
         // the same steps as {tool, args, mechanical, why} for a dispatcher: mechanical means no judgement is needed (assign or
         // record a lane iteration or attest, route_wave with candidates, assign or record a wave merge). A hint that only
         // waits for a running worker has no entry
-        next_actions: open ? OR.nextActions(s.run_id, next, { replanTasks: new Set(replan.map((r) => r.task)), paused: Boolean(s.pause) }) : [],
+        next_actions: open ? guideManualRuntimeChecks(s, OR.nextActions(s.run_id, next, { replanTasks: new Set(replan.map((r) => r.task)), paused: Boolean(s.pause) })) : [],
       };
   }
 

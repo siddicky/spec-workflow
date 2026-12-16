@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { tmpRoot } from "./helpers/realign.mjs";
 import { groupVerificationFailures, selectWave } from "../server/impl.mjs";
 import { prerequisiteProbes } from "../server/env-preflight.mjs";
 import { prerequisiteProblem } from "../server/orbstack.mjs";
@@ -51,4 +54,32 @@ test("preflight deduplicates prerequisites by service and keeps version and unkn
   assert.equal(prerequisiteProblem(prerequisites), null);
   assert.ok(prerequisiteProblem({ files: ["../secret"] }));
   assert.ok(prerequisiteProblem({ executables: [{ name: "ffmpeg", version: "[.*" }] }));
+});
+
+test("a verification command and a local check can share a repair using the complete TAP logs", () => {
+  const root = tmpRoot("rt-grouped-tap-");
+  const failure = (message, ms) => [
+    "TAP version 13",
+    "not ok 1 - P-6.1 clean fixture exits 0",
+    "  ---",
+    `  duration_ms: ${ms}`,
+    "  location: 'test/readonly.test.mjs:38:1'",
+    "  failureType: 'testCodeFailure'",
+    `  error: '${message}'`,
+    "  ...",
+    "1..1",
+    "# tests 1",
+    "# fail 1",
+    `# duration_ms ${ms + 1}`,
+    "",
+  ].join("\n");
+  const row = (cmd, ms, message = "invalid fixture") => {
+    const log = path.join(root, `${cmd}.log`);
+    fs.writeFileSync(log, failure(message, ms));
+    return { cmd, log, exit: 1 };
+  };
+  const checks = [row("full", 930), row("local", 928), row("unrelated", 928, "unexpected output")];
+  checks[0].failure_evidence = { complete: true, sigs: ["ERR_ASSERTION"] };
+  const grouped = groupVerificationFailures(checks, new Map(), root);
+  assert.deepEqual(grouped.map((group) => group.map(([cmd]) => cmd)), [["full", "local"], ["unrelated"]]);
 });

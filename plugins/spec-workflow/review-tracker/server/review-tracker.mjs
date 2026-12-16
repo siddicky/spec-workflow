@@ -1197,10 +1197,14 @@ function continuationDiff(source, { baseDir, stored, snapshot, lanes, confirmati
   const unconfirmed = new Set(source.gate_at_close.unconfirmed_must_fix ?? []);
   if (G.defectViews(source).some((defect) => unconfirmed.has(defect.id) && !(defect.fix?.seq > target.seq))) return null;
 
-  const from = snapshotCopy(source.base_dir, target.snapshot);
-  if (!from || crypto.createHash("sha256").update(fs.readFileSync(from)).digest("hex") !== target.snapshot) return null;
-  const fromCopy = storeSnapshot(baseDir, target.snapshot, from).copy;
-  return { from: target.snapshot, to: snapshot, cmd: `diff -u ${shq(fromCopy)} ${shq(stored.copy)}` };
+  try {
+    const from = snapshotCopy(source.base_dir, target.snapshot);
+    if (!from) return null;
+    const fromCopy = storeSnapshot(baseDir, target.snapshot, from).copy;
+    return { from: target.snapshot, to: snapshot, cmd: `diff -u ${shq(fromCopy)} ${shq(stored.copy)}` };
+  } catch {
+    return null;
+  }
 }
 
 // Verify that artifact_path hashes to the snapshot (sha256 of the bytes, as `shasum -a 256`) and keep a copy.
@@ -1220,7 +1224,9 @@ function storeSnapshot(baseDir, snapshot, artifactPath) {
   const dir = path.join(baseDir, "review-run", "snapshots");
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, `${sha}.md`);
-  if (!fs.existsSync(dest)) atomicWrite(dest, buf);
+  let copy;
+  try { copy = fs.readFileSync(dest); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  if (!copy?.equals(buf)) atomicWrite(dest, buf);
   return { artifact_path: file, copy: dest };
 }
 
@@ -4126,6 +4132,7 @@ tools.gate_status = {
         saveRun(state);
       }
     } else {
+      if (state.gate_at_close) g.gate_at_close = state.gate_at_close;
       g.warnings.push("run is closed — evaluation is informational only, not an execution authorization");
     }
     // the cycle's review lanes are not out yet: they review this revision, so their diff command moved with it
@@ -4145,6 +4152,7 @@ function nextActions(state) {
   const res = nextActionsCore(state);
   let source;
   let receipts;
+  let pins;
   const choices = (claim, verdicts) => {
     if (!source) {
       try {
@@ -4162,8 +4170,19 @@ function nextActions(state) {
   for (const action of res.now) {
     if (state.runtime && action.tool === "adjudicate") {
       action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
-      action.runtime_obligation_pins = [...gatedPlanPins(state)];
+      action.runtime_obligation_pins = [...(pins ??= gatedPlanPins(state))];
       action.needs = "For an existing behavior, resolve the applicable runtime_evidence entry before adjudication. For a proposed behavior, bind a pin in the gated plan.";
+    }
+    if (state.runtime && action.tool === "assign_task" && action.args.kind === "attest") {
+      action.runtime_evidence = (action.args.finding_ids ?? []).flatMap((id) => {
+        const defect = G.defectOf(state, id);
+        if (!defect || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation))) return [];
+        if (state.skeleton_stage === "pr" && !defect.fix_landed) return [];
+        const verdicts = defect.fix_landed ? ["contradicted", "verified"] : ["verified", "contradicted"];
+        return [{ finding_id: id, choices: choices(id, verdicts) }];
+      });
+      if (action.runtime_evidence.length) action.evidence_guidance =
+        "Before recording an attestation, use a current receipt for the chosen stance. FIXED needs a contradicted replay of the baseline assertion or the build's verified finding-check receipt.";
     }
     if (action.tool === "reconcile_review") {
       const { lane } = action.args;
@@ -4523,6 +4542,7 @@ tools.status = {
       run_id: state.run_id,
       name: state.name,
       status: state.status,
+      ...(state.gate_at_close ? { gate_at_close: state.gate_at_close } : {}),
       syntheses: synthesisPaths(state),
       mode: state.mode,
       gate_rule: state.gate_rule,

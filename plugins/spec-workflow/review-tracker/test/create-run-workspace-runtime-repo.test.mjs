@@ -113,6 +113,7 @@ test("close_run persists the evaluated revision and refuses to finalize after a 
   assert.equal(result.gate_at_close.gate, gate.gate);
   write(ctx.plan, plan + "\n## Review record\n");
   assert.equal(read(created.tracker_file).gate_at_close.gate, gate.gate);
+  assert.equal((await tools.status.run({ run_id: created.run_id })).gate_at_close.gate, "OPEN");
 });
 
 test("assign_task renders the current skeleton from prompt_values", async () => {
@@ -186,7 +187,8 @@ test("a capped plan review can carry the ledger into a verified cycle-one diff",
   const next = await tools.gate_status.run({ run_id: followup.run_id });
   assert.equal(next.gate, "HELD");
   await tools.close_run.run({ run_id: followup.run_id, reason: "fixture cleanup" });
-  const unverified = await tools.create_run.run({ ...config, snapshot, carry_from: followup.run_id, continue_confirmation: true });
+  write(prior.snapshot_copy, "damaged prior copy");
+  const unverified = await tools.create_run.run({ ...config, snapshot, carry_from: prior.run_id, continue_confirmation: true });
   assert.equal(unverified.plan_diff_cmd, undefined);
   assert.match(unverified.warnings.join(" "), /full plan/);
 });
