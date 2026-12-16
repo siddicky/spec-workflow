@@ -1737,6 +1737,17 @@ export function normaliseReproPath(raw) {
   return { file: f };
 }
 
+// A hand-written container check over a test runner's JSON report that reads only `success:true` or counts the report's
+// file records (`assertionResults`) passes a run in which no test executed (AC-14 gate finding F-001). Warned at creation;
+// the structured form ({runner, files[, pins]}) generates the strict predicate instead.
+export function weakReportPredicates(runtime) {
+  return Object.entries(runtime?.checks ?? {}).flatMap(([claim, def]) => {
+    const text = Array.isArray(def?.argv) ? def.argv.join(" ") : "";
+    const weak = /success.{0,3}:\s*true|grep\s+-o\s+['"]?assertionResults/.test(text) && !/numPassedTests|status.{0,4}passed/.test(text);
+    return weak ? [`runtime.checks[${claim}]: its predicate reads success:true or counts the report's test-file records, never passed tests, so a run in which no test executed passes; use the structured form {runner: "encore-vitest" | "vitest", files[, pins]}`] : [];
+  });
+}
+
 // A CMD is one line that names the file it runs (its path, its name or directory, or its stem): a command that names
 // nothing of the file runs more than that file, and its failure would say nothing about the defect.
 export function reproCmdProblem(cmd, file) {
@@ -3533,6 +3544,7 @@ export function registerImplTools(tools, H) {
   };
 
   function buildProblems(cfg, parsed, repos) {
+    if (Array.isArray(parsed.warnings)) for (const w of weakReportPredicates(cfg.runtime)) if (!parsed.warnings.includes(w)) parsed.warnings.push(w);
     cfg.engineeringProfile = engineeringProfiles(cfg.planText, parsed.acs, parsed.tasks);
     const problems = [...cfg.engineeringProfile.problems, ...parsed.problems];
     if (cfg.proposalGate && cfg.discretionaryBudget > 0)

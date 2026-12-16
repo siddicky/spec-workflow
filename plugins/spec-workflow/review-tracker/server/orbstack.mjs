@@ -1930,7 +1930,7 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
 
 export const runtimeProperty = {
   type: "object",
-  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification. Declare container prerequisites as files and executables (names or {name, version, version_arg?}).",
+  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification; a Vitest check uses {service, runner: encore-vitest or vitest, files, cwd?, prefix?, pins?, expected, observation} instead of argv, and passes only when every file has at least 1 passed test and none failed, skipped, todo or pending (each pin: its titled test passed). Declare container prerequisites as files and executables (names or {name, version, version_arg?}).",
   properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" }, manual_checks: { type: "object", description: "claim ID to procedure for producing its revision-bound OrbStack receipt manually" } },
 };
 
