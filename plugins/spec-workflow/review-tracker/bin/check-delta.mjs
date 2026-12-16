@@ -1044,6 +1044,19 @@ export function reportedTestFailure(output) {
   return false;
 }
 
+// One or more Vitest runs' summaries: each " Test Files  ... (N)" row followed by its "      Tests  ... (N)" row.
+// Returns { executed, selected } summed over the runs, or null when the text has no such summary.
+export function vitestSummary(text) {
+  const runs = [...String(text ?? "").matchAll(/^[ \t]*Test Files[ \t]+[^\n]*\(\d+\)[ \t]*\r?\n[ \t]*Tests[ \t]+([^\n]*?)\((\d+)\)[ \t]*$/gm)];
+  if (!runs.length) return null;
+  let executed = 0, selected = 0;
+  for (const [, counts, total] of runs) {
+    for (const [, n, what] of counts.matchAll(/(\d+)\s+(passed|failed|skipped|todo|expected fail|fail)\b/g)) if (what === "passed" || what === "failed") executed += Number(n);
+    selected += Number(total);
+  }
+  return { executed, selected };
+}
+
 export function checkResult(check, row, { revision = null, cwd = null, environment = null, output } = {}) {
   let text = "";
   try { text = stripAnsi(String(output ?? fs.readFileSync(row.log, "utf8"))); } catch {}
@@ -1086,6 +1099,13 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
       const files = nodeFileEntries(text, check.cmd, check.require_ran === true);
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
+  }
+  if (executed === null) {
+    // Vitest's summary: read the anchored "Tests" row only (passed + failed run; skipped/todo did not). The "Test Files"
+    // row above it counts files, and a file whose tests were all skipped is still "passed" there, so the generic
+    // "N passed" patterns below would credit files as tests (AC-14 gate A1: 18 run, 19 credited; 522 run, 546 credited).
+    const vitest = vitestSummary(text);
+    if (vitest) { adapter = "vitest"; executed = vitest.executed; selected = vitest.selected; }
   }
   if (executed === null) {
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);

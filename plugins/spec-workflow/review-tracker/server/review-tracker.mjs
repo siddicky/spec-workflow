@@ -1348,9 +1348,18 @@ function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, cu
   const receipt = runtimeStore.evidence(state.run_id, id);
   const { target, source } = current();
   if (!receipt || (!stored && receipt.target !== target.key) || receipt.claim !== claim || receipt.outcome !== outcome ||
-      JSON.stringify(receipt.source) !== JSON.stringify(source))
-    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target ${target.key}; run run_claim_check and cite its E- id`,
+      JSON.stringify(receipt.source) !== JSON.stringify(source)) {
+    // say why the cited id did not qualify: sessions re-sent the same call many times on the bare rule
+    const why = !id ? (/\bE-[0-9a-f]{4,31}\b/.test(evidence ?? "") ? "the evidence cites an abbreviated E- id; cite the full 32-hex id run_claim_check returned"
+        : "the evidence cites no E- id (prose and file reads do not count on a runtime run)")
+      : !receipt ? `${id} is not a receipt of this run`
+      : receipt.claim !== claim ? `${id} was taken for claim ${receipt.claim}; run run_claim_check with claim ${claim}`
+      : receipt.outcome !== outcome ? `${id} is ${receipt.outcome}; this call needs a ${outcome} receipt`
+      : !stored && receipt.target !== target.key ? `${id} was taken on ${receipt.target}, not the current target`
+      : `${id} was taken on another source than the current review target (the files changed since)`;
+    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target ${target.key}; run run_claim_check and cite its E- id (${why})`,
       reviewEvidenceAction(state, target, claim, outcome));
+  }
   return receipt;
 }
 
@@ -2590,6 +2599,55 @@ function routeAuxAssignment(state, laneName, lane, taskId, kind, findings) {
   return decision;
 }
 
+// The default attest/propose prompt, rendered when assign_task gets no prompt_file: the findings with their claims, what
+// the lane is pointed at, and the output contract record_result parses. On a runtime run it names the receipt ids a FIXED
+// line may cite (the adoption baseline, and on a gate run the build's merge-recorded finding check), because a FIXED line
+// without its E- id is refused and costs a second paid attestation.
+function mergeRecordedChecks(state, id) {
+  if (!state.gate_for) return [];
+  try {
+    const build = loadRun(state.gate_for, { kind: "implement" });
+    return [...new Set((build.waves ?? []).map((w) => w.merge?.runtime_evidence?.[id]).filter(Boolean))];
+  } catch { return []; }
+}
+
+function renderAuxPrompt(state, kind, findings) {
+  const out = [];
+  const target = state.gate_for ? `the merged head ${gatedSnapshot(state) ?? "(not recorded)"} of build ${state.gate_for}` :
+    state.artifact_path ? `${state.artifact_path}${gatedSnapshot(state) ? ` (revision ${gatedSnapshot(state)})` : ""}` : gatedSnapshot(state) ? `revision ${gatedSnapshot(state)}` : "the reviewed artifact";
+  out.push(kind === "attest"
+    ? `# Cross-examination (cycle ${state.cycle})\n\nCheck each finding below against ${target}. Read or run what you need; do not trust the description.`
+    : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
+  if (kind === "attest" && state.runtime)
+    out.push("This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
+  for (const f of findings) {
+    const d = G.defectOf(state, f.id);
+    const fix = d.disposition === "ADOPTED";
+    const lines = [`## ${f.id} (${d.severity ?? f.severity}, ${d.disposition ?? "unadjudicated"})`, "", f.description];
+    if (f.ref) lines.push(`- ref: ${f.ref}`);
+    for (const key of ["scope_ref", "trigger", "consequence", "evidence"]) if (f.claim?.[key]) lines.push(`- ${key}: ${f.claim[key]}`);
+    if (f.repro) lines.push(`- repro: ${f.repro}`);
+    if (f.fix) lines.push(`- suggested fix: ${f.fix}`);
+    if (kind === "attest") {
+      lines.push("", fix
+        ? `Answer \`ATTEST ${f.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` (its fix has landed: does the original claim still hold?).`
+        : `Answer \`ATTEST ${f.id}: CONFIRM|REFUTE|CANNOT-VERIFY — evidence\` (is the claim true?).`);
+      if (state.runtime && fix) {
+        // only receipts the tracker will take: a merge-recorded finding check valid on this head; otherwise a fresh replay
+        let usable = [];
+        try { usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt); } catch {}
+        if (usable.length) lines.push(`A FIXED line may cite ${usable.join(" or ")} verbatim (the build's finding check on this head), e.g. \`ATTEST ${f.id}: FIXED — ${usable[0]}: <what it shows>\`.`);
+        if (f.runtime_disposition) lines.push(`${usable.length ? "Or" : "A FIXED line needs"} a replay of the adoption command ${f.runtime_disposition} with run_claim_check (claim ${f.id}, verdict contradicted, the line it prints now as expected, which must differ from the adoption line); cite the new E- id.`);
+      }
+    }
+    out.push(lines.join("\n"));
+  }
+  out.push(kind === "attest"
+    ? "## Output\n\nOne line per finding, each on its own line starting at column 1, exactly:\n\n`ATTEST F-NNN: STANCE — evidence`\n\nSTANCE is CONFIRM, REFUTE or CANNOT-VERIFY for an open finding and FIXED, PARTIAL or NOT-FIXED for an adopted one. A REFUTE needs evidence."
+    : "## Output\n\nFor each finding: a heading with its id, then the patch as a unified diff or exact replacement blocks. Nothing else is applied.");
+  return out.join("\n\n") + "\n";
+}
+
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
     throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
@@ -2605,11 +2663,17 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   }
   // Each aux task has its own id: a lane can run several at once (one per batch of findings),
   // and recording one never touches another. No slot, so no force needed to assign the next.
-  const promptFile = checkPromptFile(state, params.prompt_file);
   const attempt =
     lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + lane.aux_tasks.filter((t) => t.kind === kind).length + 1;
   const dir = reviewCycleDir(state, lane);
   fs.mkdirSync(dir, { recursive: true });
+  // no prompt_file: render the default prompt (findings + output contract) into the cycle dir
+  const rendered = params.prompt_file === undefined;
+  let promptFile;
+  if (rendered) {
+    promptFile = path.join(dir, `${kind}-${laneSlug(laneName)}-${crypto.randomUUID()}.prompt.md`);
+    atomicWrite(promptFile, renderAuxPrompt(state, kind, findings));
+  } else promptFile = checkPromptFile(state, params.prompt_file);
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.md`));
   const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.err`));
   if (params.command !== undefined && params.output_file === undefined)
@@ -2652,6 +2716,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     prompt_file: promptFile,
     output_file: outputFile,
     err_file: errFile,
+    ...(rendered ? { prompt_rendered: true } : {}),
     output_contract:
       kind === "attest"
         ? "one line per finding: `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` (open findings) or `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence` (adopted fixes); record_result kind=attest parses them"
@@ -2662,14 +2727,14 @@ function assignAuxTask(state, laneName, lane, params, kind) {
 
 tools.assign_task = {
   description:
-    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
+    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). For attest/propose, prompt_file is optional: without it the tracker renders the prompt from finding_ids. Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
   schema: {
     type: "object",
     required: ["run_id", "lane"],
     properties: {
       run_id: { type: "string" },
       lane: { type: "string", description: "lane id as created (<cli> or <cli>-<tag>)" },
-      prompt_file: { type: "string", description: "An existing prompt. For review tasks, prompt_values can render the current skeleton instead." },
+      prompt_file: { type: "string", description: "An existing prompt. For review tasks, prompt_values can render the current skeleton instead. For attest/propose, leave it out and the tracker renders one from finding_ids (each finding's claim, the stance to answer, the receipt ids a FIXED line may cite, and the ATTEST output contract); a prompt_file you pass replaces that and must carry the same contract" },
       prompt_values: { type: "object", description: "Review only. Map each placeholder name (without braces) to its text. The tracker inserts its ledger when applicable." },
       kind: { type: "string", enum: TASK_KINDS, description: "default review" },
       finding_ids: { type: "array", items: { type: "string" }, description: "required for attest/propose" },
@@ -2876,12 +2941,19 @@ function applyAttestation(state, laneName, att, source, force) {
         const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
         if (att.stance === "FIXED") {
           const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
-          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected)
+          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected) {
+            // Name the receipt that would qualify. A baseline taken on this same source (a rebaseline on the already-fixed
+            // head) can never differ from a replay here, so repeating the replay is pointless (4K F-001, five attempts).
+            const usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt);
+            const sameSource = before && JSON.stringify(before.source) === JSON.stringify(receipt.source) && before.expected === receipt.expected;
             throw new ToolError(
               `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
-              (state.gate_for ? `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks)` : "") +
-              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way`,
+              (sameSource ? `; ${before.evidence_id} was itself taken on this source, so no replay here can differ from it` : "") +
+              (state.gate_for ? usable.length ? `, or cite ${usable.join(" or ")}: the build's verified finding-check receipt for ${f.id} that a wave merge recorded on this merged head`
+                : `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks; no wave merge has recorded a valid one for ${f.id} on this head yet)` : "") +
+              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way, taken on the defective revision, not on the fixed head`,
             );
+          }
         }
       }
     }
@@ -3129,8 +3201,9 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       ids.add(f.local_id);
       if (!SEVERITIES.includes(f.severity)) throw new Error("invalid finding severity");
       for (const field of ["description", "evidence"]) if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
-      if (["MAJOR", "CRITICAL"].includes(f.severity)) for (const field of ["scope_kind", "scope_ref", "trigger", "consequence"]) {
-        if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
+      if (["MAJOR", "CRITICAL"].includes(f.severity)) {
+        const missing = ["scope_kind", "scope_ref", "trigger", "consequence"].filter((field) => typeof f[field] !== "string" || !f[field].trim());
+        if (missing.length) throw new Error(`${f.local_id}: ${missing.join(", ")} required (a ${f.severity} finding needs scope_kind, scope_ref, trigger and consequence; use MINOR or NOTE when they cannot be stated)`);
       }
       if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
       if (f.gate_defect !== undefined && typeof f.gate_defect !== "boolean") throw new Error(`${f.local_id}: gate_defect must be true or false`);
@@ -3220,7 +3293,7 @@ function monotonicNewMapping(state, lane, f, reported, effective, view) {
 }
 
 tools.reconcile_review = {
-  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically. Order on a runtime run (one with a deployment): a rejected or deferred resolution needs its receipt first: run_claim_check with claim=<lane>/<local_id> (e.g. codex/D1) on the current review target, verdict contradicted for rejected and verified for deferred, then cite the returned full E- id in that resolution's evidence. new and duplicate resolutions need none here (ledger_add and adjudicate check theirs).",
   schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" }, user_decision: { type: "string", description: "rejected only: the user's own ruling, quoted, for a finding no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt. Never your own judgment" } } } } } },
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
@@ -3718,9 +3791,15 @@ tools.next_cycle = {
   },
 };
 
+const SCOPE_KINDS = ["requirement", "stakes", "new_scope"];
+const MUST_FIX_CLAIM_FIELDS = ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"];
+const MUST_FIX_CLAIM_HELP =
+  "scope_kind is requirement (breaks an AC or stated requirement), stakes (damage to a listed stake) or new_scope (outside the requirements); scope_ref names that AC, requirement or stake; trigger is the input, state or sequence that makes it fail; consequence is what goes wrong; evidence is what was read or run. Use MINOR or NOTE when these cannot be stated";
+const mustFixField = (what) => `required for CRITICAL/MAJOR (a duplicate_of re-report too): ${what}`;
+
 tools.ledger_add = {
   description:
-    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; a merged finding resolves to the finding that carries it (resolved_from). The re-report counts for the defect: an in_diff one makes it in-diff (it can no longer be a late finding), a higher severity raises it (severity_note), one recorded after its fix landed (carried fixes included) reopens it — fix not landed, new again this cycle (reopened) — and one recorded after it was adjudicated ADJUDICATED-INVALID or STALE makes it unadjudicated again (readjudicate). Record every lane's reports of a cycle before landing fixes. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead.",
+    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; a merged finding resolves to the finding that carries it (resolved_from). The re-report counts for the defect: an in_diff one makes it in-diff (it can no longer be a late finding), a higher severity raises it (severity_note), one recorded after its fix landed (carried fixes included) reopens it — fix not landed, new again this cycle (reopened) — and one recorded after it was adjudicated ADJUDICATED-INVALID or STALE makes it unadjudicated again (readjudicate). Record every lane's reports of a cycle before landing fixes. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead. Order on a runtime run (one with a deployment): a duplicate_of re-report at any severity needs a verified OrbStack receipt for the ORIGINAL finding, so first run_claim_check with claim=<the duplicate_of id>, verdict verified, on the current review target, then pass evidence citing the returned full E- id. A CRITICAL/MAJOR also needs scope_kind, scope_ref, trigger, consequence and evidence (re-reports too).",
   schema: {
     type: "object",
     required: ["run_id", "severity", "description"],
@@ -3728,8 +3807,11 @@ tools.ledger_add = {
       run_id: { type: "string" },
       severity: { type: "string", enum: SEVERITIES },
       description: { type: "string" },
-      scope_kind: { type: "string", enum: ["requirement", "stakes", "new_scope"] },
-      scope_ref: { type: "string" }, trigger: { type: "string", minLength: 1 }, consequence: { type: "string" }, evidence: { type: "string", minLength: 1 },
+      scope_kind: { type: "string", enum: SCOPE_KINDS, description: mustFixField("requirement (breaks an AC or stated requirement), stakes (damage to a listed stake) or new_scope (outside the requirements)") },
+      scope_ref: { type: "string", description: mustFixField("the AC, requirement or stake it breaks, e.g. AC-3") },
+      trigger: { type: "string", minLength: 1, description: mustFixField("the input, state or sequence that makes it fail") },
+      consequence: { type: "string", description: mustFixField("what goes wrong when it triggers") },
+      evidence: { type: "string", minLength: 1, description: mustFixField("what was read or run that shows it") },
       ref: { type: "string" },
       fix: { type: "string" },
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
@@ -3766,8 +3848,17 @@ tools.ledger_add = {
     };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
-      for (const key of ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"]) claim[key] = requireString(params[key], key);
-      if (!["requirement", "stakes", "new_scope"].includes(claim.scope_kind)) throw new ToolError("invalid scope_kind");
+      // name the rule, every missing field and the allowed scope_kind values in one refusal (sessions repeated the one-field form)
+      const missing = MUST_FIX_CLAIM_FIELDS.filter((key) => typeof params[key] !== "string" || !params[key].trim());
+      const badKind = !missing.includes("scope_kind") && !SCOPE_KINDS.includes(params.scope_kind);
+      if (missing.length || badKind)
+        throw new ToolError(
+          `a ${params.severity} finding${params.duplicate_of !== undefined ? " (a duplicate_of re-report too)" : ""} needs ${MUST_FIX_CLAIM_FIELDS.join(", ")}: ${[
+            ...(missing.length ? [`missing ${missing.join(", ")}`] : []),
+            ...(badKind ? [`scope_kind ${JSON.stringify(params.scope_kind)} is not one of ${SCOPE_KINDS.join(" | ")}`] : []),
+          ].join("; ")}. ${MUST_FIX_CLAIM_HELP}`,
+        );
+      for (const key of MUST_FIX_CLAIM_FIELDS) claim[key] = requireString(params[key], key);
     }
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
     // a re-report (duplicate_of) belongs to this cycle; its scope counts for the defect it reports (gate-model view)
@@ -3916,7 +4007,7 @@ function refuseUnansweredDisagreement(state, f, d) {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note).",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],
@@ -4398,7 +4489,7 @@ function nextActionsCore(state) {
           why: `every other lane has examined it: decide (ADOPTED needs evidence for a CRITICAL/MAJOR; ADJUDICATED-INVALID if refuted)${d.reported_again ? `; it was adjudicated ${f.disposition} and then reported again, so adjudicate again with a note` : ""}`,
         });
     }
-    for (const [lane, ids] of byLane) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "cross-examine: agreement between models is weak evidence; ask for CONFIRM/REFUTE with evidence", needs: "prompt_file listing the findings and the ATTEST output contract" });
+    for (const [lane, ids] of byLane) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "cross-examine: agreement between models is weak evidence; ask for CONFIRM/REFUTE with evidence", needs: "nothing more: the tracker renders the attest prompt from finding_ids (or pass prompt_file with the ATTEST output contract)" });
     return { phase: "adjudicate", strategy, now, waiting, gate: null };
   }
 

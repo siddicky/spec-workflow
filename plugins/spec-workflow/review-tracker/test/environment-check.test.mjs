@@ -182,7 +182,8 @@ test("trial: runs setup, tools and one deployment, stops it, and records no appr
   const downs = subs("down");
   const r = await run([repo, "--trial", "--expect", await sha8(repo)]);
   assert.equal(r.code, 0, JSON.stringify(r.json));
-  assert.equal(fs.readFileSync(marker, "utf8"), "x\n");
+  assert.equal(fs.readFileSync(marker, "utf8"), "x\nx\n", "a trial runs setup twice in the same worktree (idempotence check)");
+  assert.ok(r.json.environment.some((x) => x.kind === "setup_rerun" && x.ok));
   assert.equal(subs("up"), ups + 1);
   assert.equal(subs("down"), downs + 1);
   assert.equal(approvedRecipe(stateDir, repo).approved, false);
@@ -283,4 +284,18 @@ test("bin/check-environment.mjs never writes a pass record and records an approv
   const text = fs.readFileSync(new URL("../bin/check-environment.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(text, /writePassRecord/);
   assert.equal((text.match(/recordApproval\(/g) ?? []).length, 1);
+});
+
+test("trial: a setup command that fails on its second run in the same worktree fails the trial with a clear message", async () => {
+  dock.setControl({});
+  // plain mkdir: passes on a fresh tree, fails once the directory exists (the shape of cp -n on macOS)
+  const repo = repoOf("trial-rerun", { files: { ".gitignore": "/gen/\n" }, recipeOverrides: { setup_cmds: ["mkdir gen"] } });
+  const r = await run([repo, "--trial", "--expect", await sha8(repo), "--approve"]);
+  assert.equal(r.code, 1, JSON.stringify(r.json));
+  const first = r.json.environment.find((x) => x.kind === "setup_cmd");
+  const rerun = r.json.environment.find((x) => x.kind === "setup_rerun");
+  assert.equal(first.ok, true);
+  assert.equal(rerun.ok, false);
+  assert.match(rerun.detail, /setup is not idempotent: a second run in the same worktree failed/);
+  assert.equal(approvedRecipe(stateDir, repo).approved, false, "nothing approved");
 });

@@ -44,15 +44,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null, infrastructureFailure = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -6688,6 +6688,7 @@ export function registerImplTools(tools, H) {
       H.requireOpen(pre);
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
+      if (preLane.checks_rerun?.pending) foldChecksRerun(pre, preLane);
       const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
       const receipt = validateIterationReceipt(pre, preLane, r);
       if (!receipt.ok) throw new ToolError(receipt.recordReason ?? receipt.reason);
@@ -6852,6 +6853,7 @@ export function registerImplTools(tools, H) {
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
       lane.history.push({
+        ...(r.checks_rerun ? { checks_rerun: r.checks_rerun } : {}),
         ...attemptEvidence,
         ...(runtimeEvidence ? { runtime_evidence: runtimeEvidence } : {}),
         iter: r.iter,
@@ -7640,14 +7642,35 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // The failing checks' identity: kind, command, exit and recognised failure lines (volatile parts normalised by the
+  // signature reader). null when any failing row timed out, has no log, or yields no recognised or a capped signature list.
+  function verificationFailureSignature(failing) {
+    if (!failing.length || !failureSignatureList) return null;
+    const rows = [];
+    for (const c of failing) {
+      if (c.timed_out || !c.log) return null;
+      let list;
+      try { list = failureSignatureList(c.log); } catch { return null; }
+      if (!list?.recognized || list.capped || !list.sigs.length) return null;
+      // an infrastructure failure (a test database that died, a service that went away) repeats its lines when it happens
+      // again, but a rerun can still pass: no shortcut, the retries stay (the same rule as rerun_lane_checks' classifier)
+      if (list.sigs.some((x) => SERVICE_CONNECTION.test(x))) return null;
+      try { if (infrastructureFailure && infrastructureFailure(fs.readFileSync(c.log, "utf8"))) return null; } catch { return null; }
+      rows.push({ kind: c.kind, cmd: c.cmd, ac: c.ac ?? null, exit: c.exit, sigs: [...list.sigs].sort() });
+    }
+    rows.sort((a, b) => `${a.kind}\0${a.cmd}\0${a.ac}`.localeCompare(`${b.kind}\0${b.cmd}\0${b.ac}`));
+    return crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+  }
+
   tools.retry_wave_verification = {
-    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task.",
+    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task. A retry that reruns the same head and fails with the same failure lines (same checks, exits and recognised failure lines) is deterministic: record_wave_merge then opens the repair task at once instead of asking for the second retry. Failures that show service-connection or infrastructure errors (a test database that died) never count as deterministic: both retries stay.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s); noPause(s);
       const wave = needWave(s);
       if (!wave.merge) throw new ToolError("record the current merge first");
       if ((wave.verification_attempts?.length ?? 0) >= 2) throw new ToolError("verification retry budget exhausted");
+      if (wave.merge.deterministic_failure) throw new ToolError("the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
       if (s.gate_run_id && wave.gate_cycle) {
         const gate = H.loadRun(s.gate_run_id);
         if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) throw new ToolError("gate reviews are in flight; finish recording them before verification retry");
@@ -7970,7 +7993,15 @@ export function registerImplTools(tools, H) {
         if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
         return false;
       });
-      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2;
+      // A deterministic failure needs no second retry: when a retry reran the same head and every failing check failed
+      // again with the same exit and the same recognised failure lines, a further rerun cannot change the outcome, so
+      // the repair task opens now. A timeout or a log with no recognised failure line has no signature: it retries as before.
+      const failureSignature = verificationFailureSignature(failing);
+      const priorMerge = wave.verification_attempts?.at(-1)?.merge;
+      const mergedHead = multi(s) ? headsSnapshot(heads) : r.head_sha;
+      const deterministic = Boolean(failureSignature && priorMerge?.failure_signature === failureSignature && priorMerge.head_sha === mergedHead);
+      if (deterministic) H.pushEvent(s, `wave ${wave.n} verification failed again on ${String(mergedHead).slice(0, 12)} with the same failure lines: repair task now, no further retry`);
+      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2 && !deterministic;
       const unownedFailures = failing.filter(({ cmd }) => !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
       for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
@@ -8011,6 +8042,8 @@ export function registerImplTools(tools, H) {
         base_sha: multi(s) ? headsSnapshot(bases) : r.base_sha,
         head_sha: multi(s) ? headsSnapshot(heads) : r.head_sha,
         ...(multi(s) ? { bases, heads } : {}),
+        ...(failureSignature ? { failure_signature: failureSignature } : {}),
+        ...(deterministic ? { deterministic_failure: true } : {}),
         merged: (r.merged ?? []).map((m) => m.lane),
         already: (r.already ?? []).map((m) => m.lane),
         conflicts,
@@ -9103,7 +9136,7 @@ export function registerImplTools(tools, H) {
       }
     }
     if (out.length) return out;
-    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
+    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2 && !w.merge.deterministic_failure) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
     if (!w.merge) {
       const staleMerge = mergeable(s)
@@ -9492,6 +9525,8 @@ export function registerImplTools(tools, H) {
           procs: l.status === "running" ? laneProcs(l) : null,
           // the command of the iteration assigned last, while it runs: a dispatcher launches one a decider session left unlaunched
           launch: l.status === "running" && (l.launch_spec || l.launch_command) ? { command: launchCommand(s, l.launch_spec ?? l.launch_command), assigned_at: l.assigned_at ?? null } : null,
+          // a pending rerun_lane_checks: its checks-only command, then record_lane_iteration
+          ...(l.checks_rerun?.pending ? { checks_rerun: { n: l.checks_rerun.n, head_sha: l.checks_rerun.head_sha, reason: l.checks_rerun.reason, command: launchCommand(s, l.checks_rerun.launch_spec) } } : {}),
           // output_file and assigned_at: where an attester that is still running writes, for a dispatcher that waits on it (command: to launch it)
           attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance, output_file: l.attest.output_file ?? null, assigned_at: l.attest.assigned_at ?? null, command: l.attest.command ?? null, ...(l.attest.rex || REX.readRexSidecar(l.attest.output_file) ? { rex: l.attest.rex || REX.readRexSidecar(l.attest.output_file) } : {}) } : null,
           // the executor's live session in Rex: the running iteration's block, else the last recorded one
@@ -9589,6 +9624,165 @@ export function registerImplTools(tools, H) {
     attester_model: s.attester_model ?? null,
     attester_effort: s.attester_effort ?? null,
   });
+
+  // record_lane_iteration with a rerun pending: the rerun's check rows replace the spoiled iteration's (the executor's
+  // commit facts, setup, baselines and reproduction rows stay); the spoiled result is kept beside it. Saves the run.
+  function foldChecksRerun(s, lane) {
+    const rr = lane.checks_rerun;
+    const rerunPath = path.join(rr.dir, "result.json");
+    if (!fs.existsSync(rerunPath)) throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} has no result yet (${rerunPath}): run its command (impl_status or rerun_lane_checks gave it), then record`);
+    const re = readJson(rerunPath, `checks rerun ${rr.n} result`);
+    if (re.error) throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} failed in the runner: ${re.error}. Fix the cause and call rerun_lane_checks again, or record the spoiled iteration`);
+    const resultPath = path.join(lane.out_dir, "result.json");
+    const r = readJson(resultPath, `iteration ${lane.current_iter} result`);
+    if (re.checks_only !== true || re.head_sha !== rr.head_sha || r.head_sha !== rr.head_sha || r.iter !== rr.iter || !Array.isArray(re.checks))
+      throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} does not match iteration ${rr.iter} on ${rr.head_sha}`);
+    const spoiledPath = path.join(lane.out_dir, `result.spoiled-${rr.n}.json`);
+    fs.copyFileSync(resultPath, spoiledPath);
+    const reproRows = r.checks.filter((row) => row.repro);
+    const checks = [...re.checks, ...reproRows];
+    const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
+    const folded = { ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked), checks_rerun: record };
+    H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
+    delete lane.checks_rerun;
+    (lane.checks_reruns ??= []).push(record);
+    H.pushEvent(s, `lane ${lane.id} iteration ${rr.iter}: checks rerun ${rr.n} folded in (${re.all_passed ? "all checks passed" : "checks still failing"})`);
+    H.saveRun(s);
+  }
+
+  // rerun_lane_checks' classifier: a failing check spoiled by infrastructure (a test database that died mid-run) prints
+  // service-connection errors and nothing that reads as a code failure. The general infrastructureFailure test is left
+  // as it is: widening it would excuse real failures everywhere a check is judged.
+  const SERVICE_CONNECTION = /getaddrinfo\b[^\n]*failed|Name does not resolve|SQLSTATE\[HY000\] \[200[0-6]\]|server has gone away|Lost connection to (?:MySQL )?server|Connection refused|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|could not connect to server|connection to server at .* failed|Can't connect to (?:local )?MySQL server|the database system is (?:starting up|shutting down)|terminating connection due to administrator command|OOMKilled|Killed\s*$/im;
+  const CODE_FAILURE = /Failed asserting|AssertionError|\bexpected\b.*\b(?:to (?:be|equal|have)|but (?:got|received))|There w(?:as|ere) \d+ failures?|\bFAILURES!|\b\w*(?:Exception|Error)\b:/i;
+  function infraSpoiledRow(row) {
+    if (row.execution_status === "infrastructure_failure") return { infra: true, why: row.acceptance_reason ?? "infrastructure failure" };
+    if (row.timed_out) return { infra: false, why: "timed out (a timeout can be the code's own)" };
+    if (!row.log) return { infra: false, why: "no log kept" };
+    let text;
+    try { text = fs.readFileSync(row.log, "utf8").replace(/\x1b\[[0-9;]*[A-Za-z]/g, ""); } catch { return { infra: false, why: `log ${row.log} cannot be read` }; }
+    if (infrastructureFailure && infrastructureFailure(text)) return { infra: true, why: "infrastructure failure in the output" };
+    let sigs = [];
+    try { sigs = failureSignatureList ? failureSignatureList(row.log).sigs : []; } catch {}
+    const connection = sigs.filter((x) => SERVICE_CONNECTION.test(x));
+    const code = sigs.filter((x) => CODE_FAILURE.test(x) && !SERVICE_CONNECTION.test(x));
+    if (!connection.length) return { infra: false, why: "no service-connection error in its failure lines" };
+    if (code.length) return { infra: false, why: `code failure line(s) besides the connection errors: ${code.slice(0, 3).join(" | ").slice(0, 300)}` };
+    return { infra: true, why: `service-connection errors only (${connection[0].slice(0, 160)})` };
+  }
+
+  tools.rerun_lane_checks = {
+    description:
+      "Run a lane's plan checks again on the unchanged head its finished, not yet recorded iteration left, when those checks were spoiled by infrastructure (an OOM-killed test database, a service that went away mid-run), not by the code. Needs a reason. Refused: a lane whose iteration is not finished and unrecorded (status running with its result.json), a conflict lane, an iteration that made no new commit (that rule stays: rerunning checks cannot make an executor's empty iteration pass), a worktree whose HEAD moved from the result's head, an iteration with no failing check, a failing reproduction row, and a failing check whose log shows a code failure (a failure line that is not a service-connection error, or none at all) unless accept_unclassified: true, and a pending rerun that has not finished. A finished rerun that was spoiled again (the database died twice) can be replaced by calling this again: the new call judges that rerun's rows, and the record lists the superseded reruns, which is kept in the record and the lane history so reviewers see it. Returns the command: lane-iter --checks-only runs setup and the checks in the lane's worktree, with no executor, baseline or reproductions, into <out_dir>/rerun-<n>/. Then record_lane_iteration records the iteration with the rerun's check rows in place of the spoiled ones (the executor's commit facts and everything else kept; the spoiled result is kept as result.spoiled-<n>.json, and the history row carries checks_rerun {reason, by, spoiled, unclassified}). Each call is in the event log.",
+    schema: {
+      type: "object",
+      required: ["run_id", "lane_id", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        lane_id: { type: "string" },
+        reason: { type: "string", maxLength: 2000, description: "what spoiled the checks (kept in the event log and the lane history)" },
+        by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+        accept_unclassified: { type: "boolean", description: "rerun even though a failing check's log is not recognised as infrastructure-only; recorded with the reason" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s); noAbort(s); noPause(s);
+      H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
+      if (params.accept_unclassified !== undefined && typeof params.accept_unclassified !== "boolean") throw new ToolError("accept_unclassified must be a boolean");
+      const lane = laneOf(s, params.lane_id);
+      if (lane.conflict_branch) throw new ToolError(`lane ${lane.id} resolves a merge conflict: its checks are not rerun this way`);
+      // a moved head makes the result unusable too: say which it is
+      if (lane.status === "running" && resultExists(lane)) {
+        let pre = null;
+        try { pre = readJson(path.join(lane.out_dir, "result.json"), "result"); } catch {}
+        const now = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
+        if (pre?.head_sha && now !== pre.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${now ?? "(unreadable)"} is not the iteration's head ${pre.head_sha}: the head moved`);
+      }
+      if (!laneFinishedUnrecorded(s, lane)) throw new ToolError(`lane ${lane.id} is ${lane.status}${lane.status === "running" ? " with no usable result.json" : ""}: only a finished, unrecorded iteration's checks can be rerun (record_lane_iteration records a finished one)`);
+      // a pending rerun that finished and was spoiled again (the database died twice) is replaced by a new one, judged on
+      // the pending rerun's own rows; one still running (no result yet) is not
+      const prior = lane.checks_rerun?.pending ? lane.checks_rerun : null;
+      const priorPath = prior ? path.join(prior.dir, "result.json") : null;
+      if (prior && !fs.existsSync(priorPath)) throw new ToolError(`lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
+      const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
+      let r = original;
+      if (prior) {
+        const re = readJson(priorPath, `checks rerun ${prior.n} result`);
+        if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
+        r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
+      }
+      const noCommit = executorRunFailure(r, lane);
+      if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
+      const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
+      if (!head || head !== r.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);
+      const failing = (r.checks ?? []).filter((row) => !checkOk(row));
+      if (!failing.length) throw new ToolError(`lane ${lane.id}: no check failed in iteration ${r.iter}; record it`);
+      const repros = failing.filter((row) => row.repro);
+      if (repros.length) throw new ToolError(`lane ${lane.id}: failing reproduction row(s) ${repros.map((row) => row.repro).join(", ")} are not rerun by this tool`);
+      const judged = failing.map((row) => ({ ac: row.ac ?? null, cmd: row.cmd, log: row.log ?? null, ...infraSpoiledRow(row) }));
+      const unclassified = judged.filter((j) => !j.infra);
+      if (unclassified.length && params.accept_unclassified !== true)
+        throw new ToolError(`lane ${lane.id}: ${unclassified.map((j) => `\`${String(j.cmd).slice(0, 80)}\`: ${j.why}`).join("; ")}. Not rerun: the failure may be the code's. Pass accept_unclassified: true to rerun anyway (recorded with the reason)`);
+      const n = Math.max((lane.checks_reruns ?? []).length, prior?.n ?? 0) + 1;
+      const superseded = prior ? [...(prior.superseded ?? []), { n: prior.n, dir: prior.dir, reason: prior.reason, at: prior.at }] : [];
+      const dir = path.join(lane.out_dir, `rerun-${n}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const drop = new Set(["--baseline", "--repros-file", "--place-file", "--out-dir"]);
+      const base = lane.launch_spec?.args ?? [];
+      if (!base.length) throw new ToolError(`lane ${lane.id} has no recorded launch arguments to rerun from`);
+      const args = [];
+      for (let i = 0; i < base.length; i++) { if (drop.has(base[i])) { i++; continue; } args.push(base[i]); }
+      args.push("--out-dir", dir, "--checks-only", "1", "--expect-head", head);
+      const spec = { bin: "lane-iter.mjs", args, out: path.join(dir, "lane-iter.out"), err: path.join(dir, "lane-iter.err") };
+      const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
+        spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
+        ...(superseded.length ? { superseded } : {}) };
+      lane.checks_rerun = entry;
+      H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
+      H.saveRun(s);
+      return { lane_id: lane.id, rerun: n, head_sha: head, command: launchCommand(s, spec), out_dir: dir, spoiled: entry.spoiled, unclassified: entry.unclassified,
+        note: "run the command (it runs setup and the checks only), then record_lane_iteration" };
+    },
+  };
+
+  tools.set_wave_cap = {
+    description:
+      "Change an open run's wave_cap, the number of waves it may route before close_impl_run outcome=wave_cap (create_impl_run's resume does not change it). Raising it lets a run that reached its cap route again; lowering it is refused below the current wave. A reason is required. The gate run's cycle cap is raised with it when it would fall short (3 per wave, as at creation). Each change is kept in wave_cap_changes [{at, by, reason, from, to}] and the event log. Works on a paused run. The same value again changes nothing (changed: false).",
+    schema: {
+      type: "object",
+      required: ["run_id", "wave_cap", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "the new cap: at least the current wave, at most 50" },
+        reason: { type: "string", maxLength: 2000, description: "why (kept in wave_cap_changes and the event log)" },
+        by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
+      const to = params.wave_cap;
+      if (!Number.isInteger(to) || to < 1 || to > 50) throw new ToolError("wave_cap must be an integer from 1 through 50");
+      if (to < s.wave) throw new ToolError(`wave_cap ${to} is below the current wave ${s.wave}: a cap can be lowered to ${s.wave} at most`);
+      const from = s.wave_cap;
+      if (to === from) return { run_id: s.run_id, wave_cap: from, wave: s.wave, changed: false };
+      const change = { at: H.nowIso(), by: params.by ?? "operator", reason: params.reason, from, to };
+      (s.wave_cap_changes ??= []).push(change);
+      s.wave_cap = to;
+      if (s.gate_run_id) {
+        const gate = H.loadRun(s.gate_run_id);
+        const need = s.review_contract_version === 0 ? to : to * 3;
+        if (gate.cycle_cap < need) { gate.cycle_cap = need; H.saveRun(gate); }
+      }
+      H.pushEvent(s, `wave_cap ${from} -> ${to} by ${change.by}: ${params.reason}`);
+      H.saveRun(s);
+      return { run_id: s.run_id, wave_cap: to, wave: s.wave, changed: true, change };
+    },
+  };
 
   tools.set_run_executor = {
     description:
@@ -9876,34 +10070,68 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // replace_finding_check's second accepted shape: the new procedure shows the defect on the original base (the run's
+  // base, or the base of the wave the task's lane was routed in) and the fix on the current merged head or on the task's
+  // own lane head. A broken finding check blocks its own fix from merging (AC-14 F-018), and a done task's check may have
+  // no receipt on the source it was adopted on (F-030), so neither needs a receipt on the adoption source.
+  function baseReplacementProblem(s, task, baseline, fixed, mergedSource) {
+    if (!baseline || !fixed) return "both receipts must exist (in the gate run or this build run)";
+    if (baseline.outcome !== "verified") return `${baseline.evidence_id} is ${baseline.outcome}: the baseline receipt must be verified (its expected line shows the defect)`;
+    if (fixed.outcome !== "verified") return `${fixed.evidence_id} is ${fixed.outcome}: the fixed receipt must be verified (the new check passes there)`;
+    if (baseline.claim !== fixed.claim || baseline.service !== fixed.service || !isDeepStrictEqual(baseline.argv, fixed.argv))
+      return "the two receipts must run the same procedure (claim, service and argv)";
+    if (baseline.expected === fixed.expected) return "the two receipts must observe different lines (defect vs fixed)";
+    if (baseline.environment_sha256 !== fixed.environment_sha256) return "the two receipts ran in different environments";
+    const lanes = s.lanes.filter((l) => l.task_id === task.id);
+    const waves = uniq(lanes.map((l) => l.wave));
+    const bases = (id) => uniq([multi(s) ? repoOf(s, id).base_sha : s.base_sha, ...waves.map((n) => waveBase(s, s.waves.find((w) => w.n === n), id))].filter(Boolean));
+    const heads = baseline.source?.heads ?? {};
+    const onBase = repoIds(s).every((id) => bases(id).includes(heads[multi(s) ? repoOf(s, id).rel : "."]));
+    if (!onBase) return `${baseline.evidence_id} was not taken on the original base (${repoIds(s).map((id) => `${repoTag(s, id)}${bases(id).map((b) => b.slice(0, 12)).join(" or ")}`).join(", ")})`;
+    if (mergedSource && isDeepStrictEqual(fixed.source, mergedSource)) return null;
+    // the task's latest lane only: an older lane's head is not the fix that would land
+    const lane = lanes.at(-1);
+    if (lane && String(fixed.target ?? "").startsWith(`lane:${lane.id}:`) && fixed.source?.heads?.[multi(s) ? repoOf(s, laneRepo(s, lane)).rel : "."] === lane.last_head_sha) return null;
+    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of ${task.id}'s latest lane${lane ? ` ${lane.id}` : ""}`;
+  }
+
   tools.replace_finding_check = {
-    description: "Replace an adopted finding check using two receipts for the same procedure on the original and current source.",
+    description: "Replace an adopted finding check using two receipts for the same procedure. Either: a verified baseline on the original defective (adoption) source and a receipt on the current merged source with a different observation. Or: a verified baseline on the original base (the run's base, or the base of the wave the task's lane ran in) that shows the defect, and a verified receipt that passes on the current merged head or on the last head of this task's own lane; that shape needs no receipt on the adoption source (a done task's check), and with a lane receipt it is allowed mid-wave while the lane is not running its executor or attesting (a broken check that blocks its own fix). Receipts are looked up in the gate run, then this build run.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "finding_id", "baseline_receipt", "fixed_receipt"],
       properties: { ...decisionFields, finding_id: { type: "string" }, baseline_receipt: { type: "string" }, fixed_receipt: { type: "string" } },
     },
     run(params) {
+      // mid-wave: allowed while no lane of the task runs its executor or has an attester at work on its head (an
+      // 'attesting' lane still waiting for assign_lane_attest is idle); the receipts decide the rest
+      const attesterAtWork = (l) => l.status === "attesting" && l.attest && l.attest.snapshot === l.last_head_sha && l.attest.stance == null;
+      const laneIdle = (owner, state) => !state.lanes.some((l) => l.task_id === owner.id && (l.status === "running" || attesterAtWork(l)));
       const { s, task, existing } = decisionTask(params, (owner, state) => {
         const saved = state.finding_check_replacements?.[params.finding_id];
         return saved?.task_id === owner.id && saved.baseline_receipt === params.baseline_receipt &&
           saved.fixed_receipt === params.fixed_receipt && saved.reason === params.reason && saved.decision_ref === params.decision_ref ? saved : null;
-      });
+      }, laneIdle);
       if (existing) return existing;
-      if (!s.runtime || !s.gate_run_id || !curWave(s)?.merge) throw new ToolError("a recorded runtime gate merge is required");
+      if (!s.runtime || !s.gate_run_id) throw new ToolError("a runtime gate run is required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
       if (!view || view.disposition !== "ADOPTED" || findingOwner(s, view.id)?.id !== task.id) {
         throw new ToolError("name an adopted finding owned by this task");
       }
       const previous = s.finding_check_replacements?.[view.id];
+      const receiptOf = (id) => H.runtimeStore.evidence(gate.run_id, id) ?? H.runtimeStore.evidence(s.run_id, id);
       const original = H.runtimeStore.evidence(gate.run_id, view.root.runtime_disposition);
-      const baseline = H.runtimeStore.evidence(gate.run_id, params.baseline_receipt);
-      const fixed = H.runtimeStore.evidence(gate.run_id, params.fixed_receipt);
-      const target = implRuntimeTarget(s);
-      const source = Orb.fingerprint(target);
-      if (!findingCheckReplacementMatches(original, baseline, fixed, source) || fixed.claim !== view.id) {
-        throw new ToolError("replacement must demonstrate distinct observations on the original defective and current merged sources");
+      const baseline = receiptOf(params.baseline_receipt);
+      const fixed = receiptOf(params.fixed_receipt);
+      const wave = curWave(s);
+      if (wave?.merge_assigned && !wave.merge) throw new ToolError("a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones)");
+      const settled = Boolean(wave?.merge && wave.gate);
+      const source = wave?.merge ? Orb.fingerprint(implRuntimeTarget(s)) : null;
+      const adoptionShape = settled && findingCheckReplacementMatches(original, baseline, fixed, source);
+      const baseProblem = adoptionShape ? null : baseReplacementProblem(s, task, baseline, fixed, settled ? source : null);
+      if ((!adoptionShape && baseProblem) || fixed?.claim !== view.id) {
+        throw new ToolError(`replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the current merged source, or a baseline on the original base and a receipt on the current merged head or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
       }
       const env = s.rules === 2 ? requiredEnvironment(s) : null;
       if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
