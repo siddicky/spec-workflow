@@ -17,7 +17,7 @@ Limits you must state when asked: **every plan step changes exactly one repo** (
 
 
 
-The saved executor effort is a ceiling on new builds, including live routing. When an assignment reports `effort_clamp`, use the returned command with its effective effort.
+The saved executor effort caps ordinary lanes on the configured primary executor, including live routing. Visual and failover lanes use their own settings. When an assignment reports `effort_clamp`, use the returned command with its effective effort.
 
 For environment inputs a runtime check already needs at the base, declare `prerequisites.files` and `prerequisites.executables` on its definition under `runtime.checks`. Paths are interpreted from the service's working directory. An executable can be a name or an object with `name` and `version`. Version checks use `--version` by default. Use `version_arg: "-version"` for tools such as ffmpeg. Keep files the build creates out of the base prerequisites. Inspect unknown prerequisite rows and phase timings from preflight before creating the build.
 

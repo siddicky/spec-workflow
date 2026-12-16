@@ -119,8 +119,8 @@ function serviceItem(name, rows, repo) {
 // by design, or require task output that does not exist yet.
 export function prerequisiteProbes(checks) {
   const probes = new Map();
-  const unknown = [];
-  for (const [claim, definition] of Object.entries(checks)) {
+  const unknown = new Map();
+  for (const [claim, definition] of checks) {
     const { service, argv, prerequisites } = definition;
     const entries = [
       ...(prerequisites?.files ?? []).map((name) => ({ kind: "file", name })),
@@ -128,16 +128,16 @@ export function prerequisiteProbes(checks) {
         ? { kind: "executable", name: exe }
         : { kind: "version", name: exe.name, version: exe.version, versionArg: exe.version_arg ?? "--version" }),
     ];
-    if (prerequisites && argv?.[0] && !argv[0].startsWith("./")) entries.push({ kind: "executable", name: argv[0] });
+    if (prerequisites && argv?.[0] && !argv[0].includes("/")) entries.push({ kind: "executable", name: argv[0] });
     if (!prerequisites)
-      unknown.push({ ...item("claim-prerequisite", claim, true, "command dependencies could not be inferred; declare prerequisites for environment inputs"), claim, disposition: "unknown" });
+      unknown.set(claim, { ...item("claim-prerequisite", claim, true, "a check has undeclared command dependencies; declare prerequisites for environment inputs"), claim, disposition: "unknown" });
     for (const entry of entries) {
       const key = JSON.stringify([service, entry]);
-      if (!probes.has(key)) probes.set(key, { service, ...entry, claims: [] });
-      probes.get(key).claims.push(claim);
+      if (!probes.has(key)) probes.set(key, { service, ...entry, claims: new Set() });
+      probes.get(key).claims.add(claim);
     }
   }
-  return { probes: [...probes.values()], unknown };
+  return { probes: [...probes.values()].map(({ claims, ...probe }) => ({ ...probe, claims: [...claims] })), unknown: [...unknown.values()] };
 }
 
 async function checkPrerequisites(store, runId, deploymentId, checks, ceiling) {
@@ -146,7 +146,7 @@ async function checkPrerequisites(store, runId, deploymentId, checks, ceiling) {
   const script = {
     file: 'test -f "$1" && test -r "$1"',
     executable: 'command -v -- "$1" >/dev/null',
-    version: 'out=$("$1" "$3" 2>&1) && printf "%s\n" "$out" | grep -Eq "(^|[^[:alnum:]_.-])$2($|[^[:alnum:]_.-])"',
+    version: 'out=$("$1" "$3" 2>&1) && printf "%s\n" "$out" | grep -Eq "(^|[^[:alnum:]_.+-])v?$2($|[+-]|[^[:alnum:]_.+-])"',
   };
   async function worker() {
     for (;;) {
@@ -180,7 +180,7 @@ async function checkPrerequisites(store, runId, deploymentId, checks, ceiling) {
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], runtimeChecks = {}, claimCeiling }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], runtimeChecks = [], claimCeiling }) {
   const startedAt = performance.now();
   const timings = {};
   const trial = mode === "trial"; // bin/check-environment.mjs --trial: runs a valid recipe that has no approval yet; only that script passes it

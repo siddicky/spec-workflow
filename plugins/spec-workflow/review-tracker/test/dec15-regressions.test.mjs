@@ -46,7 +46,12 @@ test("preflight deduplicates prerequisites by service and keeps version and unkn
     executables: [{ name: "/usr/local/bin/ffmpeg", version: "4.4.1" }],
   };
   const check = { service: "studio", argv: ["sh", "-c", "exit 1"], prerequisites };
-  const result = prerequisiteProbes({ "P-6.5": check, "P-8.4": check, "P-8.3": { service: "studio", argv: ["sh"] } });
+  const result = prerequisiteProbes([
+    ["P-6.5", check],
+    ["P-8.4", check],
+    ["P-6.5", check],
+    ["P-8.3", { service: "studio", argv: ["sh"] }],
+  ]);
   assert.deepEqual(result.probes.map(({ kind, claims }) => [kind, claims]), [
     ["file", ["P-6.5", "P-8.4"]], ["version", ["P-6.5", "P-8.4"]], ["executable", ["P-6.5", "P-8.4"]],
   ]);
@@ -54,6 +59,15 @@ test("preflight deduplicates prerequisites by service and keeps version and unkn
   assert.equal(prerequisiteProblem(prerequisites), null);
   assert.ok(prerequisiteProblem({ files: ["../secret"] }));
   assert.ok(prerequisiteProblem({ executables: [{ name: "ffmpeg", version: "[.*" }] }));
+});
+
+test("preflight only infers executables for bare commands", () => {
+  const checks = ["scripts/verify-ingest.sh", "./bin/run", "node_modules/.bin/x", "/app/bin/run", "node"].map((cmd, index) => [
+    `AC-${index + 1}`, { service: "web", argv: [cmd], prerequisites: { files: [".env.example"] } },
+  ]);
+  assert.deepEqual(prerequisiteProbes(checks).probes.map(({ kind, name }) => [kind, name]), [
+    ["file", ".env.example"], ["executable", "node"],
+  ]);
 });
 
 test("a verification command and a local check can share a repair using the complete TAP logs", () => {

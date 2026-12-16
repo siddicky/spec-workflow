@@ -1718,11 +1718,24 @@ tools.create_run = {
               if (childDir.startsWith(root + path.sep)) selected.add(childAlias);
             }
           }
-          repos = [...selected].map((alias) => {
+          repos = [...selected].flatMap((alias) => {
             const rel = path.relative(wsRoot, all[alias]);
             const dir = !selectedCheckout ? all[alias] : alias === aliases[0] ? selectedCheckout
               : path.join(selectedCheckout, path.relative(all[aliases[0]], all[alias]));
-            return { alias, dir, rel, exclude: excluded };
+            if (selectedCheckout && alias !== aliases[0]) {
+              // A linked worktree does not inherit a nested checkout from the
+              // primary worktree. Only use a child actually initialized here.
+              if (!fs.existsSync(path.join(dir, ".git"))) {
+                const subpath = path.relative(selectedCheckout, dir);
+                const index = spawnSync("git", ["-C", selectedCheckout, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", subpath], { encoding: "utf8" });
+                if (index.status !== 0) throw new Error(`cannot read the linked worktree index at ${selectedCheckout}`);
+                if (index.stdout.split("\0").some((entry) => entry.startsWith("160000 ") && entry.endsWith(`\t${subpath}`)))
+                  throw new Error(`initialize registered submodule ${subpath} in the selected checkout ${selectedCheckout} before reviewing`);
+                return [];
+              }
+              if (fs.realpathSync(dir) !== dir || fs.realpathSync(Orb.gitRepo(dir)) !== dir) return [];
+            }
+            return [{ alias, dir, rel, exclude: excluded }];
           });
         } else {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];

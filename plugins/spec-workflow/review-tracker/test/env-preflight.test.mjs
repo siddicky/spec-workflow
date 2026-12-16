@@ -499,6 +499,10 @@ test("preflight blocks missing doc and version prerequisites without running the
     files: [".claude/rules/media-library.md"],
     executables: [{ name: "/usr/local/bin/ffmpeg", version: "4.4.1", version_arg: "-version" }],
   };
+  // An old procedure note can coexist with an automatic check.
+  args.runtime.manual_checks = { "AC-1": "Check the deployment logs if the automatic probe fails." };
+  args.preflight_verification = false;
+  args.preflight_bypass_reason = "The fixture tests runtime prerequisites independently of Verification probes.";
   dock.setControl({ exec: [{ when: "command -v", status: 0 }] });
   try {
     const result = await tools.preflight_impl_run.run(args);
@@ -511,6 +515,41 @@ test("preflight blocks missing doc and version prerequisites without running the
     assert.ok(dock.calls().some((call) => call.argv?.includes("/usr/local/bin/ffmpeg") && call.argv.at(-1) === "-version"));
     assert.ok(result.timings.prerequisites_ms >= 0);
     assert.equal(fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json")), false);
+
+    dock.setControl({ exec: ["command -v", "test -f", "grep -Eq"].map((when) => ({ when, status: 0 })) });
+    assert.equal((await tools.preflight_impl_run.run(args)).ready, true);
+    assert.ok(passOf(repo)?.verification_digest, "the pass binds prerequisites even when Verification probes are bypassed");
+    args.runtime.checks["AC-1"].prerequisites.files.push(".claude/rules/extra.md");
+    await assert.rejects(() => tools.create_impl_run.run(args), /no preflight pass matches/);
+  } finally { dock.setControl({}); }
+});
+
+test("version prerequisite accepts common prefixes and package suffixes while keeping version boundaries", async () => {
+  const repo = makeRepo(root, "version-prerequisite", { stateDir });
+  const plan = writePlan(root, "version-prerequisite", { steps: 1 });
+  const args = callFor(repo, plan, { steps: 1 });
+  args.runtime.checks["AC-1"].prerequisites = { executables: [{ name: "node", version: "20.11.1" }] };
+  dock.setControl({ exec: [{ when: "command -v", status: 0 }, { when: "grep -Eq", status: 0 }] });
+  try {
+    assert.equal((await tools.preflight_impl_run.run(args)).ready, true);
+    const versionProbe = dock.calls().findLast(({ argv }) => argv?.[3] === "preflight" && argv[4] === "node" && argv.at(-1) === "--version");
+    assert.ok(versionProbe);
+    const fixture = path.join(recDir("version-prerequisite"), "version.sh");
+    for (const [output, passes] of [
+      ["v20.11.1", true],
+      ["node version 20.11.1-0ubuntu0.22.04.1", true],
+      ["node version 20.11.1+local", true],
+      ["v20.11.10", false],
+      ["1.20.11.1", false],
+      ["20.11.1.0", false],
+      ["unrelated20.11.1", false],
+    ]) {
+      write(fixture, `#!/bin/sh\nprintf '%s\\n' '${output}'\n`);
+      fs.chmodSync(fixture, 0o755);
+      const [shell, flag, script, arg0, , ...probeArgs] = versionProbe.argv;
+      const probe = spawnSync(shell, [flag, script, arg0, fixture, ...probeArgs], { encoding: "utf8" });
+      assert.equal(probe.status === 0, passes, `version output: ${output}`);
+    }
   } finally { dock.setControl({}); }
 });
 

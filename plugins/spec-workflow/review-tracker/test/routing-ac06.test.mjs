@@ -256,3 +256,56 @@ test("a live Neon executor caps xhigh at the stored high effort and replays that
   });
   assert.deepEqual(replayDifferences(decision, replayDecision(decision, null, { menu })), []);
 });
+
+test("a visual lane keeps its own effort even when it shares the primary vendor", async () => {
+  resetRouting();
+  setFake({ complexity: 4, capability: 4, stakes: 1 });
+  const plan = makePlan({ steps: [{ files: "e2e/login.visual.spec.ts", check: "test -f README.md && printf playwright" }] });
+  const b = await F.build("visual-budget", plan, {
+    routing: "live", executor: "codex", executor_effort: "minimal",
+    visual_provider: "codex", visual_model: "gpt-6.1-terra",
+  });
+  await F.route(b);
+  const lane = await F.assignIteration(b);
+  const [decision] = F.decisionsOf(b, "executor");
+  assert.equal(F.laneOf(b, lane.lane_id).visual, true);
+  assert.equal(lane.execution.effort, "high");
+  assert.equal(lane.effort_clamp, undefined);
+  assert.equal(decision.effort_ceiling, undefined);
+});
+
+test("a persisted failover lane can launch in shadow mode when its vendor lacks the primary effort", async () => {
+  resetRouting();
+  setFake({ complexity: 4, capability: 4, stakes: 1 });
+  const b = await F.build("failover-budget", PLAN_ONE, {
+    routing: "shadow", executor: "codex", executor_effort: "minimal",
+  });
+  await F.route(b);
+  const started = await F.assignIteration(b);
+  const state = F.stateOf(b);
+  const lane = state.lanes.find(({ id }) => id === started.lane_id);
+  // Resume the lane after its original executor was replaced.
+  Object.assign(lane, { status: "interrupted", executor: "claude" });
+  fs.writeFileSync(b.run.state_file, JSON.stringify(state));
+  const assigned = await F.assignIteration(b);
+  const decision = F.decisionsOf(b, "executor").at(-1);
+  assert.equal(assigned.lane_id, lane.id);
+  assert.equal(assigned.execution.vendor, "claude");
+  assert.equal(assigned.execution.effort, "high");
+  assert.equal(assigned.effort_clamp, undefined);
+  assert.equal(decision.effort_ceiling, undefined);
+});
+
+test("an impossible primary effort gets an actionable refusal before assignment", async () => {
+  resetRouting();
+  const b = await F.build("unsupported-budget", PLAN_ONE, {
+    routing: "shadow", executor: "agy", executor_model: "gemini-4-neon", executor_effort: "none",
+  });
+  await F.route(b);
+  await assert.rejects(async () => F.assignIteration(b), (error) => {
+    assert.equal(error.constructor.name, "ToolError");
+    assert.match(error.message, /executor_effort: agy cannot run gemini-4-neon-low at or below executor effort none/);
+    return true;
+  });
+  assert.deepEqual(F.stateOf(b).lanes, []);
+});

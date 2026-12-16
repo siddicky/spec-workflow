@@ -3634,9 +3634,12 @@ export function registerImplTools(tools, H) {
     if (params.preflight_verification === false && reason === undefined) throw new ToolError("preflight_bypass_reason is required to bypass verification probing");
     return { preflightVerification: params.preflight_verification !== false, preflightBypassReason: reason?.trim() ?? null };
   }
-  const preflightChecks = (cfg) => ({ ...cfg.runtime?.checks, ...cfg.runtime?.manual_checks });
+  const preflightChecks = (cfg) => [
+    ...Object.entries(cfg.runtime?.checks ?? {}),
+    ...Object.entries(cfg.runtime?.manual_checks ?? {}),
+  ];
   const bindPreflightChecks = (cfg) => cfg.preflightVerification ||
-    Object.values(preflightChecks(cfg)).some((check) => check.prerequisites !== undefined);
+    preflightChecks(cfg).some(([, check]) => check.prerequisites !== undefined);
 
   const passPolicy = (cfg) => (cfg.preflightVerification ? "probe" : "bypass");
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
@@ -6188,16 +6191,16 @@ export function registerImplTools(tools, H) {
         point: a.point, role: a.role, lane: a.lane.id, task_id: a.task.id, iteration: a.iteration,
       });
       if (hook === "after_facts") throw new Error("test hook: the routing block threw after its decision");
+      if (a.mode === "live" && a.effortCeiling) {
+        const capped = ROUTER.capExecutorEffort(decision.ran, a.effortCeiling);
+        decision.effort_ceiling = a.effortCeiling;
+        decision.ran = capped.choice;
+        if (capped.clamp) decision.effort_clamp = capped.clamp;
+      }
     } catch (err) {
       decision = caughtRoutingDecision(s, a, err);
     }
     if (!decision) return null;
-    if (a.point === "executor" && s.routing?.cap_executor_effort && s.executor_effort) {
-      decision.effort_ceiling = s.executor_effort;
-      const capped = ROUTER.capExecutorEffort(decision.ran, s.executor_effort);
-      decision.ran = capped.choice;
-      if (capped.clamp) decision.effort_clamp = capped.clamp;
-    }
     try {
       (s.routing.decisions ??= []).push(decision);
     } catch {}
@@ -6362,9 +6365,18 @@ export function registerImplTools(tools, H) {
       }
       const effectiveTimeout = params.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800;
       const configuredExe = executorFixedSettings(s, lane.executor, lane);
-      const cappedFixed = s.routing?.cap_executor_effort
-        ? ROUTER.capExecutorEffort({ ...configuredExe, vendor: lane.executor }, s.executor_effort)
-        : { choice: configuredExe };
+      // Visual and failover lanes use their own provider settings. The saved
+      // primary executor budget applies to ordinary assignments on that provider.
+      const effortCeiling = s.routing?.cap_executor_effort && lane.executor === s.executor && !lane.visual
+        ? s.executor_effort : null;
+      let cappedFixed = { choice: configuredExe };
+      if (effortCeiling) {
+        try {
+          cappedFixed = ROUTER.capExecutorEffort({ ...configuredExe, vendor: lane.executor }, effortCeiling);
+        } catch (err) {
+          throw new ToolError(`executor_effort: ${err.message}`);
+        }
+      }
       const fixedExe = cappedFixed.choice;
       fs.mkdirSync(outDir, { recursive: true });
       fs.rmSync(path.join(outDir, "result.json"), { force: true });
@@ -6439,7 +6451,7 @@ export function registerImplTools(tools, H) {
       if (routeMode !== "off") {
         const fixedReason = routingFixedReason(s, "executor", routeMode);
         const decision = routeAssignment(s, {
-          point: "executor", role: "executor", task, lane, iteration: k, mode: routeMode, fixedReason, minTier: null,
+          point: "executor", role: "executor", task, lane, iteration: k, mode: routeMode, fixedReason, minTier: null, effortCeiling,
           fixed: { vendor: lane.executor, model: fixedExe.model, effort: fixedExe.effort, tier: null },
           inputs: () => {
             // the previous iteration's numstat (its recorded base and head); the first iteration reads the step's own paths

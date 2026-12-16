@@ -82,6 +82,12 @@ test("a linked worktree snapshots the selected checkout under the registered ali
   write(path.join(worktree, "different.txt"), "linked worktree");
   git(worktree, "add", "different.txt");
   git(worktree, "commit", "-qm", "linked checkout source");
+  // This nested checkout exists only in the primary worktree.
+  const nested = path.join(ctx.repos.alpha, "vendor", "child");
+  fs.mkdirSync(nested, { recursive: true });
+  git(nested, "init", "-q");
+  const marker = path.join(ctx.ws, ".spec-workspace.json");
+  write(marker, JSON.stringify({ ...read(marker), repos: { child: "alpha/vendor/child" } }));
   const created = await tools.create_run.run(params(ctx, { runtime_repo: worktree }));
   const state = read(created.tracker_file);
   assert.deepEqual(state.runtime_baseline.repos.map(({ alias, dir }) => [alias, dir]), [["alpha", fs.realpathSync(worktree)]]);
@@ -151,6 +157,18 @@ test("review snapshots require explicit registration and a pinned checkout for a
   const baseline = read(run.tracker_file).runtime_baseline;
   assert.equal(baseline.baseline.heads["alpha/vendor/child"], git(source, "rev-parse", "HEAD"));
   await tools.close_run.run({ run_id: run.run_id, reason: "test" });
+  const linked = path.join(ctx.ws, ".worktrees", "linked-review");
+  fs.mkdirSync(path.dirname(linked));
+  git(ctx.repos.alpha, "worktree", "add", "--detach", linked);
+  const linkedConfig = params(ctx, { runtime_repo: linked });
+  await assert.rejects(async () => tools.create_run.run(linkedConfig), /initialize registered submodule vendor\/child in the selected checkout/);
+  git(linked, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--", "vendor/child");
+  const linkedRun = await tools.create_run.run(linkedConfig);
+  const linkedBaseline = read(linkedRun.tracker_file).runtime_baseline;
+  assert.equal(linkedBaseline.repos.find(({ alias }) => alias === "child").dir, fs.realpathSync(path.join(linked, "vendor", "child")));
+  assert.equal(linkedBaseline.baseline.heads["alpha/vendor/child"], git(source, "rev-parse", "HEAD"));
+  await tools.close_run.run({ run_id: linkedRun.run_id, reason: "test" });
+
   const child = path.join(ctx.repos.alpha, "vendor", "child");
   git(child, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "unrecorded checkout");
   await assert.rejects(async () => tools.create_run.run(config), /must be checked out at its pinned commit/);
