@@ -3129,8 +3129,9 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       ids.add(f.local_id);
       if (!SEVERITIES.includes(f.severity)) throw new Error("invalid finding severity");
       for (const field of ["description", "evidence"]) if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
-      if (["MAJOR", "CRITICAL"].includes(f.severity)) for (const field of ["scope_kind", "scope_ref", "trigger", "consequence"]) {
-        if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
+      if (["MAJOR", "CRITICAL"].includes(f.severity)) {
+        const missing = ["scope_kind", "scope_ref", "trigger", "consequence"].filter((field) => typeof f[field] !== "string" || !f[field].trim());
+        if (missing.length) throw new Error(`${f.local_id}: ${missing.join(", ")} required (a ${f.severity} finding needs scope_kind, scope_ref, trigger and consequence; use MINOR or NOTE when they cannot be stated)`);
       }
       if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
       if (f.gate_defect !== undefined && typeof f.gate_defect !== "boolean") throw new Error(`${f.local_id}: gate_defect must be true or false`);
@@ -3718,6 +3719,12 @@ tools.next_cycle = {
   },
 };
 
+const SCOPE_KINDS = ["requirement", "stakes", "new_scope"];
+const MUST_FIX_CLAIM_FIELDS = ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"];
+const MUST_FIX_CLAIM_HELP =
+  "scope_kind is requirement (breaks an AC or stated requirement), stakes (damage to a listed stake) or new_scope (outside the requirements); scope_ref names that AC, requirement or stake; trigger is the input, state or sequence that makes it fail; consequence is what goes wrong; evidence is what was read or run. Use MINOR or NOTE when these cannot be stated";
+const mustFixField = (what) => `required for CRITICAL/MAJOR (a duplicate_of re-report too): ${what}`;
+
 tools.ledger_add = {
   description:
     "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; a merged finding resolves to the finding that carries it (resolved_from). The re-report counts for the defect: an in_diff one makes it in-diff (it can no longer be a late finding), a higher severity raises it (severity_note), one recorded after its fix landed (carried fixes included) reopens it — fix not landed, new again this cycle (reopened) — and one recorded after it was adjudicated ADJUDICATED-INVALID or STALE makes it unadjudicated again (readjudicate). Record every lane's reports of a cycle before landing fixes. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead.",
@@ -3728,8 +3735,11 @@ tools.ledger_add = {
       run_id: { type: "string" },
       severity: { type: "string", enum: SEVERITIES },
       description: { type: "string" },
-      scope_kind: { type: "string", enum: ["requirement", "stakes", "new_scope"] },
-      scope_ref: { type: "string" }, trigger: { type: "string", minLength: 1 }, consequence: { type: "string" }, evidence: { type: "string", minLength: 1 },
+      scope_kind: { type: "string", enum: SCOPE_KINDS, description: mustFixField("requirement (breaks an AC or stated requirement), stakes (damage to a listed stake) or new_scope (outside the requirements)") },
+      scope_ref: { type: "string", description: mustFixField("the AC, requirement or stake it breaks, e.g. AC-3") },
+      trigger: { type: "string", minLength: 1, description: mustFixField("the input, state or sequence that makes it fail") },
+      consequence: { type: "string", description: mustFixField("what goes wrong when it triggers") },
+      evidence: { type: "string", minLength: 1, description: mustFixField("what was read or run that shows it") },
       ref: { type: "string" },
       fix: { type: "string" },
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
@@ -3766,8 +3776,17 @@ tools.ledger_add = {
     };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
-      for (const key of ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"]) claim[key] = requireString(params[key], key);
-      if (!["requirement", "stakes", "new_scope"].includes(claim.scope_kind)) throw new ToolError("invalid scope_kind");
+      // name the rule, every missing field and the allowed scope_kind values in one refusal (sessions repeated the one-field form)
+      const missing = MUST_FIX_CLAIM_FIELDS.filter((key) => typeof params[key] !== "string" || !params[key].trim());
+      const badKind = !missing.includes("scope_kind") && !SCOPE_KINDS.includes(params.scope_kind);
+      if (missing.length || badKind)
+        throw new ToolError(
+          `a ${params.severity} finding${params.duplicate_of !== undefined ? " (a duplicate_of re-report too)" : ""} needs ${MUST_FIX_CLAIM_FIELDS.join(", ")}: ${[
+            ...(missing.length ? [`missing ${missing.join(", ")}`] : []),
+            ...(badKind ? [`scope_kind ${JSON.stringify(params.scope_kind)} is not one of ${SCOPE_KINDS.join(" | ")}`] : []),
+          ].join("; ")}. ${MUST_FIX_CLAIM_HELP}`,
+        );
+      for (const key of MUST_FIX_CLAIM_FIELDS) claim[key] = requireString(params[key], key);
     }
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
     // a re-report (duplicate_of) belongs to this cycle; its scope counts for the defect it reports (gate-model view)
