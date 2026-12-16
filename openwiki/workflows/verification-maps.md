@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Maps and Claim Evidence
-description: Distinguish hash-bound feature credit from build proof. Define claim checks, qualify them at the base revision, and trace the receipts used at merge and closure.
+title: Verification Maps and Evidence Credit
+description: Distinguish base-revision preflight readiness, runtime receipts used at merge and closure, and hash-bound verification-map credit.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
@@ -57,10 +57,16 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
+
+| Result | What it answers |
+|---|---|
+| Build preflight disposition | Can a plan’s Verification obligation run at the base, does it need a failure baseline, must it wait for a build step, or is it blocked? |
+| Build runtime receipt | Did a specific claim verify on the required lane or merged snapshot under the approved recipe? |
+| Verification-map credit | Which exact feature procedure earned credit on a known-good revision after an explicitly approved, clean pass? |
 
 ## Define and authorize a procedure
 
@@ -193,13 +199,17 @@ flowchart TD
 ```
 The build path qualifies checks at the base and evaluates proof on the integration revision; neither operation writes map credit.
 
-The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the Verification inputs and baseline digest. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. For baseline comparisons only new failure signatures count, and an incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit.
+The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. For baseline comparisons only new failure signatures count, and an incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit.
 
 Leave `preflight_verification` unset for normal builds. Only at the operator's request, in an attended run, pass `preflight_verification: false` and the operator's own `preflight_bypass_reason` in both calls. This skips Verification probing, not environment or prerequisite checks. It leaves no container baseline, so a red-on-base command that needs one is refused with `no container baseline: preflight was bypassed`. Do not use bypass to work around a blocked item.
 
 ### Use receipts at merge and closure
 
-The tracker runs applicable automatic checks on lane and merged deployments. When a manual check is due at merge, collect its receipt on the merged deployment before retrying `record_wave_merge`; for a lane receipt, target that lane explicitly. Keep the evidence IDs when reporting acceptance. To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest receipt for a claim on the right target must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. Host checks still run separately. Map QA can show that a user flow still works, but cannot substitute for any of these gates.
+The tracker runs applicable automatic checks on lane and merged deployments. For ordinary runtime claims at merge, `record_wave_merge` runs the automatic checks after the required host checks pass (including Verification failures accepted by delta). When a manual check is due at merge, collect its receipt on the merged deployment before retrying `record_wave_merge`; for a lane receipt, target that lane explicitly. A manual procedure marked `phase: "final"` is skipped at lane and wave recording but requires a receipt on the final merged target. Keep the evidence IDs when reporting acceptance.
+
+If merge recording returns `pending: true`, the runtime proof job is still running; this is not a recorded merge or an evidence verdict. Set `async: true` to return without waiting, or use `wait_sec` to bound the wait (900 seconds by default). Poll `record_wave_merge` again with the same run ID; the tracker uses the existing job for that merge attempt rather than starting another deployment for each poll.
+
+To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. Map QA can show that a user flow still works, but cannot substitute for any of these gates.
 
 See the [preflight lifecycle test](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [prerequisite regression tests](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs), and [container delta tests](../../plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs). The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
 

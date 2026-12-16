@@ -1,16 +1,18 @@
 ---
 type: operations guide
-title: Run Recovery and Known Limits
+title: Run Recovery and Unattended Operation
 description: Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
+  - id: openwiki-source-1b5035fa9b2a0982b6a9e780
+    resource: repo://docs/how-it-works.md
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
   - id: openwiki-source-0827c488c34d6fa3e79dff8d
@@ -63,16 +65,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-doctor.mjs
   - id: openwiki-source-a0a2376440d96bfb99d8de3a
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
-  - id: openwiki-source-7901cde0abce7b014956c7d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-842d8e7fe059b7c471220a0b
-    resource: repo://plugins/spec-workflow/review-tracker/test/builds-on-invalid-declaration.test.mjs
   - id: openwiki-source-867376aa25d14fa93130dea5
     resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
   - id: openwiki-source-348929899511cf1b9dd24937
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
+  - id: openwiki-source-9871435f4473db7079b38308
+    resource: repo://plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs
   - id: openwiki-source-e8a4a00c23133d182ee3d787
     resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
@@ -85,8 +85,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-refusal.test.mjs
   - id: openwiki-source-1f104322a1aaf33199c6e7f7
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-dockerfile.test.mjs
+  - id: openwiki-source-f80439c55e4a0d2699180a7b
+    resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
   - id: openwiki-source-808023d59e923de956807c2c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-output-pin.test.mjs
+  - id: openwiki-source-456b18831a25ae38ec5538c7
+    resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
   - id: openwiki-source-f80af30b4e2643ef65b56792
@@ -95,8 +99,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
   - id: openwiki-source-9191e96603da057cd784e9cb
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs
-  - id: openwiki-source-a013ab626b658be44cc0c0a2
-    resource: repo://plugins/spec-workflow/review-tracker/test/proof-report.test.mjs
   - id: openwiki-source-2d79b0d03aed4e8052f1b24a
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-disagreement.test.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
@@ -129,7 +131,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -179,6 +181,8 @@ Run `preflight_impl_run` with the same plan, repo/workspace target, runtime and 
 
 The [preflight fixtures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) exercise combined failures, workspace service health and stale pass inputs. The [cleanup fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs) covers retained Compose state after both a successful and a failed start; the [stop retry fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) drives the managed retry after Docker recovers.
 
+**Container memory is advisory.** Before deployment, preflight can report a `host` / `container memory` row with `ok: true` and warn if estimated free OrbStack VM memory is below 4 GiB or running Encore `sqldb-*-test` databases are present. This does not block creation or remove anything. If a database is OOM-killed, inspect memory pressure and stop only databases you know are no longer needed. No memory row means the probe may not have been able to read Docker, not that memory is sufficient.
+
 ### Interpret Verification probes
 
 Use the same build arguments in preflight and creation, including `require_runtime_coverage: true`. Verification probing is on by default. Read `disposition` on each Verification item: `ready` needs no repair; `baseline-captured` means recognized base failures are compared against later results; `deferred` names producer steps in `waiting_on` and is judged without a baseline once activated; `blocked` is a refusal to fix before creation. A pass also binds the verification policy and, when probing is enabled, the verification and baseline inputs. Declared claim prerequisites also bind the check definitions even when Verification probing is bypassed. A recipe trial alone does not supply those inputs.
@@ -205,7 +209,9 @@ flowchart TD
     Record --> Block{"Recording outcome?"}
     Block -->|Pending| Poll
     Block -->|Refused| Fix["Fix the blocker and follow the tracker hint"]
-    Block -->|Recorded| Next["Re-read tracker status"]
+    Block -->|Failed iteration recorded| Failed["Inspect failing rows and follow the iteration or routing hint"]
+    Failed --> Next
+    Block -->|Other result recorded| Next["Re-read tracker status"]
     Next --> Returned{"Task returned to routing?"}
     Returned -->|Yes| Route["Route a fresh lane or resolve the task"]
     Returned -->|No| Continue["Follow the next tracker action"]
@@ -219,7 +225,11 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 - **Pause to stop new assignments**, not to kill workers. `pause_impl_run {run_id, reason}` blocks routing, lane/attest/merge assignment, verification retry and opening the build gate. Recording, `reset_lane`, task resolution and close remain available. The linked review's own `assign_task` is not covered by the implementation pause. Fix the cause, then use `unpause_impl_run` and re-read status.
 - **Reset a lane** when its worker is interrupted or must be stopped. `reset_lane` signals the recorded runner and executor groups after start-time checks, then escalates; reassignment reuses the worktree and iteration number. A finished usable result must normally be recorded instead. If a configured TypeSafe/Jev pass is what refused the record, retry it or, only on the operator's decision to skip, record with `jev: false` and `jev_skip_reason`; the deterministic heuristic still feeds flags to the attester. Resetting between iterations (`checking`) or while `attesting` returns the task to routing, keeps its branch, and stops accepting the old attestation. It does not imply that an attester process was killed.
 - **Replan repeated findings**, not every red check. `replan_after` defaults to two recorded PARTIAL/NOT-FIXED attestations since the task's last FIXED, including across lanes (`0` disables the signal). Read `impl_status.replan`, the earlier attestations and the reviewed diff. Describe the common behavioral rule in the next assignment's `operator_note`, including where else to audit it; this waives no checks. For a returned task, route it first. A replan-marked assignment or routing candidate requires judgment.
-- **Retry verification, not implementation**, when `next` calls for `retry_wave_verification`. It preserves the previous assignment, merge and gate evidence and returns a command to rerun required checks on the current integration revision without allocating another implementation wave. There are two retries per wave; finish recording in-flight gate work first. A changed revision or environment can make earlier receipts stale. After exhaustion, follow the reported repair or abort path. Checks handed over by `resolve_task`, including `on_base` checks, still need merged verification. If no task remains open and `impl_status.unverified` shows outstanding verification, follow the `route_wave` hint with `candidates: []`. That opens a merge-only wave, which counts against `wave_cap` and still needs merge and gate records.
+- **Retry verification, not implementation**, when `next` calls for `retry_wave_verification`. It preserves the previous assignment, merge and gate evidence and returns a command to rerun required checks on the current integration revision without allocating another implementation wave. There are two retries per wave; finish recording in-flight gate work first. Launch the command returned by the retry and record its merge result, then open and record the gate again. The archived gate is evidence of the previous attempt, not approval for this one. A changed revision or environment can make earlier receipts stale. After exhaustion, follow the reported repair or abort path. Checks handed over by `resolve_task`, including `on_base` checks, still need merged verification. If no task remains open and `impl_status.unverified` shows outstanding verification, follow the `route_wave` hint with `candidates: []`. That opens a merge-only wave, which counts against `wave_cap` and still needs merge and gate records.
+
+**A usable result can still record a failed iteration.** On a non-conflict lane that already has a diff, an unchanged head with no new commit fails under `executor` even if the checks pass; the executor's exit code alone does not decide the result. With no lane diff and passing checks, the task returns for an `on_base` decision or replanning. With failing checks, two successive empty-diff iterations return it to routing even below the cap. Look at `failing` and `next` before resetting or relaunching anything. A `[new]` check that exits zero because its named test files are absent on base is `vacuous_on_base`, not evidence of existing behavior. If those files are still missing in the lane, the check remains a non-run; restore or deliver the named tests and rerun the actual check.
+
+**Distinguish edited, deleted and blocked reproductions.** An edit to a verified reproduction is recorded for the attester to judge as a `FLAG J-n`; the edit alone does not fail the iteration. Deletion is a non-run that fails the iteration and also leaves a flag for the next attestation. The first unanswered flag requires re-attestation; on a monotonic-gate run, a second unanswered flag turns FIXED into PARTIAL. A host reproduction whose command cannot start is instead reported under `repro_blocked` and returns the task to routing: fix the host runtime or use the audited `disposition_repro` path for an invalid reproduction before routing again. That tool retires or supersedes a reproduction, rather than editing the worker result or marking an unrun check as passed.
 
 **A returned task is open, even though its old lane is terminal.** Finish the wave's merge and gate, then follow `impl_status.next` to route the task again. A fresh lane starts from the task's saved branch when present and has a fresh iteration count; the old lane is not re-run. If an empty diff means the work was already on base, use `resolve_task` with `on_base` and verify the inherited checks at merge. Operator-only `resolve_task` with `resolution: "accepted"` is different: it requires eligible recorded work, unchanged head and result, passing plan checks and any required runtime proof. It schedules the accepted head for merge, not an immediate landing or waiver.
 
@@ -244,7 +254,7 @@ flowchart TD
     Read["Read impl_status"] --> Allowed{"Open, authorized and unpaused?"}
     Allowed -->|No| Stop["Stop and report why"]
     Allowed -->|Yes| Human{"Remote hold or non-complete close?"}
-    Human -->|Yes| Stop
+    Human -->|Yes| Operator["Stop for an operator decision"]
     Human -->|No| Judge{"Other decision pending?"}
     Judge -->|Yes| Enabled
     Judge -->|No| Ready{"Mechanical action ready?"}
@@ -273,7 +283,7 @@ By default a decision starts a **paid** `claude -p` session in the repo or works
 
 Inspect `dispatch-stop.json`, `dispatch.log`, and `decider-<n>.prompt.md` / `decider-<n>.log` beside the run output. Exit `3` means unauthorized; `2` indicates error or no progress; `0` can mean a normal stop with work still pending. An unchanged `next_actions` after a mechanical call exits `2`; this alone does not pause the build. Two consecutive decider sessions leaving the same decision pending make dispatch request `pause_impl_run` and exit `2`; partial gate work, failure or timeout can count as no progress. Check `impl_status.pause` rather than assuming the pause succeeded. Diagnose the log, continue manually or unpause and restart. The default cap is 30 sessions per run (numbered logs carry the count across restarts), with 3600 seconds per session and an optional per-session `--decider-budget-usd` for the default command. There is no whole-run spending cap; gate reviewers cost separately. `--decider` or `SPEC_RALPH_DECIDER` can replace the command. On timeout or dispatcher stop, cleanup targets the decider's process tree, including its process group and identifiable tagged orphans, not separately launched build workers. On normal session exit it also cleans up leftover session processes before dispatch continues.
 
-The [tracker's release notes on limits](../../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md) document unverified live headless CLI and multi-repo behavior. The [dispatch fixtures](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs) use fake deciders and workers for full closure, takeover, revocation and no-progress stops, not paid sessions. The [reliability fixtures](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) cover interrupted attempts, same-revision retries, legacy remote aborts and outages. Watch initial live runs; unattended completion skips browser QA and must say so. Try the user-visible flows before merging. Attester-written reproduction commands run without separate approval in a lane worktree; for a new run, disable handoff with `repro_handoff: false` if that trust is unacceptable. The same tracker issue file documents Rex-specific limits: for example, closing a live lane pane early kills the lane, and Grok/Muse live lanes without a Stop-hook answer may wait for exit or timeout.
+The [tracker's release notes on limits](../../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md) document unverified live headless CLI and multi-repo behavior. The [dispatch fixtures](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs) use fake deciders and workers for full closure, takeover, revocation and no-progress stops, not paid sessions. The [reliability fixtures](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) cover interrupted attempts, same-revision retries, legacy remote aborts and outages. Watch initial live runs; unattended completion skips browser QA and must say so. Try the user-visible flows before merging. Attester-written reproduction commands are not individually approved. New rules-2 single-repo builds confirm them in the approved environment before handing them to the lane, and judge fix and merge runs in the approved service. Existing runs retain their saved mode; legacy and workspace builds use host validation in the lane worktree. For a new run, disable handoff with `repro_handoff: false` if that trust is unacceptable. The same tracker issue file documents Rex-specific limits: for example, closing a live lane pane early kills the lane, and Grok/Muse live lanes without a Stop-hook answer may wait for exit or timeout.
 
 ## Verification map runs: diagnose the first failed phase
 

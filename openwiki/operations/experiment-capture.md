@@ -4,8 +4,8 @@ title: Experiment Capture
 description: Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export evidence for independent scoring. Compare recorded settings, outcomes, and provider usage without treating missing measurements as zero or descriptive comparisons as causal.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -37,6 +37,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/companions/grok/0.3.0/scripts/grok-companion.mjs
   - id: openwiki-source-587c1846bd281e1b74ca2426
     resource: repo://plugins/spec-workflow/review-tracker/companions/muse/0.3.0/scripts/muse-companion.mjs
+  - id: openwiki-source-2c3117895af03a973b245392
+    resource: repo://plugins/spec-workflow/review-tracker/server/executor-guidance.mjs
   - id: openwiki-source-e187f8ea46873133b4b7ee55
     resource: repo://plugins/spec-workflow/review-tracker/server/experiment.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -67,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 # Experiment Capture
@@ -178,6 +180,7 @@ node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/ar
 Use directory form for a read-only export: it needs neither the original manifest nor `runs-index.json`. Manifest form requires an existing archive and checks the frozen manifest through the enrollment writer, so use the directory form on read-only storage. The schema-2 export includes the frozen manifest, latest archived state per run, revision histories (including older snapshots), observations, normalized calls and diagnostics. Save the dataset outside the archive. Check diagnostics before interpreting a gap: an archive can be readable yet have missing or corrupt evidence.
 
 - **Calls are dispatch records, not a billing ledger.** Attempt IDs keep redispatches distinct even when they reuse a prompt. Undispatched lanes are not calls; an interrupted executor can appear with no result. Export uses archived evidence and retains completed call metadata even when later captures lack the original logs.
+- **Launch settings are not provider measurements.** Executor and build-attester attempts can include `launch_configuration`, with the assigned vendor, model and effort and whether the model was explicit or left to the companion default. Use this to see what the tracker assigned, not to fill in a missing provider model or token count. An assignment can be archived even if its command never starts.
 - **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay; for executors with process timestamps it measures the runner's child process. Do not sum overlapping calls or nested build and gate durations as episode wall time.
 - **Missing usage or cost is not zero.** Export reads the archived companion stderr: the first-line header supplies model and effort when available, and `SPEC_FLOW_TELEMETRY` supplies usage and any reported cost. Unreported values are unknown, including when a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
 

@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
-description: Follow tracker-assigned review, executor, attester, and gate lanes from provider selection through effort routing and result recording. Distinguish the attended Codex host from Codex workers, and learn how visual verification and launch limits affect routing.
+title: Model Lanes and Provider Routing
+description: Follow tracker-assigned review, executor, attester, and gate lanes from provider selection through effort routing and result recording. Learn which settings change when an open build switches executors and which stay with an existing lane.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
@@ -39,6 +39,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/companions/muse/0.3.0/scripts/muse-companion.mjs
   - id: openwiki-source-4952668feefb158bbd8a44e0
     resource: repo://plugins/spec-workflow/review-tracker/hooks/no-push/pre-push
+  - id: openwiki-source-2c3117895af03a973b245392
+    resource: repo://plugins/spec-workflow/review-tracker/server/executor-guidance.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-34ac943a7aba6fc3b02d4ed6
@@ -77,6 +79,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs
   - id: openwiki-source-8252154fd50337b56cb5b135
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs
+  - id: openwiki-source-d34bb607106e9e1388c7082e
+    resource: repo://plugins/spec-workflow/review-tracker/test/run-executor-switch.test.mjs
   - id: openwiki-source-f1b9a9d1363c4b5948612c1b
     resource: repo://plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs
   - id: openwiki-source-58b0a71f534597ed2acf9114
@@ -87,7 +91,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -146,10 +150,17 @@ Build executor iterations, build attestations, plan-review turns (starting in cy
 
 ```mermaid
 sequenceDiagram
+    participant O as Operator
     participant T as Tracker assignment
     participant R as Router
     participant C as Request child
     participant J as TypeSafe System One
+    opt Operator changes the build executor
+        O->>T: set_run_executor with reason
+        T->>T: Validate settings and pin existing ordinary lanes
+        T-->>O: Saved change, no worker launched
+    end
+    T->>T: Resolve fixed settings for this lane
     T->>R: Saved mode, policy, menu and bounded assignment inputs
     alt Off or fixed assignment
         R-->>T: No decision or fixed decision
@@ -161,20 +172,28 @@ sequenceDiagram
         R->>R: Validate, apply guards and resolve menu entry
         R-->>T: Decision with fixed choice, recommendation and launch choice
     end
-    opt Ordinary primary executor with a saved effort cap
+    opt Executor lane with an applicable launch cap
         T->>T: Enforce saved effort on launch choice
     end
     T->>T: Save assignment and build the companion command
 ```
-*Figure: The tracker selects effort and enforces any executor launch cap before returning the command. TypeSafe answers questions about the work; it does not select launch settings.*
+*Figure: An operator switch changes defaults for new ordinary build lanes. At assignment the tracker starts from the lane’s own settings, routes effort and enforces the applicable launch cap before returning a command.*
 
 **Bounded request.** The router builds an allowlisted state for each decision point. Build state includes task metadata, clipped step text and stakes, paths and review counters; attestations also carry diffstat rows. Review state carries role, lens, cycle, stakes, finding counts and diffstat, plus landed task IDs and titles and scope for build gates. The routing request does not send the full prompt or raw patch. The child makes a synchronous, deadline-bound request on behalf of the tracker (3.5 seconds under both saved policies); it can retry a 429 or 529 once if time remains.
 
 **Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to effort for all five vendors. A model-family ladder takes precedence over the provider ladder: `standard` means `high` for Sonnet 5.5 but `medium` for Terra. The provider and model family stay fixed, though the literal model ID can change for an effort-suffixed family (for example, agy Neon). Legacy saved menus with model/effort entries are still supported; a legacy executor recommendation for another vendor does not replace the executor on the lane.
 
-**Executor launch cap.** New build runs also enforce the saved `executor_effort` as an actual launch limit on ordinary assignments for the primary executor, even when routing is off or shadowed. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and lanes using a different failover vendor keep their own settings. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
+**Executor launch cap.** New build runs also enforce `executor_effort` as an actual launch limit on ordinary primary-executor assignments, even when routing is off or shadowed. A lane pinned by an executor switch uses its old effort ceiling instead of the new run setting. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and unpinned lanes on another vendor are exempt. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
 
 **Fallback and replay.** Timeout, missing key or SDK, request errors, invalid input or answer, and low confidence normally keep the fixed settings. In live mode, a build attester or plan-review fallback with a prior minimum tier and a valid menu entry keeps that minimum rather than dropping to fixed. This routing fallback is separate from test-edit scoring below. The run saves its menu, ceiling and policy version; build resume cannot switch the policy and the build's gate inherits it. New shadow runs default to `routing-policy-v2`; live runs default to v1 unless explicitly set to v2. Older unversioned records use v1. V2 raises the high-tier and deep-reasoning thresholds and separates the stakes floors for executors and attesters. Decisions record the policy version, bounded state and hash, answers or failure, guard trace, and fixed, routed and launch choices. [Offline replay](../../plugins/spec-workflow/review-tracker/bin/routing.mjs) can check recorded decisions or compare a different policy without contacting TypeSafe; see [Experiment Capture](../operations/experiment-capture.md).
+
+### Switch the executor of an open build
+
+Use `set_run_executor` with `run_id`, `executor` (`claude`, `codex`, or `agy`), and a `reason` after an outage or quota failure. This is an operator decision, not a router or unattended dispatcher action. The call works while paused, leaves the pause in place, and neither launches nor interrupts a worker. If the new executor is the current attester’s vendor, supply a different `attester` in the same call. The tracker validates model IDs, effort, companion availability, and compatibility with the saved routing menu and launch cap before saving. Identical settings return `changed: false`.
+
+- **New ordinary lanes:** Explicit executor overrides win. Omitted settings stay put for the same vendor; when switching vendors, the tracker uses a matching explicit build role preset if present, then the saved vendor model default when resolving the launch. The effort defaults to the new vendor’s build effort; only Claude gets a default advisor. An unchanged attester keeps its omitted settings, while a changed attester does not inherit the old vendor’s model or effort. The visual target, gate roster, and routing menu, ceiling, and policy do not change.
+- **Existing lanes:** The assigned command is unchanged. When executor settings change, ordinary lanes on the outgoing primary that were not already pinned retain its model, effort and advisor in `executor_pinned`; subsequent iterations still route within that lane’s settings and cap. To move a task, `reset_lane` a `checking` or `attesting` lane to retire it as `returned` and keep its branch. A task already returned at the iteration cap needs no reset. Once unpaused, the next assignment for that task creates a new lane from the retained branch. Resetting an in-flight iteration instead leaves the lane `interrupted`; re-dispatch reuses that lane rather than switching it. Attestation still checks independence against the actual lane executor, not the new run default.
+- **Audit:** `impl_status` shows current `executor_settings`, each lane’s executor, and `executor_changes` with before/after settings, reason, operator, and pinned lanes. The changes also appear in the event log and report; resuming with `create_impl_run` keeps the switched settings.
 
 ## Visual verification selects a target before routing effort
 
@@ -196,7 +215,7 @@ For structured results, `record_result` prefers an explicit `review_result`, the
 
 ## Executors and test edits
 
-In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The executor runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. `record_lane_iteration` reads the runner's `result.json` for the current iteration; it does not infer a result from `executor.out`. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
+In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The executor runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. The assignment’s `execution` metadata records the selected vendor, model, effort, and advisor; `model_source: companion_default` means the tracker did not pass a model ID. The tracker carries that assigned configuration into iteration history. It is not provider telemetry. `record_lane_iteration` validates the runner’s current `result.json`, including the iteration number and branch head, rather than inferring a result from `executor.out` or from the executor’s exit code alone. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
 
 `record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head. If it remains unanswered, the tracker records the omission and downgrades `FIXED` to `PARTIAL` when the task has an agreed review rule or the run uses `monotonic_gate`. Runnable checks and tamper checks are separate.
 
@@ -222,6 +241,7 @@ The reviewer funnel comes from episode evaluations, not from the lane's exit sta
 
 - [Visual routing tests](../../plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs) cover Terra’s effort ladder, automatic cross-vendor attestation, screenshot-triggered visual review, and visual gate roster changes across waves.
 
+- [Executor switch tests](../../plugins/spec-workflow/review-tracker/test/run-executor-switch.test.mjs) cover refusal without writes, switching while paused, later iterations on the old lane, branch carry-over after reset or the iteration cap, resume, and the new executor’s effort cap.
 - [Routing floor and launch-cap tests](../../plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs) distinguish tier floors from the saved primary executor cap. They check Neon model suffix resolution and replay, visual and failover exemptions, and refusal when the primary cannot run within the cap.
 - [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
 

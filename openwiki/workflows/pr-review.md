@@ -4,8 +4,8 @@ title: Pull Request Review
 description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
@@ -21,6 +21,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
+  - id: openwiki-source-cb0b11df169ec97a04746b69
+    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
   - id: openwiki-source-bd4901b49f86573fdee11240
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
@@ -29,7 +31,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -120,7 +122,7 @@ Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs
 
 `create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, excluding paths such as `.git`, `.spec-ralph`, and `review-run`. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the live fingerprint when accepting a receipt as evidence. A receipt may still be listed in deployment history after the source drifts, but it cannot substantiate a finding on the changed source. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts. For a workspace-linked checkout, a registered submodule selected for the baseline must be initialized in the detached checkout itself; the tracker does not borrow the main checkout's submodule files.
 
-`start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash.
+`start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash. Only the linked gate can use a parent-build finding receipt as fix evidence: the receipt must be recorded for that finding by a wave merge, be `verified`, and match the source the gate is reviewing. That exception does not let an independent PR review borrow build proof.
 
 The operator’s Go authorizes the deployment described in the brief. It does not approve an environment recipe: the tracker separately looks up existing recipe approval when selecting the Compose model, and the review does not change that approval. For an independent review, deployment source selection works as follows:
 
@@ -129,7 +131,9 @@ The operator’s Go authorizes the deployment described in the brief. It does no
 
 OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --wait`. It adds `--build` when a build service has no reusable image, and retries with a build if a cached image disappears during startup. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` without a `deployment_id` to list deployments and their claim receipts, or pass the ID to inspect one deployment and its live service readiness when ready.
 
-Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The caller selects `verified` for an assertion that shows the defect or `contradicted` for one that shows the opposite. The tracker records that verdict only if the check exits zero and prints the exact expected assertion line on stdout. A command failure, a reported test failure, a skipped test run or a missing assertion line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; it does not contain raw command output. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
+Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The caller selects `verified` for an assertion that shows the defect or `contradicted` for one that shows the opposite. The tracker records that verdict only if the check exits zero and prints the exact expected assertion line on stdout. A command failure, a reported test failure, a skipped test run or a missing assertion line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; it does not contain raw command output. When a check returns `blocked` or `contradicted` and command output is available, the immediate `run_claim_check` response also includes `output_tail` (`stdout`, `stderr`, `truncated`). Use it to diagnose the check: each stream is redacted before being capped at its last 4,000 characters. The tail is not saved with the receipt and cannot be retrieved from deployment history. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
+
+Pass `level` on every deployed PR check. The tracker validates and stores it when supplied; choose the level the check actually reached.
 
 | `level` | What the check exercised | What the draft can say |
 | --- | --- | --- |
@@ -168,4 +172,5 @@ On every exit, call `stop_deployment` for each deployment, then close the tracke
 - [PR-stage contract test](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh): checks PR-specific skeleton inputs and prompt refusals, the worktree `cwd`, receipt requirements for reconciliation and adjudication, minor cross-examination, read-grade attestations, and closure while `HELD`.
 - [Deployment source decision table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs): covers approved-only selection, override refusal, and fallback when no recipe is approved. An unusable approved workspace recipe set does not fall back.
 - [Approved deployment tests](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs): distinguish approved recipe selection from worktree source selection, exercise Compose discovery without a recipe, and check that failed readiness yields no receipt.
+- [Claim-check output-tail tests](../../plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs): check that blocked tool responses include bounded, redacted diagnostics without storing them, and that verified responses omit the tail.
 - [OrbStack smoke tests](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs): cover missing assertions and skipped tests, level validation and persistence, replay warnings, rejection of evidence after baseline drift, and retention of deployment records after removing the source copy.

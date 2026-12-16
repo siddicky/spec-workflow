@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle and Operator Checkpoints
+title: Spec Lifecycle and Approval Boundaries
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -19,6 +19,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
+  - id: openwiki-source-8d53f459267d98c4950a03cd
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
@@ -41,7 +43,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -74,9 +76,9 @@ flowchart TD
     Wait -->|Proof setup ready| Preview
     Preview -->|Residue and operator chooses patch| Patch["Approve exact plan edits"]
     Patch --> Preview
-    Preview -->|Go or eligible auto Go| Trial["Trial approved recipe at base"]
+    Preview -->|Go or eligible auto Go| Trial["Stage 3 preflight: trial recipe and probe Verification"]
     Trial -->|Preflight blocked| Wait
-    Trial -->|Passing preflight| Build["3 · Build waves"]
+    Trial -->|Matching unused pass| Build["Create build and run waves"]
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
     Build -->|Any closed outcome| Brief["Final build brief"]
@@ -157,13 +159,16 @@ Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the b
 
 - **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
 - **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Later edits invalidate approval. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
-- **Local proof.** The build-creation preflight needs coverage for every acceptance criterion, pin, approved Verification command, and step with no acceptance criterion of its own (including a step covered only by a criterion shared with other steps). Each needs a `runtime.checks` or `runtime.manual_checks` entry, or an `unprovable` reason supplied by the operator at creation. A manual Verification item needs a manual procedure, and an `unprovable` claim cannot also have a check. Missing proof setup blocks creation. To close `complete`, checked claims need verified receipts from deployments of the approved recipe on the merged revision; the latest receipt counts, not an older pass. The report lists claims not shown locally and why. An unattended build cannot start with an `unprovable` claim. An open build created before 1.26.0 resumes under its original rules, without the recipe and proof gate. See [Build Waves](build-waves.md).
+- **Local proof setup.** Before creation, provide coverage for every acceptance criterion, pin, approved Verification command, and step without its own criterion, including steps covered only by a shared criterion. Use `runtime.checks`, `runtime.manual_checks`, or an `unprovable` reason in the operator's own words at creation. A `[manual:name]` Verification item requires a manual procedure and cannot use an automatic check. An `unprovable` claim cannot also have a check, and an unattended build cannot start with one. Missing coverage blocks creation.
+- **Local proof at close.** `complete` requires the latest receipt for each checked claim on the merged revision to be verified and to come from an approved-recipe deployment. An older pass cannot substitute for a later failure. The report lists `unprovable` claims as not shown locally, with their reasons. An open run created before 1.26.0 resumes under its original rules, without the recipe or local proof gate. See [Build Waves](build-waves.md) for receipt collection and runtime details.
 
 **Verification maps are advisory at the build checkpoint.** For each changed repo, run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs status <repo>` and list credited features beside the user-visible acceptance criteria they cover, or say there is no map. A missing map does not block Go. Build QA runs credited features that cover changed flows. After a `complete` build, report their execution records and any uncovered changed flows. Offer `/spec-environment <repo> --verification` to add coverage, or `--verification --maintain` for a run classified `procedure_drift`. This requires separate Go and is not a shipping condition.
 
 A Verification command with recognized failures on the base can be baselined at preflight: only new failure signatures count at merges, on both the host and in the container. A command that waits on a producing step, inferred from its declared output or named with `after step N`, is deferred until that step lands, then judged without a baseline. A `blocked` item, unlike a baselined or deferred item, needs its stated problem resolved before creation. Move one-off checks out of `## Verification` so they do not run every wave.
 
-The brief's read-only preview does not replace the build's own `preflight_impl_run`. Before creating a new build, spec-ralph trials the approved recipe in a temporary worktree at the base commit. Creation requires a passing preflight record, and each pass is good for one build.
+**Go authorizes preflight, not creation despite a failed check.** After Go for a new build, spec-ralph calls `preflight_impl_run` with the proposed `create_impl_run` arguments and `require_runtime_coverage: true` in both calls. Unlike the read-only preview, this trials the approved recipe in a temporary worktree at the base commit and probes Verification by default. Fix failed items before creation. Skipping the Verification probe, not the recipe trial, requires an explicit operator request and their reason in both calls; it is unavailable on unattended runs.
+
+`create_impl_run` requires a matching, unused pass. The record is bound to the approved recipe, base commit, `path_env`, set of repos, and Verification policy. Run preflight again if those inputs change or the pass has been consumed. A new preflight invalidates the previous pass for the affected repos even if the new attempt fails. The [environment preflight tests](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) cover this invalidation, input mismatches, and cleanup without touching the operator's checkout.
 
 The [skill-text tests](../../plugins/spec-workflow/review-tracker/test/skill-text.test.mjs) pin the Project state and `Builds on:` approval rules, the environment ownership boundary, and the post-build guard offer. The [Builds on tests](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) exercise both the preview and tracker: a path that exists only in the working directory blocks creation, while a missing line is a warning.
 

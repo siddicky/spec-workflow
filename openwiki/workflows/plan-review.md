@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format and Review Cycle
+title: Plan Review and Build Readiness
 description: How the tracker parses plans into tasks and proof obligations, and how the review ledger, fix evidence, and confirmation rules determine whether a plan is ready for operator approval.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -15,6 +15,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
   - id: openwiki-source-3d740f1a6105c92219473f2b
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
+  - id: openwiki-source-e579b167d76480c324eee9e3
+    resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -57,10 +59,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
-# Plan Format and Review Cycle
+# Plan Review and Build Readiness
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -82,7 +84,7 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L479-L530) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1477-L1518) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1403-L1437) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L479-L530) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1477-L1518) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1519-L1537) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
@@ -102,7 +104,7 @@ It does not start a build or deploy an environment, but it is not a sandbox for 
 
 ### Property checking is not a new-build gate
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3653-L3705) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3678-L3730) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -132,7 +134,7 @@ flowchart TD
     Gate -->|Unresolved evidence or fix| Decision
     Gate -->|Confirmation needed under cap| Review
     Gate -->|Open| Approval{"Operator decision"}
-    Gate -->|Close held with residue| Approval
+    Gate -->|Cap reached with unresolved residue| Approval
     Approval -->|Approve or explicitly override| Finalize["Close against expected hash and gate"]
     Finalize -->|Hash or gate changed| Approval
     Finalize -->|Close succeeds| Handoff["Write approval status and Review record"]
@@ -164,7 +166,7 @@ The plan's [Review record](../../plugins/spec-workflow/skills/spec-ralplan/SKILL
 
 The operator can approve, request changes, or cancel. With `--auto`, the skill can approve an OPEN gate (or advisory review without unresolved blockers) and records that approval as automatic. A HELD gate always needs an explicit operator override, even with `--auto`; approval does not change the gate verdict. On every exit, `close_run` records the reason and saves the computed gate snapshot separately from the plan's Review record. On the approval path, pass `expected_snapshot` and `expected_gate` when closing, **before** adding the Review record or approval status. A changed hash or gate result requires reevaluation and renewed approval. Then set `> Status: APPROVED by user on <YYYY-MM-DD>` with the auto-approval annotation when applicable; [starting the build](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#5-close-and-hand-off) is a separate go-ahead.
 
-`create_impl_run` checks the plan status and parser problems and binds the run to the plan hash. A new build also needs an approved environment recipe per repo and a matching preflight pass. The recipe is the only deployment source: `create_impl_run` rejects `runtime.recipe`, `runtime.compose_file`, and `setup_cmds`. Build deployments must use the recipe hash saved at creation; changing and reapproving the recipe does not authorize a fallback or change that run's proof source.
+`create_impl_run` checks the plan status and parser problems and binds the run to the plan hash. A new build also needs an approved environment recipe per repo and a matching preflight pass. [`preflight_impl_run`](../../docs/plan-format.md#the-environment-recipe) checks the environment in a temporary worktree at the base commit and records a pass for one build. Verification probing is on by default. Skipping the probes requires `preflight_verification: false` and the operator's `preflight_bypass_reason`; it does not skip the environment checks or waive build proof. The recipe is the only deployment source: `create_impl_run` rejects `runtime.recipe`, `runtime.compose_file`, and `setup_cmds`. Build deployments must use the recipe hash saved at creation; changing and reapproving the recipe does not authorize a fallback or change that run's proof source.
 
 For each AC, pin, Verification command (including deferred ones), and open plan task with no local check, supply an automatic `runtime.checks` definition, a `runtime.manual_checks` procedure, or an operator-given `unprovable` reason at creation. The unchecked task's claim is `T-n`, even if an AC names that step but its check only runs at merge. A reason cannot coexist with a check or procedure for that claim; explicitly manual Verification needs a procedure, not an automatic check. Review receipts and overrides cannot substitute for build receipts. Wave gates reuse the defect ledger and non-author attestation rules, but a wave-gate `FIXED` attestation can also cite the build's qualifying finding-check receipt for that defect on the merged head, rather than replaying the gate's original assertion. The build must produce qualifying receipts from its approved environment on the relevant revision to finish `complete`; reasons are reported as **not shown locally**. A future-behavior pin bound during review remains a build obligation, not runtime proof from the review. See [build waves](build-waves.md) and [tracker runtime](../architecture/tracker-runtime.md).
 

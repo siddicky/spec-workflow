@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8258d48a77f05093f33e79c4e5b6877cd93ba3a90efc58a75b5ba12a3866593a",
+  "pageVersion": "sha256:aef9e3396376281dc3e8f3beddd81fd4ca57416f5b6aa38d2b81e940d96797aa",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -109,7 +109,7 @@
       "statement": "A rules-2 gate run uses the parent build's pinned approved recipe and records receipts with its hash; a changed recipe, even if different content is approved again, gives the gate the same refusal as the build before any Docker command.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2472-L2508",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2493-L2529",
           "version": "repo-lines-v1:sha256:d4fd82562b97b04c6013cfa643e1800fb73f183c8093e80bcfc566efa562ab79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MzNhM2MxOTA1N2U4YTEyZDFlOWY2OTJiMjJkODUwY2VkMDhmYmY5MmNlN2Y4Nzk3ZjQ3OTNiOTQyMGFhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyM2IxMDhlODM0OGZhZTQ4Y2JkZGQ5YTlmZjg0NDdhNmRkYTgwOGE2Njc4M2NlY2JmNTc4N2VlOTJjZDE2NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5ZTY2OGIwZWZhYmUwNTZlMWM3ZThhYjc1ZTQ2ZTMxODA0Njc4ODljYWQyMWNlZDgwMzVhNjA5NDE1MTJiNDAifQ"
         },
         {
@@ -395,7 +395,7 @@
           "version": "repo-lines-v1:sha256:9d43afeab3665ba1f5a7a0601046be2072d686f94aa12ec8b5eaf531d396627d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjA1ODkwYzU3OWQ3YmU2OWU3ZDk4YWM0ZmY5YTZhYjkyMjhmZDFiYzU4ZWI2NjhhOWQwNDFmZjhhNGNmMTFmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWMyODExYTYzMWQzN2UxOWVkZmNmYTc5ZDAwYjE2NTZlYWUyMTA0NDk3ODdmMjQ4MjViODQ1NjNiOWExOGJiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzY4NGRmYjkzYjczZDYxYTEzZjQ0YjU4ZGMwYTZlMTc0ODZlZTFmZDYyNzRkNWFkZGM5NTI3YzQxNTA1ZjBlYyJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6204-L6233",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6206-L6235",
           "version": "repo-lines-v1:sha256:ef38ee0e1bd605a3e7a89a6f928f7176e4a32ce5c3ffca52754dbf4ac74f8e11:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMDIwZjRkNjdlYTZlOTgzYzgwM2IzYzEzZDliNzJjYTRkMDU2M2Q2OTg2NWJiZTE2NzE2Yjk4OTg4OTk4ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5ODBlOTNiNmI4YWY4NzgyMDVhN2IxZjRiNTg2NmY4ZTdjMDIyYWM5NDY5YTRkZmY5MjU2NjA1ZmVhZWJkNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDZmZDI1ODA0OTk2NWJkMmFmZTg3ODMyMTUwMjc0ZDhhZTM4ZWU2OWQzNjg2OWVlMmZjNmE5MzRmMzhkMjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiM2QxZTllNjYzZjAyNWJjMDU5MGU1NDA2ZmUzMzk1Y2VlYWI5MmY2ZmZkYzY2MzE1ODJmNzcxZjJkMDcyZDEifQ"
         },
         {
@@ -618,7 +618,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt",
-          "version": "repo-file-v1:sha256:1eafcd773bb72d5f0debdf4650573faa50ea4c797b1d92c8e6cc61dbafbb0bbc"
+          "version": "repo-file-v1:sha256:85ffa4b5eb9db50b0786e4f09aa5e8cbbb3733926a53947a8694dc6db3edd906"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/node-tests.sh",
@@ -640,7 +640,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt",
-          "version": "repo-file-v1:sha256:1eafcd773bb72d5f0debdf4650573faa50ea4c797b1d92c8e6cc61dbafbb0bbc"
+          "version": "repo-file-v1:sha256:85ffa4b5eb9db50b0786e4f09aa5e8cbbb3733926a53947a8694dc6db3edd906"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs",
@@ -864,7 +864,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt",
-          "version": "repo-file-v1:sha256:1eafcd773bb72d5f0debdf4650573faa50ea4c797b1d92c8e6cc61dbafbb0bbc"
+          "version": "repo-file-v1:sha256:85ffa4b5eb9db50b0786e4f09aa5e8cbbb3733926a53947a8694dc6db3edd906"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/node-tests.sh",
@@ -1109,10 +1109,114 @@
           "version": "repo-lines-v1:sha256:47d6983e9a9cadf88a26539ac816d30801fa1ef024793a0d5b26f7a4904e4125:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlMTAwNThmYThhYTQxODc3MGFkNDA1MzZlNDg4NWI1M2E2YjQ3NjFiNGRjMmRlYTBmMDY3ODVlNTJkOTgwNTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYzc4YzI5Nzc3YjMwZjZiNzQxYTc4MDYxYTRiODUzNWNhMDUxMTA2ZGMyZTMxZGM0ZWI4MDBhOGFjMjljMzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4ZGQxZTFiYjQ5NjQ2M2Y5YTRkNjEyZjUzODUzNzQxMmQzZjRkMDBjYTc0OTcwNTU1MzM1OGVmOGZmNGQwNzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
+    },
+    {
+      "id": "claim_47da929c00a843b9b5aa7cbab7ebbb30",
+      "statement": "The in-process executor regression proves that a non-conflict lane with an existing diff and explicit committed:false at an unchanged head records a failed iteration despite green checks; executor exit is diagnostic, and a moved head with green checks can proceed to attestation even after a nonzero exit or a self-commit. The fixture mocks result.json, Git and state and does not run an executor; it also covers empty-diff, conflict and old-result compatibility.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6915-L6923",
+          "version": "repo-lines-v1:sha256:c0784c31fea86333240711642965028d5704695c3f40540471a7c334b22550da:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjUzZWVmZWYyZTEzOGMyOGY5MzgxMjI4ZWNmMzdkZjk3YTIyYTI2MTExMDhhZGQ0NzJkM2E2OWVlYzQzYzZhNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDJhMmNiMjVhMTIyYjQ0MjIxYTYyMzRlYzY2MGE3YjVmYjdmOWJkZTdiM2I5ZTJiM2M1NTlhMGQ5NmZhYzczOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDgyODc4ZjU2NzA0YTkwY2FjYjYzNWJkMzE2OThkNTIzMDQzMTFmYTM1NDJjNDk3MzBlMDY2YTQ5ZDg4N2U1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDY2YTkzNzliYmNiNzI3N2ViMzRkZjZlZTljM2Y3ODQzZTU1NmEyYzY0MDM2NGI4YTBmMDJlOWFiNzg2NDMyYSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs#L12-L91",
+          "version": "repo-lines-v1:sha256:b6ab0f51d56ed922b1479f02bc9ba91b675d5118bf28fb510c6add26f38cb5d5:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiYmJkZjdmOTMzOWRiZWRiM2U3NmQ2MTkzZDkxYmEyYWVkMDU4NjZiMTdkMWNkZjZhMDkyYWZlZjdlYzczNTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM1ZDVmNTk4N2EzNWIzYWVkNDA2ZDNmZmFkZjc3MmZjYmI1YzBiYjlhZDgwZWQ2YTQyNTIzYWFkMmY4NDM2NWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3887202a3a4b457aa091994be3dc890e",
+      "statement": "The container-failed-iteration fixture uses a real lane runner with scripted execution and fake Docker to distinguish a failed check that consumes the iteration despite green host checks (including a recorded check timeout, with return at the cap) from startup failure or missing or invalid evidence that refuses recording without consuming the iteration.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs",
+          "version": "repo-file-v1:sha256:137ac5cd75ece1d74304a5ced936c1cd6d5af8ba24fb4bb1f8d0f17ebf860f8e"
+        }
+      ]
+    },
+    {
+      "id": "claim_5e4804213f414d11abed4e42b20e186f",
+      "statement": "The failed-container-check retry prompt identifies each claim and its execution context without copying raw container output into the prompt, receipts, or lane record, as tested with a fake-Docker canary.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs#L154-L207",
+          "version": "repo-lines-v1:sha256:9e9795654020436ca3b60c47047c1179a1963a125ecb83817c6f21b8bb461cd3:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhMGE1ZDk4YWE4YmY1NDFjZGE4ZmNlNzliNzY0N2FhZmFmZjhkNjk3YzJkYTU4NTIzMTllMDhhNTU0MWZhZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiZGFhMDlmY2MzNzY0N2JiNGVlMWY3NTY1NGEyMzdiNjYwYjM1OTMzNzdiNjE3OWIxZmVkZTJkMTBlNTRlYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBiYWY4ZTBiYTRjZmRiZjUwNWQ3YWU5ZDA3YmVlY2FkNjZhNjM1NTI2ZjM3NGYyZTY4ZGRhMjQ3ZmZlMzAzODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZjYTExOWFlZmE0ZDU4YzgxZDAyNmEwN2EyZDRjMTBjYjVjYWUzNDRhMTM1MmMyYWZjYTBmZjg0YTVhMzNjNTYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_ca9e04bcfe3e4fb98318d553eb2b4b33",
+      "statement": "The structured Vitest fixture executes generated shell commands against fake Encore and npx, not real test CLIs. Requested files must have passing tests without skipped, TODO, pending or failed assertions; each pin must match a passing test title and pin checks are not split into file-only batches.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs#L10-L75",
+          "version": "repo-lines-v1:sha256:07ce14d1535d93b9dd2d0671262d01d80a190570aa85fd5e16c5625a8ad426e5:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlOTQ4YTRlYjljZDIwYTIxYjlmNTNmNmI4YThjYzJiNGY1NTZmZjIyYmNhNWNhNmM5NzljNmZkNjIzZWQ4MTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1OGUzNGEzOGRhODJiOTgzODc1YWNhNGRlNjg1NmNiMmUyYWY5NTdhZjA2OTQzODRkYmNmZWY1MzYxNjBjZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwNTMzOWFkNDAxNmMwNTM3NmMzNmIzMzhhNjg3NDQ4YjBhMGM1MTMwOGE4ZmNlYzE5ZTgwN2IzYTVlMWNkZDkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c039e501ad6c4a7993d29cba6f23d51f",
+      "statement": "The structured-check fixture also verifies warnings for weak hand-written report predicates, distinct failure signatures for distinct failing test names, and use of generated commands in fake-Docker preflight probes.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs#L77-L120",
+          "version": "repo-lines-v1:sha256:931fc63e940d5baf25e496d67c2dbfe98f185e4496f762ba39140538c893f50f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyNjM0M2YzOWMzYTRjOTIxM2E2MjBlZmI4ZWVjOTdkMmY4YTM3MmZkNGUyYWM5MDg1Y2Y4YzI3OGRiMzJmNzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJmNDM4YzBiOTQ1N2U2NWU1ZTgzNTUwOTFlNWFlODhlY2JkMTkwODM1YWU2YTAxZjQzNTE4YWZjOWNjMjYyZjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2d2d7058b3564b09ac3d908b446df0be",
+      "statement": "The container reproduction credit fixture uses real tracker and runner paths with temporary Git repos, scripted execution and fake Docker to check independent validation, fix and merge receipts tied to heads and the approved environment. Changed or missing test copies cannot earn fix credit, nor can missing, copied, altered, or wrong-attempt receipts substantiate FIXED.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/repro-build.mjs",
+          "version": "repo-file-v1:sha256:ffc036cc3973f5f8e1d91b6db2f2da66ed509d07bb6d271a248cbd9367488915"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs#L181-L212",
+          "version": "repo-lines-v1:sha256:18f4bee16492595782c62e93dcfbe3d162c0ac2443668c19e21973354f29cefd:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiNDUwNzI1NTFhOTY3Zjk3NzMwNGUxOWEzMjM3NzEzNzU0MGU5MTBiMTU2ZDNhYTNjMTA3MTAzNGNlNTE0OTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhOGVkMWZmMWU0ZDdjMDY3MzQyMDVhZWFmYWRlYTIzNzAwMzRiMGY0ZTI0NTA5YTM4NTJhZGZlYTliNDI1OWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEzZDViZTMxNGYwNjBhMTUxYjI2N2NmODJjZmQxNTlhMWFlYTYxMWI4NDEzYjBhMmU4OTNhZGYxOGIzY2ZlNTAifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs#L32-L130",
+          "version": "repo-lines-v1:sha256:c1483c18b62518959f4e002362f1a4c23d2ef52c8826e4bbe6e561b0be54e9b5:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyNDIwNGZiYjgwOGY0YzdiZjAwMzkzM2MwYzZkNzVlMTMxODgzNDNlOTQ2YjJiMmFmMTkyMzE1ZTg4ZTAwZjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZiZDVhYzgzNTA2NmQ3MTg2ZDQzZDU1ZTQ4NTEwMzYyZTMzMDEwNjQ4NmUxNTI3ZWRjNDUxYTUwMjU0MjgxODYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE2YTc2YjllNTZjOTViMTFiZjNkODgzODMzYTdmMjU4MjYwNDdjY2Q3YjllNjJhMmM1ZWM1ZmUwNWE0NTMzZDgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a7cfb5261d8a4401b022fc7235afaced",
+      "statement": "A container-only reproduction merge row does not execute on the host; the container receipt determines credit, and a merge retry at the same head uses fresh evidence bound to the new attempt.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs#L147-L169",
+          "version": "repo-lines-v1:sha256:53372eb8b347df8313e0102e1c4f6a52e92e7010bd7f328d29488e39aa0102d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjMDFiMTI5NGNiMzA5NDFhMmNmNzJhNzJjNWYzZGVmYWJlMGVkZjk1NzcyOWIxYjU1NjMzMjBkZjlmMTU1NjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzZDczZDZkMTk1MDNjNGM4NDhkYzAxNDY2ZTE2MDBjYjJlYzA1OTM3NzMzZDVhZGMxZDYzMzc2NGVjMTEwMmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjZmVmYzA3N2QxN2I1YmE2Y2I3MzdhNjAwMTQzM2U1YWQyNzI4OTFkOTBiYTVjNWU3MDQwYWVhNGVmNjEwODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlYTZiZjQyY2ExYjkxOTU4MzMwYzk3Mzg2YWE3YTg2NmQ0YzA0ZmYzNjZlOGNlMTQ1YWIxOGQ1ZWVhYzRkMGUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs#L213-L251",
+          "version": "repo-lines-v1:sha256:a4fcc498d97c67ebccbf20d2576ac96ba50a02ba9d96ed8be0fc9d200a7a2338:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1N2JlNmY5MGQ2ZjkwYTYyMTA0MjMzZWM3NzYwZTM5YTNiZjU2ZTM0NDljMDM4Y2I4MzQ0OTE4N2IwNWNlOWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg1YmY2Yjc3M2ZhMWMzMjFkZDJiNTVjNzJkMDY3ZDM3MTUzMmMzZTAxYjQzYzg5YjgyZWVlMTAyZWFjZTczMDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_65af7f07a54047ec86e474b84f0cf0de",
+      "statement": "The executor-failed-iteration and strict-test-checks files fall in the regression tier; container-failed-iteration and repro-container-credit are explicitly heavy, not default or ordinary regression.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/default-node.txt",
+          "version": "repo-file-v1:sha256:927a7f87fa45896147af0f8cdb9c8d08fd9862ba0d9be9b0e106c3e896efc295"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt",
+          "version": "repo-file-v1:sha256:85ffa4b5eb9db50b0786e4f09aa5e8cbbb3733926a53947a8694dc6db3edd906"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/node-tests.sh#L38-L90",
+          "version": "repo-lines-v1:sha256:f913d3daeb714d56f0d68d2b6fb2a360000c0db01e39d2ef19f1e8304257ff3d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxOTNlZTg3MGYwYzEzNDIyODMyMDVhNTA0NTI4ZmVjZDIxYmFhNWQ4NDE2MWU4NjY0ZmM2ZTgyOGY5NmJkMTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3ZTcwZjNjMTllNGY4M2Q1MTY5N2I2YTBmYjc5MDA2YTRmYmEyM2JkNDY2NTc3ZGUwODdmYzhiZjI5MzhjODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkM2RmN2ZjNjc3ZWFhN2Q1ZDY4MTZhYzdkMTIzODA0ZDNhMWVlMjg3MjJlMWQ4ZjU4MTViOGJkZjQ5YzI0NzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1ZWFjZGMzZWM0NjYwOWNkMzRlYTk1NTBiOTM3NDBmNjhkMWNkNTdlMGMxOTJjODQxNWJhZjRmMTY1YjgyOTUifQ"
+        }
+      ]
     }
   ],
   "verification": {
-    "by": "openwiki/0.9.0",
-    "at": "2026-12-16T03:32:46.297Z"
+    "by": "openwiki/0.10.0",
+    "at": "2026-12-16T18:43:56.619Z"
   }
 }

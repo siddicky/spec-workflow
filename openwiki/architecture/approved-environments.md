@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Build Preflight
-description: How spec-workflow approves exact recipe bytes, qualifies them on a base commit in OrbStack, and consumes a matching preflight pass to create a build. Covers prerequisite probes, Verification policy, and container baselines.
+title: Approved Environments and Runtime Proof
+description: How spec-workflow approves exact recipe bytes, consumes a matching preflight pass to create a build, and produces OrbStack proof receipts bound to the deployed revision. Covers readiness, Verification baselines, and check execution limits.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -21,12 +21,20 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
+  - id: openwiki-source-414b714eca3b326710951069
+    resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-7901cde0abce7b014956c7d1
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
+  - id: openwiki-source-86042325bdeff8653cc40b60
+    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
+  - id: openwiki-source-cb0b11df169ec97a04746b69
+    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
+  - id: openwiki-source-9871435f4473db7079b38308
+    resource: repo://plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs
   - id: openwiki-source-039c240340145cf189e8d6ee
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
   - id: openwiki-source-8d53f459267d98c4950a03cd
@@ -37,16 +45,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import.test.mjs
   - id: openwiki-source-b3796fcff5ecb7b77fa51979
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs
-  - id: openwiki-source-f27002b6af88f31a6d5ba97e
-    resource: repo://plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs
   - id: openwiki-source-2fe1d2066591a4d3d8f25112
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
-# Approved Environments and Build Preflight
+# Approved Environments and Runtime Proof
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -67,6 +73,8 @@ Author or revise outside a build. Do not change the recipe to get a failing lane
 ## Preflight and build creation
 
 `preflight_impl_run` refuses unapproved recipes before executing their commands. For new-rules builds, each checkout's HEAD must equal the tip of the recipe's local `base_branch`. Preflight makes detached temporary worktrees at the checked commits, copies named secrets into them for host use, and runs setup and tool probes. It starts one deployment for service readiness, then checks runtime prerequisites and, under the probing policy, mapped Verification obligations. Cleanup is part of the result. The build checkout is not used as a scratch tree.
+
+Before startup, preflight uses OrbStack VM memory and running-container stats to estimate how much memory remains. Less than 4 GiB of estimated headroom or running Encore `sqldb-*-test` containers produce a warning, not a failed row. The diagnostic never removes containers; if Docker cannot answer, preflight omits the diagnostic. Actual service readiness and cleanup failures still block the pass.
 
 - **Prerequisites** check the deployed environment without running the claim command. Declare readable files and executables on the check, with optional executable versions. The tracker also looks up a bare command name from `argv[0]` when prerequisites are declared. It deduplicates probes by service and prerequisite; a failed probe blocks the pass, while an undeclared set is reported as `unknown` without blocking. This applies to configured runtime and manual checks, even when Verification probing is bypassed.
 - **Verification** probes active mapped commands on the base. A result can be `ready`, `baseline-captured` for a recognized failure on the base, or `blocked`. An active obligation without a container check can be ready if covered by a manual procedure or operator reason. Deferred obligations with missing named paths or no check definition are not probed; otherwise preflight checks executability, not whether the future feature passes. A blocked obligation prevents a pass; a deferred one is not completion evidence.
@@ -114,12 +122,16 @@ sequenceDiagram
         Tracker->>Tracker: Consume pass on successful creation
         Tracker->>Store: Start lane or gate target with pinned environment
         Store->>Docker: Start isolated project from snapshot
+        Op->>Tracker: run_claim_check on the ready deployment
+        Tracker->>Store: Check the selected service
+        Store->>Docker: Execute the targeted check
+        Store-->>Tracker: Persist and return a source-bound receipt
         Op->>Tracker: stop_deployment with run and deployment IDs
         Tracker->>Store: Stop owned deployment
         Store->>Docker: Remove project resources
     end
 ```
-*The skill trial and build preflight share deployment machinery. Only a passing build preflight authorizes creation, and a failed teardown can be retried using the returned IDs.*
+*A passing trial with approval enabled records the exact recipe hash. Build preflight issues a single-use pass, and checks on the ready deployment produce receipts bound to the checked source. Failed preflight teardown can be retried using the returned IDs.*
 
 ## Choose the recipe and provision the snapshot
 
@@ -145,7 +157,11 @@ Eligible build services get a shared `specwf-img:` tag in the resolved Compose m
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 
-For automatic build proof, the tracker starts a deployment for missing configured claims, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
+A check defaults to `timeout_sec: 120`. New build requests default to a 600-second `claim_check_ceiling_sec`; set an explicit ceiling (120–86,400 seconds) in preflight and creation for longer configured checks. This is separate from the host `check_timeout_sec`; the ceiling is part of the preflight digest when check inputs are bound. An incoming check cannot raise its own limit. A saved run without a ceiling uses the greater of 600 seconds and the longest saved runtime or manual check timeout. A wave gate uses its parent build's ceiling.
+
+When `run_claim_check` returns a blocked or contradicted result and command output is available, its `output_tail` reports up to the last 4,000 characters of each stream and whether either original stream exceeded that limit. The tracker redacts before slicing, including masking passwords in connection URLs. The tail is response-only: verified results and internal checks omit it, and the stored receipt never contains it.
+
+For automatic build proof, the tracker validates all missing configured checks against the run ceiling before starting a deployment, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
 
 ```mermaid
 sequenceDiagram
@@ -169,14 +185,14 @@ sequenceDiagram
 ```
 *Automatic runtime proof shares execution within a deployment, not claim receipts across revisions.*
 
-The file-level path accepts structured `runner` and `files` definitions or narrowly recognized Encore/Vitest, PHP assertion, and Playwright wrapper chains. Artifact checks, non-verifying verdicts, and baseline-delta checks are not decomposed. Unrecognized commands stay on the ordinary command path, which checks for the exact expected stdout line and rejects reported test failures or non-runs.
+The file-level path requires a proof batch. It accepts structured `runner` and `files` definitions without `pins`, or narrowly recognized command shapes such as Encore/Vitest, PHP assertion, and Playwright wrapper chains. Artifact checks, non-verifying verdicts, and baseline-delta checks are not decomposed. Unrecognized commands stay on the ordinary command path, which checks for the exact expected stdout line and rejects reported test failures or non-runs.
 
 | Runner | Credit and fallback |
 | --- | --- |
-| Encore/Vitest | Group by runner, working directory, and prefix. Credit requires a zero exit and a JSON report showing a nonempty pass for each credited file. Retry missing or failing files individually (all files after a nonzero batch exit), but block the group without retry if unrequested files ran. Encore runs serially within a service to avoid conflicts over its test databases. |
+| Encore/Vitest | Group by runner, working directory, and prefix. Credit requires a zero exit and a JSON report showing a nonempty pass for each credited file. Retry missing or failing files individually (all files after a nonzero batch exit), but block the group without retry if unrequested files ran. Encore runs serially within a service to avoid conflicts over its test databases. A multi-file invocation gets the larger of the check timeout and 30 seconds per file, capped at the larger of the run ceiling and 900 seconds. Solo invocations use the unscaled timeout supplied to prewarming (automatic prewarming uses the longest configured timeout for that service's selected checks). |
 | Bash and PHP | Recognized Bash self-tests run serially and require exit zero. PHP scripts require exit zero and a positive assertion count with zero failures; script concurrency is bounded by `REVIEW_TRACKER_PHP_CONCURRENCY` (default 2). |
 | Playwright | For recognized `claim e2e` pins or `claim cmd` file chains, require an allowlisted digest for `/usr/local/bin/claim` and the presence of `/app/web`; otherwise run the original command. Eligible file and pin groups run separately. Credit requires zero exit and strict JSON results: each credited test must be expected to pass and have exactly one passed result. Split ordinary failed groups to isolate failures; unexpected files or a failed Next.js prebuild block the group without bisection. |
 
 The step key combines service and runner selectors with a fingerprint of target, source (HEADs and content digest), resolved recipe digest, environment digest, and sorted container/image identities. Without usable image IDs the tracker cannot memoize file steps. A step result may back multiple claims in the batch, but each claim gets its own `E-*` receipt with deployment and source identity, per-step results, and reuse references where applicable. At completion the tracker selects the latest qualifying receipt per claim for the current target and source. New-rules builds additionally require the pinned, still-approved environment hash. A cached execution is therefore not transferable proof for a different revision.
 
-Focused regression coverage includes [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation and prerequisite failures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [preflight policy matching and proof after bypass](../../plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).
+Focused regression coverage includes [warning-only VM diagnostics](../../plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs), [check ceilings and batch timeouts](../../plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs), [response-only redacted output tails](../../plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs), [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation and prerequisite failures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [preflight policy matching and proof after bypass](../../plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).

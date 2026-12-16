@@ -4,8 +4,8 @@ title: Test Suite and Regression Coverage
 description: Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -43,6 +43,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs
   - id: openwiki-source-d0f3cb286fb4dd0f0357707b
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
+  - id: openwiki-source-348929899511cf1b9dd24937
+    resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
   - id: openwiki-source-e8a4a00c23133d182ee3d787
     resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-a39c7d5805b9542a7e178e01
@@ -67,6 +69,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs
   - id: openwiki-source-69e7c164ca116ce427fc07c4
     resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
+  - id: openwiki-source-f80439c55e4a0d2699180a7b
+    resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
   - id: openwiki-source-98f59f458c0e95498106c89f
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-rooted-output-pin.test.mjs
   - id: openwiki-source-eadd9c92e7eb19f6685e4b1f
@@ -79,6 +83,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs
   - id: openwiki-source-991416edd6ae75db0a75d0ea
     resource: repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs
+  - id: openwiki-source-ae630a431ea4b16761861879
+    resource: repo://plugins/spec-workflow/review-tracker/test/helpers/repro-build.mjs
   - id: openwiki-source-50ac41f667583ca51d396b05
     resource: repo://plugins/spec-workflow/review-tracker/test/impl-seq.mjs
   - id: openwiki-source-456b18831a25ae38ec5538c7
@@ -137,6 +143,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
   - id: openwiki-source-7ed42e1d9ce646b6b1be4455
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
+  - id: openwiki-source-6ac6b579ec2963027007b41d
+    resource: repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs
   - id: openwiki-source-09aa600086546941a265573d
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs
   - id: openwiki-source-b14feb4ddb8012e4183556b3
@@ -159,6 +167,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/skill-text.test.mjs
   - id: openwiki-source-3f8694856b08db2a6cc0ae11
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
+  - id: openwiki-source-8f3b4a9e41433230cbe21e78
+    resource: repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs
   - id: openwiki-source-ac4db145dc682f046f4d0b8c
     resource: repo://plugins/spec-workflow/review-tracker/test/study-bidirectional-witnesses.test.mjs
   - id: openwiki-source-b782868159ea72abae68e92a
@@ -191,7 +201,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 # Test Suite and Regression Coverage
@@ -225,6 +235,19 @@ For the underlying rules, see [Plan Review](../workflows/plan-review.md), [Build
 For **Verification readiness**, [`preflight-checkout-copy.test.mjs`](../../plugins/spec-workflow/review-tracker/test/preflight-checkout-copy.test.mjs) distinguishes an existing red check (`baseline-captured`) from a script present only as an untracked draft. The latter is `deferred` on its producing task and never executed in preflight, even though preflight can return `ready: true`. Use [`preflight-deferral-probe.test.mjs`](../../plugins/spec-workflow/review-tracker/test/preflight-deferral-probe.test.mjs) for explicit `after step` dependencies, executability probes on scripts that do exist at base, and refusal of unknown step references.
 
 For **deployment snapshot contents**, [`deployment-snapshot-recipe-files.test.mjs`](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-recipe-files.test.mjs) runs commands inside the snapshot directory through a Docker shim. It checks that approved setup output can be used in the deployed tree without copying unrelated ignored files or leaking declared secrets into the snapshot, receipts, logs, or state. This tests the file boundary, not container behavior. For workspace review deployments, [`approved-deployment-workspace-review-hash.test.mjs`](../../plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-review-hash.test.mjs) checks that the combined environment hash uses the repo alias, not the relative location of a nested checkout. See [Approved Environments](../architecture/approved-environments.md).
+
+## Lane failures and container evidence
+
+Choose the fixture based on what failed: the executor's attempt to advance the lane, the check itself, or the evidence needed to credit it.
+
+| If you changed… | Start here and check… |
+|---|---|
+| Recording executor outcomes | [`executor-failed-iteration.test.mjs`](../../plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs) calls `record_lane_iteration` in-process with a mocked `result.json`, Git response, and state store. On a non-conflict lane with an existing diff, `committed: false` and an unchanged head keep the lane in `checking` even when every check passes. A moved head still goes to attestation with passing checks, even if the executor committed the change itself or exited nonzero. Older results without the commit fields, conflict lanes, and whole-lane empty diffs retain their separate rules. This does not run an executor. |
+| Recording failed container checks | [`container-failed-iteration.test.mjs`](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs) uses the real lane runner with a scripted executor and fake Docker. Passing host checks cannot mask a container check that ran and failed: the tracker records a failed iteration, returns the lane at the cap, and otherwise names the failed claims in the next prompt without copying raw container output. A recorded check timeout can also count as a failure. Contrast deployment startup failures or missing or invalid receipts, which can refuse the record without consuming an iteration. |
+| Structured Vitest checks | [`strict-test-checks.test.mjs`](../../plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs) runs generated shell commands against fake `encore` and `npx`. A success flag or a file record is not proof: requested files must be present with passing tests and no skipped, TODO, pending, or failed tests. A pin must match the title of a test that passed (`P-1.10` does not satisfy `P-1.1`); pin checks stay out of the file-only batch. The fixture also checks that weak hand-written predicates elicit a warning, distinct failed test names yield distinct failure signatures, and a fake-Docker preflight probe uses the generated command. It does not run real Vitest or Encore. |
+| Container-judged reproduction credit | [`repro-container-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs) uses temporary Git repos, real tracker and runner code, a scripted executor, and fake Docker. It compares separate validation, fix, and merge receipts bound to the relevant heads and approved environment. Test both sides of credit: weakened or missing worktree copies cannot substitute for the stored test, and missing, copied, edited, or wrong-attempt receipts cannot back `FIXED`. A container-only merge row skips host execution and gets its verdict from the container receipt; a retry at the same revision needs a fresh receipt for that attempt. |
+
+Run the executor and structured-check files directly or use `--regression`; the container failure and reproduction credit fixtures are in `--heavy`. These tests establish tracker and runner decisions under controlled results, not that a model, the real test CLI, or a Compose service behaves as the fixture does. See [When to go live](#when-to-go-live) for the actual Compose boundary.
 
 ## Convergence, routing, and guard regressions
 

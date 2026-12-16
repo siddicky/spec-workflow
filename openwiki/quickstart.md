@@ -4,8 +4,8 @@ title: Spec Workflow Quickstart
 description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, verify the active tracker, and take an idea through operator-approved stages to a local handoff. Find the right workflow, recovery guide, or contributor test for your task.
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-16T18:43:56.619Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -53,6 +53,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
   - id: openwiki-source-7ed42e1d9ce646b6b1be4455
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
+  - id: openwiki-source-8f3b4a9e41433230cbe21e78
+    resource: repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs
   - id: openwiki-source-2da284d1849d9984ee2a07d9
     resource: repo://plugins/spec-workflow/rules/AGENTS.md
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
@@ -71,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,7 +120,7 @@ Codex keeps runs outside its plugin cache. To resume across sessions or hosts, k
 
 **Expect `server_version: "1.31.0"` for this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the plugin as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version. The current skill compatibility floor is **1.29.0**, not the bundled version: plan review and builds (including light mode) and PR review stop if `server_version` is missing or below that floor. Older servers can ignore `min_server_version`, so checking the live response matters.
 
-For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
+For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
 If the tool is missing, confirm the plugin is enabled and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools. In Codex, check `/mcp` or `codex mcp list` for `review-tracker` and `orbstack`. If startup fails, check Node 22+ and remove or disable any duplicate standalone registration.
 
@@ -142,15 +144,20 @@ You can pass the spec or plan path instead of a slug. For direct stage calls in 
 
 ```mermaid
 flowchart LR
-    Trace["0. Optional: spec-deep-dive"] -->|Trace| Interview["1. spec-interview"]
+    Idea["New idea"] --> Interview["1. spec-interview"]
+    Failure["Unexplained failure"] --> Trace["0. Optional: spec-deep-dive"]
+    Trace -->|Trace| Interview
     Interview -->|Approved spec| Plan["2. spec-ralplan"]
     Plan -->|Approved plan| Ready{"Approved recipes for all affected repos?"}
-    Ready -->|Yes| Build["3. spec-ralph"]
+    Ready -->|Yes| Preflight["Build preflight"]
+    Preflight -->|Pass| Build["3. spec-ralph build waves"]
     Ready -->|No| Setup["Unnumbered: offer spec-environment"]
     Setup -->|Recheck| Ready
-    Build -->|Build closed complete| Guard["4. Optional: spec-guard"]
+    Build -->|Build closed complete| Handoff["Local handoff"]
+    Build -->|Complete and operator Go| Guard["4. Optional: spec-guard"]
+    PR["Someone else's PR"] -->|Operator Go| Review["Separate spec-pr-review draft"]
 ```
-*The arrows show prerequisites, not automatic transitions: an idea starts at the interview; an unexplained failure can start with a deep dive and its trace.*
+*The arrows show prerequisites, not automatic transitions. PR review is a separate entry point, and guard is never required for delivery.*
 
 **Interactive by default.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not replace a stage’s own approval or cover a changed brief. To force interactive checkpoints even if auto is saved in `/spec-settings`, use `/spec-flow <idea-or-slug> --no-auto`.
 
@@ -162,7 +169,9 @@ In Codex, the same checkpoint uses structured input when available. Otherwise, t
 
 **Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git. The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
 
-**Build preflight is separate from recipe approval.** Before creating a build, `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments. Fix any `ok: false` item before creation. A pass authorizes only one build; see [Approved Environments and Build Preflight](architecture/approved-environments.md) for what the pass must match and how Verification probing works.
+**Build preflight is separate from recipe approval.** Before creating a build, `spec-ralph` calls `preflight_impl_run` with the proposed `create_impl_run` arguments, including `require_runtime_coverage: true` in both calls. The tracker trials setup, tools, and deployment in temporary worktrees at the base commits. Proceed only with `ready: true`; fix every `ok: false` item first. A pass covers only one build and must match the approved recipe, base commit, login PATH, affected repos, and probing policy.
+
+Verification probing is on by default. A `ready` item needs no action; `baseline-captured` records recognized base failures so only new failures count; `deferred` waits for the listed steps to land and is then judged without a baseline. Fix `blocked` items rather than proposing a bypass. Skip probing only at the operator’s explicit request: set `preflight_verification: false` and pass their verbatim `preflight_bypass_reason` in both calls. Never bypass probing for an unattended run. See [Approved Environments and Runtime Proof](architecture/approved-environments.md).
 
 **Upgrading an old run?** [Plugin 0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and local proof for new builds and moved model checking of known issues into optional `spec-guard`. Builds opened before tracker 1.26.0 resume under their original rules. Plugin 0.23.0 added `/spec-environment` for setup outside a build without changing the tracker version or adding an MCP tool. Use the current skill instructions for today’s requirements.
 
@@ -172,7 +181,7 @@ In Codex, the same checkpoint uses structured input when available. Otherwise, t
 
 - **Spec and plan:** `.claude/specs/<slug>.md` and `.claude/specs/<slug>.plan.md` are the operator-approved contracts. Look beside them for `<slug>.trace.md` if there was an investigation and `<slug>.known-issues.md` for deferred issues. Single-repo plan review state lives in `review-run/tracker.json`; workspace plan review state lives under `<workspace>/.spec-ralph/reviews/<slug>/review-run/`.
 - **Build:** `spec-ralph` routes worktree tasks in waves, checks their merges, and runs gate review. In one repo, look for `<repo>/.spec-ralph/tracker.json`, `.spec-ralph/report.md`, and lane, wave, and gate output under `.spec-ralph/<run8>/`. For a workspace build, use `<workspace>/.spec-ralph/runs/<run8>/` and the `state.json` index under the workspace’s `.spec-ralph/`.
-- **Proof and delivery:** `complete` requires the latest qualifying receipt for each checked claim on the merged revision to be verified and come from a deployment of the approved recipe. If a claim cannot be shown locally, the operator must supply the reason at creation; the report lists it as **not shown locally**. The final brief gives the outcome, integration branch logs, report, receipts, and open work. Inspect the **local** `spec-ralph/<slug>-<run8>/integration` branch and report. In a workspace, merge the coordinated branches in dependency order. Delivery merges, pushes, and opening a PR are the operator’s steps.
+- **Proof and delivery:** Before creation, account for every acceptance criterion, pin, approved Verification command, and step with no criterion of its own (including steps covered only by a shared criterion). Give each an automatic check, a manual procedure, or an operator-supplied reason why it cannot be shown locally. A Verification item marked `[manual:name]` requires a manual procedure, not an automatic check. For Vitest files, use structured runtime checks (`runner`, `files`, and `pins` for pins named in test titles): every named file must have a passed test and no failed, skipped, todo, or pending tests, and each named pin must have its own passing titled test. `complete` requires a verified receipt from an approved-recipe deployment for each check-backed claim on the merged revision, including the latest wave’s merge evidence. A later failed receipt supersedes an earlier pass. Claims with an operator reason are reported as **not shown locally** and do not also carry checks. The final brief gives the outcome, integration branch logs, report, receipts, and open work. Inspect the **local** `spec-ralph/<slug>-<run8>/integration` branch and report. In a workspace, merge the coordinated branches in dependency order. Delivery merges, pushes, and opening a PR are the operator’s steps.
 - **Optional guard:** After a build closes `complete`, the final brief can offer `spec-guard` for the known issues the operator picks. It writes `<slug>.guards.md` beside the spec and updates the chosen entries’ statuses. It is not required for delivery.
 
 ## Go straight to the guide for your task
