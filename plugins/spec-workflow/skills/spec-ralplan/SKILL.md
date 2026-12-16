@@ -135,6 +135,12 @@ The roster is fixed at creation. On resume use the saved lanes and any recorded 
 
 `--resume RUN_ID` (spec-flow passes it for an interrupted review): skip `create_run`; call `next_action` on that id and continue from what it returns. Never re-run a lane that already returned in this cycle (`next_action` never asks for one).
 
+For an explicit confirmation after a capped review, pass `continue_confirmation: true` with `carry_from`, the plan file and its current hash. Use the returned cycle-one skeletons. A warning means the tracker could not verify prior coverage and is reviewing the full plan.
+
+In a runtime review, follow `runtime_evidence` and its `before` steps from `next_action` before recording or adjudicating. Reuse a listed current receipt. For a behavior the build will introduce, use an applicable `runtime_obligation_pins` entry. Use the current lane skeleton (or pass `prompt_values` to render it) on every assignment and retry.
+
+When driving Rex, always specify the orchestrator session and block with `-s` and `-b`. Review lanes open their own tab with focus disabled.
+
 ## 3. Cycle: drive it with `next_action`
 
 After `create_run`, and after every record or adjudication call, call `next_action {run_id}` and do what it returns: every step in `now` (they are independent: launch background tasks together), then wait for everything in `waiting` and make the `then` call each one names. It derives the flow from the run's state, so you never decide it yourself: which lane to cross-examine with, when to collect runtime evidence and adjudicate, which fix still needs a FIXED attestation and from which lane, when to `next_cycle`, and when to `close_run` (gate OPEN, or the cap reached with the residue). It never asks for an operator decision: the cycle cap, a dead lane's failover, a confirmation cycle after new must-fixes, and the propose strategy when review stops converging are all resolved by the tracker. Steps with `edit` are yours (revise the plan), followed by the `then` call. The sections below say how to do each step well; `next_action` says which step is next.
@@ -211,13 +217,13 @@ Cost: one review call plus one attest call per batch of fixes, usually two or th
 
 ## 4. Approval gate
 
-Write the known issues first: `.claude/specs/<slug>.known-issues.md` (create it; append when it exists, ids continue), one row per finding recorded `[EDGE]` and per accepted residual, in the format of spec-deep-dive section 6 (`| KI | From | Trigger | Signal in production | Fix if it happens | Status |`, `From` = `plan F-NNN`, status `open`). It is a separate file because the plan is hash-locked once a build starts and the wave gates append to the same list. The approval question states the count and the three most likely ones ("Approving ships with N known issues").
+Prepare the known-issue rows before asking for approval. Write them to `.claude/specs/<slug>.known-issues.md` after closing the review. Continue the IDs if the file exists. Include a row for every finding recorded `[EDGE]` and every accepted residual, in the format of spec-deep-dive section 6 (`| KI | From | Trigger | Signal in production | Fix if it happens | Status |`, `From` = `plan F-NNN`, status `open`). It is a separate file because the plan is hash-locked once a build starts and the wave gates append to the same list. The approval question states the count and the three most likely ones ("Approving ships with N known issues").
 
-Append a **Review record** to the plan: run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `carry_from` run id if any; late findings (each F-id, severity, title); escalated rejections (each id and the user's ruling); the confirmation scope; `coverage_not_independent` if any lens ran in-session; unreviewed residue; the known-issues file path and its count; lane count, flagged if under 3.
+Prepare a **Review record** for the approval question. Append it after closing the run. Include run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `carry_from` run id if any; late findings (each F-id, severity, title); escalated rejections (each id and the user's ruling); the confirmation scope; `coverage_not_independent` if any lens ran in-session; unreviewed residue; the known-issues file path and its count; lane count, flagged if under 3.
 
 `AskUserQuestion`: **Approve (Recommended)** · **Request changes** · **Cancel** (when gate is `OPEN`).
 
-- **Under `--auto`:** when the gate is **`OPEN`** (and in advisory mode with no unresolved blockers), print the full review record and known-issues count, log `[auto] Selected recommended: Approve (gate OPEN)`, set the plan status to `> Status: APPROVED by user on <YYYY-MM-DD> (auto-approved via --auto; gate OPEN)`, call `close_run`, and return to `spec-flow`.
+- **Under `--auto`:** when the gate is **`OPEN`** (and in advisory mode with no unresolved blockers), print the full review record and known-issues count, log `[auto] Selected recommended: Approve (gate OPEN)`, finalize the review below, then write the known issues and Review record and set the plan status to `> Status: APPROVED by user on <YYYY-MM-DD> (auto-approved via --auto; gate OPEN)`. Return to `spec-flow`.
 - Gate HELD in combo/adversary: Approve is an override. Say so in the question, **always pause and ask the operator even under `--auto`**, and record the override in the plan.
 - Request changes: small edits → apply, list as unreviewed; material changes → another cycle if the cap allows. Then ask again.
 
@@ -225,7 +231,9 @@ Append a **Review record** to the plan: run id; mode; lanes with stances (and an
 
 `close_run` on **every** exit path (approve, cancel, error, stall), with a `reason` (it is required): the gate result and, when HELD, the unresolved findings it carries forward. Use `force` only if a lane is still in flight, after `abandon_lane`.
 
-On Approve set the plan status to `APPROVED by user on <YYYY-MM-DD>`, then say: "Plan approved at `<absolute path>`." (a multi-repo plan: add the repos it changes) and offer to build it (the operator answers; you run it): on a yes, invoke spec-flow on the plan through the Skill tool, which checks the repos, briefs the build and its cost, and starts spec-ralph only on Go. Never tell the operator to type the next command. Then stop. If spec-flow invoked you, return to it instead.
+For approval, pass the gated SHA-256 as `expected_snapshot` and the approved outcome as `expected_gate` to `close_run` before editing the plan. If either changed, rerun `gate_status` on the current plan and revisit approval. Use `gate_at_close` for the Review record.
+
+On Approve append the Review record and set the plan status to `APPROVED by user on <YYYY-MM-DD>`, then say: "Plan approved at `<absolute path>`." (a multi-repo plan: add the repos it changes) and offer to build it (the operator answers; you run it): on a yes, invoke spec-flow on the plan through the Skill tool, which checks the repos, briefs the build and its cost, and starts spec-ralph only on Go. Never tell the operator to type the next command. Then stop. If spec-flow invoked you, return to it instead.
 
 
 ### Structured review and scope (tracker 1.13)

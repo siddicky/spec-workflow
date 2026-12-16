@@ -168,7 +168,12 @@ const PLUGIN_CACHE = process.env.REVIEW_TRACKER_COMPANION_ROOT
   ? path.resolve(process.env.REVIEW_TRACKER_COMPANION_ROOT)
   : path.join(HERE, "..", "companions");
 
-class ToolError extends Error {}
+class ToolError extends Error {
+  constructor(message, nextAction) {
+    super(message);
+    if (nextAction) this.nextAction = nextAction;
+  }
+}
 
 const nowIso = () => new Date().toISOString();
 const logErr = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");
@@ -1089,7 +1094,7 @@ function declareCycleTarget(state) {
 // tag but it no longer counts (gate-model: a scope tag counts only against the diff it was given for).
 // Returns the cycle's diff when it was declared again, else null.
 function retargetCycleDiff(state) {
-  if (state.confirmation_scope !== "diff" || state.cycle < 2 || state.cycle_scope === "variant") return null;
+  if (state.confirmation_scope !== "diff" || (state.cycle < 2 && !cycleDiff(state)) || state.cycle_scope === "variant") return null;
   if (reviewLaneOut(state)) return null;
   const cur = String(state.cycle);
   const from = state.cycle_diffs[cur]?.from ?? state.snapshots[String(state.cycle - 1)] ?? null;
@@ -1120,7 +1125,7 @@ const appliedProposals = (state) => appliedProposalDefects(state).map((d) => d.i
 // lane is out yet (once one is, the diff cannot move: the gate holds those fixes for the next cycle instead).
 // A convenience that saves a cycle: the gate's uncovered check is what keeps an unreviewed fix from passing.
 function proposalGateNeeded(state) {
-  if (state.confirmation_scope !== "diff" || state.cycle < 2 || state.cycle_scope === "variant") return false;
+  if (state.confirmation_scope !== "diff" || (state.cycle < 2 && !cycleDiff(state)) || state.cycle_scope === "variant") return false;
   if (!cycleDiff(state)) return false; // a cycle that re-reviews the whole plan (no stored copies) has no diff to move
   if ((state.cycle_strategy?.[String(state.cycle)] ?? "review") !== "propose") return false;
   if (reviewLaneOut(state)) return false;
@@ -1170,6 +1175,38 @@ function snapshotCopy(baseDir, snapshot) {
   return fs.existsSync(p) ? p : null;
 }
 
+function continuationDiff(source, { baseDir, stored, snapshot, lanes, confirmationScope, runtimeBaseline }) {
+  if (!source || !stored || confirmationScope !== "diff" || source.confirmation_scope !== "diff" ||
+      source.skeleton_stage !== "ralplan" || source.gate_at_close?.gate !== "HELD" ||
+      capInfo(source).n < source.cycle_cap || source.artifact_path !== stored.artifact_path ||
+      !isDeepStrictEqual(source.runtime_baseline, runtimeBaseline)) return null;
+
+  const target = source.review_targets?.[source.cycle];
+  if (!target?.snapshot || target.snapshot === snapshot) return null;
+  const comparable = (roster) => Object.entries(roster)
+    .filter(([, lane]) => !lane.replaced_by)
+    .map(([name, lane]) => [name, lane.role, lane.lens]).sort(([a], [b]) => a.localeCompare(b));
+  if (!isDeepStrictEqual(comparable(source.lanes), comparable(lanes))) return null;
+
+  const reviews = G.reviewsOf(source).filter((review) => review.cycle === source.cycle &&
+    review.snapshot === target.snapshot &&
+    (target.from ? review.target_seq === target.seq && review.from === target.from : review.assigned_seq >= target.seq));
+  const voting = Object.entries(source.lanes).filter(([, lane]) => !lane.replaced_by && ["discover", "verify", "attack"].includes(lane.role));
+  if (!voting.some(([, lane]) => lane.role === "discover") ||
+      voting.some(([name]) => !reviews.some((review) => review.lane === name))) return null;
+  const unconfirmed = new Set(source.gate_at_close.unconfirmed_must_fix ?? []);
+  if (G.defectViews(source).some((defect) => unconfirmed.has(defect.id) && !(defect.fix?.seq > target.seq))) return null;
+
+  try {
+    const from = snapshotCopy(source.base_dir, target.snapshot);
+    if (!from) return null;
+    const fromCopy = storeSnapshot(baseDir, target.snapshot, from).copy;
+    return { from: target.snapshot, to: snapshot, cmd: `diff -u ${shq(fromCopy)} ${shq(stored.copy)}` };
+  } catch {
+    return null;
+  }
+}
+
 // Verify that artifact_path hashes to the snapshot (sha256 of the bytes, as `shasum -a 256`) and keep a copy.
 function storeSnapshot(baseDir, snapshot, artifactPath) {
   const file = resolveAgainst(baseDir, expandHome(requireString(artifactPath, "artifact_path")));
@@ -1187,7 +1224,9 @@ function storeSnapshot(baseDir, snapshot, artifactPath) {
   const dir = path.join(baseDir, "review-run", "snapshots");
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, `${sha}.md`);
-  if (!fs.existsSync(dest)) atomicWrite(dest, buf);
+  let copy;
+  try { copy = fs.readFileSync(dest); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  if (!copy?.equals(buf)) atomicWrite(dest, buf);
   return { artifact_path: file, copy: dest };
 }
 
@@ -1277,16 +1316,19 @@ function reviewDeploymentTarget(state) {
 }
 
 // `memo` (optional, one per call) holds the plan's pin ids so a loop over defects reads and parses the plan once.
-function planObligation(state, id, memo) {
-  if (state.gate_for || !state.artifact_path || !/^P-\d+\.\d+$/.test(id ?? "")) return false;
-  if (memo?.pins !== undefined) return memo.pins !== null && memo.pins.has(id);
+function gatedPlanPins(state) {
+  if (state.gate_for || !state.artifact_path) return new Set();
   try {
     const text = fs.readFileSync(state.artifact_path, "utf8");
-    const ok = crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state);
-    const pins = ok ? planRuntimePins(text) : null;
-    if (memo) memo.pins = pins ? new Set(pins.map((pin) => pin.id)) : null;
-    return ok && pins.some((pin) => pin.id === id);
-  } catch { if (memo) memo.pins = null; return false; }
+    if (crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state))
+      return new Set(planRuntimePins(text).map((pin) => pin.id));
+  } catch {}
+  return new Set();
+}
+
+function planObligation(state, id, memo) {
+  if (!/^P-\d+\.\d+$/.test(id ?? "")) return false;
+  return (memo ? memo.pins ??= gatedPlanPins(state) : gatedPlanPins(state)).has(id);
 }
 
 // The review target and its source fingerprint (hashes every file). gate_status passes one memo for the whole call.
@@ -1296,13 +1338,19 @@ function reviewCurrentSource(state) {
   catch (err) { throw new ToolError(err.message); }
 }
 
+function reviewEvidenceAction(state, target, claim, verdict) {
+  return { tool: "run_claim_check", args: { run_id: state.run_id, claim, verdict }, target: target.key,
+    needs: "Use the current deployment and supply service, argv, expected and observation. Cite the returned E- id." };
+}
+
 function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, current = () => reviewCurrentSource(state) } = {}) {
   const id = Orb.runtimeAssertion(evidence);
   const receipt = runtimeStore.evidence(state.run_id, id);
   const { target, source } = current();
   if (!receipt || (!stored && receipt.target !== target.key) || receipt.claim !== claim || receipt.outcome !== outcome ||
       JSON.stringify(receipt.source) !== JSON.stringify(source))
-    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target; run run_claim_check and cite its E- id`);
+    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target ${target.key}; run run_claim_check and cite its E- id`,
+      reviewEvidenceAction(state, target, claim, outcome));
   return receipt;
 }
 
@@ -1491,6 +1539,7 @@ tools.create_run = {
         description:
           "what confirmation cycles (2+) review. diff (default for consensus runs in adversary/combo mode with convergence_check and cycle_scope run): discover lanes review the plan diff since the previous cycle's revision and tag findings in/outside it; an outside-diff MAJOR that is fixed and attested FIXED is a late finding, not a hold; only a CRITICAL or an in-diff must-fix forces another cycle. full (the only option for other runs): every cycle re-reviews the whole artifact blind",
       },
+      continue_confirmation: { type: "boolean", description: "With carry_from, start cycle one on a verified diff after a capped plan review. Falls back to a full review if prior coverage cannot be verified." },
       carry_from: {
         type: "string",
         description:
@@ -1625,6 +1674,7 @@ tools.create_run = {
       );
     // carry_from: read the source run before the lock (a restart on the same base_dir archives its tracker below)
     let carried = null;
+    let continuationSource = null;
     if (params.carry_from !== undefined) {
       const srcId = requireString(params.carry_from, "carry_from", { max: 100 });
       let src;
@@ -1636,6 +1686,7 @@ tools.create_run = {
       }
       if (src.status === "open") throw new ToolError(`carry_from: run ${srcId} is still open — close_run it first (its unresolved findings become this run's carried residue)`);
       if (src.cycle_scope === "variant" || cycleScope === "variant") throw new ToolError("carry_from: campaign (cycle_scope=variant) runs track findings per variant and cannot carry a ledger");
+      continuationSource = src;
       carried = { from: srcId, findings: carryFindings(src), seq: src.finding_seq ?? 0, jev_pairs: src.jev_pairs ?? {} };
     }
     let runtimeBaseline;
@@ -1647,18 +1698,44 @@ tools.create_run = {
           const all = WS.workspaceRepos(wsRoot);
           const plan = params.artifact_path && fs.readFileSync(params.artifact_path, "utf8");
           let aliases = plan && planRepos(plan)?.aliases;
+          let selectedCheckout;
           // a single-repo plan in a workspace has no `## Repos`: runtime_repo names its repo, so the baseline is that
           // repo alone rather than every repo of the workspace (one of which may hold an untracked nested repo)
           if (!aliases && params.runtime_repo !== undefined) {
             const top = fs.realpathSync(Orb.gitRepo(params.runtime_repo));
-            const alias = Object.keys(all).find((a) => fs.realpathSync(all[a]) === top);
-            if (!alias) throw new Error(`runtime_repo ${params.runtime_repo} is not a repo of the workspace ${wsRoot}`);
-            aliases = [alias];
+            const exact = Object.keys(all).find((a) => fs.realpathSync(all[a]) === top);
+            const matches = exact ? [exact] : Object.keys(all).filter((a) => Orb.gitCommonDir(all[a]) === Orb.gitCommonDir(top));
+            if (matches.length !== 1) throw new Error(`runtime_repo ${params.runtime_repo} is not a repo of the workspace with a unique alias ${wsRoot}`);
+            aliases = matches;
+            selectedCheckout = top;
           }
           aliases ||= Object.keys(all);
-          repos = aliases.map((alias) => {
+          const selected = new Set(aliases);
+          for (const alias of aliases) {
             if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
-            return { alias, dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
+            const root = all[alias];
+            for (const [childAlias, childDir] of Object.entries(all)) {
+              if (childDir.startsWith(root + path.sep)) selected.add(childAlias);
+            }
+          }
+          repos = [...selected].flatMap((alias) => {
+            const rel = path.relative(wsRoot, all[alias]);
+            const dir = !selectedCheckout ? all[alias] : alias === aliases[0] ? selectedCheckout
+              : path.join(selectedCheckout, path.relative(all[aliases[0]], all[alias]));
+            if (selectedCheckout && alias !== aliases[0]) {
+              // A linked worktree does not inherit a nested checkout from the
+              // primary worktree. Only use a child actually initialized here.
+              if (!fs.existsSync(path.join(dir, ".git"))) {
+                const subpath = path.relative(selectedCheckout, dir);
+                const index = spawnSync("git", ["-C", selectedCheckout, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", subpath], { encoding: "utf8" });
+                if (index.status !== 0) throw new Error(`cannot read the linked worktree index at ${selectedCheckout}`);
+                if (index.stdout.split("\0").some((entry) => entry.startsWith("160000 ") && entry.endsWith(`\t${subpath}`)))
+                  throw new Error(`initialize registered submodule ${subpath} in the selected checkout ${selectedCheckout} before reviewing`);
+                return [];
+              }
+              if (fs.realpathSync(dir) !== dir || fs.realpathSync(Orb.gitRepo(dir)) !== dir) return [];
+            }
+            return [{ alias, dir, rel, exclude: excluded }];
           });
         } else {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];
@@ -1677,6 +1754,9 @@ tools.create_run = {
     }
     fs.mkdirSync(reviewDir, { recursive: true });
     const stored = params.artifact_path !== undefined ? storeSnapshot(baseDir, snapshot, params.artifact_path) : null;
+    const continuation = params.continue_confirmation && skeletonStage === "ralplan"
+      ? continuationDiff(continuationSource, { baseDir, stored, snapshot, lanes, confirmationScope, runtimeBaseline })
+      : null;
 
     return withIndexLock(() => {
       const index = loadIndex();
@@ -1705,8 +1785,11 @@ tools.create_run = {
             writeIndex(index);
             logErr(`review-tracker: adopted unindexed open run ${existing.run_id} at ${trackerFile}`);
           }
+          const lastActivity = existing.events?.at(-1)?.ts ?? existing.created_at;
+          const ageMinutes = Math.max(0, Math.floor((Date.now() - Date.parse(existing.created_at)) / 60_000));
+          const active = Object.entries(existing.lanes ?? {}).filter(([, lane]) => lane.status === "assigned").map(([name]) => name);
           throw new ToolError(
-            `open run already exists at ${trackerFile} (${existing?.run_id ?? "unknown"}); record/evaluate it, or close_run it first`,
+            `open run already exists at ${trackerFile} (${existing.run_id}); age ${ageMinutes}m, last activity ${lastActivity}, assigned lanes: ${active.join(", ") || "none"}. Resume with next_action run_id=${existing.run_id} or close_run run_id=${existing.run_id} with a reason after recording any in-flight lanes`,
           );
         }
         const archivePath = path.join(reviewDir, `tracker-${existing?.run_id ?? "unknown"}-${crypto.randomUUID().slice(0, 8)}.json`);
@@ -1767,7 +1850,7 @@ tools.create_run = {
         convergence: [],
         convergence_check: convergenceCheck,
         confirmation_scope: confirmationScope,
-        cycle_diffs: {},
+        cycle_diffs: continuation ? { 1: continuation } : {},
         review_targets: {},
         routing: { ...routingSettings, decisions: [] },
         ...(params.routing_stakes !== undefined ? { routing_stakes: params.routing_stakes } : {}),
@@ -1815,6 +1898,7 @@ tools.create_run = {
       }
       finishCapture(state);
       const warnings = [];
+      if (params.continue_confirmation && !continuation) warnings.push("Could not verify a confirmation continuation. Cycle 1 reviews the full plan.");
       if (wsRoot) {
         try {
           WS.updateState(wsRoot, (st) => {
@@ -1842,6 +1926,7 @@ tools.create_run = {
         routing: routingView(state),
         tracker_file: trackerFile,
         ...(stored ? { snapshot_copy: stored.copy } : {}),
+        ...(continuation ? { plan_diff_cmd: continuation.cmd } : {}),
         ...(carried
           ? {
               carried: {
@@ -1866,7 +1951,7 @@ tools.create_run = {
               ...(l.effort ? { effort: l.effort } : {}),
               prompt_guidance: STANCE_GUIDANCE[l.role],
               ...(() => {
-                const text = reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n, reachability: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, fixOnly: false });
+                const text = skeletonFor(state, l.role, l.lens, n);
                 return { prompt_skeleton: text, prompt_skeleton_file: skeletonFile(baseDir, runId, 1, n, text) };
               })(),
             },
@@ -2580,11 +2665,12 @@ tools.assign_task = {
     "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
   schema: {
     type: "object",
-    required: ["run_id", "lane", "prompt_file"],
+    required: ["run_id", "lane"],
     properties: {
       run_id: { type: "string" },
       lane: { type: "string", description: "lane id as created (<cli> or <cli>-<tag>)" },
-      prompt_file: { type: "string" },
+      prompt_file: { type: "string", description: "An existing prompt. For review tasks, prompt_values can render the current skeleton instead." },
+      prompt_values: { type: "object", description: "Review only. Map each placeholder name (without braces) to its text. The tracker inserts its ledger when applicable." },
       kind: { type: "string", enum: TASK_KINDS, description: "default review" },
       finding_ids: { type: "array", items: { type: "string" }, description: "required for attest/propose" },
       output_file: { type: "string" },
@@ -2608,7 +2694,10 @@ tools.assign_task = {
     if (params.err_file !== undefined) requireString(params.err_file, "err_file");
     const kind = params.kind ?? "review";
     if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
-    if (kind !== "review") return assignAuxTask(state, params.lane, lane, params, kind);
+    if (kind !== "review") {
+      if (params.prompt_values !== undefined) throw new ToolError("prompt_values applies only to review tasks");
+      return assignAuxTask(state, params.lane, lane, params, kind);
+    }
     if (params.finding_ids !== undefined) throw new ToolError("finding_ids only apply to attest/propose tasks");
     if (proposalGateNeeded(state))
       throw new ToolError(
@@ -2642,26 +2731,42 @@ tools.assign_task = {
         `lane ${params.lane} exhausted its re-run budget this cycle (${attempts} attempts) — run that lens in-session per SKILL.md (abandon_lane retires it)`,
       );
 
-    let promptFile = checkPromptFile(state, params.prompt_file);
+    if (params.prompt_values !== undefined && params.prompt_file !== undefined)
+      throw new ToolError("Use either prompt_file or prompt_values");
     const diff = (state.skeleton_stage ?? "ralplan") === "ralplan" ? cycleDiff(state) : null;
     const renderLedger = state.require_skeleton && lane.model && state.skeleton_stage === "ralplan" && lane.role === "verify";
+    const generated = params.prompt_values !== undefined;
+    let promptFile = generated ? null : checkPromptFile(state, params.prompt_file);
     let prompt;
-    if (state.require_skeleton) {
-      prompt = fs.readFileSync(promptFile, "utf8");
-      if (renderLedger) {
-        if (prompt.split("{{LEDGER}}").length !== 2) throw new ToolError("verify prompt must contain one {{LEDGER}} placeholder for the tracker");
+    if (generated) {
+      const values = params.prompt_values;
+      if (!values || typeof values !== "object" || Array.isArray(values)) throw new ToolError("prompt_values must map placeholders to strings");
+      const skeleton = skeletonFor(state, lane.role, lane.lens, params.lane);
+      const placeholders = [...new Set([...skeleton.matchAll(/\{\{([A-Z_]+)\}\}/g)].map((match) => match[1]))];
+      for (const key of Object.keys(values)) {
+        if (!placeholders.includes(key) || (key === "LEDGER" && renderLedger)) throw new ToolError(`unexpected prompt_values.${key}`);
       }
+      prompt = skeleton.replace(/\{\{([A-Z_]+)\}\}/g, (marker, name) => {
+        if (name === "LEDGER" && renderLedger) return marker;
+        if (name === "LEDGER" && !Object.hasOwn(values, name)) return ledgerText(state);
+        return requireString(Object.hasOwn(values, name) ? values[name] : undefined, `prompt_values.${name}`, { max: 100_000 });
+      });
+    }
+    if (state.require_skeleton || generated) {
+      prompt ??= fs.readFileSync(promptFile, "utf8");
+      if (renderLedger && prompt.split("{{LEDGER}}").length !== 2)
+        throw new ToolError("verify prompt must contain one {{LEDGER}} placeholder for the tracker");
       const template = renderLedger ? prompt.replace("{{LEDGER}}", "") : prompt;
       const problems = skeletonProblems(template, lane.role, { planDiffCmd: diff?.cmd });
-      if (problems.length) throw new ToolError(`prompt file ${promptFile} refused (this run requires skeleton prompts): ${problems.join("; ")}`);
+      if (problems.length) throw new ToolError(`prompt file ${promptFile ?? "from prompt_values"} refused (this run requires skeleton prompts): ${problems.join("; ")}. Use the current lane skeleton or pass prompt_values.`);
     }
 
     const attempt = attempts + 1;
     const dir = reviewCycleDir(state, lane);
     fs.mkdirSync(dir, { recursive: true });
-    if (renderLedger) {
-      promptFile = path.join(dir, `verify-${params.lane}-${crypto.randomUUID()}.prompt.md`);
-      atomicWrite(promptFile, prompt.replace("{{LEDGER}}", () => ledgerText(state)));
+    if (renderLedger || generated) {
+      promptFile = path.join(dir, `review-${laneSlug(params.lane)}-${crypto.randomUUID()}.prompt.md`);
+      atomicWrite(promptFile, renderLedger ? prompt.replace("{{LEDGER}}", () => ledgerText(state)) : prompt);
     }
     // per-attempt defaults: a re-run must never overwrite a prior attempt's artifacts
     const outputFile = resolveAgainst(
@@ -3624,7 +3729,7 @@ tools.ledger_add = {
       severity: { type: "string", enum: SEVERITIES },
       description: { type: "string" },
       scope_kind: { type: "string", enum: ["requirement", "stakes", "new_scope"] },
-      scope_ref: { type: "string" }, trigger: { type: "string" }, consequence: { type: "string" }, evidence: { type: "string" },
+      scope_ref: { type: "string" }, trigger: { type: "string", minLength: 1 }, consequence: { type: "string" }, evidence: { type: "string", minLength: 1 },
       ref: { type: "string" },
       fix: { type: "string" },
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
@@ -3866,7 +3971,7 @@ tools.adjudicate = {
       f.runtime_obligation = null;
     } else if (state.runtime) {
       if (params.runtime_obligation !== undefined && (params.disposition !== "ADOPTED" || !planObligation(state, params.runtime_obligation)))
-        throw new ToolError("runtime_obligation must name a pin in the current gated plan for proposed behavior");
+        throw new ToolError(`runtime_obligation must name a pin in the current gated plan for proposed behavior. Valid pins: ${[...gatedPlanPins(state)].join(", ") || "none (check the gated plan revision)"}`);
       const obligation = params.runtime_obligation ?? f.runtime_obligation;
       if (params.disposition === "ADOPTED" && obligation && planObligation(state, obligation)) {
         f.runtime_obligation = obligation;
@@ -4040,6 +4145,7 @@ tools.gate_status = {
         saveRun(state);
       }
     } else {
+      if (state.gate_at_close) g.gate_at_close = state.gate_at_close;
       g.warnings.push("run is closed — evaluation is informational only, not an execution authorization");
     }
     // the cycle's review lanes are not out yet: they review this revision, so their diff command moved with it
@@ -4057,6 +4163,57 @@ tools.gate_status = {
 // named record call. The orchestrator executes these; it does not decide the flow itself.
 function nextActions(state) {
   const res = nextActionsCore(state);
+  let source;
+  let receipts;
+  let pins;
+  const choices = (claim, verdicts) => {
+    if (!source) {
+      try {
+        source = reviewCurrentSource(state);
+        receipts = runtimeStore.receipts(state.run_id, source.target, source.source);
+      } catch (err) { source = { error: err.message }; }
+    }
+    if (source.error) return [{ blocked: source.error }];
+    return verdicts.map((verdict) => {
+      const existing = receipts.findLast((receipt) => receipt.claim === claim && receipt.outcome === verdict);
+      return existing ? { verdict, claim, evidence: existing.evidence_id }
+        : { verdict, claim, before: reviewEvidenceAction(state, source.target, claim, verdict) };
+    });
+  };
+  for (const action of res.now) {
+    if (state.runtime && action.tool === "adjudicate") {
+      action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
+      action.runtime_obligation_pins = [...(pins ??= gatedPlanPins(state))];
+      action.needs = "For an existing behavior, resolve the applicable runtime_evidence entry before adjudication. For a proposed behavior, bind a pin in the gated plan.";
+    }
+    if (state.runtime && action.tool === "assign_task" && action.args.kind === "attest") {
+      action.runtime_evidence = (action.args.finding_ids ?? []).flatMap((id) => {
+        const defect = G.defectOf(state, id);
+        if (!defect || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation))) return [];
+        if (state.skeleton_stage === "pr" && !defect.fix_landed) return [];
+        const verdicts = defect.fix_landed ? ["contradicted", "verified"] : ["verified", "contradicted"];
+        return [{ finding_id: id, choices: choices(id, verdicts) }];
+      });
+      if (action.runtime_evidence.length) action.evidence_guidance =
+        "Before recording an attestation, use a current receipt for the chosen stance. FIXED needs a contradicted replay of the baseline assertion or the build's verified finding-check receipt.";
+    }
+    if (action.tool === "reconcile_review") {
+      const { lane } = action.args;
+      const reconciliation = latestCycleResult(state.lanes[lane], state.cycle)?.review_reconciliation;
+      const pending = reconciliation?.findings?.filter((finding) => !Object.hasOwn(reconciliation.resolutions ?? {}, finding.local_id)) ?? [];
+      action.needs = "Give each finding a disposition and nonempty evidence. Keep NOTE out of the ledger. Preserve stakes findings and reviewed-diff scope. EXPECTED findings require callers and source-located preconditions.";
+      if (state.runtime) action.runtime_evidence = pending.map((finding) => ({
+        local_id: finding.local_id,
+        choices: choices(`${lane}/${finding.local_id}`, ["contradicted", "verified"]),
+      }));
+    }
+    if (action.tool !== "assign_task" || (action.args.kind ?? "review") !== "review") continue;
+    const name = action.args.lane;
+    const lane = state.lanes[name];
+    if (!lane) continue;
+    action.prompt_skeleton = skeletonFor(state, lane.role, lane.lens, name);
+    action.needs += " Alternatively, pass prompt_values for the current skeleton placeholders (the tracker fills LEDGER).";
+  }
   // Total by construction: while the run is open and the gate is not OPEN there is always a step to take or a
   // task to wait for. Whatever the phases above could not turn into a step ends here, with what blocks the gate.
   if (state.status === "open" && !res.now.length && !res.waiting.length) {
@@ -4297,7 +4454,7 @@ function nextActionsCore(state) {
   const lateIds = new Set(g.late_findings.map((f) => f.id));
   if (g.gate === "OPEN") {
     const late = g.late_findings.length ? `; late findings (outside the reviewed diff, fixed and attested FIXED): ${g.late_findings.map((f) => `${f.id} ${f.severity} ${f.title}`).join("; ")}` : "";
-    return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: `gate OPEN at cycle ${cycle}${late}` }, why: `gate OPEN: execute what it approved, then close${late ? "; list the late findings at approval" : ""}` }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings } };
+    return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: `gate OPEN at cycle ${cycle}${late}`, ...(state.artifact_path && gatedSnapshot(state) ? { expected_snapshot: gatedSnapshot(state), expected_gate: g.gate } : {}) }, why: `gate OPEN: finalize the reviewed revision before writing approval metadata${late ? "; list the late findings at approval" : ""}` }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings } };
   }
   if (cap.n < state.cycle_cap)
     return { phase: "gate", strategy, now: [{ tool: "next_cycle", args: { run_id: run }, why: `gate HELD (${g.reasons.join("; ").slice(0, 300)}): another cycle reviews the fixed revision`, needs: state.confirmation_scope === "diff" ? "snapshot = the plan's sha256 now, artifact_path = the plan file (the cycle reviews the diff)" : "snapshot = the artifact revision the next cycle reviews" }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
@@ -4398,6 +4555,7 @@ tools.status = {
       run_id: state.run_id,
       name: state.name,
       status: state.status,
+      ...(state.gate_at_close ? { gate_at_close: state.gate_at_close } : {}),
       syntheses: synthesisPaths(state),
       mode: state.mode,
       gate_rule: state.gate_rule,
@@ -5220,6 +5378,8 @@ tools.close_run = {
       run_id: { type: "string" },
       reason: { type: "string", description: "why the run ends (gate OPEN and executed / cap reached with residue F-… / abandoned because …)" },
       force: { type: "boolean" },
+      expected_snapshot: { type: "string", description: "The gated plan SHA-256 being finalized. Pass before writing the status line or Review record." },
+      expected_gate: { enum: ["OPEN", "HELD", "N/A"], description: "Gate outcome the operator made their decision on." },
     },
   },
   run(params) {
@@ -5259,8 +5419,18 @@ tools.close_run = {
     const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
     if (inFlight.length && params.force !== true)
       throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record or force`);
-    if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
+    const snapshot = gatedSnapshot(state) ?? null;
+    if (params.expected_snapshot !== undefined) {
+      const actual = state.artifact_path && crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex");
+      if (snapshot !== params.expected_snapshot || actual !== snapshot) {
+        throw new ToolError("The plan changed after gate evaluation. Run gate_status on the current revision before finalizing.");
+      }
+    }
     const g = computeGate(state);
+    if (params.expected_gate !== undefined && params.expected_gate !== g.gate) {
+      throw new ToolError(`The gate changed to ${g.gate}. Run gate_status and review the updated reasons before finalizing.`);
+    }
+    if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
     state.status = "closed";
     state.close_reason = reason;
     const rexTabs = REX.closeRunTabs(rexTabsRoot(state));
@@ -5269,6 +5439,9 @@ tools.close_run = {
     state.gate_at_close = {
       cycle: state.cycle,
       gate: g.gate,
+      snapshot,
+      reasons: g.reasons,
+      warnings: g.warnings,
       unresolved_must_fix: g.unresolved_must_fix,
       unadjudicated_must_fix: g.unadjudicated_must_fix,
       new_must_fix_this_cycle: g.new_must_fix_this_cycle ?? [],
@@ -6317,7 +6490,10 @@ async function handleMessage(msg) {
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {
       if (err instanceof ToolError) {
-        result(msg.id, { content: [{ type: "text", text: err.message }], isError: true });
+        result(msg.id, {
+          content: [{ type: "text", text: err.message }, ...(err.nextAction ? [{ type: "text", text: JSON.stringify({ next_action: err.nextAction }) }] : [])],
+          isError: true,
+        });
       } else {
         logErr(`review-tracker: internal error in tool ${name}:`, err.stack ?? err.message);
         result(msg.id, { content: [{ type: "text", text: `internal error: ${err.message}` }], isError: true });
