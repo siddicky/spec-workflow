@@ -5,14 +5,24 @@ description: How spec-guard checks operator-selected known issues with bounded T
 tags: [spec workflow, model checking, known issues, evidence]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
+  - id: openwiki-source-9c50fac38f8f3854f5e82803
+    resource: repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md
+  - id: openwiki-source-5818bbe9da388943ed629ca4
+    resource: repo://.claude/specs/monotonic-gate-convergence.guards.md
+  - id: openwiki-source-e8835867a151e1989a64bdb6
+    resource: repo://.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md
+  - id: openwiki-source-2d5f4769ab5c172620702964
+    resource: repo://.claude/specs/monotonic-gate-convergence.known-issues.md
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-2a3a9e0f82f733924344cab7
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs
   - id: openwiki-source-387f92d90d9e7d7da7d9808c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-drifted-pass.test.mjs
+  - id: openwiki-source-456b18831a25ae38ec5538c7
+    resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-e95169b911869ffb0c220252
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs
   - id: openwiki-source-6aafb7cebf90d270804fce6b
@@ -33,7 +43,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after a build closes `complete`. The operator chooses known issues from `.claude/specs/<slug>.known-issues.md` using their IDs, triggers, and signals. Start only on direct request or on the operator’s Go through `spec-flow`. This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
@@ -69,6 +79,12 @@ The [property preflight regression](../../plugins/spec-workflow/review-tracker/t
 - **Property changes:** a covered guard can block when its property or rule definitions change without approval. Use `--approve-property <token>` only after operator approval; a mismatched token for a covered guard with a valid current property is refused before publication.
 
 **Counterexamples.** The guards section keeps the normal-run violation trace. Use `Review.md` to map the trace actions, in order, to bound source lines and distinguish real bugs, model artifacts, and unverified steps. After the operator’s Go, `--run-replay` runs a declared replay only on `VIOLATED`, without a shell in a temporary checkout at the replay repo’s bound commit. The replay test must already be present there. The runner requires both the expected exit code and output marker to credit reproduction or non-reproduction; otherwise replay is inconclusive. Review and replay are separate from the model outcome and do not change it. The implementation-verifier evidence class remains `unavailable`.
+
+## Worked example: KI-20
+
+The [monotonic-gate-convergence guard index](../../.claude/specs/monotonic-gate-convergence.guards.md#ki-20) records a failure at the original bound revision. The [property](../../.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md) models one task, one lane, up to two iterations, and one test-integrity flag per head. TLC found that a task without an agreed review rule could close `done` when a `FIXED` re-attestation left the flag unanswered a second time. The model covered KI-20’s unanswered-flag case, not its superseded-reproduction or long-command cases.
+
+The guard record says replay `not run`; the [separate investigation](../../.claude/specs/monotonic-gate-convergence-ki-20.trace.md) documents a local reproduction. The [known-issues row](../../.claude/specs/monotonic-gate-convergence.known-issues.md) now marks KI-20 fixed by the follow-up spec, while the guard index still shows the failure at the original binding. The [implementation regression tests](../../plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs) check the tracker directly: a repeated unanswered flag demotes `FIXED` to `PARTIAL`, leaving the task open below the iteration cap or returning it at the cap; answering the flag `OK` on re-attestation allows `FIXED` to close the task. These tests are separate from the recorded model outcome and do not turn it into a pass.
 
 ## Outcomes and publication
 

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format, Review and Gate Convergence
+title: Plan Format and Review Cycle
 description: How the tracker parses plans into tasks and proof obligations, and how the review ledger, fix evidence, and confirmation rules determine whether a plan is ready for operator approval.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -57,10 +57,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
-# Plan Format, Review and Gate Convergence
+# Plan Format and Review Cycle
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -82,7 +82,7 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L475-L521) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5063-L5094) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1403-L1437) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L479-L530) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1477-L1518) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1403-L1437) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
@@ -98,11 +98,11 @@ Before dispatching review lanes, run the [read-only preview](../../docs/plan-for
 node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
 ```
 
-It does not start a build or deploy an environment, but it is not a sandbox for untrusted plans: AC lint can execute a selected `grep`, `rg`, or `egrep` command in the repo to see whether it already passes. The preview uses the build's `parsePlan` and reports checks, task dependencies, dependency-free wave-one candidates, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed. The candidates are not a final schedule: actual routing also applies file overlap and the lane limit.
+It does not start a build or deploy an environment, but it is not a sandbox for untrusted plans: AC lint can execute a selected `grep`, `rg`, or `egrep` command in the repo to see whether it already passes. The preview uses the build's `parsePlan` and reports checks, task dependencies, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). Preview and live routing share `selectWave`: `wave_1` shows the tasks picked after dependency, same-repo file overlap, and lane-limit checks, and `wave_1_reasons` explains why each task was picked or deferred. Use `--max-lanes=N` to preview a different capacity; this is not a reservation or a schedule for subsequent waves. If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed.
 
 ### Property checking is not a new-build gate
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3550-L3604) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3653-L3705) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -110,7 +110,13 @@ Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) afte
 
 [`/spec-ralplan` run setup](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#2-run-setup) confirms the paid review configuration with the operator before `create_run`. In default `adversary` mode the verify lane sees the ledger and checks the AC trace, check strength, and past fixes; the discover lane is blind to earlier findings. `combo` adds attack coverage. Both normally use diff-scoped confirmation and a cap of three cycles. `advisory` defaults to two cycles and is attack-only with no merits gate, though missing reconciliation or runtime evidence can still produce `HELD`. `--cycles` sets the cap for normal runs; operator-selected `light` uses one verifier, one full-scope cycle, and no blind confirmation. See [model lanes](../integrations/model-lanes.md) for dispatch and failover.
 
-New plan reviews, including light reviews, [require tracker 1.29.0 or later and enable runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+New plan reviews, including light reviews, [require tracker 1.29.0 or later and enable runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+
+### Round artifacts and revision scope
+
+The tracker stores SHA-256 plan copies under `review-run/snapshots/`. In diff-scoped runs, `create_run`, a revision-changing `gate_status`, and `next_cycle` check the supplied hash against the plan file. A follow-up compares the revision reviewed by the preceding cycle with the revision declared for the new cycle, not with an arbitrary checkout diff. If the required copy is missing, the tracker warns and falls back to whole-plan review; diff-scope labels are not accepted for that cycle.
+
+Copy the tracker-returned skeleton file from `review-run/<run_id>/c<N>/skeletons/` into a separate lane prompt under that cycle's `prompts/` directory. Fill the placeholders as directed, preserving the stance and output contract. Use `next_cycle`'s skeletons for follow-up, or the ones returned by `gate_status` after landing proposals in a propose cycle. Do not reuse cycle-one prompts: the tracker inserts the current diff command and can refuse a prompt missing the required sentinel or diff command. On resume, `next_action` continues from saved returns rather than rerunning a lane that already reported.
 
 ```mermaid
 flowchart TD
@@ -127,7 +133,9 @@ flowchart TD
     Gate -->|Confirmation needed under cap| Review
     Gate -->|Open| Approval{"Operator decision"}
     Gate -->|Close held with residue| Approval
-    Approval -->|Approve or explicitly override| Handoff["Approved plan"]
+    Approval -->|Approve or explicitly override| Finalize["Close against expected hash and gate"]
+    Finalize -->|Hash or gate changed| Approval
+    Finalize -->|Close succeeds| Handoff["Write approval status and Review record"]
     Approval -->|Small edits disclosed as unreviewed| Approval
     Approval -->|Material changes if cap allows| Review
     Approval -->|Cancel| Stop["No build"]
@@ -154,7 +162,7 @@ The consensus gate needs final voting lanes and at least one live return; `SHIP`
 
 The plan's [Review record](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#4-approval-gate) is the operator-facing account: run ID and mode, lanes and failover, cycles and strategies, confirmation scope, gate result and warnings, and any late findings, escalated rejections, non-independent coverage or unreviewed residue. Record a synthesis after each cycle with `record_synthesis` and link the returned path from the Review record. Keep shipping risks in `.claude/specs/<slug>.known-issues.md` separately so builds can update the list without editing the hash-locked plan.
 
-The operator can approve, request changes, or cancel; approving a held gated plan is an explicit, recorded override, not a change to the gate verdict. On every exit, `close_run` records the reason and saves the computed gate snapshot separately from the plan's Review record. Only operator approval sets `> Status: APPROVED by user on <YYYY-MM-DD>`; [starting the build](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#5-close-and-hand-off) is a separate go-ahead.
+The operator can approve, request changes, or cancel. With `--auto`, the skill can approve an OPEN gate (or advisory review without unresolved blockers) and records that approval as automatic. A HELD gate always needs an explicit operator override, even with `--auto`; approval does not change the gate verdict. On every exit, `close_run` records the reason and saves the computed gate snapshot separately from the plan's Review record. On the approval path, pass `expected_snapshot` and `expected_gate` when closing, **before** adding the Review record or approval status. A changed hash or gate result requires reevaluation and renewed approval. Then set `> Status: APPROVED by user on <YYYY-MM-DD>` with the auto-approval annotation when applicable; [starting the build](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#5-close-and-hand-off) is a separate go-ahead.
 
 `create_impl_run` checks the plan status and parser problems and binds the run to the plan hash. A new build also needs an approved environment recipe per repo and a matching preflight pass. The recipe is the only deployment source: `create_impl_run` rejects `runtime.recipe`, `runtime.compose_file`, and `setup_cmds`. Build deployments must use the recipe hash saved at creation; changing and reapproving the recipe does not authorize a fallback or change that run's proof source.
 

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Workspace and Multi-Repo Builds
+title: Workspace and Multi-Repository Builds
 description: How workspace scope controls repo claims, recipe approval and preflight, check routing, combined deployments, and the handoff of integration branches.
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -63,7 +63,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 A workspace build has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
@@ -96,7 +96,7 @@ See [Approved Environments](../architecture/approved-environments.md) for recipe
 
 1. **Static check.** Pass the selected aliases as positional arguments to [check-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs) with `--workspace <root>`; the CLI does not read a plan itself. Its JSON reports each alias's recipe path, hash, approval, problems and warnings. It checks the recipe and `base_branch` tip, rejects unresolved `${...}` references, and validates the combined Compose model against a temporary snapshot of `HEAD` without running setup or starting containers. Union and Compose validation errors are shown across the selection; a warning for a listed service that neither builds from nor binds the snapshot is attributed to its repo. The check uses OrbStack even in static mode.
 2. **Trial and approve.** `--trial --expect api:<sha8>,web:<sha8>` reruns static validation and checks each selected alias against the expected hash prefix before entering the shared preflight runner in trial mode. The trial accepts valid drafts without prior approval and does not write a build pass. With `--approve`, a failed trial or a recipe hash that changed during the trial prevents approval writes. On a full pass the CLI rechecks the hashes and writes approvals for the trialled bytes per repo. These are separate writes, not a transaction: a write error can leave a partial set, so check the reported `approved` aliases. The skill uses this path; `approve-environment.mjs` is the operator's terminal path for a hand-written recipe.
-3. **Build preflight.** Call [`preflight_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4565-L4577) with the proposed `create_impl_run` arguments. Rules-2 builds require approval for every selected repo, `HEAD` at each recipe's `base_branch` tip, and runtime coverage (an automated check, manual procedure, or explicit `unprovable` reason) for each required claim. Setup comes from the recipes; build-request `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` overrides are refused. Only after the new-build checks clear does preflight run the approved recipes together. A full pass rechecks that approvals and base commits still match, then records a pass per checkout. Creation needs matching recipe hashes, base commits, `path_env`, the set of checkouts tested together, and the same Verification policy. Rules-2 preflight probes configured container checks for Verification by default and binds the pass to the Verification inputs and baseline evidence. Setting `preflight_verification: false` requires an operator `preflight_bypass_reason` and skips only the Verification probes, not environment preflight. Preflighting repos separately doesn't qualify the combined build. A new preflight supersedes prior passes for its selected checkouts, even if refused early; successful creation consumes them. Resuming an open matching run does not require a new environment pass.
+3. **Build preflight.** Call [`preflight_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4667-L4674) with the proposed `create_impl_run` arguments. Rules-2 builds require approval for every selected repo, `HEAD` at each recipe's `base_branch` tip, and runtime coverage (an automated check, manual procedure, or explicit `unprovable` reason) for each required claim. Setup comes from the recipes; build-request `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` overrides are refused. Only after the new-build checks clear does preflight run the approved recipes together. A full pass rechecks that approvals and base commits still match, then records a pass per checkout. Creation needs matching recipe hashes, base commits, `path_env`, the set of checkouts tested together, and the same Verification policy. Rules-2 preflight probes configured container checks for Verification by default and binds the pass to the Verification inputs and baseline evidence. Setting `preflight_verification: false` requires a nonempty operator `preflight_bypass_reason` and skips only the Verification probes, not environment preflight or declared runtime-check prerequisite probes. Declared prerequisites check files, executables and versions inside the relevant service without running the claim itself. A failed prerequisite blocks qualification; missing declarations yield an `unknown` diagnostic. If prerequisites are declared, creation checks the preflight digest even with Verification probing bypassed. Preflighting repos separately doesn't qualify the combined build. A new preflight supersedes prior passes for its selected checkouts, even if refused early; successful creation consumes them. Resuming an open matching run does not require a new environment pass.
 
 ```mermaid
 flowchart TD
@@ -104,7 +104,9 @@ flowchart TD
     STATIC --> TRIAL["Trial the expected recipes together"]
     TRIAL --> APPROVE["Record approvals per checkout after a full pass"]
     APPROVE --> PREFLIGHT["Build preflight on approved bases"]
-    PREFLIGHT --> PASS["Record matching passes per checkout"]
+    PREFLIGHT --> QUALIFIED{"Environment and required probes pass?"}
+    QUALIFIED -->|No| DIAGNOSE["Use diagnostics and rerun preflight"]
+    QUALIFIED -->|Yes| PASS["Recheck recipes and heads before recording passes"]
     PASS --> CREATE["Create one build and consume the passes"]
 ```
 *Figure: The recipe-authoring path checks the same planned selection together, but only build preflight produces the passes that creation consumes.*
@@ -159,7 +161,7 @@ sequenceDiagram
 ```
 *Figure: The workspace index reserves aliases and summarizes progress; the per-run tracker records the wave's actual repo heads.*
 
-When lanes are terminal, [`assign_wave_merge`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7322-L7423) writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
+When lanes are terminal, [`assign_wave_merge`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7428-L7529) writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
 
 `record_wave_merge` stores per-repo bases and heads. Treat the workspace revision as a vector of commits, not as one Git SHA: a head may be unchanged in one repo while another advances. `open_wave_gate` uses one persistent gate run for the build: the wave snapshot joins `alias@<first 12 characters of head>` entries in alias order with `+`. If the label exceeds 300 characters, it becomes `repos@<SHA-256 of the label>`. The gate sees the repo diffs together; use the recorded per-repo heads, not the snapshot label, to identify Git commits. Reviewers can judge a cross-repo contract on that combined revision. An unchanged wave still records a gate outcome. It can skip opening a review cycle when no finding awaits attestation and no discovery is pending, subject to the review policy: reduced and adaptive policies do not skip at completion, and adaptive policy can escalate an empty wave with unresolved risk. A finding's fix and check go in one repo: specify `finding_repos` or a bundle repo, or let the tracker infer it from the finding's workspace-relative file reference or the only repo. If it can't infer an owner, bind the task in `route_wave` before it can run. `resolve_task` cannot hand work to a task in another repo. See [Build Waves](build-waves.md) for routing and gate mechanics.
 
@@ -167,7 +169,26 @@ When lanes are terminal, [`assign_wave_merge`](../../plugins/spec-workflow/revie
 
 The [recipe union](../../plugins/spec-workflow/review-tracker/server/environment.mjs#L970) puts the repos' Compose models in one project. It rebases supported relative host paths (such as local build contexts, bind sources and `env_file`) under the repo's actual workspace directory. Relative paths that escape the repo, external Compose includes or file-backed `extends`, and duplicate names within services, networks, volumes, secrets or configs are errors, not overrides. The workspace environment hash is SHA-256 over sorted `alias:hash` lines: aliases identify the recipes, while directories locate the files.
 
-- **Standalone review:** Deployment looks up current approvals for the review target's repos, not for a later build. A workspace review with a plan artifact uses its declared aliases when present. Without a repo list, pass `runtime_repo` to `create_run` for a single-repo review whose plan lives at the workspace root. It must resolve to a discovered workspace repo; only that repo enters the saved runtime baseline and deployment target. Without either selection the baseline includes every discovered repo, so snapshot problems in an unrelated checkout can block review creation. For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
+```mermaid
+flowchart TD
+    REVIEW["Standalone workspace review with runtime enabled"] --> DECLARED{"Does the artifact declare repos?"}
+    DECLARED -->|Yes| ALIASES["Select declared aliases"]
+    DECLARED -->|No| CHECKOUT{"Is runtime_repo supplied?"}
+    CHECKOUT -->|Yes| MATCH{"Can the checkout be matched to a registered alias?"}
+    MATCH -->|No| REFUSE["Refuse review creation"]
+    CHECKOUT -->|No| ALL["Select all discovered repos"]
+    ALIASES --> BASELINE["Save the runtime baseline"]
+    MATCH -->|Yes| BASELINE
+    ALL --> BASELINE
+    BASELINE --> DEPLOY["Resolve current approvals for the saved target at deployment"]
+```
+*Figure: Review checkout selection fixes the runtime target; it does not claim repos or qualify a later build.*
+
+- **Standalone review:** Deployment looks up current approvals for the review target's repos, not for a later build. A workspace-hosted plan is not necessarily a multi-repo plan. When runtime is enabled, `create_run` uses the plan artifact's `## Repos` aliases if present. For a single-repo plan stored at the workspace root with no `## Repos`, pass `workspace` and `runtime_repo` to select its checkout instead. A registered checkout matches by path; a linked worktree can match by a unique shared Git common directory. The snapshot uses the selected worktree and its HEAD under the registered alias and workspace-relative layout, not the primary checkout's HEAD. If neither selector is supplied, the baseline spans all discovered repos, so a snapshot problem in an unrelated checkout can block review creation. This selection applies to reviews, not build admission.
+
+  Review snapshots also consider registered repos nested under the selected roots. A Git submodule must be registered and checked out at its pinned commit; for a linked worktree, initialize it in that worktree rather than relying on the primary checkout's copy. This does not relax the workspace build's refusal of nested selected repos.
+
+   For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
 - **Rules-2 build and its wave gate:** The build pins the per-alias recipe hashes; `start_deployment` rechecks approvals at the original checkouts, not in lane worktrees. A wave gate uses its parent build's checkouts and pinned environment even though the gate is a review run. No fallback is allowed. Re-approving different content requires a new build rather than changing the existing one. Runtime receipts count only for the right target revision and approved environment hash.
 
 For a lane runtime deployment, the target uses that lane's worktree plus sibling repos at the wave bases; a merge deployment uses the recorded or expected merged heads for every repo. This runtime snapshot is distinct from a lane's shell access through `SPEC_RALPH_WS`.
@@ -192,6 +213,7 @@ After `close_impl_run`, check the workspace index again for released claims. Use
 
 ## Focused regression coverage
 
+- [Review checkout selection tests](../../plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs) cover scoping out unrelated checkouts, using a linked worktree's HEAD, and requiring a registered submodule to be initialized at its pinned commit.
 - [Workspace integration harness](../../plugins/spec-workflow/review-tracker/test/test-workspace.sh) exercises plan parsing, claims and closure, two waves with a cross-repo check, conflict deferral, check attribution versus task ownership, and port allocation across runs.
 - [Environment check tests](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L117-L257) cover static union conflicts, trial hash checks, and approving neither repo when one fails. [Preflight tests](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs#L174-L402) cover aggregated failures, one deployment with service-level diagnostics, and refusal when a pass no longer matches. The [cleanup retry test](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) checks that a failed stop remains retryable.
 - [Environment merge tests](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs#L329-L349) cover path rebasing, collisions and deterministic hashing. The [workspace review deployment test](../../plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-union.test.mjs) checks that supplying a Compose file cannot bypass conflicting approved recipes; the [gate deployment test](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs#L112) covers refusal after re-approval changes a parent workspace build's recipe hash.

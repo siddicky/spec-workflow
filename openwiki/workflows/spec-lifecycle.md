@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle and Consent Checkpoints
+title: Spec Lifecycle and Operator Checkpoints
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -21,6 +21,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
+  - id: openwiki-source-7aa5142f8c9d138df228dcd2
+    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -39,7 +41,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -70,7 +72,10 @@ flowchart TD
     Env -->|Trial passes and recipe is approved| Preview
     Preview -->|Proof setup missing| Wait["Resolve before creating build"]
     Wait -->|Proof setup ready| Preview
+    Preview -->|Residue and operator chooses patch| Patch["Approve exact plan edits"]
+    Patch --> Preview
     Preview -->|Go or eligible auto Go| Trial["Trial approved recipe at base"]
+    Trial -->|Preflight blocked| Wait
     Trial -->|Passing preflight| Build["3 · Build waves"]
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
@@ -102,7 +107,15 @@ Read the artifacts and each run's own tracker before acting, including after a s
 
 Before each brief, `workspace_info.mjs` checks scope rather than assuming the current repo owns the work. Multi-repo artifacts live under the root with `.spec-workspace.json`; creating that marker needs approval. Workspace plan reviews use `<workspace>/.spec-ralph/reviews/<slug>/` as their base, and multi-repo builds pass `--workspace <root>`, never `--light`. An open workspace build holds its repos even against a single-repo build. Report held, unknown, nested, or dirty plan repos as blockers; do not edit `state.json` to free a claim.
 
-Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invocation, `Auto:` (on by flag or saved setting, or off), repos, paid lanes (role, resolved model, effort, backup), cost, and `Blocks:`. Estimate planning cost from the lanes and review cycles, and build cost from executor and attester iterations and wave gates. For an interactive checkpoint, use `AskUserQuestion` for **Go / Change args / Stop**; a text brief alone is not a checkpoint. Omit Go if blocked and say what clears each blocker. If approved arguments, model, effort, or roster must change, re-brief and ask again before launching. Automatic tracker failover after a lane dies mid-cycle is reported at the next status update instead. The assistant invokes the stage with the Skill tool using the approved arguments; it does not ask the operator to run it or answer the stage's approval prompts for them. When a stage returns, re-read the artifacts; if it ended without approval, brief what happened and stop. The [Orca panel](../integrations/orca-panel.md) hands off to `spec-flow`, which still performs its own preflight and checkpoint.
+Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invocation, `Auto:` (on by flag or saved setting, or off), repos, paid lanes (role, resolved model, effort, backup), cost, and `Blocks:`. Estimate planning cost from the lanes and review cycles, and build cost from executor and attester iterations and wave gates. For an interactive checkpoint, ask **Go / Change args / Stop** using the host's checkpoint interface below; a brief alone is not consent. Omit Go if blocked and say what clears each blocker. If approved arguments, model, effort, or roster must change, re-brief and ask again before launching. Automatic tracker failover after a lane dies mid-cycle is reported at the next status update instead. The assistant invokes the stage with the Skill tool using the approved arguments; it does not ask the operator to run it or answer the stage's approval prompts for them. When a stage returns, re-read the artifacts; if it ended without approval, brief what happened and stop. The [Orca panel](../integrations/orca-panel.md) hands off to `spec-flow`, which still performs its own preflight and checkpoint.
+
+### Claude Code and Codex
+
+The checkpoint rules are the same on both hosts; the interface differs. Claude Code uses `AskUserQuestion` and the Skill tool. In Codex, use structured input if available; otherwise ask in chat and end the turn until the operator explicitly chooses. For a stage handoff, read the sibling skill from the same installed plugin and follow it in the same session with the approved arguments, run ID, and artifact paths. Return to spec-flow when the stage stops. In Codex Plan mode, pause before any stage action that writes files or starts a run; a read-only interview can still gather facts. See [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
+
+In Codex, use read-only explorer agents for deep dive when available. Otherwise, offer external read-only lanes with provider, model, effort, and cost disclosed before launch; if the operator declines, skip the trace lanes and leave the cause unverified. A Codex reviewer can read independently but shares the authoring vendor when Codex wrote the plan; disclose that overlap without changing the approved roster. The unattended dispatcher's default headless decider is Claude Code even for Codex-started builds; disclose its cost and check that the executable is on PATH.
+
+### Readiness checks
 
 Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
@@ -140,7 +153,7 @@ The same parser preview runs during planning, before paid review. Its `planning_
 
 ### What the build preview must show
 
-Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` lists candidates without dependencies, not the final roster: lane limits and overlapping `Files:` can defer a candidate. The preview also flags clipped step text, which can hide requirements from executors and attesters.
+Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` shows the parser's predicted picks after applying dependencies, overlapping `Files:`, and the lane cap; it does not reserve lanes. Read `wave_1_reasons` for why each task was picked or deferred, and pass `--max-lanes=N` if the brief proposes a cap override. The preview also flags clipped step text, which can hide requirements from executors and attesters.
 
 - **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
 - **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Later edits invalidate approval. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.

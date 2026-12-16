@@ -1,11 +1,11 @@
 ---
 type: quickstart guide
 title: Spec Workflow Quickstart
-description: Install Spec Workflow in Claude Code or Antigravity CLI, verify the active tracker, and take an idea through operator-approved stages to a local handoff. Find the right workflow, recovery guide, or contributor test for your task.
-tags: [Claude Code, Antigravity CLI, spec workflow, review tracker, quickstart]
+description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, verify the active tracker, and take an idea through operator-approved stages to a local handoff. Find the right workflow, recovery guide, or contributor test for your task.
+tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -23,10 +23,10 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-c41b5f81f895f465e3d91f01
     resource: repo://plugins/spec-workflow/.antigravity-plugin/plugin.json
-  - id: openwiki-source-097bc59f6e3da0207b021839
-    resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-f43d03e445db7bb07cb7db79
+    resource: repo://plugins/spec-workflow/codex.mcp.json
   - id: openwiki-source-bd1dde8c84f05731a08194c9
     resource: repo://plugins/spec-workflow/mcp_config.json
   - id: openwiki-source-98d71025b77487724cd7b4f3
@@ -41,6 +41,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/package.json
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-d0f3cb286fb4dd0f0357707b
+    resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-e896d4d70e023a124f48bf08
@@ -53,6 +55,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
   - id: openwiki-source-2da284d1849d9984ee2a07d9
     resource: repo://plugins/spec-workflow/rules/AGENTS.md
+  - id: openwiki-source-7aa5142f8c9d138df228dcd2
+    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -65,7 +69,9 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+  - id: openwiki-source-23775c3de52f3ab95a13cb8b
+    resource: repo://README.md
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -89,20 +95,32 @@ If you previously registered a user-scoped standalone tracker in Claude Code, re
 agy plugin install <path to your clone>/plugins/spec-workflow
 ```
 
+**Codex** — run from a terminal:
+
+```sh
+codex plugin marketplace add /path/to/spec-workflow
+codex plugin add spec-workflow@spec-workflow-local
+```
+
+To refresh an updated local Codex checkout, run `codex plugin remove spec-workflow@spec-workflow-local`, then repeat `codex plugin add spec-workflow@spec-workflow-local`.
+
 After installing or updating, **start a new session in your host**. A live session keeps the tracker it started with. In the new session, ask the assistant to call the tracker’s `list_runs` with `{}` and report `server_version` and `capabilities`:
 
 | Host | Bundled tracker key | Tool to call |
 |---|---|---|
 | Claude Code | `review-tracker` | `mcp__plugin_spec-workflow_review-tracker__list_runs` |
 | Antigravity CLI | `tracker` | `mcp_spec-workflow_tracker_list_runs` |
+| Codex | `review-tracker` | `list_runs` on `review-tracker`; search deferred tools by server and base name if needed |
 
-Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mcp.json) and [Antigravity MCP config](../plugins/spec-workflow/mcp_config.json). Both hosts also register `orbstack`; it uses the same stdio launcher with `--orbstack` and exposes only the four deployment tools. The separately installed Orca panel is a UI, not another tracker.
+Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mcp.json), [Antigravity MCP config](../plugins/spec-workflow/mcp_config.json), and [Codex MCP config](../plugins/spec-workflow/codex.mcp.json). All three hosts also register `orbstack`; it uses the same stdio launcher with `--orbstack` and exposes only the four deployment tools. The separately installed Orca panel is a UI, not another tracker.
 
-**Expect `server_version: "1.31.0"` for this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json) and [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json) manifests identify the plugin as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version. The current skill compatibility floor is **1.29.0**, not the bundled version: plan review and builds (including light mode) and PR review stop if `server_version` is missing or below that floor. Older servers can ignore `min_server_version`, so checking the live response matters.
+Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
+
+**Expect `server_version: "1.31.0"` for this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the plugin as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version. The current skill compatibility floor is **1.29.0**, not the bundled version: plan review and builds (including light mode) and PR review stop if `server_version` is missing or below that floor. Older servers can ignore `min_server_version`, so checking the live response matters.
 
 For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
-If the tool is missing, confirm the plugin is installed in the current host and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools.
+If the tool is missing, confirm the plugin is enabled and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools. In Codex, check `/mcp` or `codex mcp list` for `review-tracker` and `orbstack`. If startup fails, check Node 22+ and remove or disable any duplicate standalone registration.
 
 ### Prerequisites
 
@@ -113,7 +131,14 @@ If the tool is missing, confirm the plugin is installed in the current host and 
 
 ## Start with an idea, or resume by slug
 
-From the target project, try `/spec-flow add a --json flag to the export command`. To pick up existing work, use `/spec-flow <slug>` or pass the spec or plan path. [Spec Flow](../plugins/spec-workflow/skills/spec-flow/SKILL.md) re-derives the stage from files and tracker state rather than chat history.
+Start in the target project, not the plugin clone:
+
+| Host | Start with an idea | Resume |
+|---|---|---|
+| Claude Code or Antigravity CLI | `/spec-flow add a --json flag to the export command` | `/spec-flow <slug>` |
+| Codex | `$spec-workflow:spec-flow add a --json flag to the export command` | `$spec-workflow:spec-flow <slug>` |
+
+You can pass the spec or plan path instead of a slug. For direct stage calls in Codex, use `$spec-workflow:spec-*` (for example, `$spec-workflow:spec-interview`); the skill picker lists all nine skills. [Spec Flow](../plugins/spec-workflow/skills/spec-flow/SKILL.md) re-derives the stage from files and tracker state rather than chat history.
 
 ```mermaid
 flowchart LR
@@ -129,17 +154,19 @@ flowchart LR
 
 **Interactive by default.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not replace a stage’s own approval or cover a changed brief. To force interactive checkpoints even if auto is saved in `/spec-settings`, use `/spec-flow <idea-or-slug> --no-auto`.
 
+In Codex, the same checkpoint uses structured input when available. Otherwise, the assistant asks in chat and waits for your reply before continuing. Silence and approval of an earlier stage do not count.
+
 **Opt-in auto mode.** Use `--auto` for this invocation or enable auto in `/spec-settings`. Investigation and interview still require human input, including initial spec approval. After that approval, auto prints the brief and can take recommended actions at unblocked plan and build checkpoints. It can start recipe setup only when a missing or unapproved recipe is the sole blocker. It does not override a held gate, invent reasons for missing proof or a preflight bypass, or start the optional guard. The separate PR review route still requires Go.
 
-**Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. It stops for a pause, remote hold, wave cap, or two sessions that leave the same decision pending.
+**Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. The default headless decider needs Claude Code even when you start the build in Codex. The dispatcher stops for a pause, remote hold, wave cap, or two sessions that leave the same decision pending.
 
 **Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git. The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
 
-**Build preflight is separate from recipe approval.** `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments before `create_impl_run`. The pass must match the recipe hash, base commit, login `PATH`, repo set, and Verification probing policy. Probing is on by default; when enabled, the tracker also checks a digest of the plan, its Verification coverage, and the captured baselines. Fix any `ok: false` item before creation. A successful creation consumes the pass, so run preflight again for the next build.
+**Build preflight is separate from recipe approval.** Before creating a build, `spec-ralph` runs `preflight_impl_run` with the proposed creation arguments. Fix any `ok: false` item before creation. A pass authorizes only one build; see [Approved Environments and Build Preflight](architecture/approved-environments.md) for what the pass must match and how Verification probing works.
 
 **Upgrading an old run?** [Plugin 0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and local proof for new builds and moved model checking of known issues into optional `spec-guard`. Builds opened before tracker 1.26.0 resume under their original rules. Plugin 0.23.0 added `/spec-environment` for setup outside a build without changing the tracker version or adding an MCP tool. Use the current skill instructions for today’s requirements.
 
-**PR review is separate.** To review someone else’s PR, use `/spec-pr-review` or give its reference to `/spec-flow`, which uses the PR review brief and waits for Go. This route uses the shared tracker and local evidence to prepare a draft for the operator, not to edit the PR or post the review.
+**PR review is separate.** To review someone else’s PR, use `/spec-pr-review <PR>` (Codex: `$spec-workflow:spec-pr-review <PR>`) or give its reference to Spec Flow. Either way, approve the PR review brief with Go. The route uses tracker lanes and local evidence to prepare a draft without editing the PR or posting the review. In Codex, if the draft queue is unavailable, look for `review.md` and `evidence.md` in the run directory.
 
 ## Find your artifacts and inspect the handoff
 
@@ -167,6 +194,8 @@ flowchart LR
 
 ## Check a contributor change
 
-For local regression checks without paid model lanes, use the [launcher fixture](../plugins/spec-workflow/review-tracker/test/launcher.sh) for Claude Code manifest startup and tool discovery, the [P-24 release tests](../plugins/spec-workflow/review-tracker/test/release.test.mjs) for marketplace and both host manifest versions, the runtime version, and the separate skill floors, [environment-check tests](../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) for trial and approval, or the [scripted end-to-end test](../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) for build preflight and receipt enforcement with fake Docker. From the repository root, the ordinary suite starts with `zsh plugins/spec-workflow/review-tracker/test/run-all.sh`; use `RT_ONLY` to select shards by name. The suites target macOS; see [Development](../docs/development.md#platform) for Linux caveats.
+For local regression checks without paid model lanes, use the [launcher fixture](../plugins/spec-workflow/review-tracker/test/launcher.sh) for Claude Code manifest startup and tool discovery, the [P-24 release tests](../plugins/spec-workflow/review-tracker/test/release.test.mjs) for marketplace and all three hosts’ manifest versions, the runtime version, and the separate skill floors, [environment-check tests](../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) for trial and approval, or the [scripted end-to-end test](../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) for build preflight and receipt enforcement with fake Docker. From the repository root, the ordinary suite starts with `zsh plugins/spec-workflow/review-tracker/test/run-all.sh`; use `RT_ONLY` to select shards by name. The suites target macOS; see [Development](../docs/development.md#platform) for Linux caveats.
+
+For Codex packaging, run `SPEC_WORKFLOW_TEST_CODEX=1 node --test plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs` from the repository root with Codex and Node 22+ installed. The smoke test uses a temporary Codex home and tracker directory. It checks all nine skills, both MCP servers, and run discovery from a second session. It also checks that the Codex worker configuration does not load the operator plugin or its MCP servers. It starts no model turn.
 
 For real deployment behavior, run the separate [live OrbStack test](../plugins/spec-workflow/review-tracker/test/orbstack.mjs) with `node plugins/spec-workflow/review-tracker/test/orbstack.mjs`. It needs a running `orbstack` context and a locally available `nginx:latest` image.

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Map Authoring and Maintenance
-description: Author and maintain feature procedures for approved deployments. Interpret deployment evidence and failure classifications, and know when a clean pass earns hash-bound credit.
-tags: [verification, deployments, evidence, credit]
+title: Verification Maps and Claim Evidence
+description: Distinguish hash-bound feature credit from build proof. Define claim checks, qualify them at the base revision, and trace the receipts used at merge and closure.
+tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
@@ -15,6 +15,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-f2e7191bc284804d41a8366c
     resource: repo://plugins/spec-workflow/review-tracker/bin/verify-map.mjs
+  - id: openwiki-source-a2344b5bfe40624b6b651164
+    resource: repo://plugins/spec-workflow/review-tracker/README.md
+  - id: openwiki-source-e579b167d76480c324eee9e3
+    resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
@@ -27,6 +33,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-map.mjs
   - id: openwiki-source-a0a2376440d96bfb99d8de3a
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
+  - id: openwiki-source-e8a4a00c23133d182ee3d787
+    resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
+  - id: openwiki-source-8d53f459267d98c4950a03cd
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
+  - id: openwiki-source-81a122f98d8c038167e33c1a
+    resource: repo://plugins/spec-workflow/review-tracker/test/preflight-deferral-probe.test.mjs
+  - id: openwiki-source-2fe1d2066591a4d3d8f25112
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-44d618b817e1af5f22f50bbd
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs
   - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
@@ -43,7 +57,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -142,7 +156,54 @@ For `procedure_drift`, show the revision before **Write it**; auto mode selects 
 
 In [the build workflow](build-waves.md), spec-flow lists credited coverage in the stage 3 brief without making it a blocker. Spec-ralph QA reruns credited features covering changed flows against the merged head, without crediting or editing maps. A pass covers that flow, a product defect goes back to bug routing, and uncovered flows or flows blocked by procedure, environment, or instance issues go to browser QA. Credit is a reusable known-good baseline, not acceptance of a new build.
 
-### Plan verification is a separate gate
+## From plan obligations to build receipts
+
+A [reviewed plan](plan-review.md) and a verification map answer different questions. Map credit identifies a known-good feature procedure on a particular revision. Build proof asks whether the current merged revision satisfies the plan. Build preflight qualifies the build's checks, not the map: `verify-map run` still uses its own Launch, Doctor, evidence, and credit flow, not the build's preflight pass or failure-signature baselines.
+
+### Declare how each claim will be proved
+
+Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step with no criterion. A criterion shared by several steps also does not replace the task's own proof when that step has no check of its own; use the task ID for that claim. Use `runtime.checks` for automated assertions in the approved deployment and `runtime.manual_checks` for a procedure that produces a revision-bound receipt. A Verification bullet marked `[manual:name]` requires a manual procedure, not an automated check. If local proof is impossible, record the operator's reason in `unprovable` at creation instead of supplying a check or procedure. This is reported as not shown locally, not as a pass; do not invent a reason or start an unattended build that needs one.
+
+### Qualify the checks at the base revision
+
+Call `preflight_impl_run` with the proposed `create_impl_run` arguments, including `require_runtime_coverage: true` in both calls. Preflight first requires approved recipes. In detached worktrees of the base commits, it copies declared secret files, runs setup, and tries each declared tool. It then starts one tracked deployment (the union of the recipes for a workspace), reports service readiness, checks prerequisites, probes Verification obligations, and attempts cleanup. Fix all `ok: false` rows before creating the build. Setup and tool failure details point to local logs rather than embedding command output; treat those logs as sensitive. If deployment stop fails, use the returned run and deployment IDs to retry `stop_deployment`.
+
+In `runtime.checks`, declare only inputs that must already exist at the base: `prerequisites.files` are readable files relative to the service's working directory; `prerequisites.executables` accepts names or objects with `name`, `version`, and optional `version_arg` (default `--version`). Keep build-produced files out of this list. Prerequisite probes are deduplicated per service and do not run the claim itself. When prerequisites are declared, preflight also looks up a bare `argv[0]`; an undeclared dependency yields a nonblocking `unknown` row, not proof that the dependency exists. Check these rows and the phase timings even when preflight is ready.
+
+| Verification disposition | Meaning for the build |
+|---|---|
+| `ready` | The probe passed on the base, or a manual procedure or operator reason covers the obligation. This is not a receipt for the merged revision. |
+| `baseline-captured` | An active check ran and produced recognized failures on the base. Later merges compare failure signatures against a baseline rather than requiring a clean exit alone. |
+| `deferred` | The obligation waits on `waiting_on` steps. A missing named path or absent check definition skips the probe; otherwise the probe tests executability, not correctness. When the producing step lands, the check must pass absolutely at that merge and later ones. |
+| `blocked` | Fix the named problem before creation: for example, the command cannot execute, depends on Git absent from the snapshot, has no recognized outcome, or lacks a check, manual procedure, or operator reason. |
+
+```mermaid
+flowchart TD
+    A[Declare proof for plan claims] --> B[Preflight approved recipe at the base]
+    B --> C[Check service readiness and declared prerequisites]
+    C --> D{Verification probing enabled}
+    D -->|Yes| E[Qualify Verification obligations]
+    D -->|Operator requested bypass| F[No container baselines]
+    E --> G{Any failed preflight row}
+    F --> G
+    G -->|Yes| H[Fix the reported blocker and rerun]
+    G -->|No| I[Write a single use pass and create the build]
+    I --> J[Check host results and deployment receipts at merge]
+    J --> K[Check current merged proof before closure]
+```
+The build path qualifies checks at the base and evaluates proof on the integration revision; neither operation writes map credit.
+
+The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the Verification inputs and baseline digest. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. For baseline comparisons only new failure signatures count, and an incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit.
+
+Leave `preflight_verification` unset for normal builds. Only at the operator's request, in an attended run, pass `preflight_verification: false` and the operator's own `preflight_bypass_reason` in both calls. This skips Verification probing, not environment or prerequisite checks. It leaves no container baseline, so a red-on-base command that needs one is refused with `no container baseline: preflight was bypassed`. Do not use bypass to work around a blocked item.
+
+### Use receipts at merge and closure
+
+The tracker runs applicable automatic checks on lane and merged deployments. When a manual check is due at merge, collect its receipt on the merged deployment before retrying `record_wave_merge`; for a lane receipt, target that lane explicitly. Keep the evidence IDs when reporting acceptance. To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest receipt for a claim on the right target must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. Host checks still run separately. Map QA can show that a user flow still works, but cannot substitute for any of these gates.
+
+See the [preflight lifecycle test](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [prerequisite regression tests](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs), and [container delta tests](../../plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs). The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
+
+### Static and behavioral checks
 
 A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unknown wrapped program is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [static wrapper regression tests](../../plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs) and the [test suite](../testing/test-suite.md).
 

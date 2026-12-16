@@ -1,14 +1,16 @@
 ---
 type: operations guide
-title: Experiment Capture and Export
+title: Experiment Capture
 description: Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export evidence for independent scoring. Compare recorded settings, outcomes, and provider usage without treating missing measurements as zero or descriptive comparisons as causal.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
+  - id: openwiki-source-0614cf023ce19ea4a6be92ba
+    resource: repo://docs/reliability-and-effectiveness-plan.md
   - id: openwiki-source-093af4193a5c936fdda0e261
     resource: repo://plugins/spec-workflow/review-tracker/bin/experiment.mjs
   - id: openwiki-source-42f793cd665ef55d39602bce
@@ -65,10 +67,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
-# Experiment Capture and Export
+# Experiment Capture
 
 `--experiment <manifest.json>` measures a workflow without authorizing or changing it. The live tracker still owns routing, gates and run outcomes; normal stage approvals and paid-call limits still apply. The archive records what happened. An `arm` labels the assigned workflow and `workflow` describes the intended settings; neither configures the run. Use the normal, approved stage options to execute the assignment. If the assigned settings are unsupported, report the blocker rather than silently substituting another workflow. See [Spec Lifecycle](../workflows/spec-lifecycle.md) and [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -96,7 +98,7 @@ flowchart TD
     Manifest --> Archive
     Checkpoints["Stage and operator observations"] --> Archive
     Archive --> Export["Read-only dataset export"]
-    Archive --> Packet["Blinded evaluation packet"]
+    Archive -->|Implementation evidence| Packet["Blinded evaluation packet"]
     Packet --> Scorer["Independent evaluator"]
     Scorer --> Binding["Validate against rebuilt packet"]
     Archive --> Binding
@@ -117,9 +119,9 @@ flowchart TD
 2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. The current skills require tracker **1.29.0** or later for stages 2 and 3; check `list_runs.server_version` and the capabilities required by the invoking skill before going ahead, because older servers can silently ignore unknown arguments. Spec-flow requires `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`; the direct stages repeat their own preflight and pass `min_server_version` on creation. After updating the plugin, start a new Claude Code session to pick up the new tracker.
 3. Carry that same manifest through review and build, including light invocations and restarts. The skills pass `experiment_manifest` to `create_run` or `create_impl_run`; the build opens gate reviews from the **archived** manifest. An enrolled build keeps its enrollment if the flag is omitted on resume. Verify a resumed review's enrollment against its tracker. Do not attach capture to an already-open unenrolled run, switch its episode on resume, or edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
 
-For a standalone PR review, pass `--experiment /absolute/path/<episode_id>.experiment.json` directly to `/spec-pr-review`. It checks the tracker version and passes `experiment_manifest` on creation. Record start and close checkpoints, departures from the approved brief, and the actual delivery outcome. Queuing a draft is not evidence that it was sent. A PR-only episode can be exported, but it has no implementation build for the study packet to score.
+For a standalone PR review, pass `--experiment /absolute/path/<episode_id>.experiment.json` directly to `/spec-pr-review`. It requires tracker **1.29.0** or later and passes `experiment_manifest` on creation. Record start and close checkpoints, departures from the approved brief, and the actual delivery outcome (sent, failed with the error, or rejected). Queuing a draft is not evidence that it was sent. A PR-only episode can be exported, but it has no implementation build for the study packet to score.
 
-For the two-arm policy pilot, select `--review-policy standard|reduced` explicitly, with `--review-boundary-interval N` if the protocol specifies it. `standard` is the default. Both settings are fixed at build creation (the interval defaults to 2). Reduced policy keeps deterministic checks and cross-vendor task attestation; between boundaries it focuses gate review on the verify lane, escalating for conflicts or a missing verify lane. Broad reviews under `reduced` and `adaptive-v1` are cumulative from the build base. A fix-only wave that qualifies for the `monotonic_gate` scope lock can still receive a verify-only gate at a boundary. For a separate arm, `/spec-ralph` also accepts `adaptive-v1`, which escalates for approved protected-path edits, unresolved reproductions or repeated repair at the replan threshold; the gate records the reason. These policies are opt-in, not evidence that the default should change.
+For the two-arm policy pilot, select `--review-policy standard|reduced` explicitly, with `--review-boundary-interval N` if the protocol specifies it. `standard` is the default. Both settings are fixed at build creation (the interval defaults to 2). Reduced policy keeps deterministic checks and cross-vendor task attestation; between boundaries it focuses gate review on the verify lane, escalating for conflicts or a missing verify lane. Broad reviews under `reduced` and `adaptive-v1` are cumulative from the build base. A fix-only wave that qualifies for the `monotonic_gate` scope lock can still receive a verify-only gate at a boundary. For a separate arm, `/spec-ralph` also accepts `adaptive-v1`, which escalates for approved protected-path edits, unresolved reproductions or repeated repair at the replan threshold; the gate records the reason. These policies are opt-in, not evidence that the default should change. The [reliability and effectiveness plan](../../docs/reliability-and-effectiveness-plan.md#7-compare-review-policies-after-stabilizing-the-harness) proposes a feasibility pilot and a later comparison on matched tasks. The capture, retry, export and scoring tools are implemented; contract-test success does not establish an effect on delivery or defect rates, or determine the sample size for that comparison.
 
 ## What goes into the archive
 
@@ -127,7 +129,7 @@ Under the state directory, standalone and version 1 study episodes use `experime
 
 Each episode directory contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
 
-Capture copies referenced files, not the whole repository or QA tree. It follows known tracker and runner fields, and checks a fixed list of files in a runner's `out_dir`. It does not follow arbitrary JSON keys that look like paths. Nested relative references resolve against the containing artifact. The walker deduplicates resolved paths and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). A malformed referenced JSON file can still be copied, with an `invalid_json` diagnostic, but its nested references are not followed. Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
+Capture copies referenced files, not the whole repository or QA tree. For local verification, distinguish the receipt recorded in tracker state from the underlying logs: a snapshot of the receipt is not a guarantee that every supporting file was copied. It follows known tracker and runner fields, and checks a fixed list of files in a runner's `out_dir`. It does not follow arbitrary JSON keys that look like paths. Nested relative references resolve against the containing artifact. The walker deduplicates resolved paths and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). A malformed referenced JSON file can still be copied, with an `invalid_json` diagnostic, but its nested references are not followed. Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
 
 ### Record what the tracker cannot infer
 
@@ -186,7 +188,7 @@ The capture walker does not discover provider session files or copy entire trans
 | Adapter | What can reach the export |
 |---|---|
 | Claude | Headless runs can emit aggregate usage, per-model usage and provider-reported cost from the CLI response. Do not add aggregate and per-model counters together. In Rex, the Stop hook supplies the answer and transcript path; the adapter sums assistant usage once per message ID across that transcript and reports no cost. A resumed transcript can include earlier turns. |
-| Codex | Headless runs emit an array of usage records from `turn.completed` events. In Rex, the notify hook supplies the answer, with the rollout as a fallback, and usage comes from the latest available `total_token_usage` in the rollout. That cumulative thread total is wrapped in a one-element array; it is not a per-turn delta. Codex does not report cost here. |
+| Codex | Headless runs emit an array of usage records from `turn.completed` events. In Rex, the notify hook supplies the answer, with the rollout as a fallback, and usage comes from the latest `total_token_usage` found in the rollout. The adapter checks the tail first and may scan the full rollout if the tail has no usage. That cumulative thread total is wrapped in a one-element array; it is not a per-turn delta. Codex does not report cost here. |
 | Antigravity (`agy`) | The Rex Stop hook supplies usage when present; otherwise the adapter reads usage from the transcript and can also use it as an answer fallback. The adapter emits normalized usage when available, without cost. |
 | Grok and Muse | Their Rex hooks supply the answer or failure status. Neither companion emits `SPEC_FLOW_TELEMETRY` in Rex or headless mode, so model metadata or a completed call does not imply measured tokens or cost. |
 

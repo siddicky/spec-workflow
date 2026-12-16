@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 # Orca Pipeline Panel
@@ -92,8 +92,11 @@ sequenceDiagram
     Panel->>Worker: action.run on Go or paid confirmation
     Worker->>Disk: Reread board and validate the row
     Worker->>Host: List agents
-    alt Idle Claude accepts the send
+    opt Idle Claude is available
         Worker->>Host: terminal.sendText with spec-flow
+        Host-->>Worker: Report whether send was accepted
+    end
+    alt Send accepted
         Host->>Claude: Submit command in existing terminal
     else No idle Claude or send refused
         Worker->>Host: agent.launch with spec-flow prompt
@@ -102,6 +105,7 @@ sequenceDiagram
     Claude->>Claude: Re-derive stage and run preflight
     Note over Claude: Brief the operator and omit stage Go when blocked
     Note over Claude: Apply the human or auto checkpoint before starting a stage
+    Note over Claude: The panel does not choose unattended execution
 ```
 *The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
@@ -117,7 +121,7 @@ The worker asks Orca for agents and selects the most recently entered `waiting` 
 
 Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. Normally it asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization.
 
-The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive.
+The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
 For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
 
@@ -125,7 +129,7 @@ For planning and building, including light runs, `spec-flow` checks `list_runs` 
 
 When the panel projects a finished build, it shows `Build finished: <outcome>` with no next command or Go. An earlier routing rule, such as a `hit` known issue, can still take priority. The build details and close notification are not the workflow’s final brief.
 
-In Claude Code, `spec-flow` rechecks that the build’s repo claims are gone and reports the outcome, integration branch and recent log for each affected repo, report path, QA receipts, and remaining issues such as plan defects or waived acceptance checks. It includes review streaks and time waiting when the report has them. For a multi-repo build, it explains that the branches belong together and should be merged in dependency order. Merging, pushing, and opening a PR are the operator’s steps.
+In Claude Code, `spec-flow` rechecks that the build’s repo claims are gone and reports the outcome, integration branch and recent log for each affected repo, report path, QA receipts, and remaining issues such as plan defects or waived acceptance checks. It includes review streaks and time waiting when the report has them. For a multi-repo build, it explains that the branches belong together and should be merged in dependency order. Merging, pushing, and opening a PR are the operator’s steps. The final brief also includes a **Self-test** list for the plan’s `## Receipts` and affected real-app flows: where to run each check, what access it needs, and its result and evidence. The brief says to keep the PR in draft until every receipt has passed or is explicitly accounted for as not runnable, with a reason. A finished card is not a PR-readiness signal.
 
 After a build closes `complete`, the skill lists open known issues as deferred edge cases and offers optional stage 4 (`spec-guard`) for issues the operator chooses. Guard has its own Go checkpoint and is not a condition of shipping. Orca has no Guard indicator, does not project progress from guard artifacts, and offers no Guard action.
 

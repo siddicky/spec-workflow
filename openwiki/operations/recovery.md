@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery and Operator Stops
+title: Run Recovery and Known Limits
 description: Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,10 +73,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
   - id: openwiki-source-348929899511cf1b9dd24937
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
+  - id: openwiki-source-e8a4a00c23133d182ee3d787
+    resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
-  - id: openwiki-source-9f1851ba66a05bb4dbd928d4
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs
   - id: openwiki-source-e36eca066bfa699c6ef6f886
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
@@ -113,6 +113,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/skill-text-negated-rules.test.mjs
   - id: openwiki-source-4e65d285e26199fb464ec034
     resource: repo://plugins/spec-workflow/review-tracker/test/step-clip-whole-lines.test.mjs
+  - id: openwiki-source-58cfb13d61082ea2d2f1d4a1
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-impl.sh
   - id: openwiki-source-183506df03d580fe097703fa
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
   - id: openwiki-source-5b91f5472e17bbd18df8c4d5
@@ -127,7 +129,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -171,15 +173,17 @@ Run `preflight_impl_run` with the same plan, repo/workspace target, runtime and 
 | Signal | Safe response |
 | --- | --- |
 | Recipe absent, invalid, no approval record, or hash differs | Inspect the specific reason and the file in the main checkout. Use the checkpoint/approval path above, not an inline replacement. For a missing record, also check that the tracker and CLI are using the intended `REVIEW_TRACKER_STATE_DIR`. For an **open** rules-2 build, keep its pinned recipe; a different re-approved hash needs a new build, not a resume. |
-| Wrong base, or no matching pass after approval | Check that `HEAD` is at the tip of the recipe's `base_branch`. A pass is bound to the recipe hash, base commit, exact `path_env` string and set of repos; a changed input needs another preflight for the intended request. A PATH mismatch is not an approval problem. Each new-build preflight clears prior pass records for its request before checking, and successful creation consumes them. If a preflight is superseded by another request on an intersecting repo, rerun it for the intended build. The newer generation invalidates the older pass, even when the newer request fails (KI-22). |
+| Wrong base, or no matching pass after approval | Check that `HEAD` is at the tip of the recipe's `base_branch`. A pass is bound to the recipe hash, base commit, exact `path_env` string and set of repos; a changed input needs another preflight for the intended request. A PATH mismatch is not an approval problem. Before checking, each new-build preflight reserves a generation per requested repo and clears its prior pass. It publishes passes only for current generations; if any repo is superseded, it removes any passes written by that workspace attempt without deleting a newer attempt's passes. Even a newer request that fails early invalidates the older pass (KI-22). A recipe or base that moves during checks also prevents a pass. Successful creation consumes the pass by replacing the generation. Rerun preflight for the intended build rather than trying to reuse a stale pass. |
 | `secret_file`, `setup_cmd`, `tool`, deployment start or `service` failed | Inspect the named item. Provide missing declared files in the checkout without exposing their contents; for a command that cannot start, check its executable on the supplied PATH. For a failed or timed-out command, inspect the retained log path in `detail` locally. Both output streams can contain secrets (KI-6); the command result reports status, not the log text. Success removes the temporary logs. |
-| Deployment `stop` failed, including cleanup after a failed start | Keep the managed Compose state. After Docker recovers, call `stop_deployment` with the **preflight deployment's** `{run_id, deployment_id}` from `deployment` or the stop detail, against the tracker/store that owns it. These are not IDs for a build or its gate. Worktree cleanup still runs; do not delete the retained deployment state or tear down unrelated projects. Re-run preflight for a pass after cleanup. |
+| Deployment `stop` failed, including cleanup after a failed start | Keep the managed Compose state. After Docker recovers, call `stop_deployment` with the **preflight deployment's** `{run_id, deployment_id}` from `deployment` or the stop detail, against the tracker/store that owns it. These are not IDs for a build or its gate. Worktree cleanup still runs; the retained deployment state is separate. On a direct server launch it follows the run-index state directory, which can differ from the recipe approval directory. Do not delete that state or tear down unrelated projects. A successful stop clears the leftover deployment, not the failed preflight; rerun preflight for a pass. |
 
 The [preflight fixtures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) exercise combined failures, workspace service health and stale pass inputs. The [cleanup fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs) covers retained Compose state after both a successful and a failed start; the [stop retry fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) drives the managed retry after Docker recovers.
 
 ### Interpret Verification probes
 
-Use the same build arguments in preflight and creation, including `require_runtime_coverage: true`. Verification probing is on by default. Read `disposition` on each Verification item: `ready` needs no repair; `baseline-captured` means recognized base failures are compared against later results; `deferred` names producer steps in `waiting_on` and is judged without a baseline once activated; `blocked` is a refusal to fix before creation. A pass also binds the verification policy and, when probing is enabled, the verification and baseline inputs. A recipe trial alone does not supply those inputs.
+Use the same build arguments in preflight and creation, including `require_runtime_coverage: true`. Verification probing is on by default. Read `disposition` on each Verification item: `ready` needs no repair; `baseline-captured` means recognized base failures are compared against later results; `deferred` names producer steps in `waiting_on` and is judged without a baseline once activated; `blocked` is a refusal to fix before creation. A pass also binds the verification policy and, when probing is enabled, the verification and baseline inputs. Declared claim prerequisites also bind the check definitions even when Verification probing is bypassed. A recipe trial alone does not supply those inputs.
+
+Read `claim-prerequisite` rows separately from Verification results. Preflight groups identical file, executable and version probes by service and lists the affected `claims`. A failing required probe blocks creation: check the approved service image and its inputs. `disposition: unknown` for an undeclared dependency is advisory, not proof that the dependency exists. With prerequisites declared, preflight also checks a bare `argv[0]` on the service's PATH; it does not infer executables from path-based commands or inspect what a script invokes.
 
 ## Diagnose a held gate
 
@@ -191,14 +195,20 @@ If an ADOPTED finding's fix landed and was verified in an earlier cycle but has 
 
 ```mermaid
 flowchart TD
-    Status["Read tracker status and assigned artifacts"] --> Live{"Worker still live?"}
-    Live -->|Yes| Wait["Wait or pause new assignments"]
+    Status["Read tracker status and assigned artifacts"] --> Job{"Merge recording pending?"}
+    Job -->|Yes| Poll["Poll record_wave_merge on the same tracker"]
+    Job -->|No| Live{"Worker live or starting?"}
+    Live -->|Yes| Wait["Wait and recheck status"]
     Live -->|No| Result{"Usable assigned result?"}
     Result -->|Yes| Record["Record against the same assignment"]
-    Result -->|No| Interrupt["Diagnose interruption and follow reset or reassignment hint"]
-    Record --> Block{"Recording refused?"}
-    Block -->|Yes| Fix["Fix the blocker and follow the tracker hint"]
-    Block -->|No| Next["Re-read tracker status"]
+    Result -->|No| Recover["Follow the reset or reassignment hint"]
+    Record --> Block{"Recording outcome?"}
+    Block -->|Pending| Poll
+    Block -->|Refused| Fix["Fix the blocker and follow the tracker hint"]
+    Block -->|Recorded| Next["Re-read tracker status"]
+    Next --> Returned{"Task returned to routing?"}
+    Returned -->|Yes| Route["Route a fresh lane or resolve the task"]
+    Returned -->|No| Continue["Follow the next tracker action"]
 ```
 *Build-worker triage: process status guides recovery, but only the tracker records the result and determines what evidence counts.*
 
@@ -210,6 +220,10 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 - **Reset a lane** when its worker is interrupted or must be stopped. `reset_lane` signals the recorded runner and executor groups after start-time checks, then escalates; reassignment reuses the worktree and iteration number. A finished usable result must normally be recorded instead. If a configured TypeSafe/Jev pass is what refused the record, retry it or, only on the operator's decision to skip, record with `jev: false` and `jev_skip_reason`; the deterministic heuristic still feeds flags to the attester. Resetting between iterations (`checking`) or while `attesting` returns the task to routing, keeps its branch, and stops accepting the old attestation. It does not imply that an attester process was killed.
 - **Replan repeated findings**, not every red check. `replan_after` defaults to two recorded PARTIAL/NOT-FIXED attestations since the task's last FIXED, including across lanes (`0` disables the signal). Read `impl_status.replan`, the earlier attestations and the reviewed diff. Describe the common behavioral rule in the next assignment's `operator_note`, including where else to audit it; this waives no checks. For a returned task, route it first. A replan-marked assignment or routing candidate requires judgment.
 - **Retry verification, not implementation**, when `next` calls for `retry_wave_verification`. It preserves the previous assignment, merge and gate evidence and returns a command to rerun required checks on the current integration revision without allocating another implementation wave. There are two retries per wave; finish recording in-flight gate work first. A changed revision or environment can make earlier receipts stale. After exhaustion, follow the reported repair or abort path. Checks handed over by `resolve_task`, including `on_base` checks, still need merged verification. If no task remains open and `impl_status.unverified` shows outstanding verification, follow the `route_wave` hint with `candidates: []`. That opens a merge-only wave, which counts against `wave_cap` and still needs merge and gate records.
+
+**A returned task is open, even though its old lane is terminal.** Finish the wave's merge and gate, then follow `impl_status.next` to route the task again. A fresh lane starts from the task's saved branch when present and has a fresh iteration count; the old lane is not re-run. If an empty diff means the work was already on base, use `resolve_task` with `on_base` and verify the inherited checks at merge. Operator-only `resolve_task` with `resolution: "accepted"` is different: it requires eligible recorded work, unchanged head and result, passing plan checks and any required runtime proof. It schedules the accepted head for merge, not an immediate landing or waiver.
+
+**A verification repair may list several commands.** When no same-wave retry is pending, merge recording can group unowned failures into one repair if the commands ran in the same repo and have equivalent, complete failure signatures (including supported TAP evidence). Refused baseline comparisons, non-runs, timeouts and truncated evidence do not justify grouping. Fix the shared cause but run every command retained in the repair; one command passing does not settle the others. Checks waiting for unlanded producers are deferred, not grouped as repairs.
 
 **If merge recording itself is still running, poll it rather than reassigning the merge.** `record_wave_merge` can return `pending: true` with a `job_id` while the tracker collects runtime proof. `impl_status.merge_recording` shows the active job; call `record_wave_merge` again for the same run on the same tracker until it completes. `async: true` returns without waiting; `wait_sec` bounds the wait in that call, not the verification job. Dispatch waits when it sees active merge recording.
 
@@ -289,7 +303,7 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-32 | Exact `Builds on:` matching can refuse a directory only implied by a dependency's `Files:`, a `path:line` citation or bold `nothing (new)`. Cite the actual backticked file or use plain `nothing (new)`; preview and get the corrected plan approved. |
 | KI-35, KI-37 | Malformed `Files:` text can still influence stored routing or tamper declarations despite a warning. A long single step line can be dropped by whole-line clipping, leaving little prose in a prompt. Use valid repo-relative paths, wrap long prose, and preview before approving. |
 | KI-38 | A comment immediately after `)` can trigger the `tlc-check.sh` refusal despite being a comment. Put it on its own line or remove it; move real property checks to `spec-guard`. |
-| KI-42 (fixed) | If host checks pass but a claim check fails or times out in the approved environment and produces a qualifying blocked receipt, `record_lane_iteration` records a failed iteration, not a pass. Read `container_failures` and follow `impl_status` to the next iteration or routing at the cap. A failed deployment start, thrown check, or missing, mismatched or contradicted receipt still prevents recording: fix the blocker and retry recording. The old relaunch-and-reset workaround is not the current recovery path. See the [failed-iteration regression](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs). |
+| KI-42 (fixed) | If host checks pass but a claim check fails or times out in the approved environment and produces a qualifying blocked receipt, `record_lane_iteration` records a failed iteration, not a pass. Read `container_failures` and follow `impl_status` to the next iteration or routing at the cap. A failed deployment start, thrown check, or missing, mismatched or contradicted receipt still prevents recording: fix the blocker and retry recording. The old relaunch-and-reset workaround is not the current recovery path. A refusal before a qualifying receipt still consumes no iteration; repeatedly relaunching the executor does not fix that infrastructure blocker. See the [failed-iteration regression](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs). |
 | KI-47 | The generated rules-2 `## Proof` section lists reasons in a separate `Not shown locally:` block and uses `-`, not the plan-format example's `n/a`, in the revision column for an unproved criterion. Distinguish an explicit “not shown locally” reason from “no proof recorded”; read the actual receipt and revision rather than inferring failure from the layout. |
 | KI-49 | Handover moves reproductions to a replacement task but can keep duplicate files; handing one to a task already done does not guarantee it ran. Check the Reproductions section and make sure the intended regression is a verified merge check before relying on it. |
 | KI-52 | Manifest and marketplace text still advertise property pins, which rules-2 build plans reject. The current live OrbStack fixture also checks that a receipt under `AC-1` cannot settle a different gate finding; this part of the historical labeling caveat no longer applies. |

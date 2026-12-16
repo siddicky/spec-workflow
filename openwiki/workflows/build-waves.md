@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Implementation Waves and Local Proof
+title: Build Waves, Attestation, and Merge Proof
 description: How Spec Ralph takes an approved plan through environment preflight, worktree lanes, independent attestation, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -31,10 +31,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/accept-fix.test.mjs
   - id: openwiki-source-7901cde0abce7b014956c7d1
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
+  - id: openwiki-source-e8a4a00c23133d182ee3d787
+    resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-e36eca066bfa699c6ef6f886
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
+  - id: openwiki-source-456b18831a25ae38ec5538c7
+    resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-dc9c72142bc28d2561905450
     resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs
   - id: openwiki-source-f80af30b4e2643ef65b56792
@@ -49,9 +53,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
+  - id: openwiki-source-fce4728ddc5e02abc2e2e380
+    resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -86,6 +92,12 @@ sequenceDiagram
                 O->>A: Review the lane revision
                 A-->>O: Verdict and evidence
                 O->>T: Record attestation
+                opt First missing integrity answer
+                    O->>T: Assign re-attestation
+                    O->>A: Ask for missing flag answers
+                    A-->>O: Replacement verdict and answers
+                    O->>T: Record replacement attestation
+                end
             end
         end
         O->>T: Assign wave merge
@@ -101,6 +113,7 @@ sequenceDiagram
             M-->>O: New check results
             O->>T: Record replacement merge evidence
         end
+        Note over O,T: Equivalent remaining check failures may share a repair
         O->>T: Open wave gate on merged revision
         alt Fix-only scope lock
             O->>G: Verify carried fixes and fix-diff regressions
@@ -122,7 +135,7 @@ Start from a plan marked `APPROVED by user`, with no tracked checkout changes. P
 
 1. **Approve each repo's recipe outside the build.** For a hand-written `<repo>/.spec-ralph/environment.json`, the operator runs the exact command the tracker prints. [approve-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs) prints what will run, requires terminal input and the first eight SHA-256 characters, and records approval for the full hash. This is an operator checkpoint, not authentication of the typist or a trial of the environment. Alternatively, [/spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) shows the recipe to the operator before writing it and uses `check-environment.mjs --trial --expect <sha8> --approve` to approve the exact recipe hash after a full trial pass. Neither path grants a build preflight pass. The build neither edits nor approves recipes. See [Approved Environments](../architecture/approved-environments.md) for the recipe and approval model. Each checkout's `HEAD` must be at the tip of its recipe's `base_branch`. Setup commands, ignored secret files, tool probes, and the inline Compose model come from the recipe; `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` are not overrides. A changed recipe needs fresh approval. To use the new hash, start a fresh build rather than resuming one pinned to the old hash.
 2. **Define the local proof at creation.** In [impl.mjs](../../plugins/spec-workflow/review-tracker/server/impl.mjs), `newRulesProblems` enforces the recipe and reason rules; `runtimeProblems` checks the coverage set from `requiredClaims`. Supply `runtime.checks`, `runtime.manual_checks`, or an operator-provided `unprovable` reason for **every** acceptance criterion (AC), pin, approved Verification command, and plan step with no local check of its own (use its task ID). That includes a step with no AC and one covered only by a shared AC delivered by several steps. Rules 2 enforces coverage even without the coverage flag. The tracker rejects an automatic check paired with a structured manual procedure for the same claim. It also accepts legacy nonempty text procedures, which are exempt from that overlap validation. A Verification item marked `[manual:name]` must have a manual procedure and cannot have an automatic check. An `unprovable` reason excludes both check types and removes the receipt obligation; pass the operator's words unchanged and never invent a reason to unblock a run.
-3. **Pass `preflight_impl_run` before `create_impl_run`.** Use the proposed creation arguments, including `require_runtime_coverage: true`, in both calls. Preflight validates the request, then uses detached worktrees at the approved base commits: it copies secrets for host commands, runs setup and probes tools, then starts a deployment to check each listed service is running and healthy if it has a health check. It removes the temporary worktrees and attempts to stop the deployment; failed teardown blocks the pass and retains the deployment identifiers for a managed retry. Fix failed `environment` items before proceeding. `passProblems` matches the current pass generation, recipe hashes, base commits, `path_env`, repo set, and probing policy. With probing enabled it also checks a digest of the plan, Verification obligations, proof configuration, timeouts, and saved baselines. Successful creation consumes the pass and copies the container baselines into the run, so a later preflight cannot replace them. See [Recovery](../operations/recovery.md) for preflight diagnostics and cleanup.
+3. **Pass `preflight_impl_run` before `create_impl_run`.** Use the proposed creation arguments, including `require_runtime_coverage: true`, in both calls. Preflight validates the request, then uses detached worktrees at the approved base commits: it copies secrets for host commands, runs setup and probes tools, then starts a deployment to check each listed service is running and healthy if it has a health check. It removes the temporary worktrees and attempts to stop the deployment; failed teardown blocks the pass and retains the deployment identifiers for a managed retry. Fix failed `environment` items before proceeding. `passProblems` matches the current pass generation, recipe hashes, base commits, `path_env`, repo set, and probing policy. With probing enabled, or when runtime checks or manual procedures declare prerequisites, it also checks a digest of the plan, Verification obligations, proof configuration, and timeouts. With probing enabled the digest includes the saved container baselines. Successful creation consumes the pass and copies the container baselines into the run, so a later preflight cannot replace them. See [Recovery](../operations/recovery.md) for preflight diagnostics and cleanup.
 
 Verification probing is on by default. A `ready` item needs no action; `baseline-captured` preserves recognized base failures for comparison; `deferred` waits for its listed steps and is then judged without a baseline; `blocked` must be fixed before creation. Only at the operator’s request may an attended build pass `preflight_verification: false` and their verbatim `preflight_bypass_reason` to both calls. That skips probing, not environment preflight, and provides no container baseline to excuse failures. An `unprovable` reason for a runnable Verification command likewise waives only container proof: the host check must pass for the obligation to count as waived. A host `pass*` is not enough in that case.
 
@@ -130,11 +143,11 @@ Creation persists `rules: 2`, the recipe hashes, and proof reasons. `create_impl
 
 ## Route, execute, attest
 
-`route_wave` makes no model call. It considers repair tasks first (merge conflicts and Verification fixes), then task ID order. A dependency must **land on integration**, not merely be marked done. Among ready candidates the router selects up to `max_lanes` and defers tasks whose declared file paths overlap with a selected candidate. If none are ready, no wave opens. An empty candidate list is a separate operation: it can open a merge-only wave to retry unmerged done branches, or to verify a run with no open tasks whose obligations changed since verification. It still counts as a wave and gets a merge and gate record.
+`route_wave` makes no model call. It considers repair tasks first (merge conflicts and Verification fixes), then task ID order. A dependency must **land on integration**, not merely be marked done. The plan preview and live router share the same selection logic. The live router reports `not_ready` for blocked dependencies, `deferred_cap` once `max_lanes` is reached, and `deferred_conflict` when a candidate overlaps a picked task. Paths are scoped to the repository, so the same relative path in two repos does not clash. Live routing also includes recorded protected edits on the current wave base when checking for overlap. If none are ready, no wave opens. An empty candidate list is a separate operation: it can open a merge-only wave to retry unmerged done branches, or to verify a run with no open tasks whose obligations changed since verification. It still counts as a wave and gets a merge and gate record.
 
 Each picked task has a branch and worktree. The wave starts from integration; a returned task may resume its prior branch in a new lane. `assign_lane_iteration` writes the prompt and check inputs and returns the [lane runner](../../plugins/spec-workflow/review-tracker/bin/lane-iter.mjs) command. Launch the picked lanes concurrently and call `record_lane_iteration` as each result arrives. The runner sets up the worktree, measures first-iteration checks before the executor, runs the executor, then checks its output. A `[new]` AC check that genuinely passes in the first iteration’s pre-executor baseline is plan-defect residue; a `[new]` check that skipped missing named test files is separately reported as vacuous and cannot pass while they remain missing. Neither is the repo-wide Verification baseline.
 
-The recorder hard-fails unauthorized changes to a check's own inputs or protected paths. Possible test weakening or disabling is different: TypeSafe, or the deterministic heuristic when TypeSafe is unavailable or explicitly bypassed, flags edits for review rather than failing the lane outright. `assign_lane_attest` sends the recorded revision and diff to a read-only reviewer from a different vendor. The reviewer answers `FLAG J-n` items and gives `FIXED`, `PARTIAL` or `NOT-FIXED`. The first unanswered flag prompts re-attestation; a second miss is recorded. `FIXED` with a `PROBLEM` flag is reduced to `PARTIAL`. A valid `FIXED` finishes the lane; defects send it into another attempt or back to routing when the lane cap is reached. On resume, record finished work and wait for live workers rather than launching duplicates. See [Recovery](../operations/recovery.md).
+The recorder hard-fails unauthorized changes to a check's own inputs or protected paths. Possible test weakening or disabling is different: TypeSafe, or the deterministic heuristic when TypeSafe is unavailable or explicitly bypassed, flags edits for review rather than failing the lane outright. `assign_lane_attest` sends the recorded revision and diff to a read-only reviewer from a different vendor. The reviewer answers `FLAG J-n` items and gives `FIXED`, `PARTIAL` or `NOT-FIXED`. The first unanswered flag requests re-attestation without accepting the verdict. A second miss records `unanswered_flags`: on a `monotonic_gate: true` build (or a task with an agreed `review_rule`), it demotes `FIXED` to `PARTIAL`. `FIXED` with a `PROBLEM` answer is demoted regardless of that setting. An unanswered edit or deletion flag on a kept reproduction stays open and is asked again on the next iteration; an answered flag is not carried forward as unanswered. A valid `FIXED` finishes the lane; defects send it into another attempt or back to routing when the lane cap is reached. On resume, record finished work and wait for live workers rather than launching duplicates. See [Recovery](../operations/recovery.md).
 
 ## From a review finding to a regression check
 
@@ -154,7 +167,9 @@ New rules-2 single-repo builds validate the stored test in the approved service 
 
 When all wave lanes are terminal, `assign_wave_merge` returns the [merge runner](../../plugins/spec-workflow/review-tracker/bin/wave-merge.mjs) command. It merges eligible done branches into an integration worktree, putting a repair before the branch it repairs and holding back branches with open repairs. `record_wave_merge` turns conflicts into repair tasks; non-conflict merge errors leave branches eligible for retry. AC checks wait until their delivering work has landed. The runner baselines repo-wide Verification before landing the first wave and reruns it on the merged revision, alongside applicable AC and local checks. A comparable, complete failure log with no new signatures relative to base is pre-existing (`pass*` in the report); new signatures can become a fix task. Timeouts or incomplete or incompatible evidence are not excused by delta, and AC checks are not baselined this way. When the tracker offers `retry_wave_verification`, launch the returned command and record the replacement merge result before opening the gate again. The tracker preserves the previous merge and gate records, clears their active records, and allows up to two retries in the same wave. Finish recording any in-flight gate reviews before retrying.
 
-**Deployment proof is separate from host checks.** `record_lane_iteration` collects proof for applicable checks on a host-pass lane result, with the task ID as fallback if there are no check-derived claims. `record_wave_merge` collects proof on the merged worktree for the applicable checks and ACs not still waiting for work, manual Verification items, and done or resolved criterionless plan tasks. It can run automatic checks after a clean merge with passing host checks; a comparable `pass*` does not prevent collection. Each recorder uses existing qualifying verified receipts and can start an approved deployment, run configured automatic checks for missing proof, and stop the deployment.
+**One repair can cover several failed checks.** When no verification retry is offered, `record_wave_merge` groups unowned failures on the same merged tree only when all rows for each command have equivalent, complete evidence in the same repository. This can include a Verification command and a local check with matching complete Node TAP logs after timing lines are removed. Refused delta comparisons, timeouts, non-runs, truncated logs, and infrastructure failures do not justify grouping across commands. A shared repair keeps every command as a separate check; fixing one does not satisfy the others.
+
+**Deployment proof is separate from host checks.** `record_lane_iteration` collects proof for applicable checks on a host-pass lane result, with the task ID as fallback if there are no check-derived claims. `record_wave_merge` collects proof on the merged worktree for the applicable checks and ACs not still waiting for work, manual Verification items, and done or skipped plan tasks without a local check of their own, including steps covered only by a shared AC under current rules. It can run automatic checks after a clean merge with passing host checks; a comparable `pass*` does not prevent collection. Each recorder uses existing qualifying verified receipts and can start an approved deployment, run configured automatic checks for missing proof, and stop the deployment.
 
 If a record call asks for manual evidence, use the **build run ID** with `start_deployment`: pass `lane_id` for the lane snapshot or omit it for the merged worktree. Use `run_claim_check` for the exact claim IDs the tracker names. For an ordinary assertion receipt, the targeted check must exit successfully and print its expected assertion as an exact stdout line. Recognized non-runs and reported test failures block that receipt even on exit zero. Baselined Verification uses its separate delta verdict. Stop the deployment with `stop_deployment`, then retry the blocked record call rather than relaunching the worker. The recorder stores accepted receipt IDs under `runtime_evidence`. Receipts are matched to run, target, deployed source, and (for rules 2) approved environment hash; a lane receipt cannot stand in for merge proof. Recording a lane `FIXED` verdict also revalidates its required and recorded claims on that lane. A structured manual procedure with `phase: "final"` must name an `artifact_path`; lane and merge recorders do not wait for it. Collect it on the final merged snapshot before requesting `complete`.
 
@@ -174,7 +189,7 @@ The locked reviewer checks carried fixes and regressions in the fix diff. New MA
 
 ## Close and hand off
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4723-L4746) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4828-L4890) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 
@@ -188,6 +203,8 @@ For attended QA, run any already credited verification-map feature that covers a
 
 ## Focused regression tests
 
+- [dec15-regressions.test.mjs](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs) covers repository-scoped routing deferrals and grouped repairs that preserve all commands.
+- [ki20-ac2.test.mjs](../../plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs) covers repeated missing reproduction flags, verdict demotion, and return at the lane cap.
 - [build-loop-e2e.test.mjs](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) follows tracker hints through an operator-accepted task, a merge-only wave, and successful close.
 - [node-zero-test-reason-matrix.test.mjs](../../plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs) checks that direct, wrapped, and relayed zero-test reports are refused consistently across check kinds.
 

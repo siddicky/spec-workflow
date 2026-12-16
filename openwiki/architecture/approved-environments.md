@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Deployments
-description: How spec-workflow approves exact recipe bytes, provisions isolated OrbStack snapshots, and makes failed build preflight cleanup retryable. Runtime checks produce revision-bound evidence.
+title: Approved Environments and Build Preflight
+description: How spec-workflow approves exact recipe bytes, qualifies them on a base commit in OrbStack, and consumes a matching preflight pass to create a build. Covers prerequisite probes, Verification policy, and container baselines.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -29,18 +29,24 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
   - id: openwiki-source-039c240340145cf189e8d6ee
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
+  - id: openwiki-source-8d53f459267d98c4950a03cd
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
   - id: openwiki-source-b360f423ed7a5c92997530d1
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
   - id: openwiki-source-abe1bee3581ba6d068c63c8f
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import.test.mjs
+  - id: openwiki-source-b3796fcff5ecb7b77fa51979
+    resource: repo://plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs
   - id: openwiki-source-f27002b6af88f31a6d5ba97e
     resource: repo://plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs
+  - id: openwiki-source-2fe1d2066591a4d3d8f25112
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
-# Approved Environments and Deployments
+# Approved Environments and Build Preflight
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -60,9 +66,13 @@ Author or revise outside a build. Do not change the recipe to get a failing lane
 
 ## Preflight and build creation
 
-`preflight_impl_run` refuses unapproved recipes before executing their commands. It makes detached temporary worktrees at the checked base commits, copies named secrets into them for host use, runs setup and tool probes, then starts one deployment to check service readiness and, when configured, mapped Verification commands. Cleanup is part of the result, not an afterthought. The build checkout is not used as a scratch tree.
+`preflight_impl_run` refuses unapproved recipes before executing their commands. For new-rules builds, each checkout's HEAD must equal the tip of the recipe's local `base_branch`. Preflight makes detached temporary worktrees at the checked commits, copies named secrets into them for host use, and runs setup and tool probes. It starts one deployment for service readiness, then checks runtime prerequisites and, under the probing policy, mapped Verification obligations. Cleanup is part of the result. The build checkout is not used as a scratch tree.
 
-A pass is tied to the recipe hash, base commit, `path_env`, and exact repo set. Where Verification preflight applies, the match also covers the plan, proof mappings, timeouts, and recorded baselines. Each preflight reserves a new generation per repo before checking; only the current generation can publish a pass. An older overlapping preflight cannot authorize a later build, and a successful `create_impl_run` consumes the pass. Rerun preflight after changing its inputs or after a failed or superseded attempt.
+- **Prerequisites** check the deployed environment without running the claim command. Declare readable files and executables on the check, with optional executable versions. The tracker also looks up a bare command name from `argv[0]` when prerequisites are declared. It deduplicates probes by service and prerequisite; a failed probe blocks the pass, while an undeclared set is reported as `unknown` without blocking. This applies to configured runtime and manual checks, even when Verification probing is bypassed.
+- **Verification** probes active mapped commands on the base. A result can be `ready`, `baseline-captured` for a recognized failure on the base, or `blocked`. An active obligation without a container check can be ready if covered by a manual procedure or operator reason. Deferred obligations with missing named paths or no check definition are not probed; otherwise preflight checks executability, not whether the future feature passes. A blocked obligation prevents a pass; a deferred one is not completion evidence.
+- **Policy** defaults to probing for new-rules builds. An operator can skip Verification probes with `preflight_verification: false` and a nonempty `preflight_bypass_reason`. Creation must use the same probing policy as preflight. The bypass does not waive approval, setup, readiness, prerequisite probes, cleanup, or later proof requirements. The run records the bypass and reason, and adopts no container baseline; a later red-on-base check cannot earn container delta credit without one. Legacy rules are a separate compatibility path, not a way to request bypass for a new build.
+
+A pass matches the current generation, approved recipe hash, base commit, `path_env`, exact repo set, and probing policy. When Verification is probed or prerequisites are declared, the match also binds the plan, proof mappings and timeouts, and the baseline file digest when captured under the probing policy. Before publishing, the tracker rechecks approved hashes and HEADs. Each preflight reserves a new generation per repo before checking; only the current generation can publish, and a workspace attempt superseded in any member rolls back the pass records it wrote. Successful `create_impl_run` consumes the pass and pins each recipe hash. Under the probing policy, it copies the captured container baselines into run state; later checks read that copy rather than a file another preflight can overwrite. Rerun preflight after changing its inputs or after a failed or superseded attempt.
 
 ```mermaid
 sequenceDiagram
@@ -79,19 +89,29 @@ sequenceDiagram
     PF->>Store: Stop the trial deployment
     Check->>Check: On full pass with approve, record exact hash
     Op->>Tracker: preflight_impl_run
-    Tracker->>PF: Check approved recipes and build inputs
-    PF->>Store: Start, probe, and stop preflight deployment
+    Tracker->>Tracker: Reserve generations and validate build inputs
+    Tracker->>PF: Qualify approved recipes at checked base commits
+    PF->>PF: Copy host secrets, run setup and tools in detached worktrees
+    PF->>Store: Start snapshot and check service readiness
+    PF->>Store: Probe declared runtime prerequisites
+    opt Verification probing enabled
+        PF->>Store: Probe mapped Verification commands
+    end
+    PF->>Store: Stop preflight deployment
     alt Checks and cleanup pass
-        PF-->>Tracker: Return passing environment results
-        Tracker->>Tracker: Publish pass for current generation
+        PF-->>Tracker: Return results and any baseline captures
+        Tracker->>Tracker: Recheck hashes and HEADs, publish only for current generations
     else Teardown fails
         PF-->>Tracker: Return failure and deployment IDs
         Op->>Tracker: Retry stop_deployment with returned IDs
         Tracker->>Store: Retry teardown from retained state
+    else Other checks fail
+        PF-->>Tracker: Return failure without a pass
     end
-    opt Current passing preflight
+    opt Current matching preflight pass
         Op->>Tracker: create_impl_run
-        Tracker->>Tracker: Match and consume pass, pin recipe hashes
+        Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
+        Tracker->>Tracker: Consume pass on successful creation
         Tracker->>Store: Start lane or gate target with pinned environment
         Store->>Docker: Start isolated project from snapshot
         Op->>Tracker: stop_deployment with run and deployment IDs
@@ -159,4 +179,4 @@ The file-level path accepts structured `runner` and `files` definitions or narro
 
 The step key combines service and runner selectors with a fingerprint of target, source (HEADs and content digest), resolved recipe digest, environment digest, and sorted container/image identities. Without usable image IDs the tracker cannot memoize file steps. A step result may back multiple claims in the batch, but each claim gets its own `E-*` receipt with deployment and source identity, per-step results, and reuse references where applicable. At completion the tracker selects the latest qualifying receipt per claim for the current target and source. New-rules builds additionally require the pinned, still-approved environment hash. A cached execution is therefore not transferable proof for a different revision.
 
-Focused regression coverage includes [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).
+Focused regression coverage includes [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation and prerequisite failures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [preflight policy matching and proof after bypass](../../plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).

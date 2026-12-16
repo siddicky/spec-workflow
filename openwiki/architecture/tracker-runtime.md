@@ -5,10 +5,12 @@ description: How spec-workflow dispatches MCP calls, persists authoritative revi
 tags: [spec-workflow, mcp, run-state, orbstack, verification]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-f43d03e445db7bb07cb7db79
+    resource: repo://plugins/spec-workflow/codex.mcp.json
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
   - id: openwiki-source-552a575d1cf79b9b27935e6c
@@ -37,13 +39,15 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
+  - id: openwiki-source-71911624eb5fa76ce81f9b92
+    resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
   - id: openwiki-source-64bff691ac30a042d05e2f79
     resource: repo://plugins/spec-workflow/review-tracker/test/schema.test.mjs
   - id: openwiki-source-4f95244861e5dcefb10aceb8
     resource: repo://plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 # Tracker Runtime and State Ownership
@@ -52,7 +56,7 @@ The tracker owns workflow state; OrbStack supplies execution evidence. A lane re
 
 ## From launcher to tool handler
 
-The [plugin MCP configuration](../../plugins/spec-workflow/.mcp.json) starts `review-tracker` and `orbstack` through the [same shell launcher](../../plugins/spec-workflow/review-tracker/bin/review-tracker.sh). It requires Node 22 or later (`REVIEW_TRACKER_NODE` can name the binary), exports `REVIEW_TRACKER_STATE_DIR`, and replaces itself with the Node server. The packaged default is `${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker`, outside the replaceable plugin installation.
+The [Claude plugin configuration](../../plugins/spec-workflow/.mcp.json) and [Codex plugin configuration](../../plugins/spec-workflow/codex.mcp.json) start `review-tracker` and `orbstack` through the [same shell launcher](../../plugins/spec-workflow/review-tracker/bin/review-tracker.sh). It requires Node 22 or later (`REVIEW_TRACKER_NODE` can name the binary), exports `REVIEW_TRACKER_STATE_DIR`, and replaces itself with the Node server. The packaged default is `${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker`, outside the replaceable plugin installation.
 
 In [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs), review handlers define the base registry, `registerImplTools` adds build handlers using shared tracker helpers, and `registerDeploymentTools` connects the deployment tools to the run/target resolver and evidence store. The normal endpoint exposes the full registry; `--orbstack` exposes only deployment tools. `--lane` is a separate hand-in surface: with `SPEC_LANE_CONFIG` it exposes `submit_review`, which writes an attempt-specific spool rather than mutating the tracker. See [Model Lanes](../integrations/model-lanes.md).
 
@@ -84,6 +88,11 @@ sequenceDiagram
         Q->>T: Locate tracker by run ID and check format and kind
         Q->>Q: Validate transition prerequisites
         Q->>E: Check applicable receipts
+        opt Build recording with configured checks for missing proof
+            Q->>D: Deploy and run automatic checks
+            D->>E: Persist new receipts
+            Q->>E: Recheck applicable receipts
+        end
         alt Prerequisites and proof satisfied
             Q->>T: Save accepted transition with revision check
         else Prerequisites or proof missing
@@ -121,6 +130,12 @@ For an enrolled experiment, `saveRun` persists pending capture work with the tra
 
 [orchestration.mjs](../../plugins/spec-workflow/review-tracker/server/orchestration.mjs) derives guidance from build state. `impl_status.next_actions` turns actionable `next` hints into `{tool, args, mechanical, why}` entries; a wait for a running lane is not a call. These are dispatcher inputs, not executed transitions. The replan signal counts consecutive defect-finding reviews of a task across lanes since its last `FIXED`; it defaults to two and can be disabled. The tracker returns the recent findings, not a judgment that they share a cause. Grouping them and supplying the shared rule in an `operator_note` is an orchestration decision, so a replan assignment is not mechanical. [Build handlers](../../plugins/spec-workflow/review-tracker/server/impl.mjs) enforce transition prerequisites and persist the result. For example, status hints and `close_impl_run` share `completeBlockers`; status cannot itself close a run. See [Build Waves](../workflows/build-waves.md).
 
+## Review source scope and write boundaries
+
+A standalone runtime review captures its source baseline before writing the review directory or tracker. In a workspace, the plan’s `## Repos` selects the aliases; without that section, `runtime_repo` selects one workspace repo when supplied, otherwise the baseline spans the workspace. Registered nested checkouts under selected repos are included; a linked checkout uses its own initialized children, not those in the primary checkout. Outside a workspace, the baseline comes from `runtime_repo` or the Git root containing `base_dir`. The reviewed plan artifact is excluded from this source snapshot and is tracked separately by its own hash. Runtime fingerprinting refuses changed HEADs or changed snapshot contents; restore the source or start a new review. Wave-gate reviews instead resolve the parent’s current merged target. See [Plan Review](../workflows/plan-review.md).
+
+Review creation checks an existing readable tracker’s format before writing review files and rechecks it under the index lock before adoption or replacement. The open-run check happens under that lock, after snapshot staging, and can repair a missing locator entry before refusing replacement. Moving old cycle directories is best-effort; a refusal or interrupted creation does not imply that no auxiliary files changed.
+
 ## Review gates use the defect ledger, not lane verdicts alone
 
 [The gate model](../../plugins/spec-workflow/review-tracker/server/gate-model.mjs) derives a defect view across original reports, duplicates and carried findings. In a consensus review, adopting a must-fix is not the same as resolving it: the fix must land and a non-author lane must attest `FIXED` after the reports it addresses. A later report can put the defect back on the board. A stale CRITICAL attestation blocks on the gated revision; a stale MAJOR attestation is reported separately. The model supplies finding-level holds, while the [server](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) applies lane quorum and mode rules. Neither a lane verdict nor a receipt can substitute for that gate calculation.
@@ -129,16 +144,24 @@ For an enrolled experiment, `saveRun` persists pending capture work with the tra
 
 [Approved Environments](approved-environments.md) covers recipe approval, preflight execution, Compose normalization and snapshot construction. The tracker boundary is:
 
-1. **Qualify then create.** The environment CLIs own approval; no MCP tool writes one, and a standalone trial does not write a build pass. `preflight_impl_run` checks the proposed build, including each repo's approval and base-tip alignment; rules-2 creation refuses caller setup and Compose overrides and leaves property checks to `spec-guard`. MCP preflight reserves fresh pass generations before validation and writes passes only after successful checks and teardown and a recipe/HEAD recheck. `create_impl_run` rechecks approved plan bytes and requires passes matching recipe hashes, base commits, `path_env`, repo set and verification policy. With default verification probing, the pass also binds the plan/check contract and baseline records; bypassing probing requires an explicit reason and does not bypass environment preflight. Successful creation consumes the passes and pins the environment and proof reasons in the tracker. To resume a compatible open build, call `create_impl_run` directly: `preflight_impl_run` reserves generations before it detects a resume, and its `{ready: true, resume: ...}` response does not issue a replacement pass.
+1. **Qualify then create.** The environment CLIs own approval; no MCP tool writes one, and a standalone trial does not write a build pass. `preflight_impl_run` checks the proposed build, including each repo's approval and base-tip alignment; rules-2 creation refuses caller setup and Compose overrides and leaves property checks to `spec-guard`. MCP preflight reserves fresh pass generations before validation and writes passes only after successful checks and teardown and a recipe/HEAD recheck. `create_impl_run` rechecks approved plan bytes and requires passes matching recipe hashes, base commits, `path_env`, repo set and verification policy. With default verification probing, the pass also binds the plan/check contract and baseline records; bypassing probing requires an explicit reason and does not bypass environment preflight. If any runtime check declares prerequisites, the pass still binds the check contract even when Verification probing is bypassed. Successful creation consumes the passes and pins the environment and proof reasons in the tracker. To resume a compatible open build, call `create_impl_run` directly: `preflight_impl_run` reserves generations before it detects a resume, and its `{ready: true, resume: ...}` response does not issue a replacement pass.
 2. **Resolve the target, then deploy.** `start_deployment` requires an open run with a runtime contract. The tracker resolves a lane attempt, merged wave or review target and uses the same recipe resolver as automatic build checks. Rules-2 builds use currently approved recipes from the original repos, matching their creation hashes; approving different bytes does not change the run contract. A wave-gate review uses its rules-2 parent's original repositories and pinned recipe hash, but starts the deployment under the **review run ID**, against the current merged source under a review target key. Standalone reviews resolve approval from their own target repositories instead. Non-strict reviews can use legacy Compose discovery or supplied sources only if no target repo has an approved recipe; partial approval or an unusable approved union is not a fallback. The [OrbStack store](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs) binds deployment metadata to the actual source snapshot and normalized model, and marks the deployment ready only after startup checks.
 3. **Collect receipts, then validate proof.** `run_claim_check` records an outcome and the run, deployment, target, source and recipe identities. A direct assertion needs one healthy service container, exit zero and the exact expected stdout line. A detected zero-test run or reported test failure blocks the receipt even if the command exits zero. Automated build Verification can also compare recognized failures against the captured base baseline. Build recording can run configured checks for missing proof. It selects the latest applicable receipt by finish time, filtering by run, target, current HEADs **and** contents, matching manual procedure where applicable, and the current creation-pinned approval hash for rules-2 builds. A newer applicable blocked or contradicted result displaces a prior pass. At lane recording, if the host checks passed and every unproven required claim has an applicable `blocked` receipt, the handler can record a container-check failure. Missing, foreign or contradicted proof instead refuses that transition; it is not a recorded failed iteration. Review adjudication instead checks a cited `E-` ID: adoption normally uses verified evidence, refutation contradicted evidence, and `FIXED` normally replays the baseline service and argv with a different observation. A `finding_checks` entry on `record_wave_gate` can become a check for the fix task. A wave-gate fix can reuse its verified parent receipt only if a wave merge credited it for that finding and the receipt matches the gated source. Target resolution refuses a gate snapshot that differs from the parent's current merge revision. User rulings and current-plan pin obligations remain separate.
 
 Rules-2 builds require coverage for acceptance criteria, pins, Verification entries and steps without a check of their own (including steps covered only by a shared criterion on newly stamped builds). Verification commands have generated `check-…` IDs; unchecked steps use task IDs. Automatic definitions specify service, argv, expected line and observation. Manual definitions describe how to obtain a matching receipt and are not evidence themselves; manual Verification cannot be configured as an automatic check. A known claim can instead have a nonblank operator `unprovable` reason at creation, but not both a reason and a check. The report labels excused claims **not shown locally**, not verified. Final-phase manual receipts need not be present on lane targets; completion checks them on the merged target.
+
+### Host results, container baselines, and receipts are different records
+
+- **Host results** come from lane and merge runners. The tracker judges host Verification against the saved host baseline where applicable. For versioned baselines it checks the saved log digest, compares recognized failures, and uses the toolchain fingerprint for environment compatibility; dependency changes can be reported without making an old failure new.
+- **Container baselines** come from preflight probes of active Verification obligations on the base commit. Creation copies the records into the run, so a later preflight does not redefine an open build’s baseline. Automatic container Verification compares active obligations against the baseline for that claim and base commit; deferred obligations are judged absolutely when run. Bypassing probing leaves no baseline to excuse a recognized failure.
+- **Run receipts** record observations on a particular deployment target. Neither a passing host result nor a captured container baseline proves a candidate’s runtime claim: the tracker still needs an applicable receipt unless the claim has an explicit proof exception.
 
 The wave gate rechecks claims credited by a passing merge. Completion revalidates the latest integration revision, check environment and applicable merged-target proof, and still blocks on unfinished work, failing or deferred checks, conflicts, a non-`OPEN` gate, or publication holds. A ready deployment or an old receipt cannot substitute for these checks.
 
 **Cleanup is separate from the verdict.** Failed startup, automatic checks and run close attempt teardown, including the build's gate deployments on build close. A failed `down` leaves source and Compose state for retry. Successful teardown persists `stopped` before removing source; metadata and receipts survive. A cleanup failure need not undo a recorded close. Use `get_deployment_status` to inspect and `stop_deployment` against the same store to retry. Preflight teardown failure prevents a pass and returns the state root, run ID and deployment ID for recovery.
 
 ## Focused regression tests
+
+[Workspace review baseline tests](../../plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs) cover single-repo selection without `## Repos`, rejection of a repo outside the workspace, and linked-worktree selection.
 
 [Tracker-format tests](../../plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs) cover creation stamps, normal reads, and refusal without mutation for missing, older and newer formats on review replacement and deployment operations. The suite also expects closed single-repo trackers with incompatible stamps to be refused, but the current creation handler checks the format only for open trackers on that path. [Schema tests](../../plugins/spec-workflow/review-tracker/test/schema.test.mjs) compile published schemas and exercise stdio rejection. [Orchestration tests](../../plugins/spec-workflow/review-tracker/test/orchestration.mjs) cover cross-lane streaks and structured next actions. [Approved deployment tests](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs) reject missing or foreign approval hashes, and [gate-run tests](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs) check parent hash propagation and refusal before Docker after recipe drift, including workspace parents. The [OrbStack integration test](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs) distinguishes a lane receipt from the merge-credited receipt for a gate finding.

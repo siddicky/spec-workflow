@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Pull Request Review and Draft Handoff
+title: Pull Request Review
 description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T04:40:53.789Z
+    at: 2026-12-16T03:32:46.297Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
@@ -23,11 +23,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
   - id: openwiki-source-bd4901b49f86573fdee11240
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
+  - id: openwiki-source-7aa5142f8c9d138df228dcd2
+    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T04:40:53.789Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -78,10 +80,14 @@ sequenceDiagram
         Q-->>O: Present draft for approval, editing or rejection
         Note over O,Q: Queueing does not send the review
     else No draft queue
-        S-->>O: Hand off the local review file
+        S-->>O: Report the local draft path and leave posting to the operator
     end
     S->>T: Stop deployments and close the run
-    S->>S: Remove detached worktree
+    S->>S: Remove detached worktree and retain review artifacts
+    opt Operator chooses to spec follow-up fixes
+        O->>S: Choose Spec follow-up fixes
+        S->>S: Return to spec-flow for spec-interview
+    end
 ```
 *Sequence of a PR review from the paid-work checkpoint to a head-bound draft handoff. Operator approval of the brief is not approval to send the draft.*
 
@@ -112,7 +118,7 @@ Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs
 
 ## Check locally, then cross-examine
 
-`create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, subject to snapshot exclusions. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the live fingerprint when accepting a receipt as evidence. A receipt may still be listed in deployment history after the source drifts, but it cannot substantiate a finding on the changed source. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts.
+`create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, excluding paths such as `.git`, `.spec-ralph`, and `review-run`. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the live fingerprint when accepting a receipt as evidence. A receipt may still be listed in deployment history after the source drifts, but it cannot substantiate a finding on the changed source. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts. For a workspace-linked checkout, a registered submodule selected for the baseline must be initialized in the detached checkout itself; the tracker does not borrow the main checkout's submodule files.
 
 `start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash.
 
@@ -143,7 +149,7 @@ With `--no-deploy`, review and cross-examination still happen, but there are no 
 
 After discovery and cross-examination, read prior GitHub conversation and reviews, inline comments and ticket replies. Match surviving findings against those answers and retain the relevant quote, author and date in the scope question and draft rather than repeating the finding as if nobody answered it. Ask the operator once which groups to include, leading with `EXPECTED` findings and release risks rather than pre-existing or minor issues.
 
-- **Adopted:** on a runtime review, cite a verified receipt for that finding and note the independent confirmation. Agreement alone is not proof. A finding marked as new scope under the structured tracker contract also needs scope approval before adoption.
+- **Adopted:** on a runtime review, cite a verified receipt for that finding and note the independent confirmation. Agreement alone is not proof. A finding marked as new scope under the structured tracker contract also needs `approve_review_scope` before adoption; choosing what goes into the draft is not that tracker decision.
 - **Invalid:** cite a contradicted receipt or record the operator's quoted `user_decision` for a matter a runtime check cannot settle. A refutation by itself is not an invalidation.
 - **Unadjudicated:** a confirmed code read with no runnable proof can be included with its read-only label. Leave out-of-scope findings unadjudicated too and explain them in the close reason, rather than marking them deferred without receipts.
 
@@ -153,7 +159,7 @@ Stop at adjudication. The shared tracker's `next_action` can suggest editing, pr
 
 Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level and exact assertion, the source line read, and what is inferred. Claims about scale need their own check. Then write `<base_dir>/review.md` with the head, checks and modes actually run, findings in the operator's scope, and limitations. Trace each sentence to a receipt-backed finding, a confirmed and labelled code read, or another labelled read. Validate inline anchors against GitHub's patch hunks using `gh api repos/<repo>/pulls/<N>/files --paginate`; move anything outside the diff into the body, since a bad anchor can reject the entire review. Before handoff, a final read-only Codex call compares every sentence to the evidence; narrow or cut overclaims and include the check result in the draft's `why`.
 
-When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, hand the operator the local `review.md` instead.
+When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, keep `review.md` and `evidence.md` in the run directory, tell the operator where to find the draft, and record delivery as local draft only when closing. The same cleanup applies, and posting stays with the operator. In Codex, follow the [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
 
 On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes and orphans, using `--rmi local` only for deployments with build services that lack a shared image tag (or if the stored Compose model cannot be read). The tracker then records `stopped` and drops the copied source. Shared content-addressed images are retained for reuse and managed separately from deployment teardown. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
 
