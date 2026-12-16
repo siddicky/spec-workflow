@@ -1949,9 +1949,14 @@ export function runtimeConfig(value, ToolError) {
 
 // The last OUTPUT_TAIL_CHARS of each stream of a check, redacted before the cut: {stdout, stderr, truncated}.
 export const OUTPUT_TAIL_CHARS = 4000;
+const DSN_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@]*):[^\s@]+@/g;
 export function outputTail({ stdout = "", stderr = "" } = {}, scrub = (value) => value) {
-  // scrub the whole stream first, then cut: a secret or credential line across the cut would otherwise lose its match
-  const cut = (text) => { const t = scrub(String(text ?? "")); return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t; };
+  // scrub the whole stream first, then cut: a secret or credential line across the cut would otherwise lose its match.
+  // A URL's password (mysql://user:pass@host) is masked too, though the recipe never configured it (an Encore test DSN).
+  const cut = (text) => {
+    const t = scrub(String(text ?? "")).replace(DSN_PASSWORD, "$1:[redacted]@");
+    return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t;
+  };
   return { stdout: cut(stdout), stderr: cut(stderr),
     truncated: String(stdout ?? "").length > OUTPUT_TAIL_CHARS || String(stderr ?? "").length > OUTPUT_TAIL_CHARS };
 }

@@ -68,4 +68,7 @@ test("outputTail keeps the last characters of each stream and applies the scrubb
   const secret = "password=" + "s".repeat(50);
   const leaked = outputTail({ stdout: secret + "\n" + "b".repeat(OUTPUT_TAIL_CHARS - 20) }, (v) => v.split("\n").map((l) => /password/.test(l) ? "[redacted line]" : l).join("\n"));
   assert.doesNotMatch(leaked.stdout, /s{10}/);
+  // a DSN's password is masked even when no recipe value or credential word names it
+  const dsn = outputTail({ stderr: "connect ECONNREFUSED mysql://app:Hu7-q@db:3306/main\npostgresql://encore:pg%40x@127.0.0.1:5432/t ok\nhttps://host/path@v2" });
+  assert.equal(dsn.stderr, "connect ECONNREFUSED mysql://app:[redacted]@db:3306/main\npostgresql://encore:[redacted]@127.0.0.1:5432/t ok\nhttps://host/path@v2");
 });
