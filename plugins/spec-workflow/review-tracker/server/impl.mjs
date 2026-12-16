@@ -7652,6 +7652,10 @@ export function registerImplTools(tools, H) {
       let list;
       try { list = failureSignatureList(c.log); } catch { return null; }
       if (!list?.recognized || list.capped || !list.sigs.length) return null;
+      // an infrastructure failure (a test database that died, a service that went away) repeats its lines when it happens
+      // again, but a rerun can still pass: no shortcut, the retries stay (the same rule as rerun_lane_checks' classifier)
+      if (list.sigs.some((x) => SERVICE_CONNECTION.test(x))) return null;
+      try { if (infrastructureFailure && infrastructureFailure(fs.readFileSync(c.log, "utf8"))) return null; } catch { return null; }
       rows.push({ kind: c.kind, cmd: c.cmd, ac: c.ac ?? null, exit: c.exit, sigs: [...list.sigs].sort() });
     }
     rows.sort((a, b) => `${a.kind}\0${a.cmd}\0${a.ac}`.localeCompare(`${b.kind}\0${b.cmd}\0${b.ac}`));
@@ -7659,7 +7663,7 @@ export function registerImplTools(tools, H) {
   }
 
   tools.retry_wave_verification = {
-    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task. A retry that reruns the same head and fails with the same failure lines (same checks, exits and recognised failure lines) is deterministic: record_wave_merge then opens the repair task at once instead of asking for the second retry.",
+    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task. A retry that reruns the same head and fails with the same failure lines (same checks, exits and recognised failure lines) is deterministic: record_wave_merge then opens the repair task at once instead of asking for the second retry. Failures that show service-connection or infrastructure errors (a test database that died) never count as deterministic: both retries stay.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s); noPause(s);

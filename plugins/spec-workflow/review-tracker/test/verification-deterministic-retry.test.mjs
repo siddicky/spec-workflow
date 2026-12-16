@@ -62,3 +62,14 @@ test("failure lines that change between runs still get both retries", async () =
   assert.equal(s.waves.at(-1).merge.deterministic_failure, undefined);
   assert.ok(s.tasks.some((t) => t.source === "verification"));
 });
+
+test("a repeated lost-database failure is not deterministic: both retries stay", async () => {
+  const run = await build("lostdb", () => `echo "PDOException: SQLSTATE[HY000] [2002] php_network_getaddresses: getaddrinfo for as-spec-mysql failed: Name does not resolve"`);
+  await retry(run);
+  let s = read(run.state_file);
+  assert.equal(s.waves.at(-1).verification_retry, true, "the same lost-database lines still get the second retry");
+  assert.equal(s.waves.at(-1).merge.deterministic_failure, undefined);
+  await retry(run);
+  s = read(run.state_file);
+  assert.equal(s.waves.at(-1).verification_attempts.length, 2);
+});
