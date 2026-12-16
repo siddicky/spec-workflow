@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
 export const EXIT_BUSY = 75;
@@ -779,6 +779,14 @@ const outputTail = (file) => {
   return tail.length > 1500 ? `...${tail.slice(-1500)}` : tail;
 };
 
+// Where the reproductions are judged: "container" (a run whose tracker reruns them in the approved service, so the host may
+// lack their runtime: they are never run here) or "host" (the default, and every older repros file).
+export function reproJudge(file) {
+  if (!file) return "host";
+  const j = readJson(file, "repros file");
+  return !Array.isArray(j) && j?.judge === "container" ? "container" : "host";
+}
+
 export function readRepros(file) {
   if (!file) return [];
   const j = readJson(file, "repros file");
@@ -876,7 +884,7 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
 }
 
 // The start of an iteration: verify the proposed reproductions, put back the verified ones, run what is not known to pass.
-async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs }) {
+async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host" }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
   const rejected = []; // shown to the executor as prose
@@ -946,7 +954,8 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     }
     const start = sha256(fs.readFileSync(target.abs));
     let now;
-    if (r.last_run?.passed === true && r.last_run.head_sha === baseSha) now = { state: "passes", note: `it passed at its last run (iteration ${r.last_run.iter ?? "?"}) on this commit` };
+    if (judge === "container") now = { state: "container", note: "the tracker runs it in the approved environment's container after you finish" };
+    else if (r.last_run?.passed === true && r.last_run.head_sha === baseSha) now = { state: "passes", note: `it passed at its last run (iteration ${r.last_run.iter ?? "?"}) on this commit` };
     else {
       const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, nodeReport: true });
       await haltIfStopping();
@@ -975,6 +984,7 @@ function reproSection({ kept, rejected }, baseSha) {
         lines.push(`  now: fails on ${baseSha.slice(0, 10)} (verified at the start of this iteration, exit ${k.now.exit}${k.verified.same_commit ? ", the commit the reviewer examined" : `; the reviewer examined ${String(k.reviewed_sha).slice(0, 10)}, which this lane did not start from`})`);
       else if (k.now.state === "fails") lines.push(`  now: fails (exit ${k.now.exit})${k.restored ? "; the harness put the file back, it was missing" : ""}`);
       else if (k.now.state === "passes") lines.push(`  now: passes${k.now.note ? ` (${k.now.note})` : ""}${k.restored ? "; the harness put the file back, it was missing" : ""}`);
+      else if (k.now.state === "container") lines.push(`  now: judged in the container (${k.now.note}); run its command there, not on this machine${k.restored ? "; the harness put the file back, it was missing" : ""}`);
       else lines.push(`  now: could not run (${k.now.reason})`);
       if (k.now.tail) lines.push("  output:", "```", k.now.tail, "```");
     }
@@ -1053,7 +1063,18 @@ export async function runCheckRow(c, { cwd, log, ...opts }) {
 }
 
 // After the executor and the commit: each kept reproduction runs as a check, and its file is compared with the start.
-async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup }) {
+// A reproduction judged in the container gets no host row (only a deletion is reported: it needs no runtime). A host run
+// that could not start (exit 126/127, or its runtime refused: RUNTIME_CANNOT_START) is `blocked`, not a failed check: no
+// test ran, and the executor cannot change a reproduction's command.
+export function reproCannotStart(run, text) {
+  if (run.timed_out) return null;
+  if (run.exit === 126 || run.exit === 127) return `the command could not start (exit ${run.exit})`;
+  const line = run.exit !== 0 ? text.split("\n").find((l) => RUNTIME_CANNOT_START.test(l)) : null;
+  if (line) return `the command's runtime refused to start it ("${line.trim().slice(0, 160)}")`;
+  return null;
+}
+
+async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup, judge = "host" }) {
   const rows = [];
   for (const k of kept) {
     const o = outcomes.find((x) => x.id === k.id && x.outcome !== "rejected");
@@ -1069,9 +1090,15 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
       rows.push({ ...check, exit: 1, timed_out: false, log: null, non_run: reason, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `exits without running a test: ${reason}` });
       continue;
     }
+    if (judge === "container") continue;
     const log = path.join(outDir, `repro-check-${k.id}.log`);
     const run = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
     let row = applyDelta(check, checkResult(check, run, { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const blocked = reproCannotStart(run, logText(log).replace(ANSI_STRIP, ""));
+    if (blocked) {
+      rows.push({ ...row, blocked, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `not run: ${blocked}` });
+      continue;
+    }
     // static_assertion keeps a runner whose output no adapter reads from being refused for its summary; a pass that ran
     // no test is still caught here, by what the runner printed
     const nonRun = row.exit === 0 && !row.timed_out ? nonRunReason(logText(log).replace(ANSI_STRIP, "")) : null;
@@ -1421,8 +1448,9 @@ async function laneIter(flags, outDir, partial) {
     prompt += placedSection(partial.placed);
   }
   const reproList = readRepros(abs("repros-file"));
+  const judge = reproJudge(abs("repros-file"));
   const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs })
+    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge })
     : null;
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
@@ -1495,7 +1523,7 @@ async function laneIter(flags, outDir, partial) {
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
-  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup }));
+  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
   return {
     iter,
     executor_started_at: executorStartedAt,
@@ -1512,7 +1540,8 @@ async function laneIter(flags, outDir, partial) {
     ...(partial.placed && { placed: partial.placed }),
     checks: results,
     // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
-    all_passed: results.every(checkPassed),
+    // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
+    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed),
     ...facts,
     qa_dir: qaDir ?? null,
   };

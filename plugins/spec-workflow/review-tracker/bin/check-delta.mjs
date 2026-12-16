@@ -473,8 +473,13 @@ export const GIT_ABSENT_REASON = "needs repository history: read the tracker-sup
 export function infrastructureFailure(text) {
   // a test's title quoting an infrastructure message is not one
   text = outsideTestTitles(String(text ?? "").replace(ANSI, ""));
-  return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text);
+  return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text)
+    || RUNTIME_CANNOT_START.test(text);
 }
+
+// The command's runtime refused to start it before any test ran: the wrong language version on this machine, an interpreter
+// that is missing or of another architecture (a host PHP 7.4 running a PHPUnit that needs 8.4, artist-studio 4K build).
+export const RUNTIME_CANNOT_START = /This version of \S+ requires (?:PHP|Python|Node(?:\.js)?|Ruby|Java) [<>=~^]|Composer detected issues in your platform|Your Composer dependencies require a PHP version|requires (?:PHP|Python|Node(?:\.js)?|Ruby) (?:version )?[<>=~^]=?\s*\d[^\n]*(?:you are running|current version|found|is installed)|The engine "node" is incompatible|bad interpreter: |exec format error/i;
 
 const TOOLCHAIN_CACHE_MAX = 64;
 const toolchainCache = new Map();

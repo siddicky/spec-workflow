@@ -71,7 +71,8 @@ test("P-2.1 a weakened lane oracle cannot provide passing container evidence", a
   const h = await verified(t);
   const fake = 'import test from "node:test"; test("always green", () => {});\n';
   const next = await h.d.iterate(h.build, "T-1", `printf %s ${shellQuote(fake)} > tests/R-1.test.mjs`);
-  assert.equal(read(path.join(next.lane.out_dir, "result.json")).checks.find((row) => row.repro === "R-1").exit, 0);
+  // the host never judges a reproduction of a container-judged run (it may lack the recipe's runtime): only the container does
+  assert.equal(read(path.join(next.lane.out_dir, "result.json")).checks.some((row) => row.repro === "R-1"), false);
   assert.equal(on(h, "fix").class, "failed");
   assert.equal(h.state().lanes[0].status, "checking");
 });
@@ -120,11 +121,12 @@ test("P-3.3 one changed byte makes FIXED become PARTIAL", async (t) => {
   assert.match(h.state().lanes[0].attest.evidence, /hash mismatch/);
 });
 
-test("P-9.1 confirmed evidence is in the kept checks and effective executor prompt", async (t) => {
+test("P-9.1 confirmed evidence is in the effective executor prompt and judged in the container, not as a host row", async (t) => {
   const h = await fixed(t);
   const location = h.state().lanes[0].out_dir;
-  assert.ok(read(path.join(location, "result.json")).checks.some((row) => row.repro === "R-1"));
-  assert.match(fs.readFileSync(path.join(location, "prompt.effective.md"), "utf8"), /R-1/);
+  assert.equal(read(path.join(location, "result.json")).checks.some((row) => row.repro === "R-1"), false);
+  assert.match(fs.readFileSync(path.join(location, "prompt.effective.md"), "utf8"), /R-1[\s\S]*now: judged in the container/);
+  assert.equal(on(h, "fix").class, "passed");
 });
 
 function disposition(h, successor_id) {
@@ -152,6 +154,20 @@ test("P-9.3 a passing host merge row still needs independent container credit", 
   assert.equal(merged.all_checks_passed, false);
   assert.equal(h.reps()[0].merge.passed, false);
   assert.equal(on(h, "merge").class, "failed");
+});
+
+test("a container-judged reproduction's merge row is not run on the host; its container merge receipt decides it", async (t) => {
+  const h = await fixed(t);
+  await h.attest("", "FIXED");
+  const assignment = await h.d.assignMerge(h.build);
+  const row = read(assignment.result_path).merge_checks.find((r) => r.repro);
+  assert.equal(row.container_only, true);
+  assert.equal(row.host_skipped, "judged in the container");
+  assert.equal(row.log, null, "wave-merge never ran the reproduction's command on the host");
+  const merged = await h.d.call("record_wave_merge", h.args);
+  assert.equal(merged.all_checks_passed, true);
+  assert.equal(h.reps()[0].merge.passed, true);
+  assert.equal(on(h, "merge").class, "passed");
 });
 
 test("P-9.4 a confirmed replacement takes over fix and merge checks", async (t) => {
