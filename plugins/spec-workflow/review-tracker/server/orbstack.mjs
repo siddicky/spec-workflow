@@ -1879,10 +1879,28 @@ export function prerequisiteProblem(prerequisites) {
   return null;
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix, prerequisites }, ceiling = 600) {
+export const DEFAULT_CLAIM_CHECK_CEILING = 600;
+
+// Only saved runs can inherit a ceiling. An incoming check must never raise its own limit.
+export function claimCheckCeiling(state) {
+  if (state.claim_check_ceiling_sec != null) return state.claim_check_ceiling_sec;
+  let longest = 0;
+  for (const checks of [state.runtime?.checks, state.runtime?.manual_checks]) {
+    for (const check of Object.values(checks ?? {})) {
+      const timeout = check?.timeout_sec;
+      if (Number.isInteger(timeout) && timeout > longest) longest = timeout;
+    }
+  }
+  // A check without an explicit timeout still needs the 120-second default.
+  return longest ? Math.max(120, longest) : DEFAULT_CLAIM_CHECK_CEILING;
+}
+
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix, prerequisites }, ceiling = DEFAULT_CLAIM_CHECK_CEILING) {
   const prerequisiteError = prerequisiteProblem(prerequisites);
   if (prerequisiteError) return prerequisiteError;
-  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
+  if (Number.isInteger(timeout_sec) && timeout_sec > ceiling)
+    return `timeout_sec must be an integer from 1 through ${ceiling} (claim_check_ceiling_sec), got ${timeout_sec}`;
+  if (!Number.isInteger(timeout_sec) || timeout_sec < 1)
     return `timeout_sec must be an integer from 1 through ${ceiling}`;
   const structProblem = structuredCheckProblem({ runner, files, cwd, prefix });
   if (structProblem) return structProblem;
