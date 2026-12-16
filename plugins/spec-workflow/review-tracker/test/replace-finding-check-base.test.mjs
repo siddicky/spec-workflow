@@ -87,7 +87,7 @@ test("a done task's check is swapped on a base receipt; a lane-head receipt swap
   const base2 = onBase(m1, "broken", f2.id);
   // a receipt on some other head is refused
   const elsewhere = fixtureReceipt(run.run_id, m1, { claim: f2.id, expected: "fixed", outcome: "verified", target: "lane:L-99:1", source: { heads: { ".": "e".repeat(40) }, digest: "y" } });
-  await assert.rejects(async () => D.call("replace_finding_check", decision(run, "T-2", f2.id, base2, elsewhere)), /neither on the current merged head nor on the last head of a lane of T-2/);
+  await assert.rejects(async () => D.call("replace_finding_check", decision(run, "T-2", f2.id, base2, elsewhere)), /neither on the current merged head nor on the last head of T-2.s latest lane/);
   const mid = await D.call("replace_finding_check", decision(run, "T-2", f2.id, base2, laneFixed));
   assert.equal(mid.finding_id, f2.id);
   assert.ok(read(run.state_file).tasks.find((t) => t.id === "T-2").local_checks.some((c) => c.ac === f2.id && /grep -Fx -- 'fixed'/.test(c.cmd)));

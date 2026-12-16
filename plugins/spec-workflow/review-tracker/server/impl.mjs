@@ -9132,7 +9132,7 @@ export function registerImplTools(tools, H) {
       }
     }
     if (out.length) return out;
-    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
+    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2 && !w.merge.deterministic_failure) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
     if (!w.merge) {
       const staleMerge = mergeable(s)
@@ -10073,9 +10073,10 @@ export function registerImplTools(tools, H) {
     const onBase = repoIds(s).every((id) => bases(id).includes(heads[multi(s) ? repoOf(s, id).rel : "."]));
     if (!onBase) return `${baseline.evidence_id} was not taken on the original base (${repoIds(s).map((id) => `${repoTag(s, id)}${bases(id).map((b) => b.slice(0, 12)).join(" or ")}`).join(", ")})`;
     if (mergedSource && isDeepStrictEqual(fixed.source, mergedSource)) return null;
-    const lane = lanes.find((l) => String(fixed.target ?? "").startsWith(`lane:${l.id}:`));
-    if (lane && fixed.source?.heads?.[multi(s) ? repoOf(s, laneRepo(s, lane)).rel : "."] === lane.last_head_sha) return null;
-    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of a lane of ${task.id}`;
+    // the task's latest lane only: an older lane's head is not the fix that would land
+    const lane = lanes.at(-1);
+    if (lane && String(fixed.target ?? "").startsWith(`lane:${lane.id}:`) && fixed.source?.heads?.[multi(s) ? repoOf(s, laneRepo(s, lane)).rel : "."] === lane.last_head_sha) return null;
+    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of ${task.id}'s latest lane${lane ? ` ${lane.id}` : ""}`;
   }
 
   tools.replace_finding_check = {
@@ -10108,6 +10109,7 @@ export function registerImplTools(tools, H) {
       const baseline = receiptOf(params.baseline_receipt);
       const fixed = receiptOf(params.fixed_receipt);
       const wave = curWave(s);
+      if (wave?.merge_assigned && !wave.merge) throw new ToolError("a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones)");
       const settled = Boolean(wave?.merge && wave.gate);
       const source = wave?.merge ? Orb.fingerprint(implRuntimeTarget(s)) : null;
       const adoptionShape = settled && findingCheckReplacementMatches(original, baseline, fixed, source);
