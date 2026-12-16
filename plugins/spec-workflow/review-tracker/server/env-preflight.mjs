@@ -9,6 +9,7 @@
 //                base commit; its start, and its stop when that failed
 //   service      each listed service: running and healthy, or not
 //   verification each Verification obligation the caller sends, with its disposition (verificationItem)
+//   host         container memory before the deployment (always ok; a short-memory or stale-database note goes to warnings)
 //
 // The operator's checkout is not touched (a worktree is added to its git metadata and removed again). The temporary
 // worktrees are removed and the deployment is stopped on every path. A detail carries an exit code and the path of a log,
@@ -20,6 +21,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
 import { deploymentStore, setupProduced } from "./orbstack.mjs";
+import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
 const TOOL_TIMEOUT_SEC = 600;
@@ -27,6 +29,38 @@ const TOOL_TIMEOUT_SEC = 600;
 const git = (dir, args) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 const item = (kind, name, ok, detail, repo) => ({ kind, item: name, ok, detail, ...(repo ? { repo } : {}) });
 const tail = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+
+// Container memory, read before the deployment starts (informational: never fails the preflight, deletes nothing).
+// Encore's `sqldb-*-test` databases are never cleaned up and pile up in the OrbStack VM until a recipe's own database is
+// OOM-killed (4K build i-b4fa6e0a, as-spec-mysql). -> {kind: "host", item: "container memory", ok: true, detail, warning?}
+// or null when docker cannot answer. `run(args)` -> {status, stdout}; the default calls the orbstack context, 15 s each.
+const MEMORY_WARN_FREE_BYTES = 4 * 1024 ** 3;
+const runDocker = (args) => spawnSync("docker", ["--context", "orbstack", ...args], { encoding: "utf8", timeout: 15000 });
+const UNIT = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4 };
+export function parseMemBytes(text) {
+  const m = /^\s*([\d.]+)\s*([kmgt]?i?b)\s*$/i.exec(String(text ?? ""));
+  return m && UNIT[m[2].toLowerCase()] ? Number(m[1]) * UNIT[m[2].toLowerCase()] : null;
+}
+const gib = (bytes) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+export function containerMemoryItem(run = runDocker) {
+  const info = run(["info", "--format", "{{.MemTotal}}"]);
+  const total = info?.status === 0 ? Number(String(info.stdout).trim()) : NaN;
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const stats = run(["stats", "--no-stream", "--format", "{{.Name}}|{{.MemUsage}}"]);
+  if (stats?.status !== 0) return null;
+  const rows = String(stats.stdout).split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [name, usage = ""] = line.split("|");
+    return { name, bytes: parseMemBytes(usage.split("/")[0]) ?? 0 };
+  });
+  const used = rows.reduce((n, r) => n + r.bytes, 0);
+  const free = Math.max(0, total - used);
+  const stale = rows.filter((r) => /^sqldb-.*-test/.test(r.name));
+  const staleBytes = stale.reduce((n, r) => n + r.bytes, 0);
+  const detail = `docker VM ${gib(total)}; ${rows.length} running container(s) use ${gib(used)} (${gib(free)} free); ${stale.length} Encore sqldb-*-test container(s) (${gib(staleBytes)})`;
+  const short = free < MEMORY_WARN_FREE_BYTES;
+  const warning = short || stale.length ? `container memory: ${detail}.${short ? " Less than 4 GiB is free, so a test database may be OOM-killed during the build." : ""}${stale.length ? " Stop stale Encore test databases you no longer need (docker ps --filter name=sqldb-) before starting; nothing was removed." : ""}` : null;
+  return { kind: "host", item: "container memory", ok: true, detail, ...(warning ? { warning } : {}) };
+}
 
 // One program, its output (both streams) to a log file. -> {exit, timed_out, error?}
 function runLogged(file, args, { cwd, env, log, timeoutSec }) {
@@ -180,11 +214,12 @@ async function checkPrerequisites(store, runId, deploymentId, checks, ceiling) {
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], runtimeChecks = [], claimCeiling }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], runtimeChecks = [], claimCeiling, memoryProbe = containerMemoryItem }) {
   const startedAt = performance.now();
   const timings = {};
   const trial = mode === "trial"; // bin/check-environment.mjs --trial: runs a valid recipe that has no approval yet; only that script passes it
   const environment = [];
+  const warnings = []; // informational (container memory): never a failed item
   const aliases = Object.keys(repos).sort();
   const workspace = workspaceRoot !== null;
   const label = (alias) => (workspace ? alias : undefined);
@@ -276,6 +311,14 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         listed = approved[aliases[0]].recipe.services.map((name) => ({ name, alias: undefined }));
       }
       if (model) {
+        try {
+          const memory = memoryProbe?.();
+          if (memory) {
+            const { warning, ...row } = memory;
+            environment.push(row);
+            if (warning) warnings.push(warning);
+          }
+        } catch { /* informational only */ }
         // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
         store = deploymentStore(deploymentStateDir);
         const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)), clean_setup_output: t.clean_setup_output })) };
@@ -311,7 +354,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
           const executed = new Map();
           for (const obligation of verification) {
             const row = await verificationItem(obligation, async (definition) => {
-              const key = JSON.stringify([definition.service, definition.argv, definition.timeout_sec ?? 120]);
+              const key = JSON.stringify([definition.service, synthesizeCheckArgv(definition) ?? definition.argv, definition.timeout_sec ?? 120]);
               if (!executed.has(key)) executed.set(key, await store.probe(runId, deploymentId, definition, claimCeiling));
               return executed.get(key);
             });
@@ -342,5 +385,5 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
     if (!failed) fs.rmSync(logs, { recursive: true, force: true });
     timings.cleanup_ms = Math.round(performance.now() - cleanupStarted);
   }
-  return { ok: environment.every((e) => e.ok), environment, base, recipes, timings: { ...timings, total_ms: Math.round(performance.now() - startedAt) }, ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
+  return { ok: environment.every((e) => e.ok), environment, base, recipes, timings: { ...timings, total_ms: Math.round(performance.now() - startedAt) }, ...(warnings.length ? { warnings } : {}), ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
 }

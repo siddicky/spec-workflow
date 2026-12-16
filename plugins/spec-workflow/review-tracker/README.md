@@ -148,7 +148,10 @@ pass `runtime: {}` to enable the contract when creating a run.
    `cond && echo <defect line>`. A finding receipt of that one-sided shape
    comes back with `warnings` (1.23.0): rewrite the command before adopting. For example, a test
    can check the status and body returned by the deployed API, then print
-   `P-1.1 observable behavior passed`. Raw subprocess output is discarded.
+   `P-1.1 observable behavior passed`. Raw subprocess output is not stored. A
+   check that does not verify (blocked or contradicted) answers with
+   `output_tail` (`stdout`, `stderr`, `truncated`): the last 4000 characters
+   of each stream, redacted, in the tool answer only.
    Optional `level` (1.20.0: `sql`, `unit` or `app`) records what the check
    exercised and is stored on the receipt; a PR review may claim a user-facing
    effect only from an `app` receipt.

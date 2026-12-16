@@ -1336,7 +1336,9 @@ export function deploymentStore(stateDir) {
   // display form of the failure signatures; a captured baseline's digests of its raw signatures, keyed with the state
   // directory's key, are kept in the run directory.
   const probe = async (run, id, definition, ceiling) => {
-    const { service, argv, timeout_sec = 120 } = definition;
+    const { service, timeout_sec = 120 } = definition;
+    // a structured definition ({runner, files}) runs the command store.check generates for it, so the capture binds to it
+    const argv = synthesizeCheckArgv(definition) ?? definition.argv;
     const dir = location(run, id);
     const info = metadata(dir);
     if (info.status !== "ready") throw new Error("deployment is not ready");
@@ -1463,7 +1465,7 @@ export function deploymentStore(stateDir) {
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
   const check = async (run, params, ceiling = DEFAULT_CLAIM_CHECK_CEILING, batch) => {
-    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix } = params;
+    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false } = params;
     const argv = synthesizeCheckArgv(params) ?? params.argv;
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
     if (problem) throw new Error(problem);
@@ -1731,6 +1733,12 @@ export function deploymentStore(stateDir) {
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     // Only an executed exit-zero run that verified may stand in for a later identical check.
     if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
+    // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
+    // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
+    if (return_output && outcome !== "verified" && seen?.output) {
+      const scrub = seen.redactForStorage ?? ((value) => redact(value, composeModel(dir)));
+      return { ...receipt, output_tail: outputTail(seen.output, scrub) };
+    }
     return receipt;
   };
   const writeRepro = (run, input, result, info, exit = null) => {
@@ -1924,7 +1932,7 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
 
 export const runtimeProperty = {
   type: "object",
-  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification. Declare container prerequisites as files and executables (names or {name, version, version_arg?}).",
+  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?, prerequisites?} for automatic build verification; a Vitest check uses {service, runner: encore-vitest or vitest, files, cwd?, prefix?, pins?, expected, observation} instead of argv, and passes only when every file has at least 1 passed test and none failed, skipped, todo or pending (each pin: its titled test passed). Declare container prerequisites as files and executables (names or {name, version, version_arg?}).",
   properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" }, manual_checks: { type: "object", description: "claim ID to procedure for producing its revision-bound OrbStack receipt manually" } },
 };
 
@@ -1939,6 +1947,20 @@ export function runtimeConfig(value, ToolError) {
   return value;
 }
 
+// The last OUTPUT_TAIL_CHARS of each stream of a check, redacted before the cut: {stdout, stderr, truncated}.
+export const OUTPUT_TAIL_CHARS = 4000;
+const DSN_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:/@]*):[^\s@]+@/g;
+export function outputTail({ stdout = "", stderr = "" } = {}, scrub = (value) => value) {
+  // scrub the whole stream first, then cut: a secret or credential line across the cut would otherwise lose its match.
+  // A URL's password (mysql://user:pass@host) is masked too, though the recipe never configured it (an Encore test DSN).
+  const cut = (text) => {
+    const t = scrub(String(text ?? "")).replace(DSN_PASSWORD, "$1:[redacted]@");
+    return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t;
+  };
+  return { stdout: cut(stdout), stderr: cut(stderr),
+    truncated: String(stdout ?? "").length > OUTPUT_TAIL_CHARS || String(stderr ?? "").length > OUTPUT_TAIL_CHARS };
+}
+
 // startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
 export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, requireFormat, ToolError }) {
   const string = { type: "string" };
@@ -1946,11 +1968,11 @@ export function registerDeploymentTools(tools, { store, startDeployment, claimCh
     start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
       { lane_id: string, compose_file: string, recipe: { type: "object" } }, [],
       (p) => startDeployment(p)],
-    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
+    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`. A check that does not verify (blocked or contradicted) also answers with `output_tail` {stdout, stderr, truncated}: the last 4000 characters of each stream, redacted; it is not stored in the receipt.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
         observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" }, artifact_path: string,
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
-      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p, claimCheckCeiling?.(p.run_id))],
+      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, { ...p, return_output: true }, claimCheckCeiling?.(p.run_id))],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
       { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],
     stop_deployment: ["Tear down one run-owned deployment. Safe to retry following a failure or server restart.",

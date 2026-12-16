@@ -61,20 +61,54 @@ function shq(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-// Default argv synthesis when a structured runtime check specifies { runner, files } without raw argv.
+// The strict Vitest JSON-report predicate a synthesized check ends with (node, no single quote, so it sits in a
+// single-quoted shell word). argv: <report> <rc> <files...> [-- <pins...>]. Each named file must be in the report with at
+// least 1 passed test and none failed, skipped, todo or pending; each pin needs at least one test whose title names it,
+// every one of them passed; the runner must have exited 0. It prints a `FAIL  <file> > <test>` line per failed test (at most
+// 50, so a baseline compares tests, not files) and what failed, or a one-line summary when all held.
+// A run in which no test executed (a -t filter that matches nothing, a file the runner skipped) therefore never passes.
+export const STRICT_VITEST_PREDICATE = [
+  'const fs=require("fs");const a=process.argv.slice(1);const rep=a[0],rc=a[1];const rest=a.slice(2);',
+  'const k=rest.indexOf("--");const files=k<0?rest:rest.slice(0,k);const pins=k<0?[]:rest.slice(k+1);',
+  'let r;try{r=JSON.parse(fs.readFileSync(rep,"utf8"))}catch(e){console.log("strict: no JSON report (runner exit "+rc+")");process.exit(1)}',
+  'const res=Array.isArray(r.testResults)?r.testResults:[];const bad=[];const fails=[];let passed=0;const mine=[];',
+  'for(const f of files){const e=res.find(t=>typeof t.name==="string"&&(t.name===f||t.name.endsWith("/"+f.replace(/^[.][/]/,""))));',
+  'if(!e){bad.push(f+": not in the report");continue}const as=Array.isArray(e.assertionResults)?e.assertionResults:[];mine.push(...as);',
+  'const p=as.filter(x=>x&&x.status==="passed").length;const fl=as.filter(x=>x&&x.status==="failed").length;const o=as.length-p-fl;passed+=p;',
+  'if(!p)bad.push(f+": 0 tests passed"+(e.message?" ("+String(e.message).slice(0,200)+")":""));if(fl)bad.push(f+": "+fl+" failed");',
+  'if(o)bad.push(f+": "+o+" skipped, todo or pending");',
+  'for(const x of as)if(x&&x.status==="failed"&&fails.length<50)fails.push("FAIL  "+f+" > "+String(x.fullName||x.title||"(unnamed)").slice(0,300))}',
+  'for(const pin of pins){const re=new RegExp("(^|[^0-9A-Za-z_.])"+pin.replace(/[.]/g,"[.]")+"([^0-9]|$)");',
+  'const t=mine.filter(x=>x&&re.test(String(x.fullName||x.title||"")));if(!t.length)bad.push(pin+": no test titled with it");',
+  'else if(t.some(x=>x.status!=="passed"))bad.push(pin+": its test did not pass ("+t.map(x=>x.status).join(",")+")")}',
+  'if(String(rc)!=="0")bad.push("runner exited "+rc);',
+  'if(bad.length){for(const l of fails)console.log(l);console.log("strict: "+bad.slice(0,20).join("; "));process.exit(1)}',
+  'console.log("strict: "+files.length+" file(s), "+passed+" passed, 0 skipped, 0 failed"+(pins.length?", pins "+pins.join(","):""))',
+].join("");
+
+// Default argv synthesis when a structured runtime check specifies { runner, files, pins? } without raw argv. A Vitest
+// runner writes its JSON report and the check prints `expected` only when STRICT_VITEST_PREDICATE holds over it.
 export function synthesizeCheckArgv(def) {
   if (Array.isArray(def?.argv) && def.argv.length) return def.argv;
   if (!def || !STRUCTURED_RUNNERS.includes(def.runner) || !Array.isArray(def.files) || !def.files.length) return null;
   const cwd = def.cwd || (def.runner === "php-assert" ? "/repo" : "/app");
   const expected = def.expected || "passed";
-  if (def.runner === "encore-vitest") {
-    return ["sh", "-c", `cd ${shq(cwd)} && CI=true encore test ${def.files.map(shq).join(" ")} && echo ${shq(expected)}`];
-  }
-  if (def.runner === "vitest") {
-    const cmd = def.prefix
-      ? `npm --prefix ${shq(def.prefix)} test -- ${def.files.map(shq).join(" ")}`
-      : `npx vitest run ${def.files.map(shq).join(" ")}`;
-    return ["sh", "-c", `cd ${shq(cwd)} && ${cmd} && echo ${shq(expected)}`];
+  if (def.runner === "encore-vitest" || def.runner === "vitest") {
+    const files = def.files.map(shq).join(" ");
+    // encore test: positional files WITHOUT `--` (it runs `npm test -- <args>` itself; see buildVitestRunnerArgv)
+    const run = def.runner === "encore-vitest" ? `CI=true encore test ${files}`
+      : def.prefix ? `npm --prefix ${shq(def.prefix)} test -- ${files}`
+      : `npx vitest run ${files}`;
+    const pins = Array.isArray(def.pins) && def.pins.length ? ` -- ${def.pins.map(shq).join(" ")}` : "";
+    return ["sh", "-c", [
+      `cd ${shq(cwd)}`,
+      `R=$(mktemp /tmp/sr-strict-XXXXXX); L=$(mktemp /tmp/sr-strict-XXXXXX)`,
+      `${run} --reporter=json --outputFile=$R >$L 2>&1; rc=$?`,
+      `node -e ${shq(STRICT_VITEST_PREDICATE)} "$R" "$rc" ${files}${pins}; ok=$?`,
+      `[ $ok -eq 0 ] || tail -20 $L`,
+      `rm -f $R $L`,
+      `[ $ok -eq 0 ] && echo ${shq(expected)}`,
+    ].join("; ")];
   }
   if (def.runner === "php-assert") {
     const parts = def.files.map((f) => `php ${shq(f)}`);
@@ -93,6 +127,8 @@ export function structuredCheckProblem(def) {
     return "cwd must be an absolute path without '..'";
   if (def.prefix !== undefined && (typeof def.prefix !== "string" || !isSafeNonEmptyFile(def.prefix)))
     return "prefix must be a safe relative directory path";
+  if (def.pins !== undefined && (def.runner === "php-assert" || !Array.isArray(def.pins) || !def.pins.length || !def.pins.every((pin) => typeof pin === "string" && STRICT_PIN_RE.test(pin))))
+    return "pins must be a non-empty array of pin ids (P-n.m) on a Vitest runner";
   return null;
 }
 
@@ -104,9 +140,9 @@ export function parseDecomposableCheck(check) {
   if (check.verdict && check.verdict !== "verified") return null;
   if (check.strategy === "baseline-delta") return null;
 
-  // Path A: explicit structured check ({ runner, files, cwd?, prefix? })
+  // Path A: explicit structured check ({ runner, files, cwd?, prefix? }); one with pins runs whole (the batch proves files only)
   if (check.runner !== undefined || check.files !== undefined) {
-    if (structuredCheckProblem(check)) return null;
+    if (structuredCheckProblem(check) || check.pins !== undefined) return null;
     const cwd = check.cwd || (check.runner === "php-assert" ? "/repo" : "/app");
     const prefix = check.prefix || null;
     const steps = check.files.map((file) => ({
@@ -268,7 +304,7 @@ export function extractVitestJson(stdout) {
 
 // Strictly verify per-file outcomes from a Vitest JSON report.
 // Exactly the requested files must appear in report.testResults (no missing files and no unexpected extra files),
-// and each requested file must have >0 assertions, >0 passed, 0 failed, and suite status "passed".
+// and each requested file must have >0 assertions, >0 passed, 0 failed, 0 skipped/todo/pending, and suite status "passed".
 export function verifyVitestJsonReport(report, baseDir, requestedFiles) {
   const passed = new Map();
   const failed = new Map();
@@ -306,6 +342,7 @@ export function verifyVitestJsonReport(report, baseDir, requestedFiles) {
     const totalCount = assertions.length;
     const passedCount = assertions.filter((a) => a?.status === "passed").length;
     const failedCount = assertions.filter((a) => a?.status === "failed").length;
+    const otherCount = totalCount - passedCount - failedCount;
     const durationMs = typeof entry.endTime === "number" && typeof entry.startTime === "number"
       ? Math.max(0, Math.round(entry.endTime - entry.startTime))
       : null;
@@ -313,6 +350,8 @@ export function verifyVitestJsonReport(report, baseDir, requestedFiles) {
       failed.set(file, `${file}: runner reported 0 tests`);
     } else if (failedCount > 0) {
       failed.set(file, `${file}: ${failedCount} of ${totalCount} test(s) failed`);
+    } else if (otherCount > 0) {
+      failed.set(file, `${file}: ${otherCount} of ${totalCount} test(s) skipped, todo or pending`);
     } else if (entry.status !== "passed" || passedCount === 0) {
       failed.set(file, `${file}: suite status ${entry.status ?? "unknown"} (${passedCount}/${totalCount} passed)`);
     } else {
