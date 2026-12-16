@@ -2416,6 +2416,7 @@ export function registerImplTools(tools, H) {
             service,
             checks: defs,
             timeout_sec: Math.max(...defs.map((d) => d.timeout_sec ?? 120)),
+            ceiling,
             php_concurrency: phpConcurrency,
           }, proofBatch);
         }

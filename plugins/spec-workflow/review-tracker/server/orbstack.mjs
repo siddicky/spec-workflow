@@ -1431,7 +1431,7 @@ export function deploymentStore(stateDir) {
   };
   // Pre-execute all distinct decomposable test files for one service on a ready deployment, batching
   // Vitest/Encore files into one runner process and deduplicating repeated PHP/bash steps across claims.
-  const prewarmFileBatch = async (run, { deployment_id: id, service, checks, timeout_sec = 300, php_concurrency = 2 }, batch) => {
+  const prewarmFileBatch = async (run, { deployment_id: id, service, checks, timeout_sec = 300, ceiling = DEFAULT_CLAIM_CHECK_CEILING, php_concurrency = 2 }, batch) => {
     if (!batch || !Array.isArray(checks) || !checks.length) return { executed: 0, batched: 0, solo: 0 };
     const dir = location(run, id);
     const info = metadata(dir);
@@ -1450,6 +1450,7 @@ export function deploymentStore(stateDir) {
       fingerprint,
       steps,
       timeoutSec: timeout_sec,
+      ceiling,
       phpConcurrency: php_concurrency,
       batch,
       execInService: makeContainerExecRunner(dir, info, service),
@@ -1461,7 +1462,7 @@ export function deploymentStore(stateDir) {
   // classify as passed (an execution or infrastructure error) is blocked with gateVerdict's reason. Both judge the
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
-  const check = async (run, params, ceiling, batch) => {
+  const check = async (run, params, ceiling = DEFAULT_CLAIM_CHECK_CEILING, batch) => {
     const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix } = params;
     const argv = synthesizeCheckArgv(params) ?? params.argv;
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
@@ -1483,6 +1484,7 @@ export function deploymentStore(stateDir) {
         fingerprint,
         steps: decomposed.steps,
         timeoutSec: timeout_sec,
+        ceiling,
         batch,
         execInService: makeContainerExecRunner(dir, info, service),
       });

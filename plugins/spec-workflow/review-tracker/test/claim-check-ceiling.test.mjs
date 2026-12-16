@@ -36,17 +36,24 @@ test("short legacy checks preserve the 600-second allowance for later finding ch
   assert.equal(claimCheckCeiling({ runtime, claim_check_ceiling_sec: 180 }), 180);
 });
 
-test("the Vitest batch and its solo retries use the same requested timeout", async () => {
-  const timeouts = [];
-  await prewarmServiceSteps({
-    service: "web", fingerprint: "fixture", batch: new Map(), timeoutSec: 1800,
-    steps: ["one.test.ts", "two.test.ts"].map((file) => ({ kind: "vitest", cwd: "/app", file })),
-    execInService: async (_argv, timeout) => {
-      timeouts.push(timeout);
-      return { stdout: "", exitCode: 1 };
-    },
-  });
-  assert.deepEqual(timeouts, [1800, 1800, 1800]);
+test("Vitest batches scale by file up to the run ceiling while solo retries keep the check timeout", async () => {
+  for (const [files, timeoutSec, ceiling, expectedBatch] of [
+    [2, 1800, 1800, 1800],
+    [8, 120, 600, 240],
+    [8, 120, 180, 180],
+    [40, 120, 1800, 1200],
+  ]) {
+    const timeouts = [];
+    await prewarmServiceSteps({
+      service: "web", fingerprint: "fixture", batch: new Map(), timeoutSec, ceiling,
+      steps: Array.from({ length: files }, (_, i) => ({ kind: "vitest", cwd: "/app", file: `${i}.test.ts` })),
+      execInService: async (_argv, timeout) => {
+        timeouts.push(timeout);
+        return { stdout: "", exitCode: 1 };
+      },
+    });
+    assert.deepEqual(timeouts, [expectedBatch, ...Array(files).fill(timeoutSec)]);
+  }
 });
 
 test("new builds require an explicit ceiling for long checks and legacy builds keep their stored timeout", async (t) => {
