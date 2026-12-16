@@ -356,7 +356,7 @@ export function timeWaitingSection(sum) {
 export const IMPL_TOOLS = [
   "create_impl_run", "route_wave", "assign_lane_iteration", "record_lane_iteration", "assign_lane_attest", "record_lane_attest",
   "assign_wave_merge", "retry_wave_verification", "record_wave_merge", "open_wave_gate", "record_wave_gate", "reset_lane",
-  "resolve_task", "resolve_remote_hold", "close_impl_run", "retry_experiment_capture", "pause_impl_run", "unpause_impl_run", "set_unattended",
+  "resolve_task", "resolve_remote_hold", "close_impl_run", "retry_experiment_capture", "pause_impl_run", "unpause_impl_run", "set_unattended", "set_run_executor",
 ];
 const IMPL_TOOL_RES = IMPL_TOOLS.map((name) => [name, new RegExp(`(?<![a-z_])${name}(?![a-z_])`)]);
 // Steps that need no judgement: the orchestrator only issues the call (and launches the command it returns).

@@ -15,7 +15,7 @@
 // or a worker a chat session launched, is picked up the same way.
 //
 // It only acts when the run is open, unauthorized work is never started (impl_status.unattended must be true, checked every round) and
-// the run is not paused. It never calls close_impl_run, a gate tool, resolve_*, reset_lane, set_unattended or unpause_impl_run itself;
+// the run is not paused. It never calls close_impl_run, a gate tool, resolve_*, reset_lane, set_unattended, set_run_executor or unpause_impl_run itself;
 // the one tracker call it makes beyond the mechanical ones is pause_impl_run, when two decider sessions in a row change nothing.
 //
 // A step that is not mechanical (the wave gate, a task with a replan signal, a lane to reset, a failed merge, a route_wave that needs a
