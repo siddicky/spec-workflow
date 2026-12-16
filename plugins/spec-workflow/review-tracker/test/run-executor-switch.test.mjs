@@ -45,7 +45,7 @@ const step = (n) => `${n}. Write file f${n}
    Falsifying example: f${n} is missing.
 `;
 
-async function setup(t, { steps = 3, laneIterCap = 3, routing = "live" } = {}) {
+async function setup(t, { steps = 3, laneIterCap = 3, routing = "live", attesterModel } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "exec-switch-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, "repo");
@@ -83,10 +83,12 @@ ${ns.map((n) => `- P-${n}.1 f${n} exists`).join("\n")}
     REVIEW_TRACKER_ROUTING_FAKE: JSON.stringify({ complexity: 0, capability: 0, deep: 0.05, stakes: 0.05, confidence: 0.9 }),
     SPEC_WORKFLOW_SETTINGS: path.join(root, "no-settings.json"),
   }, t);
-  const created = await tools.create_impl_run.run({
+  const createArgs = {
     plan_path: planPath, repo, path_env: PATH_ENV, routing, light_gate_max_lines: 0, lane_iter_cap: laneIterCap,
     executor: "agy", executor_model: "gemini-4-neon", executor_effort: "high", attester: "codex",
-  });
+    ...(attesterModel ? { attester_model: attesterModel } : {}),
+  };
+  const created = await tools.create_impl_run.run(createArgs);
   const tracker = path.join(repo, ".spec-ralph", "tracker.json");
   const edit = (fn) => {
     const s = JSON.parse(fs.readFileSync(tracker, "utf8"));
@@ -94,7 +96,7 @@ ${ns.map((n) => `- P-${n}.1 f${n} exists`).join("\n")}
     fs.writeFileSync(tracker, JSON.stringify(s, null, 2));
   };
   const read = () => JSON.parse(fs.readFileSync(tracker, "utf8"));
-  return { tools, repo, created, run_id: created.run_id, edit, read };
+  return { tools, repo, created, createArgs, run_id: created.run_id, edit, read };
 }
 
 // the executor's turn: a commit on the lane branch and a result.json with the checks' outcome
@@ -198,7 +200,7 @@ test("paused run: switch agy -> claude; old lanes keep agy settings, a reset 'ch
 
   // the board and the report show each lane's real executor and the change
   const st = tools.impl_status.run({ run_id });
-  assert.equal(st.executor.executor, "claude");
+  assert.equal(st.executor_settings.executor, "claude");
   assert.equal(st.executor_changes.length, 1);
   const byId = Object.fromEntries(st.lanes.map((l) => [l.id, l]));
   assert.equal(byId[a1.lane_id].executor, "agy");
@@ -221,7 +223,8 @@ test("paused run: switch agy -> claude; old lanes keep agy settings, a reset 'ch
 });
 
 test("a task returned at lane_iter_cap gets a new lane on the new executor (artist-studio T-1)", async (t) => {
-  const ctx = await setup(t, { steps: 1, laneIterCap: 1 });
+  // the 4K run's shape: attester codex with an explicit model
+  const ctx = await setup(t, { steps: 1, laneIterCap: 1, attesterModel: "gpt-6.2-sol" });
   const { tools, run_id } = ctx;
   await tools.route_wave.run({ run_id, candidates: [{ task_id: "T-1" }] });
   const a1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
@@ -233,10 +236,18 @@ test("a task returned at lane_iter_cap gets a new lane on the new executor (arti
 
   // switch to codex: the attester must move off codex in the same call
   const sw = tools.set_run_executor.run({ run_id, executor: "codex", attester: "claude", reason: "agy quota" });
+  assert.equal(sw.change.from.attester_model, "gpt-6.2-sol");
   assert.equal(sw.change.to.attester, "claude");
   assert.equal(sw.change.to.attester_model, null, "attester model not carried across vendors");
   assert.deepEqual(sw.old_executor_lanes, [], "a returned lane is not active");
   assert.equal(sw.change.to.executor_advisor_model, null, "no advisor for a codex executor");
+
+  // a resume with the original arguments (executor agy) keeps the switched settings
+  const resumed = await tools.create_impl_run.run(ctx.createArgs);
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.executor, "codex");
+  assert.equal(resumed.attester, "claude");
+  assert.equal(resumed.executor_changes.length, 1);
 
   const b1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
   assert.notEqual(b1.lane_id, a1.lane_id);
