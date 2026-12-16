@@ -49,6 +49,9 @@ const FLAGS = [
   "executor-model", "executor-effort", "executor-advisor-model", "test-paths",
   // the reproductions a reviewer proposed or the harness verified earlier (see "reproductions" below)
   "repros-file",
+  // rerun_lane_checks: run setup and the plan checks again on the unchanged head --expect-head, with no executor, baseline
+  // or reproductions (an infrastructure failure such as an OOM-killed test database spoiled the iteration's checks)
+  "checks-only", "expect-head",
   // property pins: the model files the delivering task's worktree must start with ({"files": [{"src", "dest"}]})
   "place-file",
   // the recipe's secret files of the lane's repo ({"files": [repo-relative path]}): copied from --repo into a fresh worktree before setup
@@ -1466,6 +1469,40 @@ async function laneIter(flags, outDir, partial) {
   const base_sha = (partial.base_sha = headSha(wt));
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
+
+  if (flags["checks-only"]) {
+    // rerun_lane_checks: nothing but setup and the plan checks, on the head the spoiled iteration left
+    if (fresh) throw new InfraError("checks-only needs the lane's existing worktree");
+    if (conflictBranch) throw new InfraError("checks-only does not run on a conflict lane");
+    if (base_sha !== flags["expect-head"]) throw new InfraError(`checks-only: the worktree head ${base_sha} is not the expected head ${flags["expect-head"]}`);
+    placeSecretFiles(repo, wt, secretFiles);
+    const setupRows = (partial.setup = []);
+    for (const [k, cmd] of setup.entries()) {
+      const log = path.join(outDir, `setup-${k + 1}.log`);
+      setupRows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+    }
+    if (setupRows.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; checks were not run");
+    const environment = environmentReceipt(wt, pathEnv, setup);
+    const headCheckEnv = changedEnv(base_sha, "changed-files.txt");
+    const rows = [];
+    for (const [k, c] of checks.entries()) {
+      const log = path.join(outDir, `check-${k + 1}.log`);
+      const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log }), { revision: base_sha, cwd: wt, environment }));
+      const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
+      if (missing.length) {
+        const reason = `named test file(s) missing after the iteration: ${missing.join(", ")}`;
+        rows.push({ ...row, non_run: reason, missing_tests: missing, acceptance_valid: false, acceptance_reason: `exits without running a test: ${reason}` });
+        continue;
+      }
+      const rule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
+      if (rule?.command === c.cmd && !fs.readFileSync(log, "utf8").split(/\r?\n/).includes(rule.passes_with)) {
+        row.acceptance_valid = false;
+        row.acceptance_reason = "agreed passing observation absent";
+      }
+      rows.push(row);
+    }
+    return { iter, checks_only: true, head_sha: base_sha, setup: setupRows, checks: rows, all_passed: rows.every(checkPassed) };
+  }
 
   // a conflict lane whose tree still holds markers, or whose setup is still owed, runs its setup after the executor
   const scanBase = flags["diff-base"] || base_sha;

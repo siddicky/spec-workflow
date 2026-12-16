@@ -182,7 +182,7 @@ const killRecord = (file) => {
     for (const target of [-Number(m[2]), Number(m[1])]) try { process.kill(target, "SIGKILL"); } catch {}
   } catch {}
 };
-const FORBIDDEN = ["close_impl_run", "open_wave_gate", "record_wave_gate", "resolve_task", "resolve_remote_hold", "reset_lane", "set_unattended", "set_run_executor", "unpause_impl_run", "pause_impl_run", "retry_wave_verification", "adjudicate", "attest"];
+const FORBIDDEN = ["close_impl_run", "open_wave_gate", "record_wave_gate", "resolve_task", "resolve_remote_hold", "reset_lane", "set_unattended", "set_run_executor", "unpause_impl_run", "pause_impl_run", "retry_wave_verification", "adjudicate", "attest", "set_wave_cap", "rerun_lane_checks"];
 const ALLOWED = new Set(["route_wave", "assign_lane_iteration", "record_lane_iteration", "assign_lane_attest", "record_lane_attest", "assign_wave_merge", "record_wave_merge"]);
 
 // The fake decider: what the headless session does, as a node script that calls the tracker tools the way the model would (the server
