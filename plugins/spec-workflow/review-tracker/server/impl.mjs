@@ -5329,7 +5329,7 @@ export function registerImplTools(tools, H) {
   const toolingLines = (s, lane) => {
     const out = [];
     const setup = repoOf(s, laneRepo(s, lane)).setup_cmds ?? [];
-    out.push(setup.length ? `- The harness ran dependency setup in this worktree: ${setup.map((c) => `\`${c}\``).join(", ")} (see the setup log if something is missing; install more yourself as needed).` : "- No dependency setup was configured; install whatever the task needs yourself.");
+    out.push(setup.length ? `- The harness ran dependency setup in this worktree: ${setup.map((c) => `\`${c}\``).join(", ")} (see the setup log if something is missing; install more yourself as needed).${lane.conflict_branch ? " While the worktree holds conflict markers the setup waits until after you finish; the harness says so below when it did." : ""}` : "- No dependency setup was configured; install whatever the task needs yourself.");
     const servers = Object.keys(s.qa_mcp_servers ?? {});
     if (servers.length) out.push(`- MCP servers for this lane: ${servers.join(", ")} (tools named mcp__<server>__*; load them with ToolSearch if they are deferred). Playwright runs headless with a private browser profile, so concurrent lanes do not interfere.`);
     out.push("- Use the LSP tool and the project's own type-checker, linter and test runner before you stop; fix what they report.");
@@ -5392,6 +5392,14 @@ export function registerImplTools(tools, H) {
       out.push("");
       out.push("## Merge conflict to resolve");
       out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started and left conflict markers (see \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
+      const prior = lastResult && isPlainObj(lastResult.conflict) ? lastResult.conflict : null;
+      if (prior && typeof prior.failure === "string" && prior.failure) {
+        const still = Array.isArray(prior.unresolved) ? prior.unresolved.filter((f) => typeof f === "string") : [];
+        out.push("", `### Previous attempt (iteration ${lastResult.iter}) did not finish the merge`, prior.failure);
+        if (still.length) out.push("Still conflicted:", ...still.map((f) => `- \`${f}\``));
+        const failedSetup = Array.isArray(lastResult.setup) ? lastResult.setup.find((r) => isPlainObj(r) && (r.exit !== 0 || r.timed_out)) : null;
+        if (failedSetup?.log) out.push("```", logTail(failedSetup.log), "```");
+      }
     }
     if (lastResult) {
       if (lane.history.find((h) => h.iter === lastResult.iter)?.empty_diff)
@@ -6128,6 +6136,13 @@ export function registerImplTools(tools, H) {
       return { ok: false, reason: "malformed result.json (check_inputs_modified must be an array)" };
     if (r.test_files_changed !== undefined && r.test_files_changed !== null && (!isPlainObj(r.test_files_changed) || ["modified", "deleted", "added"].some((k) => r.test_files_changed[k] !== undefined && !Array.isArray(r.test_files_changed[k]))))
       return { ok: false, reason: "malformed result.json (test_files_changed must be an object of arrays)" };
+    if (r.conflict !== undefined && r.conflict !== null) {
+      if (!isPlainObj(r.conflict) || (r.conflict.failure !== undefined && r.conflict.failure !== null && typeof r.conflict.failure !== "string") || (r.conflict.unresolved !== undefined && !Array.isArray(r.conflict.unresolved)))
+        return { ok: false, reason: "malformed result.json (conflict must be an object with a string failure and an unresolved array)" };
+      // the runner skips setup and the baselines before the executor only for a lane resolving a merge conflict
+      if (!lane.conflict_branch)
+        return { ok: false, reason: `result.json skipped setup and baselines before the executor for a merge conflict, but lane ${lane.id} has no conflict branch` };
+    }
     if (typeof r.head_sha !== "string" || !r.head_sha)
       return { ok: false, reason: "result.json has no head_sha" };
     if (r.head_sha.includes("\0"))
@@ -6685,16 +6700,18 @@ export function registerImplTools(tools, H) {
       // signal: the agy executor exits 1 on iterations that committed and were attested FIXED. A lane whose whole diff is
       // empty keeps the empty-diff rules below; a conflict lane may legitimately commit nothing.
       const executorFailure = executorRunFailure(r, preLane);
+      // a merge conflict left unresolved, or a setup that failed on the resolved tree: no check ran, the iteration fails
+      const conflictFailure = isPlainObj(r.conflict) && typeof r.conflict.failure === "string" && r.conflict.failure ? r.conflict : null;
       // host reproduction rows that do not judge this iteration: blocked (could not start on this machine), or any host
       // run of a run whose reproductions are judged in the container (a result from an older lane-iter)
       const allPassed = hostAllPassed(pre, r);
       // reproductions judged in the container run first: one that does not pass there holds the lane's other container
       // checks back, as a failing host reproduction row does in a run judged on the host
       const attempt = fixAttempt(preLane, r.iter);
-      const fixTarget = pre.repro_container?.on ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
+      const fixTarget = pre.repro_container?.on && !conflictFailure ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
       const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
       const reprosPass = !fixTarget || verifiedRepros(preTask).every((rep) => reproRuns.find((run) => run.id === rep.id)?.class === "passed");
-      const pendingClaims = pre.runtime && allPassed && reprosPass && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c))
+      const pendingClaims = pre.runtime && allPassed && reprosPass && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c))
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
@@ -6813,6 +6830,10 @@ export function registerImplTools(tools, H) {
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
         // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
         ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
+        ...(conflictFailure ? [{
+          ac: "merge conflict", cmd: `git merge ${lane.conflict_branch}`, exit: null, reason: conflictFailure.failure,
+          ...(Array.isArray(conflictFailure.unresolved) && conflictFailure.unresolved.length ? { files: conflictFailure.unresolved.filter((f) => typeof f === "string") } : {}),
+        }] : []),
       ];
 
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty

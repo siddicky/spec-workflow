@@ -1201,6 +1201,72 @@ function prepareWorktree({ repo, wt, branch, base, conflictBranch }) {
   return fresh;
 }
 
+// ---- conflict lanes: setup waits until the executor has resolved the merge
+//
+// A conflict lane's worktree holds a merge with conflict markers. The recipe's setup commands (code generators, type
+// builds) cannot parse such a tree, so while it has markers the setup, the agreed-rule baseline and the baseline checks
+// are skipped before the executor, and the setup runs after it once the markers are gone. A marker file in the
+// worktree's own git directory says the setup is still owed, so a later iteration of the same worktree runs it too.
+
+const MARKER_SCAN_MAX_BYTES = 8 * 1024 * 1024;
+const OPEN_MARKER = /^<{7}(?: |$)/m;
+const CLOSE_MARKER = /^>{7}(?: |$)/m;
+
+// The worktree's file saying its setup is still owed (a per-worktree git path, never committed).
+export function setupOwedFile(wt) {
+  return path.resolve(wt, git(wt, ["rev-parse", "--git-path", "spec-ralph-setup-owed"]).out);
+}
+
+// Whether a file holds a conflict hunk: an opening and a closing marker line. A missing, binary or very large file has none.
+export function hasConflictMarkers(file) {
+  let st;
+  try {
+    st = fs.lstatSync(file);
+  } catch {
+    return false;
+  }
+  if (!st.isFile() || st.size > MARKER_SCAN_MAX_BYTES) return false;
+  const buf = fs.readFileSync(file);
+  if (buf.includes(0)) return false;
+  const text = buf.toString("utf8");
+  return OPEN_MARKER.test(text) && CLOSE_MARKER.test(text);
+}
+
+// The paths git still lists as unmerged (sorted, distinct).
+export function unmergedPaths(wt) {
+  const out = git(wt, ["diff", "--name-only", "-z", "--diff-filter=U"]).out;
+  return [...new Set(out.split("\0").filter(Boolean))].sort();
+}
+
+/**
+ * The files of a conflict lane that still hold conflict markers: among the unmerged paths and the files that differ
+ * from `since` (committed or not), so markers an earlier iteration committed are found too.
+ * @returns {{unmerged: string[], markers: string[]}}
+ */
+export function conflictState(wt, since) {
+  const unmerged = unmergedPaths(wt);
+  const changed = git(wt, ["diff", "--name-only", "-z", "--no-renames", since], [0]).out.split("\0").filter(Boolean);
+  const markers = [...new Set([...unmerged, ...changed])].filter((f) => hasConflictMarkers(path.join(wt, f))).sort();
+  return { unmerged, markers };
+}
+
+const conflictFiles = ({ unmerged, markers }) => [...new Set([...unmerged, ...markers])].sort();
+
+function conflictSection(conflict) {
+  const lines = ["", "## Merge conflict state (measured by the harness before you started)"];
+  if (conflict.files.length) {
+    lines.push("These files still hold conflict markers or unmerged changes:");
+    for (const f of conflict.files) lines.push(`- \`${f}\``);
+  } else {
+    lines.push("No file holds conflict markers now, but the dependency setup has not succeeded on the resolved tree yet. Fix what made it fail (the previous attempt names the command and its log).");
+  }
+  lines.push(
+    "The code does not parse while markers remain, so the harness skipped the dependency setup, the agreed-rule baseline and the baseline checks before you started. Install what you need yourself.",
+    "When you finish, the harness looks for markers again. If none remain it stages and commits the resolution, runs the setup, then the checks. If any remain, the iteration fails and names the files.",
+  );
+  return lines.join("\n") + "\n";
+}
+
 const NODE_MODULES = Buffer.from("node_modules");
 const SLASH = 0x2f;
 
@@ -1395,20 +1461,45 @@ async function laneIter(flags, outDir, partial) {
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
-  const setupResults = (partial.setup = []);
-  if (fresh || iter === 1) {
-    placeSecretFiles(repo, wt, secretFiles);
+  // a conflict lane whose tree still holds markers, or whose setup is still owed, runs its setup after the executor
+  const scanBase = flags["diff-base"] || base_sha;
+  const owedFile = conflictBranch ? setupOwedFile(wt) : null;
+  const preState = conflictBranch ? conflictState(wt, scanBase) : null;
+  const deferSetup = Boolean(conflictBranch) && (conflictFiles(preState).length > 0 || fs.existsSync(owedFile));
+  const runSetup = async (phase) => {
+    const rows = [];
     for (const [k, cmd] of setup.entries()) {
-      const log = path.join(outDir, `setup-${k + 1}.log`);
-      setupResults.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      const log = path.join(outDir, `setup${phase}-${k + 1}.log`);
+      rows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
     }
+    return rows;
+  };
+  const setupFailed = (rows) => rows.some((r) => r.exit !== 0 || r.timed_out);
+
+  let setupResults = (partial.setup = []);
+  let conflict = null;
+  if (deferSetup) {
+    if (fresh || iter === 1) placeSecretFiles(repo, wt, secretFiles);
+    // owed until a setup succeeds on the resolved tree
+    if (setup.length) fs.writeFileSync(owedFile, `${new Date().toISOString()} iter ${iter}\n`);
+    conflict = partial.conflict = {
+      branch: conflictBranch,
+      files: conflictFiles(preState),
+      skipped_before_executor: ["setup", "review_baseline", "base_checks"],
+    };
+    prompt += conflictSection(conflict);
+  } else if (fresh || iter === 1) {
+    placeSecretFiles(repo, wt, secretFiles);
+    setupResults = partial.setup = await runSetup("");
+    if (owedFile && !setupFailed(setupResults)) fs.rmSync(owedFile, { force: true });
   }
 
-  if (setupResults.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; baseline and executor were not run");
-  const environment = environmentReceipt(wt, pathEnv, setup);
+  if (setupFailed(setupResults)) throw new InfraError("environment setup failed; baseline and executor were not run");
+  const environment = conflict ? null : environmentReceipt(wt, pathEnv, setup);
   const baseCheckEnv = changedEnv(base_sha, "changed-files-base.txt");
   const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
-  if (reviewRule) {
+  // (a conflict lane's pre-executor tree does not parse: its agreed-rule baseline is skipped; the passing observation is still required)
+  if (reviewRule && !conflict) {
     const check = checks.find((entry) => entry.cmd === reviewRule.command);
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
     const log = path.join(outDir, "agreed-baseline.log");
@@ -1422,7 +1513,7 @@ async function laneIter(flags, outDir, partial) {
   // Baseline: the lane's checks on the code as it was before the executor touched it. A check that
   // already passes here cannot prove the change; the executor is told so in its prompt.
   let base_checks = null;
-  if (flags.baseline === "1") {
+  if (flags.baseline === "1" && !conflict) {
     base_checks = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
@@ -1457,7 +1548,7 @@ async function laneIter(flags, outDir, partial) {
   prompt += reproText;
   // the executor reads the prompt plus the harness's Baseline and Reproductions sections; without either the file is used as given
   let effectivePrompt = promptFile;
-  if (base_checks || reproText || placeList.length) {
+  if (base_checks || reproText || placeList.length || conflict) {
     effectivePrompt = path.join(outDir, "prompt.effective.md");
     fs.writeFileSync(effectivePrompt, prompt);
   }
@@ -1499,9 +1590,46 @@ async function laneIter(flags, outDir, partial) {
   await stopRecorded(childPidfile);
   await haltIfStopping();
 
+  const diffBase = flags["diff-base"] || base_sha;
+  const executorFields = {
+    iter,
+    executor_started_at: executorStartedAt,
+    executor_finished_at: executorFinishedAt,
+    executor_exit: run.exit,
+    executor_timed_out: run.timed_out || run.exit === 124,
+  };
+  if (conflict) {
+    // checked before commitWork: its `git add -A` and commit would conclude the merge with the markers in it
+    const post = conflictState(wt, scanBase);
+    if (post.markers.length) {
+      // the merge (and the executor's edits) stay in progress for the next iteration; nothing is committed
+      conflict.unresolved = post.markers;
+      conflict.failure = `conflict markers remain in ${post.markers.join(", ")}; setup and checks were not run`;
+      const head_sha = headSha(wt);
+      return {
+        ...executorFields, committed: false, base_sha, head_sha, setup: [], conflict, checks: [], all_passed: false,
+        ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+      };
+    }
+    // resolved: the setup runs now, on the tree the checks will use (unmerged entries are staged by commitWork)
+    if (fs.existsSync(owedFile)) {
+      setupResults = partial.setup = await runSetup("-post");
+      conflict.setup_after_executor = true;
+      if (!setupFailed(setupResults)) fs.rmSync(owedFile, { force: true });
+    }
+  }
+
   const committed = commitWork(wt, branch, iter, secretFiles);
   const head_sha = headSha(wt);
-  const diffBase = flags["diff-base"] || base_sha;
+  if (conflict && setupFailed(setupResults)) {
+    // the resolution is kept (committed), the setup stays owed and runs after the next iteration's executor
+    const bad = setupResults.find((r) => r.exit !== 0 || r.timed_out);
+    conflict.failure = `environment setup failed after the conflict was resolved: \`${bad.cmd}\` ${bad.timed_out ? "timed out" : `exited ${bad.exit}`} (log ${bad.log}); checks were not run`;
+    return {
+      ...executorFields, committed, base_sha, head_sha, setup: setupResults, conflict, checks: [], all_passed: false,
+      ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+    };
+  }
   const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
@@ -1535,7 +1663,8 @@ async function laneIter(flags, outDir, partial) {
     head_sha,
     setup: setupResults,
     ...(base_checks && { base_checks }),
-    ...(reviewRule && { review_baseline: partial.review_baseline }),
+    ...(reviewRule && partial.review_baseline && { review_baseline: partial.review_baseline }),
+    ...(conflict && { conflict }),
     ...(repro && { repros: repro.outcomes }),
     ...(partial.placed && { placed: partial.placed }),
     checks: results,
