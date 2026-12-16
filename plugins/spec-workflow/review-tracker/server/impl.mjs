@@ -1737,6 +1737,10 @@ export function normaliseReproPath(raw) {
   return { file: f };
 }
 
+// A host reproduction row that does not judge the iteration: one that could not start on this machine (blocked), or any
+// host run (not a deletion) in a run whose reproductions are judged in the container.
+export const hostReproSkipped = (s, c) => Boolean(c?.repro) && (Boolean(c.blocked) || (s?.repro_container?.on === true && !c.non_run));
+
 // A CMD is one line that names the file it runs (its path, its name or directory, or its stem): a command that names
 // nothing of the file runs more than that file, and its failure would say nothing about the defect.
 export function reproCmdProblem(cmd, file) {
@@ -3066,6 +3070,9 @@ export function registerImplTools(tools, H) {
   };
   // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
   const checkOk = (c) => c.acceptance_valid !== false && !c.non_run && (c.exit === 0 || c.delta_ok === true);
+  // lane-iter's all_passed, without the host reproduction rows that do not judge the iteration
+  const hostAllPassed = (s, r) => r.all_passed === true
+    || (r.checks.some((c) => hostReproSkipped(s, c)) && r.checks.filter((c) => !hostReproSkipped(s, c)).every(checkOk));
   const SHOW_SIGS = 20;
   const sigList = (sigs) => `${sigs.slice(0, SHOW_SIGS).map((x) => `- ${x}`).join("\n")}${sigs.length > SHOW_SIGS ? `\n- ... and ${sigs.length - SHOW_SIGS} more` : ""}`;
 
@@ -5677,7 +5684,9 @@ export function registerImplTools(tools, H) {
       last_run: r.last_run ?? null, reject_reason: r.reject_reason ?? null,
     }));
     const file = path.join(outDir, "repros.json");
-    fs.writeFileSync(file, JSON.stringify({ repros: rows }, null, 2) + "\n");
+    // judge "container": the tracker reruns verified reproductions in the approved service (runRepros), so lane-iter never
+    // runs them on the host, whose runtime may not be the recipe's (a host PHP 7.4 for a PHPUnit that needs 8.4)
+    fs.writeFileSync(file, JSON.stringify({ judge: s.repro_container?.on ? "container" : "host", repros: rows }, null, 2) + "\n");
     const ids = (st) => reps.filter((r) => r.status === st).map((r) => r.id);
     return { file, to_verify: ids("proposed"), carried: ids("verified"), not_kept: ids("rejected") };
   }
@@ -5687,7 +5696,7 @@ export function registerImplTools(tools, H) {
   // for the attester until an attestation answers it (attestFlags). Returns {history, answer} or null when there is nothing to say.
   function applyReproResults(s, lane, task, r) {
     if (!reproOn(s) || !Array.isArray(r.repros) || !r.repros.length) return null;
-    const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], edited: [], deleted: [] };
+    const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], blocked: [], edited: [], deleted: [] };
     for (const x of r.repros) {
       const rep = (task.repros ?? []).find((q) => q.id === x.id);
       // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
@@ -5710,7 +5719,12 @@ export function registerImplTools(tools, H) {
       if (rep.status !== "verified") continue;
       if (x.restored) out.restored.push(rep.id);
       const row = (r.checks ?? []).find((c) => c.repro === rep.id);
-      if (row && !s.repro_container?.on) {
+      if (row?.blocked && !s.repro_container?.on) {
+        // it could not start on this machine: no test ran, so it neither passed nor failed (a passing credit stays withdrawn)
+        rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: null, blocked: row.blocked };
+        rep.passed = null;
+        out.blocked.push(rep.id);
+      } else if (row && !s.repro_container?.on) {
         const ok = checkOk(row);
         rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: ok };
         if (ok) {
@@ -5769,7 +5783,10 @@ export function registerImplTools(tools, H) {
         }
         // a behavioral test: the row passes only when the command exits 0 and the check runner read a count of at least
         // one test that ran from its output (check-delta's checkResult)
-        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [{ id: `${t.id}/${rep.id}`, lane: lane.id }], check_kind: "behavioral_test", require_ran: true });
+        // container_only: a run that judges reproductions in the container never runs this row on the host (wave-merge reports
+        // it unrun); its merge receipt from the approved service alone decides it (reproMergeResults)
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [{ id: `${t.id}/${rep.id}`, lane: lane.id }], check_kind: "behavioral_test", require_ran: true,
+          ...(s.repro_container?.on ? { container_only: true } : {}) });
       }
     }
     return rows;
@@ -5847,7 +5864,11 @@ export function registerImplTools(tools, H) {
         const task = s.tasks.find((t) => t.id === tid);
         const rep = (task?.repros ?? []).find((q) => q.id === rid);
         if (!rep) continue;
-        const hostPassed = checkOk(c);
+        // a reproduction-only row of a container-judged run is decided by its container receipt alone: its host result (none
+        // from a current wave-merge, or a runtime the host lacks from an older one) says nothing
+        const containerOnly = Boolean(proof) && s.repro_container?.on === true && !c.ac && Boolean(c.repro);
+        if (containerOnly) Object.assign(c, { exit: 0, acceptance_valid: true, host_skipped: c.host_skipped ?? "judged in the container" });
+        const hostPassed = containerOnly || checkOk(c);
         let reason = null;
         if (proof && rep.status === "verified") {
           const run = proof.runs.get(x.id);
@@ -6611,7 +6632,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester.",
+      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -6637,7 +6658,16 @@ export function registerImplTools(tools, H) {
       const preLr = laneRepo(pre, preLane);
       const preRepo = repoPath(pre, preLr);
       const anc = receipt.anc;
-      const pendingClaims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
+      // host reproduction rows that do not judge this iteration: blocked (could not start on this machine), or any host
+      // run of a run whose reproductions are judged in the container (a result from an older lane-iter)
+      const allPassed = hostAllPassed(pre, r);
+      // reproductions judged in the container run first: one that does not pass there holds the lane's other container
+      // checks back, as a failing host reproduction row does in a run judged on the host
+      const attempt = fixAttempt(preLane, r.iter);
+      const fixTarget = pre.repro_container?.on ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
+      const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
+      const reprosPass = !fixTarget || verifiedRepros(preTask).every((rep) => reproRuns.find((run) => run.id === rep.id)?.class === "passed");
+      const pendingClaims = pre.runtime && allPassed && reprosPass && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c))
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
@@ -6654,9 +6684,6 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`lane ${preLane.id}: failed to compute authoritative git diff facts: ${err?.message ?? err}`);
         }
       }
-      const attempt = fixAttempt(preLane, r.iter);
-      const fixTarget = pre.repro_container?.on ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
-      const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
       const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
@@ -6755,7 +6782,7 @@ export function registerImplTools(tools, H) {
         ...reproFailures.map((f) => ({ ac: `repro ${f.id}`, cmd: verifiedRepros(task).find((item) => item.id === f.id).cmd, exit: 1, reason: f.reason })),
         // a check that ran no test (a missing named test file, a deleted reproduction, a runner that skipped everything) fails
         // the iteration and says why, so the answer and the next prompt name the missing test
-        ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason || c.non_run ? { reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status } : {}), ...(c.missing_tests?.length ? { missing_tests: c.missing_tests } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
+        ...r.checks.filter((c) => !checkOk(c) && !hostReproSkipped(s, c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason || c.non_run ? { reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status } : {}), ...(c.missing_tests?.length ? { missing_tests: c.missing_tests } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
         // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
         ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
@@ -6767,6 +6794,8 @@ export function registerImplTools(tools, H) {
       // an empty diff with a failing check is a different case from a step already on base: the executor did nothing
       // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
       const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
+      // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
+      const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
       lane.history.push({
         ...attemptEvidence,
         ...(runtimeEvidence ? { runtime_evidence: runtimeEvidence } : {}),
@@ -6774,7 +6803,7 @@ export function registerImplTools(tools, H) {
         ts: H.nowIso(),
         executor_exit: r.executor_exit,
         executor_timed_out: r.executor_timed_out === true,
-        all_passed: r.all_passed === true && !failing.length,
+        all_passed: allPassed && !failing.length,
         head_sha: r.head_sha,
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
@@ -6783,19 +6812,29 @@ export function registerImplTools(tools, H) {
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),
         ...(emptyDiff ? { empty_diff: true } : {}),
+        ...(reproBlocked.length ? { repro_blocked: reproBlocked } : {}),
       });
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = applyReproResults(s, lane, task, r);
       if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
       let next;
-      if (r.all_passed === true && !failing.length && emptyDiff) {
+      if (allPassed && !failing.length && emptyDiff) {
         lane.status = "returned";
         task.status = "returned";
         task.last_branch = lane.branch;
         const why = `empty diff: the step may already be on base; \`resolve_task ${task.id} on_base\` if so, or re-plan`;
         note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
         next = `returned to routing (${why})`;
-      } else if (r.all_passed === true && !failing.length) {
+      } else if (reproBlocked.length) {
+        // a reproduction that cannot start here can never be shown passing by another iteration (the executor may not change
+        // its command), and attesting without it would credit the fix unrun: the task goes back to routing with the reason
+        lane.status = "returned";
+        task.status = "returned";
+        task.last_branch = lane.branch;
+        const why = `reproduction ${reproBlocked.map((b) => b.id).join(", ")} could not start on the host (${reproBlocked[0].reason})`;
+        note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
+        next = `returned to routing (${why}; fix the host runtime or the reproduction's command with disposition_repro, then route the task again)`;
+      } else if (allPassed && !failing.length) {
         lane.status = "attesting";
         next = "assign_lane_attest";
       } else if (emptyDiff && lastEmpty) {
@@ -6834,6 +6873,7 @@ export function registerImplTools(tools, H) {
         ...(lane.facts.jev_skipped ? { jev_skipped: lane.facts.jev_skipped } : {}),
         ...(lane.facts.heuristic_review ? { test_edit_pass: "heuristic" } : {}),
         ...(reproOut ? { repros: reproOut.answer } : {}),
+        ...(reproBlocked.length ? { repro_blocked: reproBlocked } : {}),
         lane_status: lane.status,
         task_status: task.status,
         next,
@@ -7618,7 +7658,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. The tracker runs configured runtime checks automatically. For a manual claim due at this merge, run_claim_check on the merged target before recording. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
+      "Record the wave merge from wave-merge's result.json. The tracker runs configured runtime checks automatically. For a manual claim due at this merge, run_claim_check on the merged target before recording. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. In a run that judges reproductions in the container, a reproduction-only merge row is not run on the host (container_only): its merge receipt from the approved service alone decides it. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -9791,7 +9831,7 @@ export function registerImplTools(tools, H) {
     const containerFailed = new Set((row.container_failures ?? []).map((f) => f.claim));
     const foreign = [...containerFailed].find((claim) => !reproIds.has(claim));
     if (foreign) throw new ToolError(`lane ${lane.id}: the recorded iteration failed ${foreign} in the container`);
-    const hostRedRepro = checks.find((c) => c.repro && !checkOk(c));
+    const hostRedRepro = checks.find((c) => c.repro && !checkOk(c) && !hostReproSkipped(s, c));
     if (s.runtime && hostRedRepro)
       throw new ToolError(`lane ${lane.id}: reproduction ${hostRedRepro.repro} failed on the host in the recorded iteration (${hostFailure(hostRedRepro)}), so its container checks never ran; re-run the lane`);
     const receiptOk = (claim) => {
