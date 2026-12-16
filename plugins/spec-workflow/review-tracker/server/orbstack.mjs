@@ -1463,7 +1463,7 @@ export function deploymentStore(stateDir) {
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
   const check = async (run, params, ceiling = DEFAULT_CLAIM_CHECK_CEILING, batch) => {
-    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix } = params;
+    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false } = params;
     const argv = synthesizeCheckArgv(params) ?? params.argv;
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
     if (problem) throw new Error(problem);
@@ -1731,6 +1731,12 @@ export function deploymentStore(stateDir) {
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     // Only an executed exit-zero run that verified may stand in for a later identical check.
     if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
+    // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
+    // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
+    if (return_output && outcome !== "verified" && seen?.output) {
+      const scrub = seen.redactForStorage ?? ((value) => redact(value, composeModel(dir)));
+      return { ...receipt, output_tail: outputTail(seen.output, scrub) };
+    }
     return receipt;
   };
   const writeRepro = (run, input, result, info, exit = null) => {
@@ -1939,6 +1945,14 @@ export function runtimeConfig(value, ToolError) {
   return value;
 }
 
+// The last OUTPUT_TAIL_CHARS of each stream of a check, each redacted: {stdout, stderr, truncated}.
+export const OUTPUT_TAIL_CHARS = 4000;
+export function outputTail({ stdout = "", stderr = "" } = {}, scrub = (value) => value) {
+  const cut = (text) => { const t = String(text ?? ""); return t.length > OUTPUT_TAIL_CHARS ? t.slice(-OUTPUT_TAIL_CHARS) : t; };
+  return { stdout: scrub(cut(stdout)), stderr: scrub(cut(stderr)),
+    truncated: String(stdout ?? "").length > OUTPUT_TAIL_CHARS || String(stderr ?? "").length > OUTPUT_TAIL_CHARS };
+}
+
 // startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
 export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, requireFormat, ToolError }) {
   const string = { type: "string" };
@@ -1946,11 +1960,11 @@ export function registerDeploymentTools(tools, { store, startDeployment, claimCh
     start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
       { lane_id: string, compose_file: string, recipe: { type: "object" } }, [],
       (p) => startDeployment(p)],
-    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
+    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`. A check that does not verify (blocked or contradicted) also answers with `output_tail` {stdout, stderr, truncated}: the last 4000 characters of each stream, redacted; it is not stored in the receipt.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
         observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" }, artifact_path: string,
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
-      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p, claimCheckCeiling?.(p.run_id))],
+      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, { ...p, return_output: true }, claimCheckCeiling?.(p.run_id))],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
       { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],
     stop_deployment: ["Tear down one run-owned deployment. Safe to retry following a failure or server restart.",
