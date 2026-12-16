@@ -1257,11 +1257,17 @@ function conflictSection(conflict) {
   if (conflict.files.length) {
     lines.push("These files still hold conflict markers or unmerged changes:");
     for (const f of conflict.files) lines.push(`- \`${f}\``);
+  } else if (conflict.setup_failed_before_executor) {
+    lines.push("No file holds conflict markers, but the dependency setup failed on this tree before you started:");
+    for (const r of conflict.setup_failed_before_executor) lines.push(`- \`${r.cmd}\` ${r.timed_out ? "timed out" : `exited ${r.exit}`} (log ${r.log})`);
+    lines.push("Fix what makes it fail.");
   } else {
     lines.push("No file holds conflict markers now, but the dependency setup has not succeeded on the resolved tree yet. Fix what made it fail (the previous attempt names the command and its log).");
   }
   lines.push(
-    "The code does not parse while markers remain, so the harness skipped the dependency setup, the agreed-rule baseline and the baseline checks before you started. Install what you need yourself.",
+    conflict.setup_failed_before_executor
+      ? "The harness skipped the agreed-rule baseline and the baseline checks before you started. Install what you need yourself."
+      : "The code does not parse while markers remain, so the harness skipped the dependency setup, the agreed-rule baseline and the baseline checks before you started. Install what you need yourself.",
     "When you finish, the harness looks for markers again. If none remain it stages and commits the resolution, runs the setup, then the checks. If any remain, the iteration fails and names the files.",
   );
   return lines.join("\n") + "\n";
@@ -1492,6 +1498,19 @@ async function laneIter(flags, outDir, partial) {
     placeSecretFiles(repo, wt, secretFiles);
     setupResults = partial.setup = await runSetup("");
     if (owedFile && !setupFailed(setupResults)) fs.rmSync(owedFile, { force: true });
+    if (conflictBranch && setupFailed(setupResults)) {
+      // a conflict lane whose inherited resolution does not build (no markers left): the executor is the one to fix it, so
+      // the setup becomes owed and runs after the executor, as for a tree with markers
+      fs.writeFileSync(owedFile, `${new Date().toISOString()} iter ${iter}\n`);
+      conflict = partial.conflict = {
+        branch: conflictBranch,
+        files: [],
+        skipped_before_executor: ["review_baseline", "base_checks"],
+        setup_failed_before_executor: setupResults.filter((r) => r.exit !== 0 || r.timed_out).map((r) => ({ cmd: r.cmd, exit: r.exit, timed_out: r.timed_out, log: r.log })),
+      };
+      prompt += conflictSection(conflict);
+      setupResults = partial.setup = [];
+    }
   }
 
   if (setupFailed(setupResults)) throw new InfraError("environment setup failed; baseline and executor were not run");

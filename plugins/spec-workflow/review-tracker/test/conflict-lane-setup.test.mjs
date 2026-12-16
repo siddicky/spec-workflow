@@ -271,3 +271,122 @@ test("tracker: a receipt that skipped setup for a conflict is refused on a lane 
   t.mock.restoreAll();
   await assert.rejects(record(t, { ...unresolved, conflict: "yes" }, { conflict_branch: "side-b" }), /malformed result\.json \(conflict/);
 });
+
+// ---- a rerun of the same iteration on the same worktree (reset_lane then assign_lane_iteration: AC-14 L-23's path)
+
+test("a second launch of the same iteration on the reused worktree defers setup again and finishes", (t) => {
+  const f = fixture(t);
+  const first = laneIter(f, { executor: LEAVE });
+  assert.deepEqual(first.result.conflict.unresolved, ["f.txt"]);
+  // the earlier launch's error result and setup logs stay in the out dir, as L-23's iter-1 does
+  fs.writeFileSync(path.join(first.outDir, "result.json"), JSON.stringify({ iter: 1, setup: [{ cmd: "gen", exit: 1 }], error: "environment setup failed; baseline and executor were not run" }));
+  fs.writeFileSync(path.join(first.outDir, "setup-1.log"), "error: Expected '{', got 'interface'\n");
+  const again = laneIter(f, { executor: RESOLVE });
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.result.error, undefined);
+  assert.deepEqual(again.result.conflict.files, ["f.txt"]);
+  assert.match(again.result.setup[0].log, /setup-post-1\.log$/);
+  assert.equal(runs(f), 1);
+  assert.equal(again.result.all_passed, true);
+  assert.equal(merging(f), false);
+});
+
+// ---- a later lane of a returned conflict task: a fresh worktree from the earlier lane's branch, with --conflict-branch again
+
+function continueFrom(f, branch, executor) {
+  const outDir = path.join(f.dir, "cont");
+  const wt = path.join(f.dir, "wt2");
+  const r = spawnSync(process.execPath, [
+    LANE_ITER, "--repo", f.repo, "--worktree", wt, "--branch", "lane-b", "--base", branch, "--conflict-branch", "side-b",
+    "--prompt-file", f.promptFile, "--checks-file", f.checksFile, "--setup-file", f.setupFile,
+    "--out-dir", outDir, "--iter", "1", "--path-env", process.env.PATH, "--hooks-dir", HOOKS, "--diff-base", f.base,
+  ], { encoding: "utf8", env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: executor }, timeout: 120_000 });
+  return { status: r.status, stderr: r.stderr, outDir, wt, result: JSON.parse(fs.readFileSync(path.join(outDir, "result.json"), "utf8")) };
+}
+
+test("a continuing lane whose branch committed the markers finds them through the no-op merge", (t) => {
+  const f = fixture(t);
+  laneIter(f, { executor: "git add -A && git -c user.email=f@localhost -c user.name=F commit -qm 'keep markers'" });
+  const next = continueFrom(f, "lane-a", RESOLVE);
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(next.result.conflict.files, ["f.txt"]);
+  assert.equal(next.result.all_passed, true);
+  assert.equal(runs(f), 1);
+});
+
+test("a continuing lane whose branch holds a resolution that does not build runs the executor, then the setup", (t) => {
+  const f = fixture(t);
+  laneIter(f, { executor: "printf 'broken\\n' > f.txt" });
+  const next = continueFrom(f, "lane-a", RESOLVE);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(next.result.error, undefined);
+  assert.deepEqual(next.result.conflict.files, []);
+  assert.equal(next.result.conflict.setup_failed_before_executor[0].exit, 1);
+  assert.deepEqual(next.result.conflict.skipped_before_executor, ["review_baseline", "base_checks"]);
+  assert.match(next.result.setup[0].log, /setup-post-1\.log$/);
+  assert.equal(next.result.all_passed, true);
+  assert.match(fs.readFileSync(path.join(next.outDir, "prompt.effective.md"), "utf8"), /setup failed on this tree before you started/);
+});
+
+// ---- the tracker: reset and re-assign keep --conflict-branch
+
+test("tracker: reset of a runner error leaves the conflict lane interrupted, and a returned conflict task's next lane merges again", async (t) => {
+  process.env.REVIEW_TRACKER_REX = "0";
+  process.env.SPEC_ROUTING = "off";
+  t.after(() => delete process.env.SPEC_ROUTING);
+  const base = "a".repeat(40);
+  const task = {
+    id: "T-2", status: "pending", title: "Resolve merge conflict from T-1", source: "merge-conflict", conflict_branch: "side-b",
+    step_text: "Merging branch side-b (T-1) into the integration branch conflicted in: f.txt.", files: [], local_checks: [check], history: [],
+  };
+  const state = {
+    repo: "/conflict-fixture", run_id: "cf", run8: "cf", slug: "cf", handover: 1,
+    executor: "claude", attester: "codex", routing: { mode: "off", decisions: [] },
+    tasks: [task], lanes: [], waves: [{ n: 1, base_sha: base, task_ids: [task.id], lanes: [] }],
+    wave: 1, lane_seq: 0, lane_iter_cap: 5, replan_after: 0, repro_handoff: false, review_contract_version: 0,
+  };
+  const tools = {};
+  registerImplTools(tools, {
+    ToolError: Error, loadRun: () => state, saveRun() {}, requireOpen() {}, pushEvent() {},
+    laneBase: (name) => name, resolveCompanion: (name) => `/conflict-fixture/${name}-companion.mjs`,
+    shq: (value) => `'${value}'`, nowIso: () => "2026-01-01T00:00:00Z", git: () => "",
+  });
+  const files = new Map();
+  t.mock.method(fs, "mkdirSync", () => {});
+  t.mock.method(fs, "rmSync", (file) => files.delete(file));
+  t.mock.method(fs, "writeFileSync", (file, value) => files.set(file, value));
+  const readFileSync = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => (files.has(file) ? files.get(file) : readFileSync(file, ...args)));
+  const existsSync = fs.existsSync;
+  t.mock.method(fs, "existsSync", (file) => files.has(file) || existsSync(file));
+  // the launched command, and the arguments the tracker keeps to rebuild it
+  const flag = (a) => {
+    const args = state.lanes.find((l) => l.id === a.lane_id).launch_spec.args;
+    const at = args.indexOf("--conflict-branch");
+    const value = at === -1 ? null : args[at + 1];
+    assert.equal(a.command.includes("'--conflict-branch' 'side-b'"), value === "side-b", a.command);
+    return value;
+  };
+
+  const first = tools.assign_lane_iteration.run({ run_id: "cf", task_id: task.id });
+  assert.equal(flag(first), "side-b");
+  // L-23's state: the runner wrote only an error
+  files.set(path.join(first.out_dir, "result.json"), JSON.stringify({ iter: 1, setup: [], error: "environment setup failed; baseline and executor were not run" }));
+  const reset = await tools.reset_lane.run({ run_id: "cf", lane_id: first.lane_id });
+  assert.equal(reset.status, "interrupted");
+  assert.equal(state.lanes[0].status, "interrupted");
+  const rerun = tools.assign_lane_iteration.run({ run_id: "cf", task_id: task.id });
+  assert.equal(rerun.lane_id, first.lane_id);
+  assert.equal(rerun.iteration, 1);
+  assert.equal(flag(rerun), "side-b");
+
+  // the lane goes back to routing (checking, then reset): the task's next lane starts from its branch and merges again
+  Object.assign(state.lanes[0], { status: "checking", iterations: 1, last_head_sha: "b".repeat(40) });
+  assert.equal((await tools.reset_lane.run({ run_id: "cf", lane_id: first.lane_id })).status, "returned");
+  assert.equal(task.last_branch, state.lanes[0].branch);
+  const next = tools.assign_lane_iteration.run({ run_id: "cf", task_id: task.id });
+  assert.notEqual(next.lane_id, first.lane_id);
+  assert.equal(state.lanes[1].start_from, state.lanes[0].branch);
+  assert.equal(state.lanes[1].conflict_branch, "side-b");
+  assert.equal(flag(next), "side-b");
+});

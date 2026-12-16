@@ -5391,7 +5391,7 @@ export function registerImplTools(tools, H) {
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
-      out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started and left conflict markers (see \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
+      out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started${lane.start_from && task.last_branch && lane.start_from === task.last_branch ? " on top of an earlier lane's branch for this task (if that branch already holds the merge, nothing new was merged)" : ""}. Conflict markers it left are listed by the harness below (see also \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
       const prior = lastResult && isPlainObj(lastResult.conflict) ? lastResult.conflict : null;
       if (prior && typeof prior.failure === "string" && prior.failure) {
         const still = Array.isArray(prior.unresolved) ? prior.unresolved.filter((f) => typeof f === "string") : [];
@@ -6372,7 +6372,10 @@ export function registerImplTools(tools, H) {
         if (multi(s) && !tr) throw new ToolError(`${task.id} is not bound to a repo of this workspace run (repos: ${repoIds(s).join(", ")})`);
         const wb = waveBase(s, wave, tr);
         const n = ++s.lane_seq;
-        const useConflict = task.conflict_branch && !task.last_branch;
+        // a repair task's every lane merges its conflict branch, also one that continues a returned lane's branch: that branch
+        // may hold the merge unfinished (never committed) or committed with markers, and lane-iter finds either
+        // (a branch that already contains the merge makes the merge a no-op)
+        const useConflict = Boolean(task.conflict_branch);
         const visualTask = isDedicatedVisualTask(s, task);
         const laneExecutor = visualTask && s.visual_provider ? s.visual_provider : s.executor;
         lane = {
