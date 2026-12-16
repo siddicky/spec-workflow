@@ -1884,15 +1884,15 @@ export const DEFAULT_CLAIM_CHECK_CEILING = 600;
 // Only saved runs can inherit a ceiling. An incoming check must never raise its own limit.
 export function claimCheckCeiling(state) {
   if (state.claim_check_ceiling_sec != null) return state.claim_check_ceiling_sec;
-  let longest = 0;
+  // Preserve the legacy allowance for later finding checks, even if all saved checks are shorter.
+  let ceiling = DEFAULT_CLAIM_CHECK_CEILING;
   for (const checks of [state.runtime?.checks, state.runtime?.manual_checks]) {
     for (const check of Object.values(checks ?? {})) {
       const timeout = check?.timeout_sec;
-      if (Number.isInteger(timeout) && timeout > longest) longest = timeout;
+      if (Number.isInteger(timeout) && timeout > ceiling) ceiling = timeout;
     }
   }
-  // A check without an explicit timeout still needs the 120-second default.
-  return longest ? Math.max(120, longest) : DEFAULT_CLAIM_CHECK_CEILING;
+  return ceiling;
 }
 
 export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path, runner, files, cwd, prefix, prerequisites }, ceiling = DEFAULT_CLAIM_CHECK_CEILING) {

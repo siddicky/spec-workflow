@@ -26,6 +26,16 @@ test("only a missing ceiling inherits the longest saved check or manual procedur
   assert.equal(claimCheckCeiling({}), 600);
 });
 
+test("short legacy checks preserve the 600-second allowance for later finding checks", () => {
+  const runtime = { checks: { "AC-1": { timeout_sec: 180 } } };
+  const ceiling = claimCheckCeiling({ runtime });
+  const finding = { claim: "F-001", ...checkFor("F-001") };
+  assert.equal(ceiling, 600);
+  assert.equal(claimCheckProblem({ ...finding, timeout_sec: 600 }, ceiling), null);
+  assert.match(claimCheckProblem({ ...finding, timeout_sec: 601 }, ceiling), /through 600/);
+  assert.equal(claimCheckCeiling({ runtime, claim_check_ceiling_sec: 180 }), 180);
+});
+
 test("the Vitest batch and its solo retries use the same requested timeout", async () => {
   const timeouts = [];
   await prewarmServiceSteps({
