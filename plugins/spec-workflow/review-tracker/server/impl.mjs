@@ -3500,6 +3500,7 @@ export function registerImplTools(tools, H) {
     executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
     executor_timeout_sec: s.executor_timeout_sec ?? 1800,
+    ...(s.executor_changes?.length ? { executor_changes: s.executor_changes } : {}),
     repro_handoff: s.repro_handoff !== false,
     repro_cite: s.repro_cite === true,
     protected_paths: s.protected_paths ?? [],
@@ -6289,15 +6290,25 @@ export function registerImplTools(tools, H) {
       const synced = resolveModelForEffort(vendor, s.visual_model ?? s.model_defaults?.[vendor] ?? null, eff);
       return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
     }
-    if (vendor === s.executor) {
-      const rawModel = s.executor_model ?? s.model_defaults?.[vendor] ?? null;
-      const synced = resolveModelForEffort(vendor, rawModel, s.executor_effort ?? null);
-      return { model: synced.model, effort: synced.effort ?? (s.executor_effort ?? null), advisor: s.executor_advisor_model ?? null };
+    // a lane created before set_run_executor keeps the executor settings it was created with (lane.executor_pinned)
+    const own = lane?.executor_pinned && vendor === lane.executor ? lane.executor_pinned : (vendor === s.executor ? s : null);
+    if (own) {
+      const rawModel = own.executor_model ?? s.model_defaults?.[vendor] ?? null;
+      const synced = resolveModelForEffort(vendor, rawModel, own.executor_effort ?? null);
+      return { model: synced.model, effort: synced.effort ?? (own.executor_effort ?? null), advisor: own.executor_advisor_model ?? null };
     }
     const rawModel = s.model_defaults?.[vendor] ?? null;
     const eff = buildEffortFor(vendor);
     const synced = resolveModelForEffort(vendor, rawModel, eff);
     return { model: synced.model, effort: synced.effort ?? eff, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+  };
+
+  // The effort ceiling of an ordinary lane (routing.cap_executor_effort): the run's executor_effort, or the one a lane
+  // created before set_run_executor was pinned with. Visual lanes and lanes on another vendor have none.
+  const laneEffortCeiling = (s, lane) => {
+    if (!s.routing?.cap_executor_effort || lane.visual) return null;
+    if (lane.executor_pinned) return lane.executor === lane.executor_pinned.executor ? (lane.executor_pinned.executor_effort ?? null) : null;
+    return lane.executor === s.executor ? (s.executor_effort ?? null) : null;
   };
 
   tools.assign_lane_iteration = {
@@ -6408,8 +6419,7 @@ export function registerImplTools(tools, H) {
       const configuredExe = executorFixedSettings(s, lane.executor, lane);
       // Visual and failover lanes use their own provider settings. The saved
       // primary executor budget applies to ordinary assignments on that provider.
-      const effortCeiling = s.routing?.cap_executor_effort && lane.executor === s.executor && !lane.visual
-        ? s.executor_effort : null;
+      const effortCeiling = laneEffortCeiling(s, lane);
       let cappedFixed = { choice: configuredExe };
       if (effortCeiling) {
         try {
@@ -9390,6 +9400,8 @@ export function registerImplTools(tools, H) {
         plan_path: s.plan_path ?? null,
         repo: multi(s) ? null : repoPath(s),
         pause: s.pause ?? null,
+        executor: executorSettingsOf(s),
+        executor_changes: s.executor_changes ?? [],
         ...(s.proposal_gate ? { proposal_gate: s.proposal_gate } : {}),
         deferred_known_issues: s.deferred_known_issues ?? [],
         replan_after: OR.replanAfterOf(s),
@@ -9442,6 +9454,8 @@ export function registerImplTools(tools, H) {
           ...(multi(s) ? { repo: l.repo ?? null } : {}),
           status: l.status,
           reported_status: reportedStatus(l),
+          executor: l.executor,
+          ...(l.executor_pinned ? { executor_pinned: l.executor_pinned } : {}),
           iterations: l.iterations,
           current_iter: l.current_iter,
           ...(l.attempts?.at(-1)?.execution ? { execution: l.attempts.at(-1).execution } : {}),
@@ -9537,6 +9551,128 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `unattended authorization ${params.unattended ? "set" : "cleared"}${params.reason?.trim() ? `: ${params.reason.trim()}` : ""}`);
       H.saveRun(s);
       return { run_id: s.run_id, unattended: s.unattended, unattended_note: s.unattended_note };
+    },
+  };
+
+  // ---------- switching a run's executor ----------
+
+  // what create_impl_run fixed for the run's executor and attester, as set_run_executor records it (old -> new)
+  const executorSettingsOf = (s) => ({
+    executor: s.executor,
+    executor_model: s.executor_model ?? null,
+    executor_effort: s.executor_effort ?? null,
+    executor_advisor_model: s.executor_advisor_model ?? null,
+    attester: s.attester,
+    attester_model: s.attester_model ?? null,
+    attester_effort: s.attester_effort ?? null,
+  });
+
+  tools.set_run_executor = {
+    description:
+      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes}] (impl_status, create_impl_run's summary, report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
+    schema: {
+      type: "object",
+      required: ["run_id", "executor", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        executor: { type: "string", enum: EXECUTORS, description: "the executor for lanes created from now on" },
+        executor_model: { type: "string", description: "companion --model for the new executor (default: the operator's preset for that vendor, else the companion's own)" },
+        executor_effort: { type: "string", description: "effort for the new executor (default: the build effort for that vendor in server/models.json or the operator's settings)" },
+        executor_advisor_model: { type: ["string", "null"], description: "claude executor advisor model; null for none (default: claude's advisor model for claude, else none)" },
+        attester: { type: "string", enum: ATTESTERS, description: "default: the run's attester; must be a different vendor from executor" },
+        attester_model: { type: "string", description: "default: kept when the attester is unchanged, else the companion's own" },
+        attester_effort: { type: "string", description: "default: kept when the attester is unchanged, else the build effort for that vendor" },
+        reason: { type: "string", maxLength: 2000, description: "why (kept in executor_changes and the event log)" },
+        by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
+      const executor = params.executor;
+      if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
+      const sameExecutor = executor === s.executor;
+      const roles = resolveStageRoleDefaults();
+      const executorModel = modelParam(params.executor_model, "executor_model") ?? (sameExecutor
+        ? (s.executor_model ?? null)
+        : (roles.ralph.executor?.explicit_model && executor === roles.ralph.executor.provider ? roles.ralph.executor.model : null));
+      const executorEffort = params.executor_effort !== undefined ? params.executor_effort : (sameExecutor ? (s.executor_effort ?? null) : (buildEffortFor(executor) ?? null));
+      if (executorEffort !== null && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
+      let advisor;
+      if (params.executor_advisor_model !== undefined) {
+        advisor = params.executor_advisor_model === null ? null : modelParam(params.executor_advisor_model, "executor_advisor_model");
+        if (advisor !== null && executor !== "claude") throw new ToolError("executor_advisor_model applies only to a claude executor");
+      } else {
+        advisor = sameExecutor ? (s.executor_advisor_model ?? null) : (executor === "claude" ? advisorModelFor("claude") : null);
+      }
+      const attester = params.attester ?? s.attester;
+      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      if (H.laneBase(attester) === H.laneBase(executor))
+        throw new ToolError(`attester ${attester} is the same vendor as executor ${executor}: a different vendor must attest (pass attester)`);
+      const sameAttester = attester === s.attester;
+      const attesterModel = modelParam(params.attester_model, "attester_model") ?? (sameAttester ? (s.attester_model ?? null) : null);
+      const attesterEffort = params.attester_effort !== undefined ? params.attester_effort : (sameAttester ? (s.attester_effort ?? null) : (buildEffortFor(attester) ?? null));
+      if (attesterEffort !== null && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (!H.resolveCompanion(executor) && !process.env.SPEC_RALPH_EXECUTOR_CMD)
+        throw new ToolError(`no ${executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
+      if (!H.resolveCompanion(H.laneBase(attester))) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
+      // the saved menu must still serve the run: a tier list for every vendor it can reach, efforts the bound models take
+      if (s.routing?.menu) {
+        const bindings = [
+          ...(executorModel ? [{ vendor: executor, model: executorModel }] : []),
+          ...(attesterModel ? [{ vendor: attester, model: attesterModel }] : []),
+          ...(s.visual_provider && s.visual_model ? [{ vendor: s.visual_provider, model: s.visual_model }] : []),
+        ];
+        const v = ROUTER.isLegacyMenu(s.routing.menu)
+          ? ROUTER.validateLegacyMenu(s.routing.menu, { effortError, vendors: [attester], executor, ceiling: s.routing.ceiling ?? null })
+          : ROUTER.validateMenu(s.routing.menu, { effortError, vendors: [executor, attester, s.visual_provider].filter(Boolean), ceiling: s.routing.ceiling ?? null, modelBindings: bindings });
+        if (!v.ok) throw new ToolError(`the run's saved routing menu does not fit the new settings: ${v.error}`);
+      }
+      const to = { executor, executor_model: executorModel, executor_effort: executorEffort, executor_advisor_model: advisor, attester, attester_model: attesterModel, attester_effort: attesterEffort };
+      // the effort cap must accept the new executor's settings, so a later assignment cannot be refused for them
+      if (s.routing?.cap_executor_effort && executorEffort) {
+        const fixed = executorFixedSettings({ ...s, ...to }, executor);
+        try {
+          ROUTER.capExecutorEffort({ ...fixed, vendor: executor }, executorEffort);
+        } catch (err) {
+          throw new ToolError(`executor_effort: ${err.message}`);
+        }
+      }
+      const from = executorSettingsOf(s);
+      const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== executor && !l.visual)
+        .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
+      if (isDeepStrictEqual(from, to)) {
+        return { run_id: s.run_id, changed: false, settings: to, old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
+      }
+      const at = H.nowIso();
+      const executorMoved = ["executor", "executor_model", "executor_effort", "executor_advisor_model"].some((k) => from[k] !== to[k]);
+      const pinned = [];
+      if (executorMoved) {
+        for (const l of s.lanes) {
+          if (l.visual || l.executor_pinned || l.executor !== from.executor) continue;
+          l.executor_pinned = { executor: from.executor, executor_model: from.executor_model, executor_effort: from.executor_effort, executor_advisor_model: from.executor_advisor_model, at };
+          pinned.push(l.id);
+        }
+      }
+      Object.assign(s, to);
+      const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: pinned };
+      (s.executor_changes ??= []).push(change);
+      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
+      H.pushEvent(s, `executor changed by ${change.by}: ${show(from)} -> ${show(to)}; ${pinned.length} existing lane(s) keep their settings: ${change.reason}`);
+      H.saveRun(s);
+      const old = activeOld(s.lanes);
+      return {
+        run_id: s.run_id,
+        changed: true,
+        change,
+        old_executor_lanes: old,
+        note: old.length
+          ? `new lanes use ${executor}; ${old.map((l) => `${l.lane_id} (${l.task_id}, ${l.status})`).join(", ")} still run on their old executor: reset_lane a 'checking' or 'attesting' one, then assign_lane_iteration its task for a new lane on ${executor} that continues from the lane's branch`
+          : `new lanes use ${executor}`,
+        ...(s.pause ? { paused: s.pause, unpause: `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} when ready` } : {}),
+      };
     },
   };
 
@@ -10054,6 +10190,17 @@ export function registerImplTools(tools, H) {
     if (s.waves.some((w) => checksCell(w.merge) === "pass*")) md.push("", "\\* pass*: the only failures were Verification failure lines already failing on the run's base (see Pre-existing failures).");
     md.push("", "## Lanes", "", "| lane | task | iterations | status | attest | branch |", "|---|---|---|---|---|---|");
     for (const l of s.lanes) md.push(`| ${l.id} | ${l.task_id} | ${l.iterations} | ${l.status} | ${l.attest?.stance ? `${l.attest.stance} (${l.attest.lane})` : "-"} | ${repoTag(s, laneRepo(s, l))}\`${l.branch}\` |`);
+    // a run whose executor was switched (set_run_executor) names each lane's real executor and every change
+    if (s.executor_changes?.length) {
+      md.push("", "## Executors", "", `- now: ${s.executor}${s.executor_model ? ` (${s.executor_model})` : ""}${s.executor_effort ? ` @${s.executor_effort}` : ""}, attester ${s.attester}`);
+      for (const c of s.executor_changes) md.push(`- ${c.at} by ${c.by}: ${c.from.executor}${c.from.executor_model ? ` (${c.from.executor_model})` : ""} -> ${c.to.executor}${c.to.executor_model ? ` (${c.to.executor_model})` : ""}, attester ${c.from.attester} -> ${c.to.attester}; ${c.pinned_lanes.length} lane(s) kept their executor. Reason: ${c.reason}`);
+      md.push("", "| lane | task | executor | settings |", "|---|---|---|---|");
+      for (const l of s.lanes) {
+        const p = l.executor_pinned;
+        const cfg = p ? `${p.executor_model ?? "default"}${p.executor_effort ? ` @${p.executor_effort}` : ""} (created before ${p.at})` : (l.visual ? "visual" : "run settings");
+        md.push(`| ${l.id} | ${l.task_id} | ${l.executor} | ${cfg} |`);
+      }
+    }
     if (s.runtime) {
       const rows = s.waves.flatMap((w) => Object.entries(w.merge?.runtime_evidence ?? {})
         .map(([claim, id]) => `| ${w.n} | ${claim} | \`${id}\` |`));
