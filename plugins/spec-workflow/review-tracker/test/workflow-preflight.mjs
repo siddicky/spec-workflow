@@ -60,7 +60,8 @@ try {
   const trackedPlan = path.join(repo, "tracked.plan.md");
   fs.writeFileSync(trackedPlan, fs.readFileSync(planPath, "utf8").replace(base, git("rev-parse", "HEAD")));
   fs.writeFileSync(path.join(repo, "tracked.md"), "Approved spec");
-  git("add", "tracked.plan.md", "tracked.md");
+  fs.writeFileSync(path.join(repo, "tracked.known-issues.md"), "# Known issues");
+  git("add", "tracked.plan.md", "tracked.md", "tracked.known-issues.md");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "approve plan");
   const tracked = await tools.preflight_impl_run.run({ repo, plan_path: trackedPlan, path_env: process.env.PATH });
   assert.equal(tracked.ready, true, JSON.stringify(tracked));

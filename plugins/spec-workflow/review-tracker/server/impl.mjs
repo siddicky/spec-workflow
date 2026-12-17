@@ -3585,7 +3585,9 @@ export function registerImplTools(tools, H) {
           // An approved plan can itself be tracked. Committing it must not require editing the SHA inside it again.
           const planFile = path.relative(repo, cfg.planPath);
           const specFile = planFile.replace(/\.plan\.md$/i, ".md");
-          if (files.length && files.every((file) => file === planFile || file === specFile) && files.includes(planFile)) continue;
+          // The plan review writes <slug>.known-issues.md beside the plan and it is committed with the approval.
+          const knownIssuesFile = planFile.replace(/\.plan\.md$/i, ".known-issues.md");
+          if (files.length && files.every((file) => file === planFile || file === specFile || file === knownIssuesFile) && files.includes(planFile)) continue;
           problems.push(`${name}: research base ${base} differs from build HEAD ${head}. Review affected plan steps and approve the updated plan.${files.length ? "\nChanged files:\n" + files.join("\n") : ""}`);
         }
       }
