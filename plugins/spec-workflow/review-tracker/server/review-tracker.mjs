@@ -1175,6 +1175,24 @@ function snapshotCopy(baseDir, snapshot) {
   return fs.existsSync(p) ? p : null;
 }
 
+// What counts as "no code" for a plan review: every tracked or untracked (not ignored) file of every baseline repo is the
+// plan, a spec or another doc. Anything else, an unreadable repo included, keeps the OrbStack evidence contract.
+const PLAN_ONLY_DIRS = new Set([".claude", ".spec-ralph", "review-run"]);
+const PLAN_ONLY_NAMES = /^(?:\.gitignore|\.gitattributes|\.editorconfig|\.spec-workspace\.json|LICEN[CS]E(?:\.[^/]*)?|COPYING)$/i;
+const PLAN_ONLY_EXT = /\.(?:md|markdown|mdx|txt|rst|adoc)$/i;
+const planOnlyFile = (rel) => PLAN_ONLY_DIRS.has(rel.split("/")[0]) || PLAN_ONLY_NAMES.test(rel.split("/").at(-1)) || PLAN_ONLY_EXT.test(rel);
+function noCodeReason(repos) {
+  const seen = [];
+  for (const repo of repos) {
+    const out = spawnSync("git", ["-C", repo.dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8" });
+    if (out.status !== 0) return null;
+    const files = out.stdout.split("\0").filter(Boolean);
+    if (files.some((f) => !planOnlyFile(f))) return null;
+    seen.push(`${repo.alias ?? repo.dir} holds ${files.length ? files.map((f) => f).slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "") : "no files"}, all plan, spec or doc files`);
+  }
+  return `no code at the reviewed revision (${seen.join("; ")}): there is no code to deploy, so findings are adjudicated and fixes attested against the plan text`;
+}
+
 function continuationDiff(source, { baseDir, stored, snapshot, lanes, confirmationScope, runtimeBaseline }) {
   if (!source || !stored || confirmationScope !== "diff" || source.confirmation_scope !== "diff" ||
       source.skeleton_stage !== "ralplan" || source.gate_at_close?.gate !== "HELD" ||
@@ -1467,7 +1485,7 @@ const tools = {};
 
 tools.create_run = {
   description:
-    "Start a tracked adversarial-iteration-review run (one per base_dir; existing open run blocks, closed ones are archived and re-indexed). Persists state at <base_dir>/review-run/tracker.json. A restarted plan review passes carry_from=<the closed run> so its ledger carries over instead of being re-discovered. Consensus runs default to confirmation_scope=diff: pass snapshot (the plan's sha256) with artifact_path (the plan file) so cycle 2+ can review the diff. min_server_version refuses an outdated server.",
+    "Start a tracked adversarial-iteration-review run (one per base_dir; existing open run blocks, closed ones are archived and re-indexed). Persists state at <base_dir>/review-run/tracker.json. A restarted plan review passes carry_from=<the closed run> so its ledger carries over instead of being re-discovered. Consensus runs default to confirmation_scope=diff: pass snapshot (the plan's sha256) with artifact_path (the plan file) so cycle 2+ can review the diff. min_server_version refuses an outdated server. With runtime on a plan review (skeleton_stage ralplan, no gate_for) whose repos hold no code yet (every file is the plan, a spec or another doc), the run skips the OrbStack evidence contract: findings are adjudicated and fixes attested against the plan text, and runtime_skipped {reason, requested, repos, at} records why (in the result, get_run and status; requested is the runtime passed, kept for the record and not used: no recipe or check of it runs). A repo with any code keeps the contract. The check runs before the baseline snapshot, so a repo with no commit yet qualifies.",
   schema: {
     type: "object",
     required: ["name", "lanes"],
@@ -1700,6 +1718,10 @@ tools.create_run = {
       carried = { from: srcId, findings: carryFindings(src), seq: src.finding_seq ?? 0, jev_pairs: src.jev_pairs ?? {} };
     }
     let runtimeBaseline;
+    // A plan review of repos with no code yet has nothing to deploy: the run takes the plan-text flow instead of the
+    // OrbStack evidence contract, and records why (a build's gate and a PR review keep the contract). Decided before the
+    // snapshot, which needs a commit a fresh repo may not have yet.
+    let runtimeSkipped = null;
     if (runtime && !params.gate_for) {
       try {
         const excluded = params.artifact_path ? [path.resolve(params.artifact_path)] : [];
@@ -1751,7 +1773,9 @@ tools.create_run = {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];
         }
         if (!repos.length) throw new Error("no Git repositories in the review baseline");
-        runtimeBaseline = { repos, baseline: Orb.snapshot(repos) };
+        const reason = skeletonStage === "ralplan" ? noCodeReason(repos) : null;
+        if (reason) runtimeSkipped = { reason, requested: runtime, repos: repos.map((r) => r.alias ?? r.dir), at: nowIso() };
+        else runtimeBaseline = { repos, baseline: Orb.snapshot(repos) };
       } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
     }
     const reviewDir = path.join(baseDir, "review-run");
@@ -1834,7 +1858,8 @@ tools.create_run = {
         tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
-        ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
+        ...(runtime && !runtimeSkipped ? { runtime, runtime_baseline: runtimeBaseline } : {}),
+        ...(runtimeSkipped ? { runtime_skipped: runtimeSkipped } : {}),
         ...(experiment ? { experiment } : {}),
         cycle_cap: cycleCap,
         cycle: 1,
@@ -1930,6 +1955,7 @@ tools.create_run = {
         ...(state.auto !== undefined ? { auto: state.auto } : {}),
         ...(state.reachability_rules ? { reachability_rules: true } : {}),
         ...(state.monotonic_gate === true ? { monotonic_gate: true } : {}),
+        ...(state.runtime_skipped ? { runtime_skipped: state.runtime_skipped } : {}),
         server_version: SERVER_VERSION,
         cycle: 1,
         cycle_cap: cycleCap,
@@ -2619,6 +2645,8 @@ function renderAuxPrompt(state, kind, findings) {
   out.push(kind === "attest"
     ? `# Cross-examination (cycle ${state.cycle})\n\nCheck each finding below against ${target}. Read or run what you need; do not trust the description.`
     : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
+  if (kind === "attest" && state.runtime_skipped)
+    out.push(`This plan review has no deployment (${state.runtime_skipped.reason}). Check each finding against the plan text and cite the plan lines you read; for an adopted finding, FIXED means the plan as it stands now resolves the original claim. No OrbStack receipt is needed or possible.`);
   if (kind === "attest" && state.runtime)
     out.push("This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
   for (const f of findings) {
@@ -4761,6 +4789,7 @@ tools.status = {
       gate_rule: state.gate_rule,
       ...(state.reachability_rules ? { reachability_rules: true } : {}),
       ...(state.monotonic_gate === true ? { monotonic_gate: true } : {}),
+      ...(state.runtime_skipped ? { runtime_skipped: state.runtime_skipped } : {}),
       cycle: `${state.cycle}/${state.cycle_cap}`,
       ...(state.cycle_scope === "variant"
         ? {
@@ -6489,7 +6518,7 @@ const deploymentToolNames = Orb.registerDeploymentTools(tools, {
     if (!entry) throw new ToolError("unknown run_id");
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     requireOpen(state);
-    if (!state.runtime) throw new ToolError("this run has no OrbStack evidence contract");
+    if (!state.runtime) throw new ToolError(`this run has no OrbStack evidence contract${state.runtime_skipped ? `: create_run skipped the runtime path (${state.runtime_skipped.reason})` : ""}`);
     const target = entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state);
     return startDeployment(state, target, params);
   },
