@@ -4562,13 +4562,35 @@ function nextActionsCore(state) {
 
 tools.next_action = {
   description:
-    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes. Total: while the run is open and the gate is not OPEN it always has a step in now or a task in waiting; when no phase has one, last_resort=true and the step names what blocks the gate and the call that unblocks it (adjudicate, a fix authored in-session, next_cycle, or close_run with the residue at the cap). When every lane authored a proposed fix for a finding it asks for add_lane (only a lane that authored none can attest it). A waiting attest task's record call carries force=true when that lane already attested the finding this cycle.",
+    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes. Total: while the run is open and the gate is not OPEN it always has a step in now or a task in waiting; when no phase has one, last_resort=true and the step names what blocks the gate and the call that unblocks it (adjudicate, a fix authored in-session, next_cycle, or close_run with the residue at the cap). When every lane authored a proposed fix for a finding it asks for add_lane (only a lane that authored none can attest it). A waiting attest task's record call carries force=true when that lane already attested the finding this cycle. Given an implementation run id it returns that run's next steps instead (impl_status next[], next_actions, completion_blockers and pause, kind=\"implement\").",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
-    const state = loadRun(params.run_id);
+    // An implementation run id gets that run's next steps (impl_status next[] and next_actions) instead of a refusal.
+    let state;
+    try { state = loadRun(params.run_id); }
+    catch (err) {
+      // loadRun's kind guard (the state's own kind) is what tells an implementation run apart
+      if (err instanceof ToolError && /^run \S+ is an implementation run /.test(err.message)) return implNextAction(params.run_id);
+      throw err;
+    }
     return { run_id: state.run_id, cycle: state.cycle, cycle_cap: state.cycle_cap, ...nextActions(state) };
   },
 };
+
+// next_action on an implementation run: the steps impl_status gives, under the same names, plus the call for the full board.
+async function implNextAction(runId) {
+  const st = await tools.impl_status.run({ run_id: runId });
+  return {
+    run_id: st.run_id,
+    kind: "implement",
+    status: st.status,
+    pause: st.pause,
+    next: st.next,
+    next_actions: st.next_actions,
+    completion_blockers: st.completion_blockers,
+    note: `${runId} is an implementation run: these are impl_status's next[] and next_actions. For the full board call impl_status {"run_id":"${runId}"}; the spec-ralph tools (route_wave, record_lane_iteration, record_lane_attest, record_wave_merge, record_wave_gate, close_impl_run) act on it.`,
+  };
+}
 
 tools.status = {
   description: "Compact task board for a run: lane statuses, current-cycle verdicts, pending work, open findings (findings.carried: the carried_from run and its still-open findings), confirmation scope and this cycle's plan diff command, gate preview with late findings and unconfirmed fixes. Counts are per defect (one per live finding, with the highest severity any report of it gave).",
