@@ -3586,7 +3586,8 @@ export function registerImplTools(tools, H) {
           const planFile = path.relative(repo, cfg.planPath).split(path.sep).join("/"); // git names paths with "/"
           const stem = planFile.replace(/(\.plan)?\.md$/i, "");
           // The spec and the plan review's <slug>.known-issues.md sit beside the plan and are committed with the approval.
-          const exempt = new Set([planFile, `${stem}.md`, `${stem}.known-issues.md`]);
+          const dir = path.posix.dirname(planFile);
+          const exempt = new Set([planFile, `${stem}.md`, `${stem}.known-issues.md`, path.posix.join(dir, `${slugOf(cfg.planPath)}.known-issues.md`)]);
           if (files.length && files.every((file) => exempt.has(file)) && files.includes(planFile)) continue;
           problems.push(`${name}: research base ${base} differs from build HEAD ${head}. Review affected plan steps and approve the updated plan.${files.length ? "\nChanged files:\n" + files.join("\n") : ""}`);
         }
