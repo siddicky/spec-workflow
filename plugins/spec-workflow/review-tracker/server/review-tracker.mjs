@@ -3234,6 +3234,8 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
   } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}), ...(stakes.length ? { stakes_findings: stakes } : {}) }; }
 }
 
+// A mapping refusal whose remedy is an entry of its own: reconcile_review's fix then gives the ledger_add call for it.
+const ownEntryRefusal = (message) => Object.assign(new ToolError(message), { ownEntry: true });
 const isStakesEntry = (x) => (x?.claim?.scope_kind ?? x?.scope_kind) === "stakes";
 const isProtected = (x) => x?.gate_defect === true || isStakesEntry(x);
 const isBlockingSeverity = (s) => s === "CRITICAL" || s === "MAJOR";
@@ -3264,37 +3266,160 @@ const freshEntry = (state, reported) => reported.cycle_added === state.cycle && 
 
 function monotonicProtectionKept(f, ledger, view, disposition) {
   if (f.scope_kind === "stakes" && !viewIsStakes(view))
-    throw new ToolError(`${f.local_id} is a stakes finding: ${ledger.id} carries no stakes report, so the mapping would drop its protection (ledger_add it with scope_kind stakes, as its own entry or with duplicate_of)`);
+    throw ownEntryRefusal(`${f.local_id} is a stakes finding: ${ledger.id} carries no stakes report, so the mapping would drop its protection (ledger_add it with scope_kind stakes, as its own entry or with duplicate_of)`);
   if (disposition === "duplicate" && f.gate_defect === true && !viewIsGateDefect(view))
-    throw new ToolError(`${f.local_id} is a gate defect: ${ledger.id} carries no gate_defect report, so the mapping would drop its protection (ledger_add it with gate_defect)`);
+    throw ownEntryRefusal(`${f.local_id} is a gate defect: ${ledger.id} carries no gate_defect report, so the mapping would drop its protection (ledger_add it with gate_defect)`);
 }
 
 function monotonicNewMapping(state, lane, f, reported, effective, view) {
   const id = f.local_id;
   const other = newTargetsOf(state, reported.id).find((t) => !(t.lane === lane && t.local_id === id));
-  if (other) throw new ToolError(`${reported.id} is already the new ledger entry of ${other.lane}/${other.local_id}: map ${id} to its own entry, or as a duplicate`);
+  if (other) throw ownEntryRefusal(`${reported.id} is already the new ledger entry of ${other.lane}/${other.local_id}: map ${id} to its own entry, or as a duplicate`);
   const blockingEntry = isBlockingSeverity(reported.severity) || isBlockingSeverity(effective);
   const blockingFinding = isBlockingSeverity(f.severity) || isProtected(f);
   const protectedDefect = isProtected(reported) || viewIsStakes(view) || viewIsGateDefect(view);
   if (f.test_hardening === true && (blockingEntry || protectedDefect))
-    throw new ToolError(`${id} is test_hardening: it cannot become ${reported.id}, a ${protectedDefect ? (reported.gate_defect === true || viewIsGateDefect(view) ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
+    throw ownEntryRefusal(`${id} is test_hardening: it cannot become ${reported.id}, a ${protectedDefect ? (reported.gate_defect === true || viewIsGateDefect(view) ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
   if (f.test_hardening !== true && blockingFinding && reported.test_hardening === true)
-    throw new ToolError(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
+    throw ownEntryRefusal(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
   if (f.coverage === true) {
     const sameProtection = (f.gate_defect === true && reported.gate_defect === true) || (f.scope_kind === "stakes" && isStakesEntry(reported));
     if (!sameProtection) {
-      if (isProtected(reported)) throw new ToolError(`${id} is a coverage finding: it cannot become ${reported.id}, a ${reported.gate_defect === true ? "gate defect" : "stakes finding"} it does not share`);
-      if ((G.SEV_RANK[effective] ?? -1) > (G.SEV_RANK[f.severity] ?? -1)) throw new ToolError(`${id} is a ${f.severity} coverage finding: it cannot become ${reported.id}, a ${effective} finding (map it to its own entry)`);
-      if (!freshEntry(state, reported)) throw new ToolError(`${id} is a coverage finding: ${reported.id} already carries other reports; map it to a fresh entry of its own`);
+      if (isProtected(reported)) throw ownEntryRefusal(`${id} is a coverage finding: it cannot become ${reported.id}, a ${reported.gate_defect === true ? "gate defect" : "stakes finding"} it does not share`);
+      if ((G.SEV_RANK[effective] ?? -1) > (G.SEV_RANK[f.severity] ?? -1)) throw ownEntryRefusal(`${id} is a ${f.severity} coverage finding: it cannot become ${reported.id}, a ${effective} finding (map it to its own entry)`);
+      if (!freshEntry(state, reported)) throw ownEntryRefusal(`${id} is a coverage finding: ${reported.id} already carries other reports; map it to a fresh entry of its own`);
     }
   } else if (blockingFinding && !isProtected(f) && reported.coverage === true && !isProtected(reported)) {
-    throw new ToolError(`${reported.id} is a coverage entry: ${id} is a blocking production finding and needs its own entry`);
+    throw ownEntryRefusal(`${reported.id} is a coverage entry: ${id} is a blocking production finding and needs its own entry`);
   }
   if (f.test_hardening === true && reported.test_hardening !== true && freshEntry(state, reported)) reported.test_hardening = true;
 }
 
+// The fix for a refused new/duplicate mapping, checked by the same code: the live entries the mapping would be accepted
+// onto (tried on a copy of the run), and the ledger_add call that gives the finding an entry of its own.
+const MAPPING_FIT_TRIES = 40;
+function mappingFix(state, params, result, resolution, err) {
+  const ownEntry = err.ownEntry === true;
+  const receipt = result.review_reconciliation;
+  const f = receipt.findings.find((x) => x.local_id === resolution.local_id);
+  const refusedId = G.liveRoot(state.findings, resolution.finding_id)?.id;
+  const laneResults = state.lanes[params.lane].results;
+  const at = laneResults.indexOf(result);
+  // only a new mapping has candidates worth naming: this lane's own entries of the cycle (a duplicate's target is the
+  // defect itself, so its other way out is an entry of its own)
+  const candidates = resolution.disposition !== "new" ? [] : state.findings
+    .filter((x) => !x.merged_into && x.id !== refusedId && x.lane === params.lane && x.cycle_added === state.cycle)
+    .reverse().slice(0, MAPPING_FIT_TRIES);
+  const fits = [];
+  for (const x of candidates) {
+    const trial = structuredClone(state);
+    try {
+      reconcileOne(trial, params, trial.lanes[params.lane].results[at].review_reconciliation, { ...resolution, finding_id: x.id });
+      fits.push(x.id);
+    } catch (err) { if (!(err instanceof ToolError)) throw err; }
+  }
+  // scope as ledger_add takes it: the lane's tag when it gave one (a diff cycle or a fix-locked one); untagged in a diff
+  // cycle, where it is required, a placeholder to decide from the diff (never a guess)
+  const tagged = { "IN-DIFF": "in_diff", "OUTSIDE-DIFF": "outside_diff" }[f.diff_scope];
+  const scopeTakes = Boolean(cycleDiff(state, state.cycle)) || fixLocked(state);
+  const scope = !scopeTakes ? {} : tagged ? { scope: tagged } : cycleDiff(state, state.cycle) ? { scope: "<in_diff or outside_diff: decide from the plan diff>" } : {};
+  const ledgerAdd = {
+    run_id: state.run_id, lane: params.lane, severity: f.severity, description: f.description,
+    ...Object.fromEntries(["scope_kind", "scope_ref", "trigger", "consequence", "evidence", "ref"].filter((k) => typeof f[k] === "string" && f[k].trim()).map((k) => [k, f[k]])),
+    ...Object.fromEntries(["gate_defect", "coverage", "test_hardening"].filter((k) => f[k] === true).map((k) => [k, true])),
+    ...scope,
+  };
+  const remap = { local_id: f.local_id, disposition: "new", finding_id: "<the id ledger_add returns>", evidence: resolution.evidence };
+  // an entry of its own only where the refusal prescribes one; a severity or lane refusal names its own remedy, so it
+  // gets the accepted entries alone (or nothing extra)
+  if (!ownEntry) {
+    if (!fits.length) return null;
+    return { local_id: f.local_id, refused_target: resolution.finding_id, fits, text: `if ${fits.join(" or ")} records this same defect, map it new there (the rule accepts it as it stands)` };
+  }
+  const text = `${fits.length ? `if ${fits.join(" or ")} records this same defect, map it new there (the rule accepts it as it stands); otherwise ` : ""}give it its own entry: ledger_add ${JSON.stringify(ledgerAdd)}, then resolve it ${JSON.stringify(remap)}`;
+  return { local_id: f.local_id, refused_target: resolution.finding_id, fits, ledger_add: ledgerAdd, then_resolution: remap, text };
+}
+
+// One refusal without a fix is passed on as it was thrown (its own next_action, e.g. the run_claim_check a rejected
+// resolution needs, included). Otherwise one refusal lists them all; each one's own next_action is kept under its local_id.
+function reconcileRefusal(refusals) {
+  if (refusals.length === 1 && !refusals[0].fix) return refusals[0].err;
+  const line = (r) => `${r.err.message}${r.fix ? `. Fix: ${r.fix.text}` : ""}`;
+  const shared = new Set(refusals.flatMap((r) => r.fix?.fits ?? []).filter((id, i, all) => all.indexOf(id) !== i));
+  const message = refusals.length === 1 ? line(refusals[0])
+    : `${refusals.length} resolutions refused; nothing from this call was recorded. Fix each one and send the whole call again:\n${refusals.map((r) => `- ${line(r)}`).join("\n")}` +
+      (shared.size ? `\n(${[...shared].join(", ")} ${shared.size === 1 ? "is" : "are"} named for more than one finding: an entry is the new entry of one finding only)` : "");
+  const fixes = refusals.filter((r) => r.fix).map(({ fix: { text, ...rest } }) => rest);
+  const actions = refusals.filter((r) => r.err.nextAction).map((r) => ({ local_id: r.resolution.local_id, next_action: r.err.nextAction }));
+  return new ToolError(message, {
+    tool: "reconcile_review", refused: refusals.map((r) => r.resolution.local_id),
+    ...(fixes.length ? { mapping_fixes: fixes } : {}), ...(actions.length ? { evidence_actions: actions } : {}),
+  });
+}
+
+// The new/duplicate checks of one resolution (refusals here are mapping refusals).
+function mapResolution(state, params, receipt, resolution, f, ledger, downgraded) {
+  const reported = state.findings.find((x) => x.id === resolution.finding_id) ?? ledger;
+  // the defect's severity is the highest any report of it gave (a duplicate_of re-report can raise it)
+  const view = G.defectOf(state, ledger.id);
+  const retry = Object.hasOwn(receipt.resolutions, resolution.local_id) && JSON.stringify(receipt.resolutions[resolution.local_id]) === JSON.stringify(resolution);
+  if (state.monotonic_gate === true && !retry && holdsAlone(state, f) && view?.capped_reason)
+    throw ownEntryRefusal(`${f.local_id} holds the gate on its own: it cannot be folded into ${ledger.id}, capped non-blocking (${view.capped_reason}); map it new to its own entry`);
+  const effective = view?.severity_uncapped ?? view?.severity ?? ledger.severity;
+  if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
+    if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
+    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
+    if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
+  }
+  if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+  if (state.monotonic_gate === true && !retry) monotonicProtectionKept(f, ledger, view, resolution.disposition);
+  const kindsBefore = { gate_defect: reported.gate_defect, coverage: reported.coverage, test_hardening: reported.test_hardening };
+  if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective, view);
+  if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
+  if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
+  if (state.monotonic_gate === true && !retry && view?.must_fix && !view.capped_reason && G.defectOf(state, ledger.id)?.capped_reason) {
+    for (const [key, value] of Object.entries(kindsBefore)) if (value === undefined) delete reported[key]; else reported[key] = value;
+    throw ownEntryRefusal(`${f.local_id} would cap ${ledger.id}, which holds the gate now: map it to an entry of its own (ledger_add it with the same coverage/test_hardening classification)`);
+  }
+}
+
+// One resolution of a reconcile_review call: checks it and, when accepted, records it on the receipt (in memory).
+// A refusal from the new/duplicate mapping checks is tagged `mapping` so the call can name the target that fits.
+function reconcileOne(state, params, receipt, resolution) {
+  const f = receipt.findings.find((f) => f.local_id === resolution.local_id);
+  if (!f) throw new ToolError("unknown local_id");
+  requireString(resolution.evidence, "resolution evidence");
+  if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) throw new ToolError("invalid resolution disposition");
+  if (resolution.downgrade_evidence !== undefined) requireString(resolution.downgrade_evidence, "downgrade_evidence");
+  const downgraded = typeof resolution.downgrade_evidence === "string" && resolution.downgrade_evidence.trim() !== "";
+  if (["new", "duplicate"].includes(resolution.disposition)) {
+    const ledger = liveFinding(state, resolution.finding_id);
+    try { mapResolution(state, params, receipt, resolution, f, ledger, downgraded); }
+    catch (err) { if (err instanceof ToolError) err.mapping = true; throw err; }
+  }
+  if (resolution.disposition === "deferred" && state.monotonic_gate === true) {
+    if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred at any severity`);
+    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
+  }
+  if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true) && !fixLockDeferrable(state, f)) {
+    if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
+    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
+    if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
+  }
+  if (resolution.user_decision !== undefined) {
+    requireString(resolution.user_decision, "user_decision");
+    if (resolution.disposition !== "rejected") throw new ToolError("user_decision applies only to a rejected finding");
+  }
+  if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition) && resolution.user_decision === undefined) {
+    reviewRunEvidence(state, `${params.lane}/${f.local_id}`, resolution.evidence, resolution.disposition === "rejected" ? "contradicted" : "verified");
+  }
+  const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
+  if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
+  receipt.resolutions[resolution.local_id] = resolution;
+}
+
 tools.reconcile_review = {
-  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically. Order on a runtime run (one with a deployment): a rejected or deferred resolution needs its receipt first: run_claim_check with claim=<lane>/<local_id> (e.g. codex/D1) on the current review target, verdict contradicted for rejected and verified for deferred, then cite the returned full E- id in that resolution's evidence. new and duplicate resolutions need none here (ledger_add and adjudicate check theirs).",
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically. Order on a runtime run (one with a deployment): a rejected or deferred resolution needs its receipt first: run_claim_check with claim=<lane>/<local_id> (e.g. codex/D1) on the current review target, verdict contradicted for rejected and verified for deferred, then cite the returned full E- id in that resolution's evidence. new and duplicate resolutions need none here (ledger_add and adjudicate check theirs). All resolutions of a call are checked together: a refusal lists every refused one, and nothing from the call is recorded until all are accepted. A refused new mapping names the entries of this lane the same checks would accept it onto; a refused mapping whose remedy is an entry of its own (a coverage, test_hardening, stakes or gate-defect protection, or an entry already taken) also gives the exact ledger_add call and the resolution to send after it (both under next_action.mapping_fixes); a severity or lane refusal keeps its own remedy.",
   schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" }, user_decision: { type: "string", description: "rejected only: the user's own ruling, quoted, for a finding no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt. Never your own judgment" } } } } } },
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
@@ -3328,58 +3453,19 @@ tools.reconcile_review = {
     }
     const receipt = result.review_reconciliation;
     if (!receipt || receipt.error) throw new ToolError(receipt?.error ?? "supply review_result first");
+    // Every resolution is checked; the refusals come back together, each with its fix, and nothing is recorded
+    // unless all of them are accepted (a refused one leaves no trace for the ones after it).
+    const refusals = [];
     for (const resolution of params.resolutions ?? []) {
-      const f = receipt.findings.find((f) => f.local_id === resolution.local_id);
-      if (!f) throw new ToolError("unknown local_id");
-      requireString(resolution.evidence, "resolution evidence");
-      if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) throw new ToolError("invalid resolution disposition");
-      if (resolution.downgrade_evidence !== undefined) requireString(resolution.downgrade_evidence, "downgrade_evidence");
-      const downgraded = typeof resolution.downgrade_evidence === "string" && resolution.downgrade_evidence.trim() !== "";
-      if (["new", "duplicate"].includes(resolution.disposition)) {
-        const ledger = liveFinding(state, resolution.finding_id);
-        const reported = state.findings.find((x) => x.id === resolution.finding_id) ?? ledger;
-        // the defect's severity is the highest any report of it gave (a duplicate_of re-report can raise it)
-        const view = G.defectOf(state, ledger.id);
-        const retry = Object.hasOwn(receipt.resolutions, resolution.local_id) && JSON.stringify(receipt.resolutions[resolution.local_id]) === JSON.stringify(resolution);
-        if (state.monotonic_gate === true && !retry && holdsAlone(state, f) && view?.capped_reason)
-          throw new ToolError(`${f.local_id} holds the gate on its own: it cannot be folded into ${ledger.id}, capped non-blocking (${view.capped_reason}); map it new to its own entry`);
-        const effective = view?.severity_uncapped ?? view?.severity ?? ledger.severity;
-        if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
-          if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
-          if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
-          if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
-        }
-        if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
-        if (state.monotonic_gate === true && !retry) monotonicProtectionKept(f, ledger, view, resolution.disposition);
-        const kindsBefore = { gate_defect: reported.gate_defect, coverage: reported.coverage, test_hardening: reported.test_hardening };
-        if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective, view);
-        if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
-        if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
-        if (state.monotonic_gate === true && !retry && view?.must_fix && !view.capped_reason && G.defectOf(state, ledger.id)?.capped_reason) {
-          for (const [key, value] of Object.entries(kindsBefore)) if (value === undefined) delete reported[key]; else reported[key] = value;
-          throw new ToolError(`${f.local_id} would cap ${ledger.id}, which holds the gate now: map it to an entry of its own (ledger_add it with the same coverage/test_hardening classification)`);
-        }
+      const flags = state.findings.map((x) => [x, x.gate_defect, x.coverage, x.test_hardening]);
+      try { reconcileOne(state, params, receipt, resolution); }
+      catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        for (const [x, gate_defect, coverage, test_hardening] of flags) Object.entries({ gate_defect, coverage, test_hardening }).forEach(([k, v]) => { if (v === undefined) delete x[k]; else x[k] = v; });
+        refusals.push({ resolution, err, fix: err.mapping ? mappingFix(state, params, result, resolution, err) : null });
       }
-      if (resolution.disposition === "deferred" && state.monotonic_gate === true) {
-        if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred at any severity`);
-        if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
-      }
-      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true) && !fixLockDeferrable(state, f)) {
-        if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
-        if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
-        if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
-      }
-      if (resolution.user_decision !== undefined) {
-        requireString(resolution.user_decision, "user_decision");
-        if (resolution.disposition !== "rejected") throw new ToolError("user_decision applies only to a rejected finding");
-      }
-      if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition) && resolution.user_decision === undefined) {
-        reviewRunEvidence(state, `${params.lane}/${f.local_id}`, resolution.evidence, resolution.disposition === "rejected" ? "contradicted" : "verified");
-      }
-      const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
-      if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
-      receipt.resolutions[resolution.local_id] = resolution;
     }
+    if (refusals.length) throw reconcileRefusal(refusals);
     pushEvent(state, `review ${params.lane} reconciled ${Object.keys(receipt.resolutions).length}/${receipt.findings.length}`);
     saveRun(state);
     const duplicateTargets = [...new Set((params.resolutions ?? []).filter((r) => r.disposition === "duplicate").map((r) => liveFinding(state, r.finding_id).id))];

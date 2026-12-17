@@ -728,7 +728,7 @@ test("P-3.1 a test_hardening or coverage local finding never maps as new onto a 
     const refusal = (local, target, label) => {
       if (local.startsWith("TH")) return new RegExp(`\\b${literal(`${local} is test_hardening: it cannot become ${target.id}, ${label} `)}`);
       if (target === prod) return new RegExp(`\\b${literal(`${local} is a ${{ COV: "MINOR", COVN: "NOTE", MCOV: "MAJOR" }[local]} coverage finding: it cannot become ${target.id}, a CRITICAL finding `)}`);
-      return new RegExp(`\\b${literal(`${local} is a coverage finding: it cannot become ${target.id}, ${label} it does not share`)}$`);
+      return new RegExp(`\\b${literal(`${local} is a coverage finding: it cannot become ${target.id}, ${label} it does not share. Fix: `)}[^\n]*ledger_add `);
     };
     for (const local of ["TH", "THN", "COV", "COVN", "MCOV"]) for (const [target, label] of targets) {
       const refused = refusal(local, target, label);
