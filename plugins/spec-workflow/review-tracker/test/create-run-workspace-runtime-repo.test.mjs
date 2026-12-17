@@ -211,6 +211,34 @@ test("a capped plan review can carry the ledger into a verified cycle-one diff",
   assert.match(unverified.warnings.join(" "), /full plan/);
 });
 
+test("a capped combo review (with an attack lane) also continues into a verified cycle-one diff", async () => {
+  const ctx = setup();
+  const { tools } = await import("../server/review-tracker.mjs");
+  const config = params(ctx, {
+    runtime: undefined, mode: "combo", gate_rule: "consensus", convergence_check: true,
+    confirmation_scope: "diff", cycle_cap: 1,
+    lanes: [{ lane: "codex", role: "verify" }, { lane: "claude-blind", role: "discover" }, { lane: "codex-attack", role: "attack" }],
+  });
+  const prior = await tools.create_run.run(config);
+  for (const lane of Object.keys(prior.lanes)) {
+    const prompt = path.join(ctx.baseDir, `${lane}.prompt.md`);
+    write(prompt, "Review the saved plan");
+    const assigned = await tools.assign_task.run({ run_id: prior.run_id, lane, prompt_file: prompt });
+    write(assigned.output_file, lane === "codex-attack" ? "1. attack\n" : "VERDICT: FIX-FIRST (1 must-fix)\n");
+    await tools.record_result.run({ run_id: prior.run_id, lane });
+  }
+  await tools.ledger_add.run({ run_id: prior.run_id, lane: "claude-blind", severity: "MAJOR", description: "Fixture must-fix" });
+  const close = await tools.close_run.run({ run_id: prior.run_id, reason: "cycle cap reached" });
+  assert.equal(close.gate_at_close.gate, "HELD");
+  write(ctx.plan, fs.readFileSync(ctx.plan, "utf8") + "\n## Fix\nFixture correction\n");
+  const snapshot = createHash("sha256").update(fs.readFileSync(ctx.plan)).digest("hex");
+  const followup = await tools.create_run.run({ ...config, snapshot, carry_from: prior.run_id, continue_confirmation: true });
+  assert.equal(followup.warnings, undefined);
+  assert.match(followup.plan_diff_cmd, /diff -u/);
+  assert.ok(followup.lanes["claude-blind"].prompt_skeleton.includes(followup.plan_diff_cmd));
+  await tools.close_run.run({ run_id: followup.run_id, reason: "fixture cleanup" });
+});
+
 test("next_action names the exact runtime check before an evidence-gated adjudication", async () => {
   const ctx = setup();
   const { tools } = await import("../server/review-tracker.mjs");

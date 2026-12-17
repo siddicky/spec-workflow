@@ -1191,7 +1191,8 @@ function continuationDiff(source, { baseDir, stored, snapshot, lanes, confirmati
   const reviews = G.reviewsOf(source).filter((review) => review.cycle === source.cycle &&
     review.snapshot === target.snapshot &&
     (target.from ? review.target_seq === target.seq && review.from === target.from : review.assigned_seq >= target.seq));
-  const voting = Object.entries(source.lanes).filter(([, lane]) => !lane.replaced_by && ["discover", "verify", "attack"].includes(lane.role));
+  // attack lanes never vote (gate-model VOTING_ROLES; reviewsOf skips them), so requiring their review here refused every combo run
+  const voting = Object.entries(source.lanes).filter(([, lane]) => !lane.replaced_by && ["discover", "verify", "adversary"].includes(lane.role));
   if (!voting.some(([, lane]) => lane.role === "discover") ||
       voting.some(([name]) => !reviews.some((review) => review.lane === name))) return null;
   const unconfirmed = new Set(source.gate_at_close.unconfirmed_must_fix ?? []);
