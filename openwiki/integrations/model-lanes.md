@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Provider Routing
-description: Follow tracker-assigned review, executor, attester, and gate lanes from provider selection through effort routing and result recording. Learn which settings change when an open build switches executors and which stay with an existing lane.
+title: Model Lanes and Executors
+description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
@@ -65,6 +65,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
   - id: openwiki-source-7006ddb7ac0422de80402a72
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
+  - id: openwiki-source-220f6d648724669c0d640cf0
+    resource: repo://plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs
   - id: openwiki-source-19d1b74904cb305ae2a76b82
     resource: repo://plugins/spec-workflow/review-tracker/test/companion-core.test.mjs
   - id: openwiki-source-59d301d409cd52bc06679d45
@@ -91,7 +93,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -105,20 +107,24 @@ sequenceDiagram
     participant S as Scoped hand-in server
     O->>T: assign_task with prompt file or template values
     T-->>O: Command and attempt artifact paths
-    O->>C: Launch command in background
-    alt Live Rex available
-        C->>V: Start interactive CLI in a Rex block
-    else Headless
-        C->>V: Spawn CLI with vendor flags
+    alt Explicit command on an unpinned lane
+        O->>O: Run override and collect its explicit output file
+    else Generated companion command
+        O->>C: Launch in background
+        alt Live Rex available
+            C->>V: Start interactive CLI in a Rex block
+        else Headless
+            C->>V: Spawn CLI with vendor flags
+        end
+        opt Structured MCP hand-in available
+            V->>S: submit_review
+            S->>S: Validate and write attempt spool
+            S-->>V: Final line contract
+        end
+        V-->>C: CLI output or Rex turn-end event
+        C-->>O: Exit status with answer and diagnostics in files
     end
-    opt Structured MCP hand-in available
-        V->>S: submit_review
-        S->>S: Validate and write attempt spool
-        S-->>V: Final line contract
-    end
-    V-->>C: CLI output or Rex turn-end event
-    C-->>O: Exit status with answer and diagnostics in files
-    O->>T: record_result
+    O->>T: record_result with actual exit code
     T->>T: Check artifacts and persist outcome
     T-->>O: Result status and backup assignment hint if applicable
 ```
@@ -211,11 +217,18 @@ Build runs save `visual_provider` and `visual_model` (bundled: Codex and `gpt-6.
 
 **Hand-in is not adjudication.** On review assignment the tracker generates a temp config and spool path for the attempt. `review-tracker.mjs --lane` exposes only `submit_review`, or no tools when `SPEC_LANE_CONFIG` is unset. The tool checks the version-1 findings against the assigned revision and stance; for example it rejects duplicate local IDs, missing evidence or required scope on must-fixes, and missing diff tags for a diff-scoped discover lane. It atomically replaces the spool on a successful resubmission and returns the exact voting verdict derived from the CRITICAL/MAJOR count; attack lanes get no verdict. It never writes `tracker.json`. The tracker checks the attempt ID and token hash at ingestion. These checks catch stale or miswired submissions, not impersonation by a hostile local process with access to the config.
 
-For structured results, `record_result` prefers an explicit `review_result`, then a valid spool, then JSON carried on a `SPEC_FLOW_REVIEW` line in the answer. The prompt prescribes that output fallback when the tool is unavailable. A valid spool can supply an omitted voting verdict only with nonempty output, exit zero, and no explicit result, verdict, or dead marker. A parsed final line is not silently replaced by the spool. Findings still need reconciliation; receipt validation does not establish that an allegation is true. Auxiliary review tasks (`attest` and `propose`) use their own text artifacts rather than the review spool; a proposed fix is text for the operator to apply.
+For structured results, `record_result` prefers an explicit `review_result`, then a valid spool, then JSON carried on a `SPEC_FLOW_REVIEW` line in the answer. The prompt prescribes that output fallback when the tool is unavailable. A valid spool can supply an omitted voting verdict only with nonempty output, exit zero, and no explicit result, verdict, or dead marker. A parsed final line is not silently replaced by the spool. Findings still need reconciliation; receipt validation does not establish that an allegation is true. 
+### Auxiliary finding assignments
+
+Call `assign_task` with `kind: attest` or `kind: propose` and nonempty `finding_ids`. Without `prompt_file`, the tracker renders a prompt with the target revision, finding details, and output contract. A caller-supplied prompt replaces that default and must preserve the contract. These tasks have independent IDs and text artifacts, not the review spool or the review retry slot. Record each with `record_result` using its `kind` and `task_id`. Attestations use `ATTEST F-NNN: STANCE — evidence`; proposals are only for adopted findings and return patch text for the operator to apply. The author of a proposed fix cannot attest it.
+
+On a gate with an approved deployment, the default prompt for an adopted finding names any qualifying `E-` IDs from the build’s merge-recorded finding checks. A `FIXED` line can cite a verified receipt for that finding on the current gated source. Alternatively, replay the adoption check with the same service and command, record a contradicted receipt with a different observation, and cite the **new** ID. The adoption baseline ID is a reference for the replay, not proof of the fix. The tracker validates the cited receipt when recording; the prompt itself grants no credit.
 
 ## Executors and test edits
 
-In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The executor runs with `--full-access` so it can edit and use a shell in its worktree. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. The assignment’s `execution` metadata records the selected vendor, model, effort, and advisor; `model_source: companion_default` means the tracker did not pass a model ID. The tracker carries that assigned configuration into iteration history. It is not provider telemetry. `record_lane_iteration` validates the runner’s current `result.json`, including the iteration number and branch head, rather than inferring a result from `executor.out` or from the executor’s exit code alone. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
+In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The generated companion invocation uses `--full-access` so the executor can edit and use a shell in its worktree. Separately from the review `command` parameter, a nonempty `SPEC_RALPH_EXECUTOR_CMD` in the runner environment replaces the companion invocation with a shell command in the worktree. The runner supplies `SPEC_RALPH_PROMPT_FILE` and `SPEC_RALPH_ITER` to that command and still owns logging, cleanup, commits, and checks. Assignment metadata describes the selected settings, not what an override actually ran. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. The assignment’s `execution` metadata records the selected vendor, model, effort, and advisor; `model_source: companion_default` means the tracker did not pass a model ID. The tracker carries that assigned configuration into iteration history. It is not provider telemetry. `record_lane_iteration` validates the runner’s current `result.json`, including the iteration number and branch head, rather than inferring a result from `executor.out` or from the executor’s exit code alone. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
+
+**Distinguish a refused receipt from a recorded failure.** If `result.json` is missing, stale, malformed, or does not match the lane branch, the tracker refuses to record it. A receipt carrying a runner error directs the operator to `reset_lane` and re-dispatch. With a valid receipt, a nonzero executor exit alone does not fail an iteration. On a non-conflict lane whose diff is already nonempty, however, making no new commit fails the iteration even when checks pass: those checks only retested an earlier change. A passing iteration with an entirely empty diff returns the task to routing instead of sending nothing to attestation. Other failed iterations normally go back to `checking` below the cap or return to routing at the cap; two consecutive empty-diff iterations with failing checks return early.
 
 `record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head. If it remains unanswered, the tracker records the omission and downgrades `FIXED` to `PARTIAL` when the task has an agreed review rule or the run uses `monotonic_gate`. Runnable checks and tamper checks are separate.
 
@@ -245,6 +258,7 @@ The reviewer funnel comes from episode evaluations, not from the lane's exit sta
 - [Routing floor and launch-cap tests](../../plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs) distinguish tier floors from the saved primary executor cap. They check Neon model suffix resolution and replay, visual and failover exemptions, and refusal when the primary cannot run within the cap.
 - [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
 
+- [Default gate attestation prompt](../../plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs) checks that the rendered prompt offers the merge-recorded receipt, does not offer the baseline as fix evidence, and that citing the merge receipt records `FIXED`.
 - [Lane mode](../../plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs) exercises the actual stdio tool surface, invalid findings, spool ingestion with a missing final line, and wrong-token fallback. [MCP wiring](../../plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs) checks role filtering and generated Claude/Codex config, not vendor enforcement.
 - [Antigravity companion tests](../../plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs) use a fake CLI to check headless stream JSON, approved settings, MCP registration and worktree config cleanup. The repository write-denial test requires macOS with `sandbox-exec`.
 - [Process-tree cleanup tests](../../plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs) cover normal exit with inherited pipes still open, descendants in another process group, and tagged orphan cleanup that preserves a live CLI.

@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Companion Panel
+title: Orca Pipeline Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,10 +37,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
-# Orca Companion Panel
+# Orca Pipeline Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
@@ -124,6 +124,8 @@ Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, check
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
 For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
+
+For a new build, the handoff leads to a separate set of checks in [`spec-ralph`](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#local-deployment-evidence). Before creating the run, the build skill preflights the approved environment recipe and requires each claim that needs local proof to have an automatic check, a manual procedure, or an operator-given reason it cannot be shown locally. For Vitest checks, including through Encore, it uses structured definitions and stops before `create_impl_run` if the tracker does not advertise `strict_structured_checks`. Those checks require every named file to report at least one passing test and no failed, skipped, todo, or pending tests; a named pin also needs a passing test whose title names the pin. To close as `complete`, the tracker requires the latest receipt for each checked claim on the merged revision to be verified. Orca projects the recorded build state; its Go button does not run preflight or prove that any of these checks passed.
 
 ## After the build closes
 

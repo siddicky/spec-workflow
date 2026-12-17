@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -167,7 +167,9 @@ In Codex, the same checkpoint uses structured input when available. Otherwise, t
 
 **Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. The default headless decider needs Claude Code even when you start the build in Codex. The dispatcher stops for a pause, remote hold, wave cap, or two sessions that leave the same decision pending.
 
-**Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git. The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
+**Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`, and its checked-out commit must match the tip of the recipe’s local `base_branch`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git.
+
+**Recipe trial and approval.** The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. The trial reruns passing setup commands in the same worktree to check that they are safe to repeat. A `setup_rerun` failure blocks approval even when the first invocation passed. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a workspace trial, all selected repos must pass before any are approved. The trial does not create a build-preflight pass. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
 
 **Build preflight is separate from recipe approval.** Before creating a build, `spec-ralph` calls `preflight_impl_run` with the proposed `create_impl_run` arguments, including `require_runtime_coverage: true` in both calls. The tracker trials setup, tools, and deployment in temporary worktrees at the base commits. Proceed only with `ready: true`; fix every `ok: false` item first. A pass covers only one build and must match the approved recipe, base commit, login PATH, affected repos, and probing policy.
 
@@ -175,7 +177,7 @@ Verification probing is on by default. A `ready` item needs no action; `baseline
 
 **Upgrading an old run?** [Plugin 0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and local proof for new builds and moved model checking of known issues into optional `spec-guard`. Builds opened before tracker 1.26.0 resume under their original rules. Plugin 0.23.0 added `/spec-environment` for setup outside a build without changing the tracker version or adding an MCP tool. Use the current skill instructions for today’s requirements.
 
-**PR review is separate.** To review someone else’s PR, use `/spec-pr-review <PR>` (Codex: `$spec-workflow:spec-pr-review <PR>`) or give its reference to Spec Flow. Either way, approve the PR review brief with Go. The route uses tracker lanes and local evidence to prepare a draft without editing the PR or posting the review. In Codex, if the draft queue is unavailable, look for `review.md` and `evidence.md` in the run directory.
+**PR review is separate.** To review someone else’s PR, use `/spec-pr-review <PR>` (Codex: `$spec-workflow:spec-pr-review <PR>`) or give its reference to Spec Flow. Either way, approve the PR review brief with Go. The route is for someone else’s PR; for your own, use `/code-review`. Leave plan mode before starting: the review writes local artifacts under `<root>/.spec-ralph/reviews/pr-<repo>-<N>/` and binds the run to the PR head. The route uses tracker lanes and local evidence to prepare a draft without editing the PR or posting the review. If you choose `--no-deploy`, findings are labeled “read in code, not run.” In Codex, if the draft queue is unavailable, look for `review.md` and `evidence.md` in the run directory.
 
 ## Find your artifacts and inspect the handoff
 

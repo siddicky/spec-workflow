@@ -1,14 +1,16 @@
 ---
 type: workflow
-title: Pull Request Review
+title: Standalone Pull Request Review
 description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
+  - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
+    resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
@@ -23,6 +25,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
   - id: openwiki-source-cb0b11df169ec97a04746b69
     resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
+  - id: openwiki-source-45001b2e6e8708c4c6fe83ac
+    resource: repo://plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs
   - id: openwiki-source-bd4901b49f86573fdee11240
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
@@ -31,7 +35,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -53,7 +57,8 @@ sequenceDiagram
     T-->>S: Return role-specific PR skeletons and lane commands
     S->>L: Launch read-only review in the head worktree
     L-->>S: Return findings bound to the head
-    S->>T: Record results and reconcile finding IDs
+    S->>T: Validate results against the assigned snapshot
+    S->>T: Record findings and reconcile lane-local IDs
     alt Runtime review
         S->>T: start_deployment for the pinned worktree
         T->>D: Start Compose from the copied source and wait for readiness
@@ -73,7 +78,8 @@ sequenceDiagram
     S->>G: Read earlier replies
     S->>O: Ask which findings belong in the review
     O-->>S: Choose the groups to include
-    S->>T: Adjudicate where supported
+    Note over O,T: Draft scope does not approve new tracker scope
+    S->>T: Adjudicate where supported and stop before fixes
     S->>S: Write evidence and draft
     S->>L: Request final read-only draft check
     L-->>S: Flag wording that exceeds the evidence
@@ -114,9 +120,11 @@ An existing open run can be resumed on the **same** head with `--resume RUN_ID` 
 
 The usual [model lanes](../integrations/model-lanes.md) are three separate Claude discover lenses and one Codex verify lane. Discover works blind within each lens; verify checks the PR's stated behavior, unchanged behavior and test claims, and reports unlisted behavior changes. The brief can propose a separate attack lane for high-stakes changes such as money movement, auth or irreversible operations. Resolve model defaults with `model-config.mjs pr-review <provider>`, pass each lane’s `model` and `effort` to `create_run`, and launch the tracker-returned command. Check the companion’s `model=` receipt and report any provider change when a configured backup takes over. A swapped model requires a new Go.
 
-Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The tracker checks for the role sentinel and unfilled placeholders. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision (it can normalize a matching hexadecimal prefix to the assigned SHA). Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
+Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The tracker checks for the role sentinel and unfilled placeholders. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The working directory controls where the command runs; the tracker separately stores the run's pinned snapshot as the assignment target. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision but can normalize a matching hexadecimal prefix of at least seven characters to the assigned SHA. Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
 
-Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs. Record independent reports of the same defect as duplicates, not as extra defects. Keep both tags: `[IN-DIFF]` or `[OUTSIDE-DIFF]` describes the anchor; `[NEW-IN-PR]` or `[PRE-EXISTING]` describes whether the PR caused the defect. Report pre-existing issues only on paths the PR touches. In a runtime run, mapping a report as new or duplicate is not adoption and needs no receipt. If you reject a report during reconciliation, cite a `contradicted` receipt or quote the operator's ruling; deferring it requires a `verified` receipt. At this stage, receipts are matched to `<lane>/<local_id>`, not the ledger's `F-…` ID. Map disputed reports now and decide them after checks under their ledger IDs.
+Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs. Record independent reports of the same defect as duplicates, not as extra defects. Keep both tags: `[IN-DIFF]` or `[OUTSIDE-DIFF]` describes the anchor; `[NEW-IN-PR]` or `[PRE-EXISTING]` describes whether the PR caused the defect. Report pre-existing issues only on paths the PR touches. On structured runs, `ledger_add` requires `scope_kind`, `scope_ref`, `trigger`, `consequence`, and `evidence` for every `CRITICAL` or `MAJOR` finding, including independent re-reports. Use `requirement` for a broken acceptance criterion or stated requirement, `stakes` for harm to a listed stake, or `new_scope` for a concern outside the requirements. Name the relevant scope, the conditions that trigger the defect, the resulting harm, and what was read or run. Use `MINOR` or `NOTE` if you cannot substantiate a must-fix claim.
+
+In a runtime run, mapping a report as new or duplicate in `reconcile_review` is not adoption and needs no receipt. That mapping is distinct from recording an independent re-report with `ledger_add duplicate_of`: the latter requires a current `verified` receipt for the original finding at any severity. Record the original and obtain that receipt before recording the re-report. If you reject a report during reconciliation, cite a `contradicted` receipt or quote the operator's ruling; deferring it requires a `verified` receipt. At this stage, receipts are matched to `<lane>/<local_id>`, not the ledger's `F-…` ID. Map disputed reports now and decide them after checks under their ledger IDs.
 
 ## Check locally, then cross-examine
 
@@ -163,11 +171,13 @@ Stop at adjudication. The shared tracker's `next_action` can suggest editing, pr
 
 Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level and exact assertion, the source line read, and what is inferred. Claims about scale need their own check. Then write `<base_dir>/review.md` with the head, checks and modes actually run, findings in the operator's scope, and limitations. Trace each sentence to a receipt-backed finding, a confirmed and labelled code read, or another labelled read. Validate inline anchors against GitHub's patch hunks using `gh api repos/<repo>/pulls/<N>/files --paginate`; move anything outside the diff into the body, since a bad anchor can reject the entire review. Before handoff, a final read-only Codex call compares every sentence to the evidence; narrow or cut overclaims and include the check result in the draft's `why`.
 
-When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, keep `review.md` and `evidence.md` in the run directory, tell the operator where to find the draft, and record delivery as local draft only when closing. The same cleanup applies, and posting stays with the operator. In Codex, follow the [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
+When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; use `request-changes` only when selected, and `approve` only with explicit operator direction (`--event approve` or an explicit answer). Neither the brief's Go nor the tracker's gate result selects or sends the GitHub event. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, keep `review.md` and `evidence.md` in the run directory, tell the operator where to find the draft, and record delivery as local draft only when closing. The same cleanup applies, and posting stays with the operator. In Codex, follow the [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
 
-On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes and orphans, using `--rmi local` only for deployments with build services that lack a shared image tag (or if the stored Compose model cannot be read). The tracker then records `stopped` and drops the copied source. Shared content-addressed images are retained for reuse and managed separately from deployment teardown. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
+On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes and orphans, using `--rmi local` only for deployments with build services that lack a shared image tag (or if the stored Compose model cannot be read). The tracker then records `stopped` and drops the copied source. Shared content-addressed images are retained for reuse and managed separately from deployment teardown. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. After closure, the operator can stop, choose **Spec follow-up fixes**, or request a re-review when the author pushes. For fixes, pass the PR and `review.md` to `spec-flow` as the idea for `/spec-interview`; adopted findings and their receipts inform the new spec's fact base. Choosing what goes into the review draft neither opens that spec nor authorizes implementation. Re-review after an author's push starts again at the new head.
 
 ## Regression coverage
+
+- [Must-fix ledger fields](../../plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs): checks that missing fields are reported together, unsupported scope kinds are rejected, and the rule applies to independent must-fix re-reports but not to minors.
 
 - [PR-stage contract test](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh): checks PR-specific skeleton inputs and prompt refusals, the worktree `cwd`, receipt requirements for reconciliation and adjudication, minor cross-examination, read-grade attestations, and closure while `HELD`.
 - [Deployment source decision table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs): covers approved-only selection, override refusal, and fallback when no recipe is approved. An unusable approved workspace recipe set does not fall back.

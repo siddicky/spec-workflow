@@ -5,7 +5,7 @@ description: Enroll workflow runs in opt-in capture, repair interrupted archival
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -69,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 # Experiment Capture
@@ -131,7 +131,7 @@ Under the state directory, standalone and version 1 study episodes use `experime
 
 Each episode directory contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
 
-Capture copies referenced files, not the whole repository or QA tree. For local verification, distinguish the receipt recorded in tracker state from the underlying logs: a snapshot of the receipt is not a guarantee that every supporting file was copied. It follows known tracker and runner fields, and checks a fixed list of files in a runner's `out_dir`. It does not follow arbitrary JSON keys that look like paths. Nested relative references resolve against the containing artifact. The walker deduplicates resolved paths and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). A malformed referenced JSON file can still be copied, with an `invalid_json` diagnostic, but its nested references are not followed. Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
+The tracker server owns snapshot capture. Companions and runners write live outputs; they do not publish episode snapshots. Capture copies referenced files, not the whole repository or QA tree. For local verification, distinguish the receipt recorded in tracker state from the underlying logs: a snapshot of the receipt is not a guarantee that every supporting file was copied. It follows known tracker and runner fields, and checks a fixed list of files in a runner's `out_dir`. It does not follow arbitrary JSON keys that look like paths. Nested relative references resolve against the containing artifact. The walker deduplicates resolved paths and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). A malformed referenced JSON file can still be copied, with an `invalid_json` diagnostic, but its nested references are not followed. Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
 
 ### Record what the tracker cannot infer
 
@@ -150,7 +150,7 @@ sequenceDiagram
     Caller->>Tracker: Submit workflow mutation
     Tracker->>Tracker: Apply change and queue state snapshot
     Tracker->>Live: Persist mutation and pending receipt together
-    Tracker->>Archive: Drain pending receipts and write evidence
+    Tracker->>Archive: Drain saved receipts and copy available evidence
     alt Archive write succeeds
         Tracker->>Live: Persist drained queue and capture status
         Tracker-->>Caller: Return committed workflow result
@@ -183,6 +183,14 @@ Use directory form for a read-only export: it needs neither the original manifes
 - **Launch settings are not provider measurements.** Executor and build-attester attempts can include `launch_configuration`, with the assigned vendor, model and effort and whether the model was explicit or left to the companion default. Use this to see what the tracker assigned, not to fill in a missing provider model or token count. An assignment can be archived even if its command never starts.
 - **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay; for executors with process timestamps it measures the runner's child process. Do not sum overlapping calls or nested build and gate durations as episode wall time.
 - **Missing usage or cost is not zero.** Export reads the archived companion stderr: the first-line header supplies model and effort when available, and `SPEC_FLOW_TELEMETRY` supplies usage and any reported cost. Unreported values are unknown, including when a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
+
+### Distinguish assignment, routing and execution
+
+For an executor-guidance comparison, set `executor_guidance` explicitly on `create_impl_run` when approved. The saved attempt records the effective guidance profile in `launch_configuration.guidance`, which can be `off` even when `model-v1` was requested: the profile must match the assigned model. For a timeout comparison, read the build's `executor_timeout_sec` and the attempt's effective timeout and override reason in the archived state. The build default is 1800 seconds and cannot be changed on resume; a one-attempt override on `assign_lane_iteration` requires `executor_timeout_reason`.
+
+For a routing comparison, look in archived run state at `routing.decisions`, not just the normalized calls. With routing off there is no decision for the assignment; in shadow mode `ran` reflects the fixed settings rather than the recommendation; in live mode the effective choice is applied to the launch command. `ran` is still an assignment record, not proof that a provider ran the command. Use the attempt and any returned telemetry to distinguish the two.
+
+When a captured review run uses variant scope, its `current_variant` and `variants` are tracker state, not experiment assignments. Snapshots preserve registered variant metadata such as `payload_sha256`, review cycles, and recorded outcomes; the normalized review-call export has a cycle but no dedicated `variant_id`. Use the archived review state and cycle history for attribution. A digest identifies recorded content but does not establish that the original artifact was copied; check the snapshot's evidence records and export diagnostics separately.
 
 ### Session evidence and adapter telemetry
 

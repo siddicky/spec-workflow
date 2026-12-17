@@ -1,4 +1,4 @@
 # Files
 
-- [Model Lanes and Provider Routing](model-lanes.md) - Follow tracker-assigned review, executor, attester, and gate lanes from provider selection through effort routing and result recording. Learn which settings change when an open build switches executors and which stay with an existing lane.
-- [Orca Companion Panel](orca-panel.md) - How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
+- [Model Lanes and Executors](model-lanes.md) - Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
+- [Orca Pipeline Panel](orca-panel.md) - How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.

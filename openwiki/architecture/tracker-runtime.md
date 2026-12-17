@@ -5,7 +5,7 @@ description: How spec-workflow dispatches MCP calls, persists authoritative revi
 tags: [spec-workflow, mcp, run-state, orbstack, verification]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
@@ -43,11 +43,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
+  - id: openwiki-source-1efaa2124c0c110733dbfd72
+    resource: repo://plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs
   - id: openwiki-source-64bff691ac30a042d05e2f79
     resource: repo://plugins/spec-workflow/review-tracker/test/schema.test.mjs
   - id: openwiki-source-4f95244861e5dcefb10aceb8
     resource: repo://plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 # Review Tracker Runtime
@@ -87,11 +89,15 @@ sequenceDiagram
     else Record result requiring runtime proof
         Q->>T: Locate tracker by run ID and check format and kind
         Q->>Q: Validate transition prerequisites
-        Q->>E: Check applicable receipts
-        opt Build recording with configured checks for missing proof
-            Q->>D: Deploy and run automatic checks
-            D->>E: Persist new receipts
-            Q->>E: Recheck applicable receipts
+        alt Build transition
+            Q->>E: Select latest eligible receipts on the build target
+            opt Recording with automatic checks for missing proof
+                Q->>D: Deploy and run automatic checks
+                D->>E: Persist new receipts
+                Q->>E: Recheck applicable receipts
+            end
+        else Review decision requiring a receipt
+            Q->>E: Validate cited receipt against current review source
         end
         alt Prerequisites and proof satisfied
             Q->>T: Save accepted transition with revision check
@@ -138,6 +144,8 @@ Review creation checks an existing readable tracker’s format before writing re
 
 ## Review gates use the defect ledger, not lane verdicts alone
 
+A review assignment records both its dispatch sequence and the target it was sent to review; `record_result` carries that target into the result. Diff-scoped assignments inherit the frozen cycle target and its declaration sequence. Whole-artifact assignments bind the snapshot at dispatch. A result arriving after a fix is not enough to show the lane reviewed that fix: the target must have been declared after it. This ledger target is distinct from the deployment target. Runtime review deployments use `review:<cycle>:<snapshot>`; build deployments use a lane or merge key scoped to the corresponding attempt. A matching target key does not replace the source fingerprint check.
+
 [The gate model](../../plugins/spec-workflow/review-tracker/server/gate-model.mjs) derives a defect view across original reports, duplicates and carried findings. In a consensus review, adopting a must-fix is not the same as resolving it: the fix must land and a non-author lane must attest `FIXED` after the reports it addresses. A later report can put the defect back on the board. A stale CRITICAL attestation blocks on the gated revision; a stale MAJOR attestation is reported separately. The model supplies finding-level holds, while the [server](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) applies lane quorum and mode rules. Neither a lane verdict nor a receipt can substitute for that gate calculation.
 
 ## Boundary with environment qualification and deployment
@@ -146,9 +154,15 @@ Review creation checks an existing readable tracker’s format before writing re
 
 1. **Qualify then create.** The environment CLIs own approval; no MCP tool writes one, and a standalone trial does not write a build pass. `preflight_impl_run` checks the proposed build, including each repo's approval and base-tip alignment; rules-2 creation refuses caller setup and Compose overrides and leaves property checks to `spec-guard`. MCP preflight reserves fresh pass generations before validation and writes passes only after successful checks and teardown and a recipe/HEAD recheck. `create_impl_run` rechecks approved plan bytes and requires passes matching recipe hashes, base commits, `path_env`, repo set and verification policy. With default verification probing, the pass also binds the plan/check contract and baseline records; bypassing probing requires an explicit reason and does not bypass environment preflight. If any runtime check declares prerequisites, the pass still binds the check contract even when Verification probing is bypassed. Successful creation consumes the passes and pins the environment and proof reasons in the tracker. To resume a compatible open build, call `create_impl_run` directly: `preflight_impl_run` reserves generations before it detects a resume, and its `{ready: true, resume: ...}` response does not issue a replacement pass.
 2. **Resolve the target, then deploy.** `start_deployment` requires an open run with a runtime contract. The tracker resolves a lane attempt, merged wave or review target and uses the same recipe resolver as automatic build checks. Rules-2 builds use currently approved recipes from the original repos, matching their creation hashes; approving different bytes does not change the run contract. A wave-gate review uses its rules-2 parent's original repositories and pinned recipe hash, but starts the deployment under the **review run ID**, against the current merged source under a review target key. Standalone reviews resolve approval from their own target repositories instead. Non-strict reviews can use legacy Compose discovery or supplied sources only if no target repo has an approved recipe; partial approval or an unusable approved union is not a fallback. The [OrbStack store](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs) binds deployment metadata to the actual source snapshot and normalized model, and marks the deployment ready only after startup checks.
-3. **Collect receipts, then validate proof.** `run_claim_check` records an outcome and the run, deployment, target, source and recipe identities. A direct assertion needs one healthy service container, exit zero and the exact expected stdout line. A detected zero-test run or reported test failure blocks the receipt even if the command exits zero. Automated build Verification can also compare recognized failures against the captured base baseline. Build recording can run configured checks for missing proof. It selects the latest applicable receipt by finish time, filtering by run, target, current HEADs **and** contents, matching manual procedure where applicable, and the current creation-pinned approval hash for rules-2 builds. A newer applicable blocked or contradicted result displaces a prior pass. At lane recording, if the host checks passed and every unproven required claim has an applicable `blocked` receipt, the handler can record a container-check failure. Missing, foreign or contradicted proof instead refuses that transition; it is not a recorded failed iteration. Review adjudication instead checks a cited `E-` ID: adoption normally uses verified evidence, refutation contradicted evidence, and `FIXED` normally replays the baseline service and argv with a different observation. A `finding_checks` entry on `record_wave_gate` can become a check for the fix task. A wave-gate fix can reuse its verified parent receipt only if a wave merge credited its ID for that finding, the receipt itself names the same claim and has outcome `verified`, and its source fingerprint matches the gated source. Target resolution refuses a gate snapshot that differs from the parent's current merge revision. User rulings and current-plan pin obligations remain separate.
+3. **Collect receipts, then validate proof.** `run_claim_check` records an outcome and the run, deployment, target, source and recipe identities. A direct assertion needs one healthy service container, exit zero and the exact expected stdout line. A detected zero-test run or reported test failure blocks the receipt even if the command exits zero. Automated build Verification can also compare recognized failures against the captured base baseline. Build recording can run configured checks for missing proof. It selects the latest applicable receipt by finish time, filtering by run, target, current HEADs **and** contents, matching manual procedure where applicable, and the current creation-pinned approval hash for rules-2 builds. The latest-receipt rule applies to legacy builds with a saved runtime contract too, but the creation-pinned approval hash filter is specific to rules 2. A newer applicable blocked or contradicted result displaces a prior pass; a newer receipt from another attempt, source, or otherwise ineligible deployment does not. At lane recording, if the host checks passed and every unproven required claim has an applicable `blocked` receipt, the handler can record a container-check failure. Missing, foreign or contradicted proof instead refuses that transition; it is not a recorded failed iteration. Review adjudication instead checks a cited `E-` ID: adoption normally uses verified evidence, refutation contradicted evidence, and `FIXED` normally replays the baseline service and argv with a different observation. A `finding_checks` entry on `record_wave_gate` can become a check for the fix task. A wave-gate fix can reuse its verified parent receipt only if a wave merge credited its ID for that finding, the receipt itself names the same claim and has outcome `verified`, and its source fingerprint matches the gated source. Target resolution refuses a gate snapshot that differs from the parent's current merge revision. User rulings and current-plan pin obligations remain separate.
 
 Rules-2 builds require coverage for acceptance criteria, pins, Verification entries and steps without a check of their own (including steps covered only by a shared criterion on newly stamped builds). Verification commands have generated `check-…` IDs; unchecked steps use task IDs. Automatic definitions specify service, argv, expected line and observation. Manual definitions describe how to obtain a matching receipt and are not evidence themselves; manual Verification cannot be configured as an automatic check. A known claim can instead have a nonblank operator `unprovable` reason at creation, but not both a reason and a check. The report labels excused claims **not shown locally**, not verified. Final-phase manual receipts need not be present on lane targets; completion checks them on the merged target.
+
+### Re-attesting a carried finding
+
+A normal runtime `FIXED` attestation cites a `contradicted` receipt for the finding on the current review target. The service and argv must exactly match the adoption receipt, and the new expected stdout line must differ. Re-adopting an already adopted finding that has not been reported again keeps its replay receipt. If the original command prints only while the defect exists, use `adjudicate` with `disposition: "ADOPTED"`, `force: true`, a note, `rebaseline: true`, and a verified receipt from a command that prints the observed state both before and after the fix. Take that replacement baseline on the defective revision, not the fixed head. A finding bound to a live plan pin has no replay receipt to replace.
+
+If the baseline and replay are on the same source and show the same line, repeating the replay does not demonstrate a fix. The refusal identifies the baseline and, for a wave gate, lists qualifying merge-recorded finding-check receipts when available. Cite one of those parent-build receipts instead; a lane receipt or an uncredited receipt is not a substitute. The [carried-finding regression](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs) checks both the diagnostic and acceptance of the named receipt.
 
 ### Host results, container baselines, and receipts are different records
 

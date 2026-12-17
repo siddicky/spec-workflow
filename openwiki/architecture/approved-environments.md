@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Runtime Proof
-description: How spec-workflow approves exact recipe bytes, consumes a matching preflight pass to create a build, and produces OrbStack proof receipts bound to the deployed revision. Covers readiness, Verification baselines, and check execution limits.
+title: Approved Environments and Deployment
+description: How spec-workflow approves exact recipe bytes, qualifies them in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and the boundary between a deployment and source-bound runtime proof.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -39,6 +39,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
   - id: openwiki-source-8d53f459267d98c4950a03cd
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
+  - id: openwiki-source-cbb86eef78984002a0315209
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-b360f423ed7a5c92997530d1
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
   - id: openwiki-source-abe1bee3581ba6d068c63c8f
@@ -49,10 +51,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
-# Approved Environments and Runtime Proof
+# Approved Environments and Deployment
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -65,6 +67,10 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 | `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model; a failing member prevents approval of the batch. |
 | `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
 | `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. Supply missing secret files separately on the target before trialling. |
+
+A recipe trial tests whether setup can be repeated, not just whether it works in a fresh checkout. If all setup commands pass on the first run in a repo, the trial reruns them in order in that same detached worktree, before running tools. A failed `setup_rerun` row names the command and blocks trial approval. Build preflight does not perform this second run. Lanes rerun setup after a failed iteration, so fix the command to tolerate outputs that already exist. If the command calls a repo-owned script or package task, flag it for the operator rather than rewriting it during recipe repair.
+
+For trial failures, inspect only the tail of the log named by the failed item. Report the command and the diagnosis, not the log text: host setup can print secrets. Do not copy the output into chat or another file, or open ignored env files or declared secrets while surveying or repairing a recipe.
 
 Before the first trial, classify any listed service that neither builds from nor binds the snapshot. A third-party backing image is fine; a service running repo code must build from or bind the snapshot, not use a host-built tag. Auto mode classifies known backing images but asks about ambiguous services. `--no-auto` overrides saved auto mode. Auto mode still shows the draft, requires the trial, and stops for active plan mode, unavailable OrbStack, an open build, or a tracked recipe. It asks after five failed repair rounds or before dropping a service, tool, or setup command or adding a secret file. It never invokes the manual approval CLI.
 
@@ -90,12 +96,21 @@ sequenceDiagram
     participant PF as Environment preflight
     participant Store as Deployment store
     participant Docker as OrbStack Compose
-    Op->>Check: Check and trial the expected recipe hash
-    Check->>PF: Trial without requiring approval
-    PF->>Store: Start from temporary worktrees
-    Store->>Docker: Build if needed and wait for services
-    PF->>Store: Stop the trial deployment
-    Check->>Check: On full pass with approve, record exact hash
+    alt Trial approval
+        Op->>Check: Validate recipe and trial the expected hash
+        Check->>PF: Trial without requiring approval
+        PF->>PF: Run setup in detached worktrees
+        opt All first-run setup commands pass in a repo
+            PF->>PF: Rerun setup in the same worktree before tools
+        end
+        PF->>Store: Start from temporary worktrees
+        Store->>Docker: Build if needed and wait for services
+        PF->>Store: Stop the trial deployment
+        Check->>Check: With approve and full pass, recheck and record exact hash
+    else Manual CLI approval
+        Op->>Check: Confirm the displayed hash prefix on a terminal
+        Check->>Check: Recheck and record exact hash without trial
+    end
     Op->>Tracker: preflight_impl_run
     Tracker->>Tracker: Reserve generations and validate build inputs
     Tracker->>PF: Qualify approved recipes at checked base commits
@@ -120,7 +135,9 @@ sequenceDiagram
         Op->>Tracker: create_impl_run
         Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
         Tracker->>Tracker: Consume pass on successful creation
-        Tracker->>Store: Start lane or gate target with pinned environment
+        Tracker->>Tracker: Resolve approved recipe at build checkout and match pinned hash
+        Note over Tracker: A wave gate uses its parent build for the recipe and its own target for source
+        Tracker->>Store: Start deployment from selected target snapshot
         Store->>Docker: Start isolated project from snapshot
         Op->>Tracker: run_claim_check on the ready deployment
         Tracker->>Store: Check the selected service
@@ -131,13 +148,13 @@ sequenceDiagram
         Store->>Docker: Remove project resources
     end
 ```
-*A passing trial with approval enabled records the exact recipe hash. Build preflight issues a single-use pass, and checks on the ready deployment produce receipts bound to the checked source. Failed preflight teardown can be retried using the returned IDs.*
+*Trial and manual approval both record exact recipe bytes. Neither grants the single-use build preflight pass. Deployment checks produce receipts bound to the checked source and environment.*
 
 ## Choose the recipe and provision the snapshot
 
 - **New-rules builds** resolve recipes at the checkouts where the build was created, not from recipe files in lane worktrees. A wave-gate review inherits the new-rules parent build's recipe locations and pinned environment hash while deploying the gate's own source target. Missing approval or a differently reapproved environment prevents startup; there is no Compose override.
 - **Standalone reviews and legacy builds** use approved recipes if available. Only when none of the target repos has a currently approved recipe can these contexts use their legacy run recipe or Compose discovery. Once any workspace member has approval, a missing approval in another member or a merge conflict is a refusal, not a fallback.
-- **Workspaces** merge the inline models, resolve each repo's paths relative to its snapshot directory, and reject duplicate resource names rather than picking a winner. The environment digest is SHA-256 over the sorted `alias:hash` lines joined with newlines. A single-repo deployment uses the recipe hash directly. Deployment receipts carry the environment digest so proof from a different recipe cannot satisfy a pinned build.
+- **Workspaces** merge the inline models, resolve each repo's paths relative to its snapshot directory, and reject duplicate resource names rather than picking a winner. The environment digest is SHA-256 over the sorted `alias:hash` lines joined with newlines. A single-repo deployment uses the recipe hash directly. Deployment receipts carry the environment digest so proof from a different recipe cannot satisfy a pinned build. See [multi-repo builds](../workflows/multi-repo-builds.md) for the workspace workflow.
 
 The deployment store copies the selected target's files and verifies the snapshot against the target fingerprint. Trial and preflight use clean base worktrees; the general snapshotter reads tracked and non-ignored untracked files from its target, not `git archive` of HEAD. It omits tracker metadata, declared secret paths and arbitrary ignored worktree files. Approved setup can deliberately contribute ignored outputs (for example, an installed executable): preflight inventories them before tools run, while other approved deployments run approved setup in a clean scratch tree or reuse the output of an equivalent successful clean run. Neither an existing lane cache nor a lane's edited recipe determines that output; setup extras do not change the target fingerprint.
 

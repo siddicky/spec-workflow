@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Regression Coverage
+title: Review Tracker Test Suite
 description: Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -21,8 +21,12 @@ sources:
     resource: repo://plugins/spec-workflow/.antigravity-plugin/plugin.json
   - id: openwiki-source-097bc59f6e3da0207b021839
     resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
+  - id: openwiki-source-0e11e55bb7db61651accf866
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-552a575d1cf79b9b27935e6c
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
+  - id: openwiki-source-e579b167d76480c324eee9e3
+    resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -51,6 +55,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/default-node.txt
   - id: openwiki-source-73b67a6e3c2afb3d5c13d2a9
     resource: repo://plugins/spec-workflow/review-tracker/test/deployment-snapshot-recipe-files.test.mjs
+  - id: openwiki-source-9f5e78eea8f3cc60012380f9
+    resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
   - id: openwiki-source-10b3d280ad4105662b38982f
     resource: repo://plugins/spec-workflow/review-tracker/test/docs-research-contract.test.mjs
   - id: openwiki-source-9f1851ba66a05bb4dbd928d4
@@ -183,6 +189,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/study-treatment-identity.test.mjs
   - id: openwiki-source-4090646be7d9c0a50b3633d5
     resource: repo://plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs
+  - id: openwiki-source-408ad654b07714433fba8689
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-dispatch.sh
   - id: openwiki-source-bd28943f63536f1f6ffc42cf
     resource: repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh
   - id: openwiki-source-85295bb28acca81888cb0d8b
@@ -199,12 +207,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs
   - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
+  - id: openwiki-source-a2da21f2c743b1a3bf30354a
+    resource: repo://plugins/spec-workflow/review-tracker/test/vitest-skipped-file-credit.test.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
-# Test Suite and Regression Coverage
+# Review Tracker Test Suite
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -222,12 +232,14 @@ Start with the boundary that changed. A parser or refusal test can prove a speci
 | Orchestration prompts, pause, or timing | [`test-orchestration.sh`](../../plugins/spec-workflow/review-tracker/test/test-orchestration.sh) locates [`orchestration.mjs`](../../plugins/spec-workflow/review-tracker/test/orchestration.mjs) via `RT_TD` or the wrapper's directory, runs it without forwarding arguments, and leaves the pass/fail summary to Node. It calls real handlers against legacy builds with hand-written worker output, not live lanes. It tests defect streaks across lanes, replan in status and prompts, optional `PRIOR` lines, ready-time accounting, assignment refusal while paused (recording still works), mechanical `next_actions` and their replan hold, the unattended flag, and older trackers without those fields. To select by name, pass a regex as the first argument to `node …/orchestration.mjs` itself and verify a positive pass count. |
 | Runner execution, MCP, or startup | [`test-runners.sh`](../../plugins/spec-workflow/review-tracker/test/test-runners.sh) exercises the real lane and merge runners in real Git repos with a fake executor. For on-the-wire tool contracts use the shell suites: their [persistent harness](../../plugins/spec-workflow/review-tracker/test/rt-persist.zsh) sends JSON-RPC over stdio. By contrast, in-process tests set `REVIEW_TRACKER_NO_STDIO=1` before import and call `tools[name].run(args)` directly. Use the `launcher` or `state-dir` shard if the change is to startup or state location. |
 
+For **unattended dispatch**, use `RT_ONLY=dispatch zsh plugins/spec-workflow/review-tracker/test/run-all.sh` or the `--integration` tier. Unlike the in-process orchestration fixture, [`dispatch.mjs`](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs) starts the dispatcher as a subprocess and uses a real MCP stdio server, lane runner, and merge runner. It tests whether dispatch waits for or records an existing worker instead of launching a duplicate, and checks the lock, log, stop file, and exit codes. For decision handoff, compare `--no-decider` stopping at a gate or replan with a scripted decider resolving the decision and letting dispatch continue. Pauses and revoked authorization still stop dispatch; two sessions that leave the same decision pending pause the run. The builds use legacy rules and the executor, attester, and decider are fakes. If Claude is installed, only its `--help` is consulted for the flag contract; no model session runs.
+
 For the underlying rules, see [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Recovery](../operations/recovery.md).
 
 ### Environment checks: draft, approval, and build readiness
 
 - **Draft validation:** [`environment-check.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) calls the `check-environment.mjs` entrypoint function in-process, capturing JSON and using fake Docker. Static mode accepts a valid unapproved recipe and runs Compose `config` on a snapshot, but neither runs recipe setup nor starts containers. The tests distinguish deploy-time model refusals, unresolved `${...}`, a HEAD that isn't the base tip, and workspace name collisions from warnings for tracked changes or an image-only listed service. They also check the workspace hash and recipe lookup from a linked worktree.
-- **Trial:** The same file verifies that a wrong `--expect` or an invalid draft prevents setup. With the expected hash, the trial runs host setup and tool checks and starts and stops one simulated deployment, writing neither approval nor a preflight pass. A successful trial is not build readiness.
+- **Trial:** The same file verifies that a wrong `--expect` or an invalid draft prevents setup. With the expected hash, the trial runs host setup and tool checks and starts and stops one simulated deployment, writing neither approval nor a preflight pass. It also reruns successful setup commands in the same worktree: lane retries can encounter files left by the first attempt. The fixture checks for a passing `setup_rerun` row and uses a plain `mkdir` as a negative control: the first run passes, the second fails with a repeatability diagnostic, and `--approve` records nothing. This checks that setup can run twice, not that both runs produce byte-identical output. A successful trial is not build readiness.
 - **Trial approval:** `--trial --expect … --approve` records the trialled hash and excludes `.spec-ralph/`, but still writes no build preflight pass. The tests refuse failed setup, tool, or service checks, a tracked recipe, and edits during the trial. A workspace with a failing repo approves neither in the fixture; once both pass, both approvals appear.
 - **Terminal approval and recipe loading:** [`environment.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) checks byte-level hashes, non-terminal or wrong input, invalid recipes, Git exclusions, workspace path rebasing and union hashes, and absence of approval fields in MCP tool schemas. The narrower [`environment-approval-exact-input.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-exact-input.test.mjs) and [`environment-approval-update.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-approval-update.test.mjs) rule out padded hash input and approval of bytes changed after the prompt. For path validation, use the closest targeted fixture; for example, [`environment-secret-env-file-symlink.test.mjs`](../../plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs) proves that a Compose `env_file` referring to a declared secret is refused even via a symlink.
 - **Build preflight:** `env-preflight*.test.mjs` exercise the fake-Docker preflight items, the separate pass record, and cleanup or retry. [`env-preflight-direct-stop-retry.test.mjs`](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) imports a temporary copy of the server with stdio disabled and no `REVIEW_TRACKER_STATE_DIR` override. It sets `XDG_STATE_HOME` to a private directory so it exercises default state-directory resolution without touching user state. A failed Compose `down` marks the stop item failed and leaves `ready: false`, but returns `run_id` and `deployment_id`. After clearing the injected failure, the test passes those IDs to `stop_deployment`, reads back `stopped` through `get_deployment_status`, and checks that Docker saw exactly two `down` calls.
@@ -247,7 +259,9 @@ Choose the fixture based on what failed: the executor's attempt to advance the l
 | Structured Vitest checks | [`strict-test-checks.test.mjs`](../../plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs) runs generated shell commands against fake `encore` and `npx`. A success flag or a file record is not proof: requested files must be present with passing tests and no skipped, TODO, pending, or failed tests. A pin must match the title of a test that passed (`P-1.10` does not satisfy `P-1.1`); pin checks stay out of the file-only batch. The fixture also checks that weak hand-written predicates elicit a warning, distinct failed test names yield distinct failure signatures, and a fake-Docker preflight probe uses the generated command. It does not run real Vitest or Encore. |
 | Container-judged reproduction credit | [`repro-container-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs) uses temporary Git repos, real tracker and runner code, a scripted executor, and fake Docker. It compares separate validation, fix, and merge receipts bound to the relevant heads and approved environment. Test both sides of credit: weakened or missing worktree copies cannot substitute for the stored test, and missing, copied, edited, or wrong-attempt receipts cannot back `FIXED`. A container-only merge row skips host execution and gets its verdict from the container receipt; a retry at the same revision needs a fresh receipt for that attempt. |
 
-Run the executor and structured-check files directly or use `--regression`; the container failure and reproduction credit fixtures are in `--heavy`. These tests establish tracker and runner decisions under controlled results, not that a model, the real test CLI, or a Compose service behaves as the fixture does. See [When to go live](#when-to-go-live) for the actual Compose boundary.
+For **Vitest text-report credit**, run [`vitest-skipped-file-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/vitest-skipped-file-credit.test.mjs). This is separate from the structured JSON check above. It feeds captured-style output to `checkResult`: the `Tests` row supplies passed plus failed for the executed count, while `Test Files` never contributes. An all-skipped run can exit zero and report a passing file, but still has zero executions and is `did_not_run`. The controls cover ANSI output, multiple summaries, and the 24-file run that must credit 522 tests, not 546. No Vitest process runs.
+
+Run the executor, Vitest text-report, and structured-check files directly or use `--regression`; the container failure and reproduction credit fixtures are in `--heavy`. These tests establish tracker and runner decisions under controlled results, not that a model, the real test CLI, or a Compose service behaves as the fixture does. See [When to go live](#when-to-go-live) for the actual Compose boundary.
 
 ## Convergence, routing, and guard regressions
 
@@ -320,7 +334,7 @@ flowchart TD
 
 *P-25 follows one two-criterion build from the preflight and creation refusals to its final proof report.*
 
-Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to check this lifecycle without running the rest of the heavy tier.
+Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to check this lifecycle without running the rest of the heavy tier. The pins reuse one memoized walkthrough; a separate helper check isolates the readiness rule with stubbed preflight responses (`ready: false` with empty environment rows still rejects).
 
 - **P-25.1** checks the full approval command in the unapproved-recipe refusal (raised through the helper's preflight), then calls `create_impl_run` directly to check that approval without a preflight pass is refused. Neither refusal creates a tracker. The successful path stores a `rules: 2` build with a passing preflight, the approved hash and clean `Builds on:` declarations. The fixture approves through the same module as `approve-environment.mjs`; it runs neither that CLI nor the environment-authoring trial in this walkthrough.
 - **P-25.2** tampers with `AC-2`'s receipt hashes after two gated waves. The rejected close names `AC-2`, not `AC-1`, without closing `complete`; restoring the receipts lets it close. The last merge has an approved-recipe receipt for each criterion.
@@ -360,6 +374,10 @@ node --test orca-plugin/test
 ```
 
 For a named pin, run the explicit `node:test` file **directly** with `--test-name-pattern`. A nonmatching pattern can look like one passing file under `node --test`; the direct invocation reports `tests 0`. Verify that the intended named test ran, not just that the command returned zero. The [`node-tests.sh`](../../plugins/spec-workflow/review-tracker/test/node-tests.sh) wrapper runs the selected files under Node's TAP reporter, prints a filtered tail, and preserves Node's exit status. Its summary does not count skips or TODOs whose bodies never ran as executed tests. Set `RT_NODE_TAP` to a file path to retain the unfiltered TAP.
+
+### Add a focused regression
+
+Use a `*.test.mjs` fixture for a rule that can be checked in-process. Give it a negative case and a passing control, especially when a refusal or a zero-test result could look like success. Use the existing fake-Docker helpers for new-rules build tests so approval and preflight stay in the path. If the change affects stdio, worker launches, or process recovery, extend the corresponding shell shard instead of relying only on direct tool calls.
 
 ### Choose a tracker tier
 

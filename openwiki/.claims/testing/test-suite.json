@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:aef9e3396376281dc3e8f3beddd81fd4ca57416f5b6aa38d2b81e940d96797aa",
+  "pageVersion": "sha256:900142368c84dd85ba9430fa25f2ef32d429b23fe886f85d1f12e8725ddd76d5",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -395,7 +395,7 @@
           "version": "repo-lines-v1:sha256:9d43afeab3665ba1f5a7a0601046be2072d686f94aa12ec8b5eaf531d396627d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjA1ODkwYzU3OWQ3YmU2OWU3ZDk4YWM0ZmY5YTZhYjkyMjhmZDFiYzU4ZWI2NjhhOWQwNDFmZjhhNGNmMTFmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWMyODExYTYzMWQzN2UxOWVkZmNmYTc5ZDAwYjE2NTZlYWUyMTA0NDk3ODdmMjQ4MjViODQ1NjNiOWExOGJiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzY4NGRmYjkzYjczZDYxYTEzZjQ0YjU4ZGMwYTZlMTc0ODZlZTFmZDYyNzRkNWFkZGM5NTI3YzQxNTA1ZjBlYyJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6206-L6235",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6297-L6326",
           "version": "repo-lines-v1:sha256:ef38ee0e1bd605a3e7a89a6f928f7176e4a32ce5c3ffca52754dbf4ac74f8e11:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMDIwZjRkNjdlYTZlOTgzYzgwM2IzYzEzZDliNzJjYTRkMDU2M2Q2OTg2NWJiZTE2NzE2Yjk4OTg4OTk4ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5ODBlOTNiNmI4YWY4NzgyMDVhN2IxZjRiNTg2NmY4ZTdjMDIyYWM5NDY5YTRkZmY5MjU2NjA1ZmVhZWJkNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDZmZDI1ODA0OTk2NWJkMmFmZTg3ODMyMTUwMjc0ZDhhZTM4ZWU2OWQzNjg2OWVlMmZjNmE5MzRmMzhkMjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiM2QxZTllNjYzZjAyNWJjMDU5MGU1NDA2ZmUzMzk1Y2VlYWI5MmY2ZmZkYzY2MzE1ODJmNzcxZjJkMDcyZDEifQ"
         },
         {
@@ -541,8 +541,8 @@
           "version": "repo-file-v1:sha256:64163dda2f973f604133f44f7c90fefc6402006e8660c4d05d5eb6916fe3f636"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L174-L203",
-          "version": "repo-lines-v1:sha256:8700eae488fb2fc7a935f1f0815a97a716e3b364f08e06683e4a82144c57994f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwOGY4ZDNkYjM1MWQ3M2U2ZDI3NmVmMjk4ZTQ2ZGI4Yzc5YjJhY2IxMDljZmQwYjM2MzhmZjU0MmU0ZDZiOWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyNzgwMjZlNGQzZTYwNzEyY2RkMzcwZWU0ZTNkMDUwMzhiNDZmM2QwYTZhNzkyMGQ1OWFkNjVkMWIyMDViNGQifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L174-L204",
+          "version": "repo-lines-v1:sha256:d8cb2c7a9a14131e4805e7c52ee8adbe0056a97a2faca6118104f9dd472fe193:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwOGY4ZDNkYjM1MWQ3M2U2ZDI3NmVmMjk4ZTQ2ZGI4Yzc5YjJhY2IxMDljZmQwYjM2MzhmZjU0MmU0ZDZiOWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyNzgwMjZlNGQzZTYwNzEyY2RkMzcwZWU0ZTNkMDUwMzhiNDZmM2QwYTZhNzkyMGQ1OWFkNjVkMWIyMDViNGQifQ"
         }
       ]
     },
@@ -555,7 +555,7 @@
           "version": "repo-file-v1:sha256:64163dda2f973f604133f44f7c90fefc6402006e8660c4d05d5eb6916fe3f636"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L204-L286",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L205-L287",
           "version": "repo-lines-v1:sha256:1729cb6dc2c3c297630adfeb3ccdca02c5548778ab65b59f6a93be878092d5f5:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlYTdkN2RjNDNlMjI5NzJiNWYzNGFlMzE0ZGRmZmQ5OTQwNTI4MjcwNGE5ZjE3Mjk2MGI2MTY5YTc4NjNiMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2YTZjMTg4ZDIwZmYwMzQxMGY0MTJmMjUwM2E0ZGI1MWQ3YjU3ZWZiMzk5YzlmZDE4NGIzNzYxODlhMGQ5OTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
@@ -1115,7 +1115,7 @@
       "statement": "The in-process executor regression proves that a non-conflict lane with an existing diff and explicit committed:false at an unchanged head records a failed iteration despite green checks; executor exit is diagnostic, and a moved head with green checks can proceed to attestation even after a nonzero exit or a self-commit. The fixture mocks result.json, Git and state and does not run an executor; it also covers empty-diff, conflict and old-result compatibility.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6915-L6923",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6941-L6949",
           "version": "repo-lines-v1:sha256:c0784c31fea86333240711642965028d5704695c3f40540471a7c334b22550da:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjUzZWVmZWYyZTEzOGMyOGY5MzgxMjI4ZWNmMzdkZjk3YTIyYTI2MTExMDhhZGQ0NzJkM2E2OWVlYzQzYzZhNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDJhMmNiMjVhMTIyYjQ0MjIxYTYyMzRlYzY2MGE3YjVmYjdmOWJkZTdiM2I5ZTJiM2M1NTlhMGQ5NmZhYzczOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDgyODc4ZjU2NzA0YTkwY2FjYjYzNWJkMzE2OThkNTIzMDQzMTFmYTM1NDJjNDk3MzBlMDY2YTQ5ZDg4N2U1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDY2YTkzNzliYmNiNzI3N2ViMzRkZjZlZTljM2Y3ODQzZTU1NmEyYzY0MDM2NGI4YTBmMDJlOWFiNzg2NDMyYSJ9"
         },
         {
@@ -1213,10 +1213,100 @@
           "version": "repo-lines-v1:sha256:f913d3daeb714d56f0d68d2b6fb2a360000c0db01e39d2ef19f1e8304257ff3d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxOTNlZTg3MGYwYzEzNDIyODMyMDVhNTA0NTI4ZmVjZDIxYmFhNWQ4NDE2MWU4NjY0ZmM2ZTgyOGY5NmJkMTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3ZTcwZjNjMTllNGY4M2Q1MTY5N2I2YTBmYjc5MDA2YTRmYmEyM2JkNDY2NTc3ZGUwODdmYzhiZjI5MzhjODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkM2RmN2ZjNjc3ZWFhN2Q1ZDY4MTZhYzdkMTIzODA0ZDNhMWVlMjg3MjJlMWQ4ZjU4MTViOGJkZjQ5YzI0NzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1ZWFjZGMzZWM0NjYwOWNkMzRlYTk1NTBiOTM3NDBmNjhkMWNkNTdlMGMxOTJjODQxNWJhZjRmMTY1YjgyOTUifQ"
         }
       ]
+    },
+    {
+      "id": "claim_94da1b4d971041219cf135d0870723e3",
+      "statement": "Environment trial mode reruns setup in the same worktree when the first setup pass succeeds. The fixture checks a passing setup_rerun row and verifies that a first-pass-only command fails the trial and prevents approval.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs#L253-L270",
+          "version": "repo-lines-v1:sha256:336e99fe09910824cfc1b150592fc2850c60810341d6a7c09592ec3bc09f66d4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkZTdlZjRlYTg1ZjAxNGE1Y2M1NmUyMzhkZjk5OTI3MTlhNTAzZjQwYmI5NzBmODI3ZTE4Yzk1OThlOWY1MjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2ZDI1MjE5ZDc3ZDE3YzhkNDJjNzRhNDFjY2UxYWRhNjhmMmNjYWFkZWRmNzNhNzI4MjJlZDcwNDA4MzMyMDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2OTIwYTQ3ZTI1ODU3YmQ2NTQ2MTNiODg4M2VlMmE5NjRiNWM3NDU4YTZjYWUyM2FlMjQ3ZTg5Y2IxNWRmNmMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs#L281-L299",
+          "version": "repo-lines-v1:sha256:9acc2fde163de968080f4c8083e2c68072edf0bd74c0dda19515e77bcc1187cc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzZTNiNmQ1MjZhODlkODViYjc5YzVmYzYyOGEyNTJmYzY3NmI3Yzk2YWVmNjY1ZDBiNzhiMGUyOWRkMDIwZjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwYTAxYTg3ODk3N2Q0ZjFkNTJkNzM2OTRmMGFjMTEyMjNiYzI2ZjNhOWU2NzY5NGM5MTkwZmM4ZDk2ZDkxM2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwNzJhYjZiNDFjNmQwMzc2NmNkYjY0YmEwZDIyMTQ4YzhlM2RkZjIwMzAxMTcyYWU1YzAzNDkzY2MyNjg4NjMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L177-L192",
+          "version": "repo-lines-v1:sha256:8eb81df1f59eab304dd1c58bf747f0c1afe6e3ed11bfbcd57378ba0f7ba3254f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwNDE3ZmQxMTAyOGJkYzc2MTdkMTcxYWFhMmZkMTdhNWI1ODdkYzFmYTRiZTQ4OTc2MmNiM2ZlOGZmZTYzZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViMWVhMTVhMGY3YjFkNzc0MWMwOTJkZTgwMmQzOWZkYTQ0MzRlY2YwNWY5NDM1OGM2ZjM2OWNhOTExNmUyMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBlZDc2NDI3ZmFmYjEwZjdmNGQ1MDE1ODIxYTA2YTk4ZmVmMWRmNDQ5MTAwZmY4ODM3MzQwN2MxYjI0NWJlYmYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L289-L301",
+          "version": "repo-lines-v1:sha256:8daf56a57185e40fe51206939a752eefc2d0947e0a9e8004c1c2f80aac6f9f0e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlM2JlNzNlM2ZiNjI1ZjU0MzZiYTZiNTM2ZWQ1MzQ0YzYxM2M4NTY4ODRlZmFkODhkZjdmMTY0ZjZiNDM0MTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2YzUzZjJiOGZlNDFhZTNhNjhiYmFiMDM0OTU3ZmUxNDkxYjMzMGVhNjIzZWZhNTNmM2UxZmQwYmQzZGMxNDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1d55025ada164334ac36de56c34318a4",
+      "statement": "The dispatch integration shard uses a real dispatcher subprocess, MCP stdio server, lane runner and merge runner on legacy-rule builds, with fake executor, attester and decider; it checks process recovery and locks without running model sessions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L372-L497",
+          "version": "repo-lines-v1:sha256:44b402fbc5219b4225d2bdf5b233dbc2160e367bf87726ea1faafeda965f983a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NWU5N2QzMjNmMzgzZjhhNDNiZDU3NzE2NTBkN2NhNjkyOThiYzBmZGVlZTZjMmM0ODY5M2QzNzNjNGViZTA3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkODE2ZjMwNGU2NzRhNjllYTU1ZmVmYWQwMjk5NWIwMzMyNWZjNDQ0OTMxYzkzOGFjZjg0MDg0NjMxNzVmZDkyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiYzc0YWFhMWJhYjU1NmQxNTlkMWZkNTAwOWRkYjQ3NmM0OWI2MDk2ODVkMDc0MTE5ZmZiNDExOTM4MTM1ODE5In0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L959-L989",
+          "version": "repo-lines-v1:sha256:5a39fc3c3a55f164d183233cbdcdac8ae66692b7f96c44b432c2bf28769406df:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmMzUzMjdiMGQ5ODEyOTQzMDQ1NmJhY2Q1MDFmZmVjODJiYmNkNTcxMGE5MTZhMmUzNjY4NzYxZDAxNzE5OWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxOGNjNjM3ZGRmZGE1ZmQ2MzJhMDMxMTY4NTVkZTRiNTAzOGIwYTY3ZGM4YTQ4MzhlYTU4Mzg4YjMzZjNjNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA2MTY0ZDdjODM3ZDc5YjI0YjliZWI2ZGVhNjRhYTI1ZWI0MTk4MTFhY2I4ZGVhODRhMzNkMDg0NDkyNzY0NDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3MzliYTNlZjQxZmQ0NDYwMTMwOTAzN2M2NmUxMTRlMTk1ZTBjYTlmYzc3ZTY1MDhkNGI1YzFiMTc5NTRiYmEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:d4ab0599df760d18acda09c466ca0ffff069ffab93f6958892fd9bcf258e9bef"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-dispatch.sh",
+          "version": "repo-file-v1:sha256:807bf36575270bce163c2d020418f6b316eb152c165aa0840eabfc8d258316c1"
+        }
+      ]
+    },
+    {
+      "id": "claim_81cebb83f71440cf83acb84963bde4eb",
+      "statement": "Dispatch regressions distinguish a mechanical stop under --no-decider from progress after scripted decisions, and verify that a pause or revoked authorization stops dispatch and two attempts at the same unresolved decision pause the run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L617-L681",
+          "version": "repo-lines-v1:sha256:83ce8ba9a9bd737ad15caaa78e32aa436acff65e1c20645b27f51ce9aa57e783:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZGJmMzBmZDVmMGJhZTEwZDk0OGFkZDUxMjRkYjEyNzBmMjhlZDZmOGZlZjU2MThlOTBlZTQ2ZDc5M2NkYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlYTJlYzhlMzA1MzQwNjA2YTJmZGRlYThiMTE1ZmI5NDVlMTA3Mzc5ODQyMzE3MDQwYWRkOTA3ZWE3NjVkMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0YjFlNjBiODZmMjU1YWY0OTdiZWQzMmQ4NThlZDU0ZmMyMjA0MzQzMjFiM2IwYTUyNDA3YjQ5YWRlYjY3Y2YifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L731-L820",
+          "version": "repo-lines-v1:sha256:6cee389689b790afe3615595a4f15b1eb9bbb17c508de460f0fac640b1e37131:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlNzc2YWEwOWExODIxNDJjM2E4MTMxMGU3YjE3YzY0ZWFiNThjMzk5MjgzYTUxNjk5MTNjOWJmMTZhNjk4N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzYTlmOTdmMzIyMTlmYjk3YmE1YjdmOTBkMzgwZWNjMDY4NDA2ODQ3M2NkMDJjMjUzZjBiMmNmY2RjN2FmNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmZTc5ZGY1ODM2YmZhM2RiMDFlNmE4NjYyYzBkMjdkODIyOTlmZWIyMmY5MTBkYzc2ZDFmMTBlNTQ0NDY5NTgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a94a931966ac4677b89f31176cebde06",
+      "statement": "The Vitest text-report regression tests execution credit separately from structured JSON checks: checkResult counts passed and failed tests from the Tests row, not passing files, so an all-skipped run with exit zero is still did_not_run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1047-L1064",
+          "version": "repo-lines-v1:sha256:d25ac273c4185dce587de46d4bc60cfe42dc71bf56ebd83052abf54b296c4a57:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlMzAyZTVhMTA2MTJkYjA2YTFmNmE4MTlmZDNkOWMxYWJkYjUwNjc0NTI2NWE5NDQ0NDNjNmMzM2ExNzgzY2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyM2NhMGMwZDIwYTYwNDE4YjE0NjAwNjA1MmNjZTJjOTFkNGVlMGNlZmQyNGNhOTM5YjliOTAwOGFhYmVjN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI2MmM0ZmZlZGM1NzYzNTZmYzllZGE5N2E2NTY3MzU1YTFiOTZkNzQ3NTk0MTEyMWM0ZTcxMDY5ODYyZDQ4NjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmODY4MzcwOWMyZWNkMzMwYzY1MTA2OWQxOTY2Yzc1ODhmZGJlMWMxNjhiZWJmZTBhOWE0MWQ5ZTc5MGE1ZTcifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1103-L1109",
+          "version": "repo-lines-v1:sha256:84fb948979dc3defd02396fa6a844395d3ec4bd20f2357e548cc11c097f10a26:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjOTFmOTM0NjdjZmFlYmNjMzI5NWQ3ODY1NjM2NWYxY2E3NzJlZWEwYjdiNTBjNjc5YmE4ZjExOGI3OTA5NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjdlNTc4OGQ1ZDlkNzNkMjRhODFkYmMwYTVhNzRiZmE4MmM5YzNiM2FmOTllNTJhZjc5NmU5MGI0NjhhOGEzZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTViYjk5NjkzNjFhYzA1NzRhOTcxYmEyZWViYTU3YjNlMTNmMTY0Nzc1OGQzODdlOTEwMTU4MzM1Yzg4MzIzNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzg2MzFjY2U2MWYzZTNiYzYwOWYzNjExNDYxOGVkYWU2NWZjY2E0MWZmYTg1OWI0MjQxYjg4YzUwYmZhODEzZiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/vitest-skipped-file-credit.test.mjs#L9-L47",
+          "version": "repo-lines-v1:sha256:18e5a94aed4b5ef27d7509de33b712824dd01da32c367fc81921d09c36f768be:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljNjM5NTdjNDQ2NTNhYzkwNWEwYmRlN2VkMWRiMDRjNDIyMTNlYWE0YWE1OTVmZDRkMzJlN2U1NDJjMWZhYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlNTkwMTFiZGMxMGFkOGNlYjRjNjdlMWRhMDkyMDEyMmI4MmUwYmMwMGJmNDQzMWRlYmRkYWVjOGViNmViZjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c00d44d71cf14482a8006bf9e0b9f990",
+      "statement": "The P-25 pins reuse one memoized new-rules build walkthrough, and its separate stubbed preflight check rejects ready: false even when the environment rows are empty.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs#L125-L155",
+          "version": "repo-lines-v1:sha256:3f030361c8a0d567396876dde4b332fff9199ea3098c8131a814ee125fdd4014:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg0YjRjZmViODllOTBmZjQwNTZiZjYyMWIxYWY1MDFhNjdlYmM3NDU2OTM5YTI4YzcwYzU0N2U4MDQ1OTliZGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU3YWY4YWQ1OGNlZjJmMGI4YzYzNmI4ZThhZDcxNTFhYWRjMmE5YmExNWY3YTA0OTlkZTZlZDU4MWJlMDY2ZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3NzAwNjUyNDgwYTNjMzMwZDI3Mjk4NjkyMTViNzIxMzUzODY4MDRkZDRhZWQ2MjM2ZmUwNTcxNGFhMjE5MDIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs#L75-L99",
+          "version": "repo-lines-v1:sha256:e3cecd16dea2e7d3b6b181ee095c81a4097952dc7108cb8e261f41ca685d2f6c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzNmZhYTNhNWYyMjcwNGU0ZjRjZmZjNTgyODExNWVkNTkwNzM4ZWRkYTdjNWM0MzVkZGMxZDVhM2JlZDlmMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMWQ0NjZmYzk1MDMwNzk5YjAxZjQ2MjE1ZThmMWY0YmNjNzdmMDI3YmEyNWVlN2Q5NTlmYzVjZTk3ZTJhMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyODkzNzI0ZmM2OWUyYzQzOGE2NWQ3YWIwMjQ1YjdkYTg3ZmM3MTg4MDIyMDY0ZGY4ZTMzZTgxN2ZkZmJmOTQifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.10.0",
-    "at": "2026-12-16T18:43:56.619Z"
+    "at": "2026-12-17T08:12:32.121Z"
   }
 }

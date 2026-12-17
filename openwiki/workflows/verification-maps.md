@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Maps and Evidence Credit
-description: Distinguish base-revision preflight readiness, runtime receipts used at merge and closure, and hash-bound verification-map credit.
+title: Verification Maps
+description: Author feature procedures for approved deployments. Distinguish recipe trials, hash-bound map credit, and the preflight and runtime receipts required for builds.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
@@ -13,6 +13,8 @@ sources:
     resource: repo://docs/verification-maps.md
   - id: openwiki-source-0e11e55bb7db61651accf866
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
+  - id: openwiki-source-552a575d1cf79b9b27935e6c
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
   - id: openwiki-source-f2e7191bc284804d41a8366c
     resource: repo://plugins/spec-workflow/review-tracker/bin/verify-map.mjs
   - id: openwiki-source-a2344b5bfe40624b6b651164
@@ -57,16 +59,23 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
 
 | Result | What it answers |
 |---|---|
+| Recipe trial and approval | Can this exact environment recipe launch successfully before it is approved for use? |
 | Build preflight disposition | Can a plan’s Verification obligation run at the base, does it need a failure baseline, must it wait for a build step, or is it blocked? |
 | Build runtime receipt | Did a specific claim verify on the required lane or merged snapshot under the approved recipe? |
 | Verification-map credit | Which exact feature procedure earned credit on a known-good revision after an explicitly approved, clean pass? |
+
+## Approve the recipe before authoring the map
+
+For a missing or unapproved recipe, use the recipe workflow in [Approved Environments](../architecture/approved-environments.md). Its `check-environment.mjs <repo> --trial --expect <sha8> --approve` path can trial a valid recipe before approval. It uses the same environment runner as build preflight, but in trial mode: if the initial setup succeeds, it reruns setup in the same worktree to catch commands that would fail on a lane retry. Approval requires a successful trial and an unchanged recipe hash. The trial neither writes a build preflight pass nor exercises a mapped feature.
+
+`/spec-environment --verification` is a separate mode. It requires an already-approved recipe and does not run the recipe-writing, trial, or approval steps. Its approval run credits a feature procedure, not the recipe. Builds start from approved recipes too, but must qualify their own checks through `preflight_impl_run`.
 
 ## Define and authorize a procedure
 
@@ -185,7 +194,9 @@ In `runtime.checks`, declare only inputs that must already exist at the base: `p
 
 ```mermaid
 flowchart TD
-    A[Declare proof for plan claims] --> B[Preflight approved recipe at the base]
+    A[Declare proof for plan claims] --> R{Recipe already approved}
+    R -->|No| Q[Stop and obtain recipe approval separately]
+    R -->|Yes| B[Preflight approved recipe at the base]
     B --> C[Check service readiness and declared prerequisites]
     C --> D{Verification probing enabled}
     D -->|Yes| E[Qualify Verification obligations]

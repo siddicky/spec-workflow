@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery and Unattended Operation
+title: Pipeline Recovery and Diagnostics
 description: Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-16T18:43:56.619Z
+    at: 2026-12-17T08:12:32.121Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -109,6 +109,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/remote-ref-scope.test.mjs
   - id: openwiki-source-b1eecab8ba5414fcec62697f
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-handover.test.mjs
+  - id: openwiki-source-f919fc9426bcf861300f0ae7
+    resource: repo://plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs
   - id: openwiki-source-f27002b6af88f31a6d5ba97e
     resource: repo://plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs
   - id: openwiki-source-c38288e5129ee5cd4be7a080
@@ -119,6 +121,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-impl.sh
   - id: openwiki-source-183506df03d580fe097703fa
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
+  - id: openwiki-source-93989d7e693c939d52828e33
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-deterministic-retry.test.mjs
   - id: openwiki-source-5b91f5472e17bbd18df8c4d5
     resource: repo://plugins/spec-workflow/review-tracker/test/zero-test-node-report.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -131,7 +135,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-16T18:43:56.619Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -165,6 +169,8 @@ A rules-2 build needs an approved `<repo>/.spec-ralph/environment.json` for **ev
 | **`/spec-environment`** | Run only on the operator's request or checkpoint answer, never from a build or review. Stop if a build owns any target repo; warn about affected open reviews. With OrbStack available, survey and show the entire draft and what it will execute. Write only on **Write it** (logged as the recommended selection under `--auto`), in the main checkout; never stage it, and stop if Git tracks it. Use `--revise` to change an already approved recipe. |
 
 After **Write it**, the skill runs [the static checker](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs), which reports existence, approval and hash, validates `base_branch`/HEAD and the resolved Compose model against a temporary HEAD snapshot, and reports workspace collisions and image-only service warnings. It runs no recipe command and starts no container. Then it uses `--trial --expect <sha8>` (workspace: `--expect alias:sha8,alias:sha8`). The checker compares the supplied prefixes to the static result before running host setup/tools and a temporary deployment. Keep the files stable throughout; the trial loads them separately. **Write it** covers repairs and retry without another Go: read only the tail of the named failure log, summarize changes without copying output, and repeat validation and trial. Stop and ask after five failed rounds, if a repair would drop a service, setup command or tool or add a secret file, or if the repo's code cannot be built from the snapshot.
+
+A trial also reruns a passing setup sequence in the same worktree. A failing `setup_rerun` means setup is not safe to repeat; inspect the named command. If it delegates to a repo script or package task, ask the operator to fix it there rather than rewriting it in the recipe. See [Approved Environments](../architecture/approved-environments.md).
 
 The approving round uses `--trial --expect <sha8> --approve`, never the hand-written approval command. This requires a full pass, including cleanup, and records the full hash actually trialled only if the file still matches. If any workspace item fails or any recipe changed during the trial, no new approval is written. The writes themselves are per repo; if recording fails, inspect the returned `approved` list before retrying. Later edits invalidate the approval for the changed bytes. Neither approval path, nor a trial by itself, grants a **build preflight pass**. The [checker fixtures](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) cover a wrong expected hash, a tracked recipe on the approving path, failed workspace trials, edits during a trial, and a successful approval without a build pass.
 
@@ -201,11 +207,16 @@ If an ADOPTED finding's fix landed and was verified in an earlier cycle but has 
 flowchart TD
     Status["Read tracker status and assigned artifacts"] --> Job{"Merge recording pending?"}
     Job -->|Yes| Poll["Poll record_wave_merge on the same tracker"]
-    Job -->|No| Live{"Worker live or starting?"}
+    Job -->|No| Result{"Assigned result present?"}
+    Result -->|No| Live{"Worker live or starting?"}
     Live -->|Yes| Wait["Wait and recheck status"]
-    Live -->|No| Result{"Usable assigned result?"}
-    Result -->|Yes| Record["Record against the same assignment"]
-    Result -->|No| Recover["Follow the reset or reassignment hint"]
+    Live -->|No| Recover["Follow the reset or reassignment hint"]
+    Result -->|Yes| Usable{"Usable result?"}
+    Usable -->|No| Recover
+    Usable -->|Yes| Spoiled{"Eligible infrastructure-spoiled lane checks?"}
+    Spoiled -->|Operator approves| Rerun["Run checks-only command on the same head"]
+    Spoiled -->|No| Record["Record against the same assignment"]
+    Rerun --> Record
     Record --> Block{"Recording outcome?"}
     Block -->|Pending| Poll
     Block -->|Refused| Fix["Fix the blocker and follow the tracker hint"]
@@ -225,9 +236,17 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 - **Pause to stop new assignments**, not to kill workers. `pause_impl_run {run_id, reason}` blocks routing, lane/attest/merge assignment, verification retry and opening the build gate. Recording, `reset_lane`, task resolution and close remain available. The linked review's own `assign_task` is not covered by the implementation pause. Fix the cause, then use `unpause_impl_run` and re-read status.
 - **Reset a lane** when its worker is interrupted or must be stopped. `reset_lane` signals the recorded runner and executor groups after start-time checks, then escalates; reassignment reuses the worktree and iteration number. A finished usable result must normally be recorded instead. If a configured TypeSafe/Jev pass is what refused the record, retry it or, only on the operator's decision to skip, record with `jev: false` and `jev_skip_reason`; the deterministic heuristic still feeds flags to the attester. Resetting between iterations (`checking`) or while `attesting` returns the task to routing, keeps its branch, and stops accepting the old attestation. It does not imply that an attester process was killed.
 - **Replan repeated findings**, not every red check. `replan_after` defaults to two recorded PARTIAL/NOT-FIXED attestations since the task's last FIXED, including across lanes (`0` disables the signal). Read `impl_status.replan`, the earlier attestations and the reviewed diff. Describe the common behavioral rule in the next assignment's `operator_note`, including where else to audit it; this waives no checks. For a returned task, route it first. A replan-marked assignment or routing candidate requires judgment.
-- **Retry verification, not implementation**, when `next` calls for `retry_wave_verification`. It preserves the previous assignment, merge and gate evidence and returns a command to rerun required checks on the current integration revision without allocating another implementation wave. There are two retries per wave; finish recording in-flight gate work first. Launch the command returned by the retry and record its merge result, then open and record the gate again. The archived gate is evidence of the previous attempt, not approval for this one. A changed revision or environment can make earlier receipts stale. After exhaustion, follow the reported repair or abort path. Checks handed over by `resolve_task`, including `on_base` checks, still need merged verification. If no task remains open and `impl_status.unverified` shows outstanding verification, follow the `route_wave` hint with `candidates: []`. That opens a merge-only wave, which counts against `wave_cap` and still needs merge and gate records.
+- **Retry verification, not implementation**, when `next` calls for `retry_wave_verification`. It preserves the previous assignment, merge and gate evidence and returns a command to rerun required checks on the current integration revision without allocating another implementation wave. There are up to two retries per wave; finish recording in-flight gate work first. If a retry on the same head repeats the same failing checks, exits and complete recognized failure signatures, merge recording marks `deterministic_failure` and opens the repair instead of spending the second retry. Changed or incomplete signatures, timeouts, and recognized infrastructure or service-connection failures do not trigger that shortcut. See the [deterministic retry regression](../../plugins/spec-workflow/review-tracker/test/verification-deterministic-retry.test.mjs). Launch the command returned by the retry and record its merge result, then open and record the gate again. The archived gate is evidence of the previous attempt, not approval for this one. A changed revision or environment can make earlier receipts stale. After exhaustion, follow the reported repair or abort path. Checks handed over by `resolve_task`, including `on_base` checks, still need merged verification. If no task remains open and `impl_status.unverified` shows outstanding verification, follow the `route_wave` hint with `candidates: []`. That opens a merge-only wave, which counts against `wave_cap` and still needs merge and gate records.
+
+**Keep runner inputs and outputs distinct.** `assign_wave_merge` writes `merge-manifest.json` with the assigned branches, setup and checks, plus per-repo entries for workspaces. The worker consumes it and writes `result.json`; editing the manifest is not reassignment, and the tracker separately retains the expected reproduction rows. Lane and merge runners share an atomic result writer: once the PID lock is acquired it clears the old result, then writes the verdict or, on a runner exception, attempts to write partial data with `error`. Exit 0 means the runner finished, not that checks passed; a busy lock does not replace the other worker's result. A killed process may leave no result at all.
+
+**Rerun only checks spoiled by infrastructure.** If a non-conflict lane finished with a usable, unrecorded result and new code on the unchanged head, but a service outage spoiled its plan checks, restore the service and get the operator's decision before recording. Call `rerun_lane_checks {run_id, lane_id, reason, by}`, launch its returned command, then `record_lane_iteration`. It runs setup and plan checks in `rerun-<n>/`, not the executor, baseline or reproductions. It refuses a moved head, a no-commit executor failure, no failed checks, a failed reproduction or an outstanding rerun with no result. A failure not classified as infrastructure-only requires an explicit, audited `accept_unclassified: true` operator decision. A finished rerun spoiled again can be superseded; recording retains the original executor facts and spoiled result and folds in the new check rows. See the [checks-only regression](../../plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs).
+
+**Conflict lanes have a different setup order.** With unresolved paths or markers, the runner defers setup and pre-executor baselines so the executor can resolve the conflict first. If markers remain, record the failed iteration; the merge stays in progress. If the markers are gone but post-executor setup fails, the runner keeps the resolution commit, records a failed iteration with the command and log path, and still owes setup on the next attempt. Follow the lane hint and fix the reported cause rather than resetting merely because checks did not run. `rerun_lane_checks` does not accept conflict lanes.
 
 **A usable result can still record a failed iteration.** On a non-conflict lane that already has a diff, an unchanged head with no new commit fails under `executor` even if the checks pass; the executor's exit code alone does not decide the result. With no lane diff and passing checks, the task returns for an `on_base` decision or replanning. With failing checks, two successive empty-diff iterations return it to routing even below the cap. Look at `failing` and `next` before resetting or relaunching anything. A `[new]` check that exits zero because its named test files are absent on base is `vacuous_on_base`, not evidence of existing behavior. If those files are still missing in the lane, the check remains a non-run; restore or deliver the named tests and rerun the actual check.
+
+**A zero exit can still mean no test ran.** Inspect `execution_status`, `executed_count`, `runner_adapter` and `acceptance_reason` alongside the local check log. A recognized zero-test Node report is `did_not_run` even under a `static_assertion` tag or a wrapper like `npm test`; strict behavioral checks also need a recognized positive execution count. Fix test selection or runner output and obtain a new result through the appropriate lane or merge path. Do not retag a test or rerun the executor just to make an exit code look green. See [Test Suite](../testing/test-suite.md) for the repository's validation entry points.
 
 **Distinguish edited, deleted and blocked reproductions.** An edit to a verified reproduction is recorded for the attester to judge as a `FLAG J-n`; the edit alone does not fail the iteration. Deletion is a non-run that fails the iteration and also leaves a flag for the next attestation. The first unanswered flag requires re-attestation; on a monotonic-gate run, a second unanswered flag turns FIXED into PARTIAL. A host reproduction whose command cannot start is instead reported under `repro_blocked` and returns the task to routing: fix the host runtime or use the audited `disposition_repro` path for an invalid reproduction before routing again. That tool retires or supersedes a reproduction, rather than editing the worker result or marking an unrun check as passed.
 
@@ -320,6 +339,6 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-53 (fixed) | Recognized Node reports with zero executed tests are refused regardless of check tag, including `static_assertion`. A direct `node --test unit` file-only result also counts as zero even when `unit` has no extension. The [regression tests](../../plugins/spec-workflow/review-tracker/test/zero-test-node-report.test.mjs) cover both spec and TAP reporters and a positive extensionless control. If a check reports a non-run, verify the selected files and name filters and rerun the actual tests; exit 0 is not evidence of execution. |
 | KI-54 | A genuine top-level Node TAP test titled like an absolute path (e.g. `/api/users`) can be treated as a file entry and wrongly refused. Rename the test title so it isn't a bare path. |
 
-**Historical entries now covered or narrowed.** KI-3's substring refusal is replaced by a checker-name boundary match (KI-38 remains). KI-13 canonicalizes secret paths; KI-18 requires `base_branch`; KI-23 places secrets again after each lane worktree preparation. For KI-14, build approval/preflight and the approval CLI now share the approval-directory resolver even on direct launch; the direct server's default **run index** directory still differs from the launcher, so explicitly align `REVIEW_TRACKER_STATE_DIR` when switching entrypoints. KI-50's untagged npm wrapper is inferred from recognized Node report output and the tested file-only TAP shape is refused. The ledger marks KI-29 (workspace gate environment hash), KI-30 (missing-proof report), KI-31 (invalid `Files:` warning rather than refusal), KI-40 (legacy resume test), KI-41 (test paths) and KI-51 (all rows sharing a reproduction command become strict) fixed. The old tracker reliability notes about *no* reproduction handover or *no* merge executed-count check are superseded; KI-2, KI-49 and KI-53 describe narrower limits.
+**Historical entries now covered or narrowed.** KI-3's substring refusal is replaced by a checker-name boundary match (KI-38 remains). KI-13 canonicalizes secret paths and KI-18 requires `base_branch`. KI-23 remains open: ordinary lanes place secrets on a fresh worktree or iteration one, not on every later preparation (the checks-only path does place them). If a later iteration loses an unignored secret, inspect the ignore rules and the declared source path in the checkout without reading the secret; keep the file out of commits. For KI-14, build approval/preflight and the approval CLI now share the approval-directory resolver even on direct launch; the direct server's default **run index** directory still differs from the launcher, so explicitly align `REVIEW_TRACKER_STATE_DIR` when switching entrypoints. KI-50's untagged npm wrapper is inferred from recognized Node report output and the tested file-only TAP shape is refused. The ledger marks KI-29 (workspace gate environment hash), KI-30 (missing-proof report), KI-31 (invalid `Files:` warning rather than refusal), KI-40 (legacy resume test), KI-41 (test paths) and KI-51 (all rows sharing a reproduction command become strict) fixed. The old tracker reliability notes about *no* reproduction handover or *no* merge executed-count check are superseded; KI-2, KI-49 and KI-53 describe narrower limits.
 
 **Validation notes, not run blockers.** KI-7 is missing live checker evidence; run `zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` with Java and the checker jar for that attestation. KI-9, KI-20, KI-24–KI-28, KI-33–KI-34, KI-36, KI-39 and KI-43–KI-45 describe test coverage, fixture fidelity or timing, not failures an operator must clear to resume a build. In particular there is now a focused cap-rule suite and a skill-text negation regression; neither means all generated cap paths or all rule permutations are covered. KI-48 concerns test invocation from the tracker subdirectory; run the mutation tests from repository root. Don't use a green suite as a substitute for the live evidence of the run you're recovering.
