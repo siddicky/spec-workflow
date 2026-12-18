@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,7 +118,9 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.31.0"` for this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the plugin as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version. The current skill compatibility floor is **1.29.0**, not the bundled version: plan review and builds (including light mode) and PR review stop if `server_version` is missing or below that floor. Older servers can ignore `min_server_version`, so checking the live response matters.
+**Expect `server_version: "1.31.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+
+**Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
 For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
@@ -128,7 +130,7 @@ If the tool is missing, confirm the plugin is enabled and check for launcher err
 
 - **Tracker:** Node 22 or newer. The [launcher](../plugins/spec-workflow/review-tracker/bin/review-tracker.sh) uses `REVIEW_TRACKER_NODE` if set; otherwise it checks `PATH`, then conventional nvm and Homebrew locations. If the selected `PATH` binary is too old, point `REVIEW_TRACKER_NODE` at a newer binary: the launcher validates the version after choosing the binary.
 - **Paid lanes:** Install and sign in to `claude` and `codex` for the defaults. Install `agy`, `muse`, or `grok` as a companion only if you select that provider. Installing the plugin in a host is separate from choosing which CLI runs a lane.
-- **Builds and local QA:** Have Git and the target project’s check tools on the login `PATH` captured for worktree tasks, not just on the MCP server’s `PATH`. Have Docker with a working `orbstack` context for local deployments. Browser QA uses `npx` for a private headless Playwright MCP. TypeSafe is optional for test-edit review; without it the build uses a built-in heuristic.
+- **Builds and local QA:** Have Git and the target project’s check tools on the login `PATH` captured for worktree tasks, not just on the MCP server’s `PATH`. For local deployment evidence, have the Docker CLI and a working `orbstack` context: the tracker calls `docker --context orbstack` explicitly, regardless of your active Docker context. Browser QA is separate and uses `npx` to launch a private headless Playwright MCP. TypeSafe is optional for test-edit review; without it the build uses a built-in heuristic.
 - **PR review:** Have `gh` with access to the target PR and a local checkout of its repo.
 
 ## Start with an idea, or resume by slug

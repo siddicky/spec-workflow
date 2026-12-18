@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:900142368c84dd85ba9430fa25f2ef32d429b23fe886f85d1f12e8725ddd76d5",
+  "pageVersion": "sha256:bd3deef5271bdb2ed6c2391d4d3cc4f796725d30bbbc27835aca98bf06aab4f2",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -109,7 +109,7 @@
       "statement": "A rules-2 gate run uses the parent build's pinned approved recipe and records receipts with its hash; a changed recipe, even if different content is approved again, gives the gate the same refusal as the build before any Docker command.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2493-L2529",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2579-L2615",
           "version": "repo-lines-v1:sha256:d4fd82562b97b04c6013cfa643e1800fb73f183c8093e80bcfc566efa562ab79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MzNhM2MxOTA1N2U4YTEyZDFlOWY2OTJiMjJkODUwY2VkMDhmYmY5MmNlN2Y4Nzk3ZjQ3OTNiOTQyMGFhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyM2IxMDhlODM0OGZhZTQ4Y2JkZGQ5YTlmZjg0NDdhNmRkYTgwOGE2Njc4M2NlY2JmNTc4N2VlOTJjZDE2NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5ZTY2OGIwZWZhYmUwNTZlMWM3ZThhYjc1ZTQ2ZTMxODA0Njc4ODljYWQyMWNlZDgwMzVhNjA5NDE1MTJiNDAifQ"
         },
         {
@@ -395,7 +395,7 @@
           "version": "repo-lines-v1:sha256:9d43afeab3665ba1f5a7a0601046be2072d686f94aa12ec8b5eaf531d396627d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjA1ODkwYzU3OWQ3YmU2OWU3ZDk4YWM0ZmY5YTZhYjkyMjhmZDFiYzU4ZWI2NjhhOWQwNDFmZjhhNGNmMTFmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWMyODExYTYzMWQzN2UxOWVkZmNmYTc5ZDAwYjE2NTZlYWUyMTA0NDk3ODdmMjQ4MjViODQ1NjNiOWExOGJiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzY4NGRmYjkzYjczZDYxYTEzZjQ0YjU4ZGMwYTZlMTc0ODZlZTFmZDYyNzRkNWFkZGM5NTI3YzQxNTA1ZjBlYyJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6297-L6326",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6450-L6479",
           "version": "repo-lines-v1:sha256:ef38ee0e1bd605a3e7a89a6f928f7176e4a32ce5c3ffca52754dbf4ac74f8e11:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMDIwZjRkNjdlYTZlOTgzYzgwM2IzYzEzZDliNzJjYTRkMDU2M2Q2OTg2NWJiZTE2NzE2Yjk4OTg4OTk4ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5ODBlOTNiNmI4YWY4NzgyMDVhN2IxZjRiNTg2NmY4ZTdjMDIyYWM5NDY5YTRkZmY5MjU2NjA1ZmVhZWJkNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDZmZDI1ODA0OTk2NWJkMmFmZTg3ODMyMTUwMjc0ZDhhZTM4ZWU2OWQzNjg2OWVlMmZjNmE5MzRmMzhkMjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiM2QxZTllNjYzZjAyNWJjMDU5MGU1NDA2ZmUzMzk1Y2VlYWI5MmY2ZmZkYzY2MzE1ODJmNzcxZjJkMDcyZDEifQ"
         },
         {
@@ -1115,7 +1115,7 @@
       "statement": "The in-process executor regression proves that a non-conflict lane with an existing diff and explicit committed:false at an unchanged head records a failed iteration despite green checks; executor exit is diagnostic, and a moved head with green checks can proceed to attestation even after a nonzero exit or a self-commit. The fixture mocks result.json, Git and state and does not run an executor; it also covers empty-diff, conflict and old-result compatibility.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6941-L6949",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L7030-L7038",
           "version": "repo-lines-v1:sha256:c0784c31fea86333240711642965028d5704695c3f40540471a7c334b22550da:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjUzZWVmZWYyZTEzOGMyOGY5MzgxMjI4ZWNmMzdkZjk3YTIyYTI2MTExMDhhZGQ0NzJkM2E2OWVlYzQzYzZhNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDJhMmNiMjVhMTIyYjQ0MjIxYTYyMzRlYzY2MGE3YjVmYjdmOWJkZTdiM2I5ZTJiM2M1NTlhMGQ5NmZhYzczOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDgyODc4ZjU2NzA0YTkwY2FjYjYzNWJkMzE2OThkNTIzMDQzMTFmYTM1NDJjNDk3MzBlMDY2YTQ5ZDg4N2U1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDY2YTkzNzliYmNiNzI3N2ViMzRkZjZlZTljM2Y3ODQzZTU1NmEyYzY0MDM2NGI4YTBmMDJlOWFiNzg2NDMyYSJ9"
         },
         {
@@ -1303,10 +1303,146 @@
           "version": "repo-lines-v1:sha256:e3cecd16dea2e7d3b6b181ee095c81a4097952dc7108cb8e261f41ca685d2f6c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzNmZhYTNhNWYyMjcwNGU0ZjRjZmZjNTgyODExNWVkNTkwNzM4ZWRkYTdjNWM0MzVkZGMxZDVhM2JlZDlmMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMWQ0NjZmYzk1MDMwNzk5YjAxZjQ2MjE1ZThmMWY0YmNjNzdmMDI3YmEyNWVlN2Q5NTlmYzVjZTk3ZTJhMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyODkzNzI0ZmM2OWUyYzQzOGE2NWQ3YWIwMjQ1YjdkYTg3ZmM3MTg4MDIyMDY0ZGY4ZTMzZTgxN2ZkZmJmOTQifQ"
         }
       ]
+    },
+    {
+      "id": "claim_a5363fd72d08415ca9d40765ee389b94",
+      "statement": "The workspace runtime-repo fixture uses real Git and fake Docker to test that a single-repo plan can scope the baseline to a workspace member, rejects an outside repo, and snapshots a linked worktree's own HEAD under its registered alias.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L10-L102",
+          "version": "repo-lines-v1:sha256:684b5e843925952a466a1519270f7735b86b3a8442442d19dbfc51d28599b942:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjZDk2NGUzNDdjZmZiMTY2YmI4YjcwZThmZDliMmFmNTc0NWRkOGY0NGU4MmFlYTNjMjVmZDI3YTE4Y2M5ZTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0NjVkZjVkZGZiYTRkZTJjNDAxNDc5YjM3Y2Y2ODcyMzZmZDFhZTJkMjU3NDBiNGNlMDRhNTAwZDBiZWFkNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFkZTM5M2QxY2RjMGIwYmNhYTcyYWIyZjc5OTRiNmQ3MDZiODkxZmQ5ZGIwYjRiY2ZhN2ZhY2IzYjFhNzQwMzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRiZjVmZjEyNjA2MWQ3NDYyM2IyNDNiOTM0MmRmYmVhZjVjZTcwMzQzM2UwN2NlOGQyNGVmZjNiMTRmOWI1M2EifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8f669de27ed54a22bc5942647a5e5c09",
+      "statement": "The workspace review fixture checks that submodules must be explicitly registered and initialized at their pinned commit in the selected checkout.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L141-L181",
+          "version": "repo-lines-v1:sha256:727cb178a988e038d9406c1ea33f0dee2b43dbb975022ed83779f585f271fe07:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2YjUwZTA1N2Q2NjI2YTRmMGUxNTBhNjAyYTQ2ZTQ4N2Y3N2FiYWQzYjJlMzdjNGE1YzRhNmVlYjUwZmVjMTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZWY4MThjMWVjOTZjYWFkOTkyNDZkMWQxMmMzNDA1ODEzMWNmZTEyODU2MjBiMzJjNjk4MzgxMjI4ZWNkNGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3NTBkMDljZjI2Yjk0YzQwOTYzZmYxZTUwNmZlOTMyMTQyZTQyNWNhNDdhNTZhZjYzNGE3Y2NkY2Q2YTUxMDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjNzViNmY2Njc0ZjQzMTA2NWVkNDcwMWUyMmU0MWU5NDI4NWUwZGIzMjQ2ZGNmOTFiM2E0ZmE1MTU5ZWQ1ODYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_65339b894ebc4337989f401cdb08f568",
+      "statement": "The review handoff fixture checks saved cycle skeletons, assignment-time rendering from prompt values, and a close that refuses post-evaluation edits and preserves the evaluated gate and snapshot on success.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L104-L139",
+          "version": "repo-lines-v1:sha256:e8aa699fa6bd162dedf3bb085d2575f982d74d4970561178cd378de7018c686f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNjQzOWI0NTkwN2E4NzBiYmI2YzU4MzA5ODk0NmY2Y2MwYWZjNTIxMzJhMDExODlhYjY0N2ZkMTA0MTkyM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlMTYyMWU2MzgxMGQ1OGU4MDMxZDQ0ZTA4Yjg4NjAyNjhjODk1ZDM5ZDIwM2FkZWFlYWQyYzliYzQwYTE5ODEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxMDIwNjFlMDc5ODEyNzU2ZmU2MDNiN2FiNzVmZGVhZWMxOTlmYzAwZWRjNDdkYmIwZGZkNTQxNTRiMGZmY2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYzYjQwODdiYTkwNzU3YTliYjViMDU5NThhZjU4ZmE4MTQzYmZjMzMxYmU4OTI2YTZkNDM5ZDRkMzVlNzc5MTEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L70-L82",
+          "version": "repo-lines-v1:sha256:7b3ed8609483ddea6913e249145e6b5b4ad698128c00dcf26cda7f94248a88f8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3NWY4NzQxM2Q5NTFjMWIzMzcyZGIzZjNmYzk4OTdhZTA5YWE1MjFlOTA4NGE1YjU3NjA1NjE5ZmZmY2Y0NTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2ZDE3ZmVkZmM2NjVhZWE2MDVkMmQ2MzJjZjViOTRmMTY2ZmM1ZDRkZWI4YjEyMTMyNzMzY2QyY2U0ODdiMDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0MmM5ZDI0M2JkMzIzODhkNDczMzIzY2I1NjU5MDQxMGZjZWM0NTYzMWNlNjNhODU2NTY3M2NjYTMxNGQwNTIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_6af29a2897ae4dfc8ee3b82eecec154f",
+      "statement": "Capped-review fixtures check ledger carry into a verified cycle-one diff and full-plan fallback when the saved prior snapshot copy fails verification.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L182-L240",
+          "version": "repo-lines-v1:sha256:8baaec835c04e6ffdd34d4d586564975745613133a35c6db2b35d7be6613caa8:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM4MDZlNTU4MDhhOTMzNzI4NGRhYjYyYjE4NDJmYjUxMjZmMzYzNTU3MWQwMTk5NGNlNTJhNzA4ZGExODM3ZWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1YjU4NjMxNjFhM2M1OTI3NGFmZmZjMDlmYzRhZjdlZGU2YzY2YWQ3ZDI3ZjRkNmZjNmZjZTY4YmRhY2RkNTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM0OTVlYTQwNDVhOWM1N2FlN2M5OTBiYTNkNDNjNzg4ZWI4YzY2OWVmMDMyY2FlYTIwZjI3NjU3YjQwNmY5ODEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9e4b15f1907d4991a19ce4917eb808aa",
+      "statement": "The workspace review fixture checks that an evidence-gated adjudication refusal returns the same review-targeted claim-check prerequisite advertised by next_action.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs#L242-L267",
+          "version": "repo-lines-v1:sha256:648ecf3a583d0bec3bd176814cfe88e5dadb7a48005a2d9522ecdf379ca2549f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmN2MyMDQ2ZDY3YTAxYmE3YmYwNDIzMzBjN2RjYjBlMjAwZmU2ZWViZTJjNzY2YWRjNzk3ZjZiYjc5OTUyMTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjYjg0NWVhNjEyMTgyMjNhOWZkYTRkNDVjYzA0MTc5MGQwMmNhMTA2NzA3NGUyNWRjMjhlZjU1Yjg3MTIwZmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d9e0807f2c4946c5851b2123cf6916b5",
+      "statement": "Plan-text fixtures use canned reviewer output to show that a code-free plan review can record runtime_skipped and advance by prose evidence without deployments or receipts, including a no-commit diff continuation, while code-bearing plan and docs-only PR controls retain runtime.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs",
+          "version": "repo-file-v1:sha256:43de1206c908bc92d8be0584d6d3b90db59041c49135aa0d8eedf6b9f217a4b1"
+        }
+      ]
+    },
+    {
+      "id": "claim_d605947cd338401e8874e6d37f8dc5f5",
+      "statement": "The default workflow-preflight shard calls legacy tracker handlers in-process in temporary Git repos; it checks stale worktrees, runtime timeout and coverage, per-repo research drift, the approval-artifact-only commit exception, and undeclared delivering-step dependencies without testing approved-recipe readiness or stdio.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh#L94-L124",
+          "version": "repo-lines-v1:sha256:592b489cc43d363ff6f36d70c43776842d5a99210ff3aafa122ad0bb71f54aa3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiYWMyMjExNzgwNDlkNzc5YTY3OThlYTlmZGZhNzgzZWZiZmFmNDg5NjEwNmQ2NmQzZDJmZTIwNzQ5N2RkNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5NjBjZTk0NGFmNGI4ZGJkMzFjNGNlZjIyZWY1ZGUxM2QwNTI2YjQ1MjZlYTIwOGMzMmUyNTZkZDk3NWQ4Y2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImExODA4NGRkMWRmMmU4NTc1ZGQwZDFmMWM1ZmZlYmY1MTZjYTJkYTJiYzllZjU0MGI5NzE2ZDg2MWFhOWFiYTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxMjIxZjNjNWZhZjcwNmJjYTM1OGUwYmMyOTRlMmY4YTczNTk3ZGIyYjdmNmE3NmE0ZTMxZTZmNGRmYzZiY2MifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workflow-preflight.sh",
+          "version": "repo-file-v1:sha256:9b060708662da8d420220091581a31a86c31702fe726b9b33da44fd719f50c16"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs#L9-L104",
+          "version": "repo-lines-v1:sha256:dd7b0cca4ac358332f46e45af98bc5f294c14b10ef4684d1bfe887a8f98ee178:eyJzZWxlY3RlZExpbmVDb3VudCI6OTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0MzVjY2M5NzNjOGNiNTQ2MzNiNzljMWQ0MzA2ZjQzY2E3NDNjZDFjYzYwMGI5YzQyNzA5NWI5YTIyNjg2MzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjNmUyYzIwOWM1NTQ0MTUwMzA1MWUyZjQ5M2ZhMzUxNWRmMGJkNGFiZDQ2MTlkOWJmMjljMGM2MzkxNGVmNzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmOGI4ZmZjYjkyNTk2ZmUxMmZkM2U5ZTExMzU2ZDA2NGJiMjI5YmI2OGI5NjU5NjM4NGRiNjUxYjU5ZDcyYmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxNTg4NjVhMGE0Y2EzM2RmMTBkZWJhZTQ1MzBhNjRhZTUyY2M3NGNlY2EzN2RhZWIxMGEwOGMzNTFmMGMwN2MifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_10c081ce2cf54ad793da919fe97339dc",
+      "statement": "The workflow-preflight fixture checks that manual claims need matching procedures and remain visible in status, and that creation on resume refuses with a problem also reported by preflight for strict coverage, executor timeout changes, or missing manual procedures.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs#L185-L203",
+          "version": "repo-lines-v1:sha256:654f5c1a1f5b99138e1ed6acbc640bab59ad3c21fd382a7722616dd33a779e43:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiY2Y5ZGM2ZjUxNGUzZWVlMDg0ZDNiYmRiOTdiMWU5NWJkODhhMTRiYTVmYzI2NmFkOWJlNGJiMDc3NzYzNjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiMTY2ZmEwZDliYjk4OTQ5Nzk3YjE5NWJkZDk1MDI0ZDhiNmNmMTNlNGI3YWUzNjZiZTE1MTIyNzg5OGU3ZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjYWQxZDFjMDIxOTU0ZjhiNjM3NTNjNzMyMTIwZDA2NjFkYjg0YTUwOTAxYzUyYmM3NzdkYTI5ZmMyNDRmN2EifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_dd863c53bdaa43fa907187e0367dcfa0",
+      "statement": "The workflow-preflight shard also exercises atomic snapshot-checked edits, mismatched launch settings, visibility of carried findings by reviewer role, and versioned synthesis writes.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs#L106-L183",
+          "version": "repo-lines-v1:sha256:7b26e530b66810574620f3ca304d4ae0291352f97b917c8d891a1ccf270ca418:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMTcyYzhkNzNkNWUwNzk1NzRhMDMxNDNhNTczMmQ2YzNlYzRjYjlmMmIzMjVkM2RhZTMwYjExZDY3NWM1NjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwZDc0NjkxNDUxMjNkNmU3MjQxZTRlMTg0ZGI0ZWQ5OTM1YmEyZDY2ZTRiNWU0YzI4ODQ2ZjAwNTMyY2E1ODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ2OTkxYzgzY2E1ZWFmNDNmZGI0ZWRjYmRlMzNiMWY0MzRhNTQyNjljYzBjNWZlNzcyOTdmMTgwODZkODg4ZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU0ZTgyZGMzZTMxYWFmYTU3YmY4ZTJmYjdjOTUzNGZiZjA5NTBmYTQyMjFmNThlMDAxNzQzZTRhYWMzMTRjZjYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_4c84aa137b254e248ac3434276e9b1bd",
+      "statement": "The finding replay fixture uses rules-2 builds, real Git and runner paths, a scripted executor, a seeded first receipt, and fake Docker to show that missing evidence refuses lane recording without consuming an iteration, with deployment offered before claim checking.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs#L1-L107",
+          "version": "repo-lines-v1:sha256:2547a41203e3a922ba6fd19ca3d75afd7e8681f51b99f9e5d1cc6e6f2c6e18d1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5OGZiYWJjODc3ZDJkYmQ4MDM1MDMxYjA2MDI1Yjc0NzRlZjFhZDcyMWFmMTVkYjMzNWJjNzY0ZTBmNGNjZDgzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNThkNmJlOGEzZjI1ZWY3Mjk3NWJjYTIyYWEzZmY3Y2MxZWM0ZjhhYzYwZjRkMWY1YTczNWNlODAzNjg3MmE1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3NDNjNjNhMTBlMzczZDhiOWVjZGViZDQ0MDUyNzUwNjhhZjIwMDY5MjkzNzFlOTU0ZGY1NTJhNzRmMTBmZGQxIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_e95c71e2bd7a41cbbb7388705d01e2a0",
+      "statement": "For missing finding or bare-command proof without an automatic check or manual procedure, the tracker can replay a cited verified definition alongside automatic checks and issue fresh target-bound evidence marked replayed_from; uncited and reproduction receipts are excluded, and rules-2 candidates must match the required environment hash.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2439-L2492",
+          "version": "repo-lines-v1:sha256:9784558811ae0ce454305632577f4b990733fa7bca8a6b810784dc34906bbb8f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiMGI0YWExMjc1MjkyYzUwZDYzYTk5MWQzY2M1MDZkYzMyMWQ4ZGQwOWJlZDk5OGViMjA3YTllNWQ2N2FkNGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyYWJhMDY5M2IyMGU4YzY0MmExNzMxNzY1ZGVhZDYwMDE0ZWJmMDRkMDA3N2E5ZTIzMDk2NjgxNDY4YzM5N2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViODc3YWNkZDhjMzk4MTdlYTA2YTdlZDc2ODJjNGRhOTMzNmRjNDU5MjM2ZDE3MzBkYzY0NzJmM2M4MGJkYzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjMTFhNGE4ODRkYzM3NmQ2NmJiZjQ4Yzk2MjFmMDI2MTcyMTA3NWUyNGVlMjk1ZjlmYjk3MGYxYjRlYjZkYmYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs#L109-L182",
+          "version": "repo-lines-v1:sha256:24d14b17584e4d31e1aa2c1df45c86ab87e19bc895aae426d1461d6e8265f731:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3Yzg3NDJjOWI4YTRkODFmZDdjZjAxYmM4YjZkNzdhYzVjMTI4NjQ2ZjM5NDk3ZGFhNTJmOGVkYmE2OGZlNGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIzYzcxYzcwM2NmMTRhNzI3OWI4NGEyOGY2ZTM1NDkwNzQzMTQzNDU0YzZmNWIxOTA1Y2Q0M2YxMTliZjExYTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a234fab5a7e1414589d469b42497d779",
+      "statement": "The finding replay fixture verifies that a failed replay records a failed lane iteration, whereas at merge it refuses the record and identifies the failed receipt rather than treating the check as never run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs#L131-L161",
+          "version": "repo-lines-v1:sha256:f09b4e5d10e65c5d0c92a85cd615719809d790464810a850b9579205f40adbc1:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0ZTBhZWZmNWNlOWM5ZjQ0MDg2YzI0YzdjNTIwNTMxNmJiNjVhNWFmNTRiZThjY2U1NmEwMjJjYTBkM2RiOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjNmIzZTY0M2YwZjFlN2YyN2RkZWJiOTg2OGFmOGU5NGIxMWY3OTk4OTMzMzMwZGVjMWRmZjJjNzYzYmFhMGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE0MzAxYjk0OTAyYTdiZGYyMGU0ZjRiZjQwOWQ1NmEzYjUyNDMzMjdmODU4OWQxOTQ0MGE1OTg2ODQ4NTIxMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxMzdiMjBiYzJiYmQzMjY2YWM1YjJjODJmYjk2NGZlMDkyODJjNmJmZjgwYTFjYjY5NTk0MGFkZGNmM2Q0MzIifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.10.0",
-    "at": "2026-12-17T08:12:32.121Z"
+    "at": "2026-12-18T08:12:00.281Z"
   }
 }

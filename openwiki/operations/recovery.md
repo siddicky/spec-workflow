@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Pipeline Recovery and Diagnostics
+title: Run Recovery
 description: Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -87,10 +87,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-dockerfile.test.mjs
   - id: openwiki-source-f80439c55e4a0d2699180a7b
     resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
+  - id: openwiki-source-c311ea5f4070503059d8dd70
+    resource: repo://plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs
   - id: openwiki-source-808023d59e923de956807c2c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-output-pin.test.mjs
   - id: openwiki-source-456b18831a25ae38ec5538c7
     resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
+  - id: openwiki-source-055bcb41f45ac4d2b84968e3
+    resource: repo://plugins/spec-workflow/review-tracker/test/next-action-impl-run.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
   - id: openwiki-source-f80af30b4e2643ef65b56792
@@ -101,6 +105,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs
   - id: openwiki-source-2d79b0d03aed4e8052f1b24a
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-disagreement.test.mjs
+  - id: openwiki-source-43f21f2b71d74e4e08a0ed9f
+    resource: repo://plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
     resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
   - id: openwiki-source-2df56fc759ad4e01eed30c27
@@ -135,7 +141,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -145,7 +151,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 | Run | Read | What to do with it |
 | --- | --- | --- |
 | Plan review or linked build-gate review | `status {run_id}`, `next_action {run_id}`, and `gate_status` | `status` shows the cycle, lanes, pending work and findings. `next_action` separates calls ready now from workers to wait for and their record calls. Follow it again after every record. A returned structured review can still hold the gate until `reconcile_review` settles its findings or corrects its receipt. |
-| Implementation build | `impl_status {run_id}` | Read `status`/`outcome`, `pause`, `unattended`, tasks and dependencies, lane status, current wave, integration heads and `gate_run_id`. `next` is the human-readable recovery sequence; `next_actions` parses callable hints into `{tool, args, mechanical, why}`. A bare wait has no structured action. `mechanical: false` means judgment or model work is needed, not necessarily a human. |
+| Implementation build | `impl_status {run_id}` for the full board; `next_action {run_id}` for the next steps | `next_action` accepts the build ID and returns `kind: "implement"`, the same `next`, `next_actions` and `completion_blockers` as `impl_status`, plus status and pause. It does not return the review-style ready/waiting lists. Read `status`/`outcome`, `pause`, `unattended`, tasks and dependencies, lane status, current wave, integration heads and `gate_run_id`. `next` is the human-readable recovery sequence; `next_actions` parses callable hints into `{tool, args, mechanical, why}`. A bare wait has no structured action. `mechanical: false` means judgment or model work is needed, not necessarily a human. |
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -199,13 +205,20 @@ Read `claim-prerequisite` rows separately from Verification results. Preflight g
 
 Read `gate_status` on the review run before retrying a build or advancing the review cycle. Clear `unreconciled_reviews` first using `reconcile_review`, then inspect open findings and unconfirmed fixes. On a run with `reachability_rules: true`, an EXPECTED behavior finding needs a cited entry point, callers and preconditions. A new receipt that only inspects code cannot support adopting a CRITICAL/MAJOR behavior finding under that rule; supply behavioral evidence instead. If `rating_disagreements` lists lower-rated lanes, adjudicate with a note answering those ratings rather than treating them as corroboration.
 
+**If `reconcile_review` refuses a batch, retry the batch, not the reviewer.** A refused batch saves none of its resolutions, including valid ones. For incompatible new or duplicate mappings, read `next_action.mapping_fixes` in the refusal. Use a listed `fits` entry only if it represents the same defect; if the refusal instead supplies `ledger_add` arguments, create a separate entry and use `then_resolution` with the new finding ID. If the refusal asks for evidence rather than a mapping change, follow its evidence action. Resubmit the corrected mappings along with the valid resolutions from the refused call. See the [mapping regression](../../plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs).
+
+**If `start_deployment` says the review snapshot differs from the current merged wave, check the wave before retrying.** For a lane in an unmerged wave, deploy with the build `run_id` and `lane_id`; for gate proof, finish `record_wave_merge` and then `open_wave_gate`. If the wave already merged but its gate has not opened, call `open_wave_gate` with the build ID, then retry deployment on the gate ID. If you only need the merged head itself, deploy from the build ID without a `lane_id`. A build deployment is not a substitute for a current gate receipt. See the [stale gate regression](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
+
 If an ADOPTED finding's fix landed and was verified in an earlier cycle but has no finding-check receipt on the current gate head, `accept_fix {run_id, finding_id, operator_decision}` can record the operator's explicit ruling, quoted. It is listed under `operator_accepted_fixes`, not as a verification receipt; it cannot accept a fix that never landed or was reported again after the fix.
 
 ## Choose the smallest recovery
 
 ```mermaid
 flowchart TD
-    Status["Read tracker status and assigned artifacts"] --> Job{"Merge recording pending?"}
+    Status["Read tracker status and assigned artifacts"] --> Triage{"Which operation needs recovery?"}
+    Triage -->|Review reconciliation refused| Reconcile["Correct resolutions and retry the whole batch"]
+    Triage -->|Gate deployment refused for stale snapshot| GateHead["Check wave and choose the correct target"]
+    Triage -->|Build worker or recording| Job{"Merge recording pending?"}
     Job -->|Yes| Poll["Poll record_wave_merge on the same tracker"]
     Job -->|No| Result{"Assigned result present?"}
     Result -->|No| Live{"Worker live or starting?"}
@@ -219,7 +232,11 @@ flowchart TD
     Rerun --> Record
     Record --> Block{"Recording outcome?"}
     Block -->|Pending| Poll
-    Block -->|Refused| Fix["Fix the blocker and follow the tracker hint"]
+    Block -->|Refused| Refusal{"What did the tracker refuse?"}
+    Refusal -->|Missing or invalid proof| Evidence["Obtain current evidence and retry recording"]
+    Refusal -->|Deployment failed to start| Deployment["Fix the deployment and retry recording"]
+    Refusal -->|Runner error| Recover
+    Refusal -->|Other blocker| Fix["Follow the tracker recovery hint"]
     Block -->|Failed iteration recorded| Failed["Inspect failing rows and follow the iteration or routing hint"]
     Failed --> Next
     Block -->|Other result recorded| Next["Re-read tracker status"]
@@ -227,7 +244,7 @@ flowchart TD
     Returned -->|Yes| Route["Route a fresh lane or resolve the task"]
     Returned -->|No| Continue["Follow the next tracker action"]
 ```
-*Build-worker triage: process status guides recovery, but only the tracker records the result and determines what evidence counts.*
+*Recovery triage: correct review mappings or select the current gate target before retrying; for build work, distinguish worker interruption, recording refusal, and a recorded failed iteration.*
 
 Pause, reset, retry, abort and cleanup are different operations: none grants missing evidence. Check `impl_status.completion_blockers` before attempting `close_impl_run` with `complete`; a non-complete close is an explicit operator decision, not a way to satisfy verification.
 

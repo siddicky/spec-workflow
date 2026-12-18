@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format and Review
+title: Reviewed Plans
 description: How the tracker parses plans into tasks and proof obligations, and how the review ledger, fix evidence, and confirmation rules determine whether a plan is ready for operator approval.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -41,6 +41,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
+  - id: openwiki-source-726ff348a061c998c99e61d3
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
   - id: openwiki-source-2af751ec97abca133374c467
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
   - id: openwiki-source-91a502ac9eadb83f475dafd5
@@ -61,10 +63,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
-# Plan Format and Review
+# Reviewed Plans
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -86,7 +88,7 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L479-L530) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1477-L1518) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1519-L1537) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L481-L532) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1511-L1548) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1550-L1572) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
@@ -106,7 +108,7 @@ It does not start a build or deploy an environment, but it is not a sandbox for 
 
 ### Property checking is not a new-build gate
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3678-L3730) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3771-L3821) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -114,11 +116,21 @@ Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) afte
 
 [`/spec-ralplan` run setup](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#2-run-setup) confirms the paid review configuration with the operator before `create_run`. In default `adversary` mode the verify lane sees the ledger and checks the AC trace, check strength, and past fixes; the discover lane is blind to earlier findings. `combo` adds attack coverage. Both normally use diff-scoped confirmation and a cap of three cycles. `advisory` defaults to two cycles and is attack-only with no merits gate, though missing reconciliation or runtime evidence can still produce `HELD`. `--cycles` sets the cap for normal runs; operator-selected `light` uses one verifier, one full-scope cycle, and no blind confirmation. See [model lanes](../integrations/model-lanes.md) for dispatch and failover.
 
-New plan reviews, including light reviews, [require tracker 1.29.0 or later and enable runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+New plan reviews, including light reviews, [require tracker 1.29.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+
+### Choose the evidence path
+
+The skill requests `runtime: {}` even for light review. [`create_run`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1740-L1799) decides whether there is anything to deploy before taking a Git baseline snapshot. For a `ralplan` review (not a build wave gate), it checks every selected baseline repo's tracked and non-ignored untracked paths. If all paths are recognized as plan, spec, documentation, or repository metadata, it records `runtime_skipped` with the reason, requested runtime, and repos. A documentation-only or empty repo need not have its first commit. This is not a fallback for deployment failure: any non-documentation path or unreadable file listing keeps the runtime contract. PR reviews and build wave gates do not take this exception.
+
+**Workspace scope matters.** The baseline starts with the aliases in `## Repos`, or all workspace repos if no aliases or `runtime_repo` are supplied. For a single-repo plan stored at the workspace root, pass `runtime_repo` to identify its checkout; it must resolve to a unique workspace repo. The tracker includes nested workspace repos under selected roots; for a linked checkout it uses nested repos initialized there, not those in the primary checkout, and refuses an uninitialized registered submodule. The no-code decision applies to this selected set, not just to the directory containing the plan.
+
+**Plan-text review** still reconciles results, adjudicates findings, lands and attests fixes, and applies the normal gate and confirmation rules for its mode. Cite the plan lines that support the finding or show the fix. `next_action` does not ask for receipts; it can drive cross-examination and `apply_consensus` on plan-text evidence. `start_deployment` refuses because the run has no runtime contract. Disclose the skip in the brief. **Runtime-backed review** instead checks observed behavior against the deployed baseline and uses receipts or binds future behavior to a pin. A failed start or blocked check holds the affected claim rather than switching it to plan-text evidence. Neither path waives build proof.
 
 ### Round artifacts and revision scope
 
 The tracker stores SHA-256 plan copies under `review-run/snapshots/`. In diff-scoped runs, `create_run`, a revision-changing `gate_status`, and `next_cycle` check the supplied hash against the plan file. A follow-up compares the revision reviewed by the preceding cycle with the revision declared for the new cycle, not with an arbitrary checkout diff. If the required copy is missing, the tracker warns and falls back to whole-plan review; diff-scope labels are not accepted for that cycle.
+
+After a capped `HELD` review, `create_run` with `carry_from` and `continue_confirmation: true` can start cycle 1 on the diff from the last reviewed target. The [continuation check](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1196-L1228) requires the same plan path, runtime baseline, and active roster (lane names, roles, and lenses), a changed hash with verifiable snapshot copies, and final-cycle returns on the saved target from all active voting lanes, including a discover lane. Attack returns do not count. Any fix still awaiting confirmation must have landed after that target was declared. If the tracker cannot verify continuity, it warns and reviews the full plan instead.
 
 Copy the tracker-returned skeleton file from `review-run/<run_id>/c<N>/skeletons/` into a separate lane prompt under that cycle's `prompts/` directory. Fill the placeholders as directed, preserving the stance and output contract. Use `next_cycle`'s skeletons for follow-up, or the ones returned by `gate_status` after landing proposals in a propose cycle. Do not reuse cycle-one prompts: the tracker inserts the current diff command and can refuse a prompt missing the required sentinel or diff command. Pass either `prompt_file` or `prompt_values` to `assign_task`, not both. With a configured model and required skeleton, a plan verify prompt file must leave exactly one `{{LEDGER}}` for the tracker to fill; for `prompt_values`, omit that key. The assignment saves the review target and returns the launch command and output path. Launch the ready lanes in parallel and hand each result back with `record_result`. On resume, `next_action` continues from saved returns rather than rerunning a lane that already reported.
 
@@ -174,6 +186,9 @@ The operator can approve, request changes, or cancel. With `--auto`, the skill c
 For each AC, pin, Verification command (including deferred ones), and open plan task with no local check, supply an automatic `runtime.checks` definition, a `runtime.manual_checks` procedure, or an operator-given `unprovable` reason at creation. The unchecked task's claim is `T-n`, even if an AC names that step but its check only runs at merge. A reason cannot coexist with a check or procedure for that claim; explicitly manual Verification needs a procedure, not an automatic check. Review receipts and overrides cannot substitute for build receipts. Wave gates reuse the defect ledger and non-author attestation rules, but a wave-gate `FIXED` attestation can also cite the build's qualifying finding-check receipt for that defect on the merged head, rather than replaying the gate's original assertion. The build must produce qualifying receipts from its approved environment on the relevant revision to finish `complete`; reasons are reported as **not shown locally**. A future-behavior pin bound during review remains a build obligation, not runtime proof from the review. See [build waves](build-waves.md) and [tracker runtime](../architecture/tracker-runtime.md).
 
 ## Regression checks for maintainers
+
+- [`plan-text-attest.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs) exercises the no-code path through adjudication, fix attestation, and cycle advance, including confirmation after a capped review. It contrasts that path with a repo containing code and a PR review, both of which retain the runtime contract.
+- [`monotonic-review-tracker.test.mjs`](../../plugins/spec-workflow/review-tracker/test/monotonic-review-tracker.test.mjs) exercises the saved flag and hardening validation on both structured hand-in and fallback receipt paths, rather than only the pure gate model.
 
 - [`monotonic-gate-model.test.mjs`](../../plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs) checks that unflagged runs preserve their behavior, merging hardening into a blocker cannot hide it, and a settled cap survives reload but yields to a later blocking production report.
 - [`plan-witness-polarity.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs) checks tag order and deduplication, local and merge metadata, unchanged output for untagged plans, and same-AC pairing. It also checks that code, links, and colliding repo aliases do not supply a polarity tag.

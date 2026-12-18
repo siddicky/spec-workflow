@@ -5,7 +5,7 @@ description: How Spec Ralph takes an approved plan through environment preflight
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -39,8 +39,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
   - id: openwiki-source-f80439c55e4a0d2699180a7b
     resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
+  - id: openwiki-source-a03151b678f5b6dadc99332d
+    resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
+  - id: openwiki-source-c311ea5f4070503059d8dd70
+    resource: repo://plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs
   - id: openwiki-source-456b18831a25ae38ec5538c7
     resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-dc9c72142bc28d2561905450
@@ -67,7 +71,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -97,7 +101,8 @@ sequenceDiagram
             O->>L: Launch execute and check command
             L-->>O: Iteration result
             O->>T: Record iteration and collect applicable proof
-            opt Manual receipts required
+            Note over O,T: Replay eligible cited checks on the current target
+            opt First receipt or manual procedure required
                 O->>T: Check deployed lane snapshot and retry record
             end
             alt No new commit on a non-conflict lane with an existing diff
@@ -123,7 +128,8 @@ sequenceDiagram
         O->>M: Merge eligible branches and run checks
         M-->>O: Merged revision and check results
         O->>T: Record merge and collect applicable proof
-        opt Manual receipts required
+        Note over O,T: Replay eligible cited checks on the merged target
+        opt First receipt or manual procedure required
             O->>T: Check deployed merge snapshot and retry record
         end
         opt Tracker offers a verification retry
@@ -210,6 +216,10 @@ A retry does not spend an implementation wave. If it fails on the same head with
 
 **Deployment proof is separate from host checks.** `record_lane_iteration` collects proof for applicable checks on a host-pass lane result, with the task ID as fallback if there are no check-derived claims. `record_wave_merge` collects proof on the merged worktree for the applicable checks and ACs not still waiting for work, manual Verification items, and done or skipped plan tasks without a local check of their own, including steps covered only by a shared AC under current rules. It can run automatic checks after a clean merge with passing host checks; a comparable `pass*` does not prevent collection. Each recorder uses existing qualifying verified receipts and can start an approved deployment, run configured automatic checks for missing proof, and stop the deployment.
 
+**Replay the check, not the credit.** A finding check (`F-NNN`) or bare command claim (`check-<hash>`) without a configured automatic check or manual procedure needs a first receipt from `run_claim_check`. Once a recorded lane iteration or wave merge cites a verified receipt for that claim, a later recorder can replay its definition when proof is missing. It picks the newest eligible cited receipt for that claim, excluding reproduction receipts and, under rules 2, receipts from outside the pinned approved environment. An uncited receipt does not seed replay, and claims with manual procedures are never replayed. The replay runs in the same current-target deployment as configured automatic checks and produces a fresh receipt with `replayed_from` pointing to the prior ID. The prior receipt itself does not count on the new source. See the [finding-check replay tests](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs).
+
+A replay that produces a qualifying `blocked` receipt can fail a lane iteration under the rule below. At merge, a replay that does not verify refuses the merge record, naming the failed receipt and its replay origin rather than describing the check as never run. For a claim with no receipt, the refusal gives `start_deployment` first in `next_action`, before the claim checks.
+
 On a host-pass lane, missing or otherwise unqualified proof can refuse recording without advancing the iteration. If every outstanding claim instead has a qualifying `blocked` receipt from a check that ran and failed, the recorder records a failed iteration. Missing manual proof takes precedence over that failure.
 
 If a record call asks for manual evidence, use the **build run ID** with `start_deployment`: pass `lane_id` for the lane snapshot or omit it for the merged worktree. Use `run_claim_check` for the exact claim IDs the tracker names. For an ordinary assertion receipt, the targeted check must exit successfully and print its expected assertion as an exact stdout line. Recognized non-runs and reported test failures block that receipt even on exit zero. Baselined Verification uses its separate delta verdict. Stop the deployment with `stop_deployment`, then retry the blocked record call rather than relaunching the worker. The recorder stores accepted receipt IDs under `runtime_evidence`. Receipts are matched to run, target, deployed source, and (for rules 2) approved environment hash; a lane receipt cannot stand in for merge proof. Recording a lane `FIXED` verdict also revalidates its required and recorded claims on that lane. A structured manual procedure with `phase: "final"` must name an `artifact_path`; lane and merge recorders do not wait for it. Collect it on the final merged snapshot before requesting `complete`.
@@ -226,11 +236,13 @@ The locked reviewer checks carried fixes and regressions in the fix diff. New MA
 
 ### Attest a landed finding with merge evidence
 
-`startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source. For example, if `F-012` concerns a rounding error in an invoice total, the independent reviewer can cite the merge's `runtime_evidence["F-012"]` for the rounding check. A receipt for another invoice claim, a lane receipt, or a check run after the merge record was written does not substitute for it. If the baseline was itself taken on the fixed source, replay on that source cannot demonstrate a change. The refusal identifies the same-source baseline and, if available, names the merge-recorded finding receipt to cite instead. See the [carried-finding regression test](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs). If an earlier fix landed without the required receipt, the skill asks for an explicit operator ruling via `accept_fix`, not a fabricated attestation.
+**Deploy the right snapshot.** If `start_deployment` on the gate run says its review snapshot differs from the current merged wave, check the suggested `next_action`. If the newest wave has not merged, deploy a lane with the **build** run ID and `lane_id`; for gate review, record the merge first. If the wave has merged but its gate has not opened, call `open_wave_gate` with the build run ID to advance the gate snapshot, then retry deployment on the gate run. If the snapshot still differs and you need only the merged worktree, deploy it with the build run ID and no `lane_id`. Those build deployments do not advance the review cycle. See the [stale gate deployment test](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
+
+`startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command on the gate run and observing a different line. These are separate paths: build replay reruns a check that demonstrates the fix, while gate replay must show that the original defect observation no longer holds. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source. For example, if `F-012` concerns a rounding error in an invoice total, the independent reviewer can cite the merge's `runtime_evidence["F-012"]` for the rounding check. A receipt for another invoice claim, a lane receipt, or a check run after the merge record was written does not substitute for it. If the baseline was itself taken on the fixed source, replay on that source cannot demonstrate a change. The refusal identifies the same-source baseline and, if available, names the merge-recorded finding receipt to cite instead. See the [carried-finding regression test](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs). If an earlier fix landed without the required receipt, the skill asks for an explicit operator ruling via `accept_fix`, not a fabricated attestation.
 
 ## Close and hand off
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4828-L4890) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4943-L5004) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

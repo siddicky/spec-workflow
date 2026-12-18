@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Deployment
+title: Approved Environments
 description: How spec-workflow approves exact recipe bytes, qualifies them in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and the boundary between a deployment and source-bound runtime proof.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -33,6 +33,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
   - id: openwiki-source-cb0b11df169ec97a04746b69
     resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
+  - id: openwiki-source-91c7a8852a7da4bded7d0bdb
+    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs
   - id: openwiki-source-9871435f4473db7079b38308
     resource: repo://plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs
   - id: openwiki-source-039c240340145cf189e8d6ee
@@ -51,10 +53,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
-# Approved Environments and Deployment
+# Approved Environments
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -140,9 +142,15 @@ sequenceDiagram
         Tracker->>Store: Start deployment from selected target snapshot
         Store->>Docker: Start isolated project from snapshot
         Op->>Tracker: run_claim_check on the ready deployment
-        Tracker->>Store: Check the selected service
-        Store->>Docker: Execute the targeted check
-        Store-->>Tracker: Persist and return a source-bound receipt
+        Tracker->>Store: Look up the deployment under the requested run
+        alt Deployment belongs to another run or is unknown
+            Store-->>Tracker: Refuse and suggest start_deployment for the requested run
+        else Owned deployment is not ready or lacks exactly one healthy container for the service
+            Store-->>Tracker: Refuse without running the check
+        else Owned deployment is ready and has one healthy container for the service
+            Store->>Docker: Execute the targeted check
+            Store-->>Tracker: Persist and return a source-bound receipt
+        end
         Op->>Tracker: stop_deployment with run and deployment IDs
         Tracker->>Store: Stop owned deployment
         Store->>Docker: Remove project resources
@@ -171,6 +179,8 @@ Eligible build services get a shared `specwf-img:` tag in the resolved Compose m
 `stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. The [direct-start regression](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) exercises this with no `REVIEW_TRACKER_STATE_DIR` override. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
 
 ## From runtime checks to receipts
+
+A wave gate inherits the build’s recipe, not its deployment. Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. The [ownership regression test](../../plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs) covers both a build deployment passed to its gate and an unknown ID.
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 

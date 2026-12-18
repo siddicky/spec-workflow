@@ -5,7 +5,7 @@ description: How spec-flow derives the next stage from persisted artifacts and t
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -27,6 +27,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
+  - id: openwiki-source-055bcb41f45ac4d2b84968e3
+    resource: repo://plugins/spec-workflow/review-tracker/test/next-action-impl-run.test.mjs
+  - id: openwiki-source-d540357698bc4fb1742df1a7
+    resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
     resource: repo://plugins/spec-workflow/skills/codex-runtime.md
   - id: openwiki-source-d3c36b70425fff310251f25a
@@ -47,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -81,7 +85,8 @@ flowchart TD
     Preview -->|Residue and operator chooses patch| Patch["Approve exact plan edits"]
     Patch --> Preview
     Preview -->|Go or eligible auto Go| Trial["Stage 3 preflight: trial recipe and probe Verification"]
-    Trial -->|Preflight blocked| Repair["Resolve failed items and rerun preflight"]
+    Trial -->|Research base drift| Plan
+    Trial -->|Other preflight blockers| Repair["Resolve failed items and rerun preflight"]
     Repair --> Trial
     Trial -->|Matching unused pass| Build["Create build and run waves"]
     Plan -->|Deferred findings| Issues["Known issues"]
@@ -111,6 +116,8 @@ Read the artifacts and each run's own tracker before acting, including after a s
 - **Approved spec without a plan:** start planning. **DRAFT plan with an open review:** resume `spec-ralplan --resume <run_id>` using `next_action` and the saved mode, lanes, and cycle settings. If the run is closed, read its syntheses and brief the residue before offering a restart with `carry_from=<run_id>` to retain findings, dispositions, and attestations. An unrelated open review blocks only within the same review base directory; do not close it without permission.
 - **Approved plan:** build, carrying any recorded override and residue. An open build for the same plan resumes via `create_impl_run`. When it returns `resumed: true`, use live `impl_status` and its `next` actions rather than replaying commands. Reconcile any resume note with the live state and current attempt IDs before launching or recording work. If a dispatcher holds the live lock, don't launch another worker. A closed run and report lead to the final build brief; `wave_cap` and `aborted` do not qualify for a guard. See [Recovery](../operations/recovery.md) for inspecting stalled runs.
 - **Known issue marked `hit` or `fixing in`:** route a `hit` without a fix spec to stage 0; for `fixing in <slug>`, derive the next action from the fix spec's own artifacts.
+
+For a build run ID, `next_action` returns `kind: implement` with the same `next`, `next_actions`, and `completion_blockers` as `impl_status`. Use `impl_status` for the full board; the review run’s `next_action` still follows the review cycle.
 
 Before each brief, `workspace_info.mjs` checks scope rather than assuming the current repo owns the work. Multi-repo artifacts live under the root with `.spec-workspace.json`; creating that marker needs approval. Workspace plan reviews use `<workspace>/.spec-ralph/reviews/<slug>/` as their base, and multi-repo builds pass `--workspace <root>`, never `--light`. An open workspace build holds its repos even against a single-repo build. Report held, unknown, nested, or dirty plan repos as blockers; do not edit `state.json` to free a claim.
 
@@ -158,6 +165,12 @@ The interview looks in the repository before asking the operator. With `--trace`
 
 Plan approval applies to the snapshot and gate the operator saw, or to the eligible gate auto mode selected. Before writing the approval status or Review record, `spec-ralplan` closes the review with the gated SHA-256 as `expected_snapshot` and the selected gate as `expected_gate`. If the plan bytes or gate changed, the tracker refuses to close; rerun `gate_status` and revisit approval. Use `gate_at_close` for the Review record so the build brief carries the gate and residue that actually closed.
 
+### Research against the intended integration revision
+
+Before source research, resolve the integration ref for every target repo: prefer the operator’s explicit choice, then a configured integration target or branch upstream. Ask if neither establishes the target. Fetch the chosen remote ref, show how far the checkout is ahead or behind it, and use the resolved commit for source reads and citations. Record `Repo | Ref | Commit` under `## Research bases`, using `repo` for a single repo and the workspace aliases otherwise.
+
+The build preview’s `Builds on:` commit is a separate check, not a validation of `## Research bases`. When that table is present, build preflight and creation compare each recorded SHA with that repo’s `HEAD`. If they differ, review the affected steps and get the updated plan approved before building. The tracker allows a mismatch when the diff includes the plan and contains only the plan or its companion spec and known-issues files, so committing approval artifacts does not require chasing a new SHA.
+
 ### What the plan preview tells planning
 
 The same parser preview runs during planning, before paid review. Its `planning_profile` helps set review depth: check design-changing assumptions and indirect consumers for every plan; for architecture-depth work, also trace state ownership, write boundaries, cross-repo contracts, and blast radius. An optional `## Verification profile` maps evidence requirements to existing acceptance criteria, at plan or step level. It does not replace the acceptance or receipt contract.
@@ -166,7 +179,7 @@ The same parser preview runs during planning, before paid review. Its `planning_
 
 Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` shows the parser's predicted picks after applying dependencies, overlapping `Files:`, and the lane cap; it does not reserve lanes. Read `wave_1_reasons` for why each task was picked or deferred, and pass `--max-lanes=N` if the brief proposes a cap override. The preview also flags clipped step text, which can hide requirements from executors and attesters.
 
-- **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
+- **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. These are read dependencies: a shared citation alone does not keep two steps out of the same wave. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
 - **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Later edits invalidate approval. For a workspace trial, approval is all or nothing across the repos being trialled. Recipe approval does not produce the build's preflight pass. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
 - **Local proof setup.** Before creation, provide coverage for every acceptance criterion, pin, approved Verification command, and step without its own criterion, including steps covered only by a shared criterion. Use `runtime.checks`, `runtime.manual_checks`, or an `unprovable` reason in the operator's own words at creation. A `[manual:name]` Verification item requires a manual procedure and cannot use an automatic check. An `unprovable` claim cannot also have a check, and an unattended build cannot start with one. Missing coverage blocks creation.
 - **Local proof at close.** `complete` requires the latest receipt for each checked claim on the merged revision to be verified and to come from an approved-recipe deployment. An older pass cannot substitute for a later failure. The report lists `unprovable` claims as not shown locally, with their reasons. An open run created before 1.26.0 resumes under its original rules, without the recipe or local proof gate. See [Build Waves](build-waves.md) for receipt collection and runtime details.

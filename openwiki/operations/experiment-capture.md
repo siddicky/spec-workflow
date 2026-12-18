@@ -5,7 +5,7 @@ description: Enroll workflow runs in opt-in capture, repair interrupted archival
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -69,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
 # Experiment Capture
@@ -118,8 +118,8 @@ flowchart TD
    ```
 
    The helper sets `schema_version: 1`, supplies an `episode_id` if omitted, freezes the manifest, and prints the absolute path of `<episode_id>.experiment.json`. Helpers and tracker must use the same state directory: `${REVIEW_TRACKER_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/review-tracker}`.
-2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. The current skills require tracker **1.29.0** or later for stages 2 and 3; check `list_runs.server_version` and the capabilities required by the invoking skill before going ahead, because older servers can silently ignore unknown arguments. Spec-flow requires `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`; the direct stages repeat their own preflight and pass `min_server_version` on creation. After updating the plugin, start a new Claude Code session to pick up the new tracker.
-3. Carry that same manifest through review and build, including light invocations and restarts. The skills pass `experiment_manifest` to `create_run` or `create_impl_run`; the build opens gate reviews from the **archived** manifest. An enrolled build keeps its enrollment if the flag is omitted on resume. Verify a resumed review's enrollment against its tracker. Do not attach capture to an already-open unenrolled run, switch its episode on resume, or edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
+2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. For stages 2 and 3, follow the current skills' **1.29.0** minimum rather than the older minimum in the repository experiment guide. Before creating a run, check `list_runs.server_version` and the capabilities required by the invoking skill: `effort_only_routing` and `auto_mode_audit` for plan review, plus `visual_verification_routing` for spec-flow and the build. On new runs, including light runs, the skills pass `min_server_version: "1.29.0"` and the absolute `experiment_manifest` path to `create_run` or `create_impl_run`. The version argument is a second guard, not a substitute for preflight: an old server may silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
+3. Carry that same manifest through review and build, including light invocations and restarts. The build opens gate reviews from the **archived** manifest. On build resume, omitting the flag keeps existing enrollment; supplying it must match the saved manifest digest, so it cannot add or switch enrollment. Plan review `--resume RUN_ID` skips `create_run`; check the saved tracker's enrollment before continuing. A replacement review is a new run and must receive the manifest explicitly. Do not edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
 
 For a standalone PR review, pass `--experiment /absolute/path/<episode_id>.experiment.json` directly to `/spec-pr-review`. It requires tracker **1.29.0** or later and passes `experiment_manifest` on creation. Record start and close checkpoints, departures from the approved brief, and the actual delivery outcome (sent, failed with the error, or rejected). Queuing a draft is not evidence that it was sent. A PR-only episode can be exported, but it has no implementation build for the study packet to score.
 

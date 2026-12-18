@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Review Tracker Test Suite
+title: Test Suite and Regression Fixtures
 description: Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+    at: 2026-12-18T08:12:00.281Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -49,6 +49,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
   - id: openwiki-source-348929899511cf1b9dd24937
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
+  - id: openwiki-source-71911624eb5fa76ce81f9b92
+    resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
   - id: openwiki-source-e8a4a00c23133d182ee3d787
     resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-a39c7d5805b9542a7e178e01
@@ -77,6 +79,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
   - id: openwiki-source-f80439c55e4a0d2699180a7b
     resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
+  - id: openwiki-source-a03151b678f5b6dadc99332d
+    resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
   - id: openwiki-source-98f59f458c0e95498106c89f
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-rooted-output-pin.test.mjs
   - id: openwiki-source-eadd9c92e7eb19f6685e4b1f
@@ -131,6 +135,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs
   - id: openwiki-source-3e57ba38bbb7b26e488fb47f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs
+  - id: openwiki-source-726ff348a061c998c99e61d3
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
   - id: openwiki-source-2af751ec97abca133374c467
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
   - id: openwiki-source-4461e440bc06bcb3f97c7309
@@ -201,6 +207,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-433eab39d8ea9e5e7212c384
     resource: repo://plugins/spec-workflow/review-tracker/test/test-runners.sh
+  - id: openwiki-source-4432b2db8a55ee61297596e8
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-workflow-preflight.sh
   - id: openwiki-source-183506df03d580fe097703fa
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
   - id: openwiki-source-3549b28bc5f53ad701339dd8
@@ -209,12 +217,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
   - id: openwiki-source-a2da21f2c743b1a3bf30354a
     resource: repo://plugins/spec-workflow/review-tracker/test/vitest-skipped-file-credit.test.mjs
+  - id: openwiki-source-d540357698bc4fb1742df1a7
+    resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 ---
 
-# Review Tracker Test Suite
+# Test Suite and Regression Fixtures
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -248,6 +258,15 @@ For **Verification readiness**, [`preflight-checkout-copy.test.mjs`](../../plugi
 
 For **deployment snapshot contents**, [`deployment-snapshot-recipe-files.test.mjs`](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-recipe-files.test.mjs) runs commands inside the snapshot directory through a Docker shim. It checks that approved setup output can be used in the deployed tree without copying unrelated ignored files or leaking declared secrets into the snapshot, receipts, logs, or state. This tests the file boundary, not container behavior. For workspace review deployments, [`approved-deployment-workspace-review-hash.test.mjs`](../../plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-review-hash.test.mjs) checks that the combined environment hash uses the repo alias, not the relative location of a nested checkout. See [Approved Environments](../architecture/approved-environments.md).
 
+## Review scope and workflow preflight
+
+| If you changed… | Start here and check… |
+|---|---|
+| Which checkout a plan review snapshots | [`create-run-workspace-runtime-repo.test.mjs`](../../plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs) uses real Git and fake Docker. For a single-repo plan launched from a workspace, `runtime_repo` limits the baseline to the selected repo; without it, an unrelated nested repo can block the workspace snapshot. An outside repo is refused. A linked worktree supplies its own HEAD under the registered alias; a submodule must be explicitly registered and initialized at the pinned commit in the selected checkout. |
+| Review handoff, continuation, or close | In the same fixture, returned skeletons match the saved per-cycle files, and `assign_task` can render the current skeleton from `prompt_values`. Close with the expected snapshot and gate refuses a plan edit after gate evaluation and preserves the evaluated snapshot and gate on success. Capped reviews can carry the ledger into a cycle-one diff if the prior snapshot copy verifies; a damaged copy falls back to a full-plan review. For an evidence-gated adjudication, compare `next_action`'s exact review-targeted `run_claim_check` prerequisite with the refusal's `nextAction`. |
+| Plan-text review without deployed code | [`plan-text-attest.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs) starts with runtime requested but no code at the reviewed revision, including the no-commit case. The tracker records `runtime_skipped`, refuses deployment, and can advance through a prose `CONFIRM`, consensus, and prose `FIXED` to `next_cycle` without asking for receipts. Diff-only continuation stays skipped. The code-bearing plan and docs-only PR controls keep the runtime contract. The fixture writes reviewer output; it does not launch reviewers. |
+| Build preflight inputs or resume parity | Run `RT_ONLY=workflow-preflight zsh plugins/spec-workflow/review-tracker/test/run-all.sh`. This default shell shard wraps [`workflow-preflight.mjs`](../../plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs), which calls handlers in-process in temporary Git repos under legacy rules. It checks stale lane worktrees (including rechecking at creation), runtime timeout and coverage, research-base drift per repo, the approved-artifact-only commit exception, and a warning when a new check is declared outside its delivering step. A `[manual:device]` obligation needs a matching manual procedure and remains visible in build status; on resume, strict coverage, executor timeout changes, and missing manual procedures are checked by both preflight and creation, with creation refusing on a reported preflight problem. This shard also exercises atomic, snapshot-checked plan edits, launch-setting mismatch, carry-forward visibility, and synthesis revisions. It does not prove approved-recipe readiness or MCP stdio behavior. |
+
 ## Lane failures and container evidence
 
 Choose the fixture based on what failed: the executor's attempt to advance the lane, the check itself, or the evidence needed to credit it.
@@ -258,6 +277,19 @@ Choose the fixture based on what failed: the executor's attempt to advance the l
 | Recording failed container checks | [`container-failed-iteration.test.mjs`](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs) uses the real lane runner with a scripted executor and fake Docker. Passing host checks cannot mask a container check that ran and failed: the tracker records a failed iteration, returns the lane at the cap, and otherwise names the failed claims in the next prompt without copying raw container output. A recorded check timeout can also count as a failure. Contrast deployment startup failures or missing or invalid receipts, which can refuse the record without consuming an iteration. |
 | Structured Vitest checks | [`strict-test-checks.test.mjs`](../../plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs) runs generated shell commands against fake `encore` and `npx`. A success flag or a file record is not proof: requested files must be present with passing tests and no skipped, TODO, pending, or failed tests. A pin must match the title of a test that passed (`P-1.10` does not satisfy `P-1.1`); pin checks stay out of the file-only batch. The fixture also checks that weak hand-written predicates elicit a warning, distinct failed test names yield distinct failure signatures, and a fake-Docker preflight probe uses the generated command. It does not run real Vitest or Encore. |
 | Container-judged reproduction credit | [`repro-container-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs) uses temporary Git repos, real tracker and runner code, a scripted executor, and fake Docker. It compares separate validation, fix, and merge receipts bound to the relevant heads and approved environment. Test both sides of credit: weakened or missing worktree copies cannot substitute for the stored test, and missing, copied, edited, or wrong-attempt receipts cannot back `FIXED`. A container-only merge row skips host execution and gets its verdict from the container receipt; a retry at the same revision needs a fresh receipt for that attempt. |
+
+For **finding-check replay**, run `node plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs`. It uses a rules-2 build, real Git and runner paths, a scripted executor, fake Docker, and a seeded receipt representing the first hand-run check. With no receipt, recording refuses without consuming an iteration and offers `start_deployment` before `run_claim_check`. Once a record cites verified evidence, a later iteration or merge can rerun the definition alongside automatic checks, producing a fresh receipt for the new target with `replayed_from`; it does not reuse the old verdict. An uncited receipt or a claim with an explicit manual procedure does not qualify. A failed replay records a failed lane iteration, but at merge it refuses the record and names the failed receipt rather than asking for a check as if none ran. The fixture exercises `F-001`; the [tracker's replay selection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2439-L2478) also supports bare command claims without a configured check or procedure, and excludes reproduction receipts and, under rules 2, evidence for a different environment hash. No real container starts.
+
+```mermaid
+flowchart TD
+    Missing["Target lacks proof for an unconfigured finding check"] --> Eligible{"Eligible cited receipt definition?"}
+    Eligible -->|No| Hand["Lane record refuses and offers deployment then claim check"]
+    Eligible -->|Yes| Replay["Rerun in the new target's deployment"]
+    Replay --> Pass["Verified receipt cites replay source"]
+    Replay --> Fail["Failed iteration or merge record refusal"]
+```
+
+*The replay fixture distinguishes a missing check, a fresh verified replay, and a replay that ran but failed.*
 
 For **Vitest text-report credit**, run [`vitest-skipped-file-credit.test.mjs`](../../plugins/spec-workflow/review-tracker/test/vitest-skipped-file-credit.test.mjs). This is separate from the structured JSON check above. It feeds captured-style output to `checkResult`: the `Tests` row supplies passed plus failed for the executed count, while `Test Files` never contributes. An all-skipped run can exit zero and report a passing file, but still has zero executions and is `did_not_run`. The controls cover ANSI output, multiple summaries, and the 24-file run that must credit 522 tests, not 546. No Vitest process runs.
 
