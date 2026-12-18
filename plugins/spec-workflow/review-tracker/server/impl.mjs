@@ -770,6 +770,39 @@ function programOf(span) {
   return null;
 }
 
+// The program a shell one-liner runs first, read the way /bin/sh reads it: quotes, `$(...)` and backticks stay inside
+// one word, so `r=$(mktemp -d) && cp ...` is not split at `-d)`. Leading VAR=value words (whatever their value holds),
+// `!`, `(`, `{` and the compound keywords are skipped; a command of assignments only hands over to the next command.
+// -> the program word with its quotes removed, or null when the line runs none.
+function shellFirstProgram(cmd) {
+  const tokens = [];
+  let word = "", quote = null, depth = 0, tick = false;
+  const end = () => { if (word) tokens.push({ word }); word = ""; };
+  const text = String(cmd ?? "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { word += c; if (c === "\\" && quote === '"') word += text[++i] ?? ""; else if (c === quote) quote = null; continue; }
+    if (c === "'" || c === '"') { quote = c; word += c; continue; }
+    if (c === "\\") { word += c + (text[++i] ?? ""); continue; }
+    if (c === "$" && text[i + 1] === "(") { depth++; word += "$("; i++; continue; }
+    if (c === "`") { tick = !tick; word += c; continue; }
+    if (depth > 0) { if (c === "(") depth++; else if (c === ")") depth--; word += c; continue; }
+    if (tick) { word += c; continue; }
+    if (c === " " || c === "\t") { end(); continue; }
+    if ("\n;|&()".includes(c)) { end(); tokens.push({ op: c }); continue; }
+    word += c;
+  }
+  end();
+  const skip = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "time"]);
+  let start = true;
+  for (const t of tokens) {
+    if (t.op) { start = true; continue; }
+    if (!start || skip.has(t.word) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.word)) continue;
+    return t.word.replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return null;
+}
+
 // P7: a span is a check when its program resolves under the user's login PATH.
 function resolves(span, pathEnv, repo, commandCache) {
   let prog = programOf(span);
@@ -2345,10 +2378,21 @@ export function registerImplTools(tools, H) {
       const rest = current.missing.filter((claim) => !current.foreign.includes(claim));
       const parts = [];
       if (current.foreign.length) parts.push(`The receipt for ${current.foreign.join(", ")} on ${target.key} comes from a deployment that was not started from the approved recipe${current.environmentProblem ? ` (${current.environmentProblem})` : ""}. Start a deployment from the approved recipe and run_claim_check again.`);
-      if (rest.length) parts.push(`OrbStack evidence required for ${rest.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
-      throw new ToolError(parts.join(" "), current.missing.map((claim) => ({
-        tool: "run_claim_check", args: { run_id: s.run_id, claim, verdict: "verified" }, target: target.key,
-      })));
+      // a claim whose newest receipt here did not verify ran and failed (an automatic check or a replay): say so
+      const failed = rest.filter((claim) => current.latest.get(claim));
+      const none = rest.filter((claim) => !current.latest.get(claim));
+      for (const claim of failed) {
+        const r = current.latest.get(claim);
+        parts.push(`OrbStack evidence required for ${claim} on ${target.key}: its newest receipt ${r.evidence_id} is ${r.outcome}${r.reason ? ` (${r.reason})` : ""}${r.replayed_from ? `, a replay of ${r.replayed_from}` : ""}: the check ran here and did not verify.`);
+      }
+      if (none.length) parts.push(`OrbStack evidence required for ${none.join(", ")} on ${target.key}. Start the deployment for this run/target once (next_action[0]), run_claim_check for each pending claim with its deployment_id, then retry recording. Once a recorded iteration or merge cites a verified receipt for a claim with no automatic check, later iterations and merges replay it.`);
+      const lane = /^lane:([^:]+):/.exec(target.key)?.[1];
+      throw new ToolError(parts.join(" "), [
+        { tool: "start_deployment", args: { run_id: s.run_id, ...(lane ? { lane_id: lane } : {}) }, target: target.key },
+        ...current.missing.map((claim) => ({
+          tool: "run_claim_check", args: { run_id: s.run_id, claim, verdict: "verified" }, target: target.key, needs: "deployment_id from start_deployment",
+        })),
+      ]);
     }
     return current.evidence;
   };
@@ -2392,18 +2436,60 @@ export function registerImplTools(tools, H) {
     if (multi(s)) return alias ? repoOf(s, alias)?.base_sha ?? null : null;
     return s.base_sha ?? null;
   };
+  // A claim with no automatic check and no manual procedure (a finding check F-NNN from record_wave_gate, a bare command
+  // check-<hash> the build was not given a check for) gets its receipt from run_claim_check by hand. Once a recorded lane
+  // iteration or wave merge has cited a verified receipt for it, a later target replays that receipt's definition in the
+  // deployment its automatic checks use: the new target gets its own fresh receipt (bound to its own source,
+  // replayed_from the cited one), so nothing is credited across revisions, and the orchestrator does not start a
+  // deployment per lane iteration and merge for it. Only a receipt the tracker accepted as the claim's proof is replayed
+  // (never a stray one: a replacement baseline that shows the defect, a reproduction's), and only one that would qualify
+  // now (a new-rules build: the approved recipe). -> Map claim -> definition
+  const citedProof = (s) => {
+    const cited = new Set();
+    const add = (evidence) => { for (const [claim, id] of Object.entries(evidence ?? {})) cited.add(`${claim} ${id}`); };
+    for (const lane of s.lanes) for (const row of lane.history ?? []) add(row.runtime_evidence);
+    for (const wave of s.waves) add(wave.merge?.runtime_evidence);
+    return cited;
+  };
+  const replayDefinitions = (s, claims, ceiling) => {
+    const out = new Map();
+    const open = claims.filter((claim) => !Object.hasOwn(s.runtime.checks ?? {}, claim) && !Object.hasOwn(s.runtime.manual_checks ?? {}, claim));
+    if (!open.length) return out;
+    let hash = null;
+    if (s.rules === 2) {
+      const required = requiredEnvironment(s);
+      if (required.problem) return out;
+      hash = required.hash;
+    }
+    const cited = citedProof(s);
+    if (!cited.size) return out;
+    const verified = H.runtimeStore.receipts(s.run_id)
+      .filter((item) => item.outcome === "verified" && !item.repro && open.includes(item.claim) && cited.has(`${item.claim} ${item.evidence_id}`) && (hash === null || item.environment_sha256 === hash))
+      .sort((a, b) => a.finished_at.localeCompare(b.finished_at));
+    const latest = new Map();
+    for (const item of verified) latest.set(item.claim, item);
+    for (const [claim, item] of latest) {
+      const def = { service: item.service, argv: item.argv, expected: item.expected, observation: item.observation,
+        ...(item.level ? { level: item.level } : {}), ...(item.artifact_path ? { artifact_path: item.artifact_path } : {}),
+        timeout_sec: ceiling, replayed_from: item.evidence_id };
+      if (!Orb.claimCheckProblem({ ...def, claim, verdict: "verified" }, ceiling)) out.set(claim, def);
+    }
+    return out;
+  };
   const autoRuntimeClaims = async (s, target, claims, onProgress = null) => {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
     const { missing } = runtimeReceiptSet(s, target, claims);
-    const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
-    if (!configured.length) return;
     const ceiling = Orb.claimCheckCeiling(s);
+    const replays = replayDefinitions(s, missing, ceiling);
+    const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim) || replays.has(claim));
+    if (!configured.length) return;
+    const definitionOf = (claim) => replays.get(claim) ?? s.runtime.checks[claim];
     let deployment;
     try {
       // Prewarming executes commands, so validate the entire batch before starting it.
       for (const claim of configured) {
-        const problem = Orb.claimCheckProblem({ ...s.runtime.checks[claim], claim, verdict: "verified" }, ceiling);
+        const problem = Orb.claimCheckProblem({ ...definitionOf(claim), claim, verdict: "verified" }, ceiling);
         if (problem) throw new Error(`runtime.checks[${claim}]: ${problem}`);
       }
       deployment = await startDeployment(s, target, {});
@@ -2412,7 +2498,7 @@ export function registerImplTools(tools, H) {
       // while claims within one service stay serialized (preserving Encore's shared local test-DB isolation).
       const byService = new Map();
       for (const claim of configured) {
-        const def = { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id };
+        const def = { ...definitionOf(claim), claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id };
         const svc = def.service || "__default__";
         if (!byService.has(svc)) byService.set(svc, []);
         byService.get(svc).push(def);
@@ -8744,7 +8830,7 @@ export function registerImplTools(tools, H) {
         discovery_findings: { type: "object", description: "Map each pending lane discovery ID to its adjudicated gate finding ID" },
         finding_checks: {
           type: "object",
-          description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check',
+          description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check. The command runs with /bin/sh -c in the finding\'s repo and must parse as /bin/sh; a shell one-liner is fine (`r=$(mktemp -d) && cp -r src "$r"/ && ...`): the first command it runs, after any leading VAR=value assignments, must name a program on the run\'s path_env or an executable file in the repo. At most 2000 characters: put a longer program in an executable file outside the repo\'s tracked tree (the run\'s output_dir, finding-checks/F-NNN.sh) and pass its absolute path, or `bash <that file>`',
         },
         bundles: {
           type: "array",
@@ -8797,12 +8883,18 @@ export function registerImplTools(tools, H) {
       const findingChecks = {};
       for (const [fid, cmd] of Object.entries(rawChecks)) {
         if (!/^F-\d+$/.test(fid)) throw new ToolError(`finding_checks: "${fid}" is not a finding id (F-NNN)`);
+        if (typeof cmd === "string" && cmd.length > 2000)
+          throw new ToolError(`finding_checks.${fid}: ${cmd.length} characters, over the 2000 limit. Put the program in an executable file outside the repo's tracked tree (for example ${path.join(od(s), "finding-checks", `${fid}.sh`)}) and pass its absolute path, or \`bash <that file>\``);
         H.requireString(cmd, `finding_checks.${fid}`, { max: 2000 });
         const fr = repoForFinding(fid);
         if (multi(s) && !fr) throw new ToolError(`finding_checks.${fid}: say which repo the check runs in (finding_repos {"${fid}": "<alias>"}; repos: ${repoIds(s).join(", ")})`);
         const bare = checkRepo(cmd) ? cmd.replace(SR_REPO_RE, "") : cmd;
         if (multi(s) && checkRepo(cmd) && checkRepo(cmd) !== fr) throw new ToolError(`finding_checks.${fid}: the command names repo ${checkRepo(cmd)}, but the finding's fix goes in ${fr}`);
-        if (!resolves(bare, s.path_env, repoPath(s, fr))) throw new ToolError(`finding_checks.${fid}: the program of \`${cmd}\` does not resolve on the run's path_env`);
+        const parsed = spawnSync("/bin/sh", ["-n", "-c", bare], { encoding: "utf8", timeout: 10000 });
+        if (parsed.status !== 0) throw new ToolError(`finding_checks.${fid}: \`${cmd}\` does not parse as /bin/sh (${String(parsed.stderr ?? parsed.error?.message ?? "").trim().split("\n")[0] || `exit ${parsed.status}`})`);
+        const first = shellFirstProgram(bare);
+        if (!(first && resolves(first, s.path_env, repoPath(s, fr))) && !resolves(bare, s.path_env, repoPath(s, fr)))
+          throw new ToolError(`finding_checks.${fid}: the first program of \`${cmd}\` (${first ?? "none"}) does not resolve on the run's path_env. A finding check runs with /bin/sh -c in the finding's repo: the first command it runs, after any leading VAR=value assignments (which may hold $(...)), must name a program on path_env or an executable file in the repo`);
         findingChecks[fid] = multi(s) ? withRepo(fr, bare) : cmd;
       }
       if (s.runtime && wave.merge.all_checks_passed && Object.keys(wave.merge.runtime_evidence ?? {}).length)
@@ -9789,7 +9881,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_run_executor = {
     description:
-      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
+      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. repin_lanes: true instead moves every lane with nothing in flight ('interrupted', which reset_lane leaves a running lane in, or 'checking') to the run's executor in place, also with unchanged settings; lane.executor_repins keeps what it ran on before. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes, repinned_lanes?}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
     schema: {
       type: "object",
       required: ["run_id", "executor", "reason"],
@@ -9804,12 +9896,14 @@ export function registerImplTools(tools, H) {
         attester_effort: { type: "string", description: "default: kept when the attester is unchanged, else the build effort for that vendor" },
         reason: { type: "string", maxLength: 2000, description: "why (kept in executor_changes and the event log)" },
         by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+        repin_lanes: { type: "boolean", description: "also move every existing lane with nothing in flight ('interrupted' or 'checking', not visual) to the run's executor after this call: it drops its executor_pinned and its next iteration (an interrupted one re-dispatched in the same worktree) runs on the new executor; lane.executor_repins keeps what it ran on before. Works when the settings themselves do not change. A 'running' or 'attesting' lane is not moved" },
       },
     },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.repin_lanes !== undefined && typeof params.repin_lanes !== "boolean") throw new ToolError("repin_lanes must be true or false");
       if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
       const executor = params.executor;
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
@@ -9863,8 +9957,39 @@ export function registerImplTools(tools, H) {
       const from = executorSettingsOf(s);
       const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== executor && !l.visual)
         .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
+      // repin_lanes: a lane with nothing in flight ('interrupted': reset_lane stopped it; 'checking': between iterations)
+      // that is on another executor, or pinned to older settings, moves to the run's executor. What it ran on is kept in
+      // lane.executor_repins, so its earlier iterations stay attributed to the executor that ran them.
+      const REPINNABLE = new Set(["interrupted", "checking"]);
+      const repin = (at) => {
+        if (params.repin_lanes !== true) return [];
+        const moved = [];
+        for (const l of s.lanes) {
+          if (l.visual || !REPINNABLE.has(l.status)) continue;
+          if (l.executor === executor && !l.executor_pinned) continue;
+          const was = l.executor_pinned && l.executor === l.executor_pinned.executor
+            ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
+            : { executor: l.executor };
+          // kept on the lane, not as a history row: record_lane_iteration reads the previous row (empty_diff) and the
+          // attest records amend the last one
+          (l.executor_repins ??= []).push({ at, from: was, to: executor, after_iterations: l.iterations ?? 0, status: l.status });
+          l.executor = executor;
+          delete l.executor_pinned;
+          moved.push({ lane_id: l.id, task_id: l.task_id, status: l.status, from: was });
+        }
+        return moved;
+      };
+      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
       if (isDeepStrictEqual(from, to)) {
-        return { run_id: s.run_id, changed: false, settings: to, old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
+        const at = H.nowIso();
+        const repinned = repin(at);
+        if (repinned.length) {
+          const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: [], repinned_lanes: repinned.map((l) => l.lane_id) };
+          (s.executor_changes ??= []).push(change);
+          H.pushEvent(s, `lanes moved to the run's executor ${show(to)} by ${change.by}: ${change.repinned_lanes.join(", ")}: ${change.reason}`);
+          H.saveRun(s);
+        }
+        return { run_id: s.run_id, changed: false, settings: to, ...(params.repin_lanes === true ? { repinned_lanes: repinned } : {}), old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
       }
       const at = H.nowIso();
       const executorMoved = ["executor", "executor_model", "executor_effort", "executor_advisor_model"].some((k) => from[k] !== to[k]);
@@ -9877,19 +10002,22 @@ export function registerImplTools(tools, H) {
         }
       }
       Object.assign(s, to);
-      const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: pinned };
+      const repinned = repin(at);
+      const kept = pinned.filter((id) => !repinned.some((l) => l.lane_id === id));
+      const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: kept, ...(repinned.length ? { repinned_lanes: repinned.map((l) => l.lane_id) } : {}) };
       (s.executor_changes ??= []).push(change);
-      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
-      H.pushEvent(s, `executor changed by ${change.by}: ${show(from)} -> ${show(to)}; ${pinned.length} existing lane(s) keep their settings: ${change.reason}`);
+      H.pushEvent(s, `executor changed by ${change.by}: ${show(from)} -> ${show(to)}; ${kept.length} existing lane(s) keep their settings${repinned.length ? `, ${repinned.length} moved to the new executor (${change.repinned_lanes.join(", ")})` : ""}: ${change.reason}`);
       H.saveRun(s);
       const old = activeOld(s.lanes);
+      const stopped = old.filter((l) => REPINNABLE.has(l.status));
       return {
         run_id: s.run_id,
         changed: true,
         change,
+        ...(params.repin_lanes === true ? { repinned_lanes: repinned } : {}),
         old_executor_lanes: old,
         note: old.length
-          ? `new lanes use ${executor}; ${old.map((l) => `${l.lane_id} (${l.task_id}, ${l.status})`).join(", ")} still run on their old executor: reset_lane a 'checking' or 'attesting' one, then assign_lane_iteration its task for a new lane on ${executor} that continues from the lane's branch`
+          ? `new lanes use ${executor}; ${old.map((l) => `${l.lane_id} (${l.task_id}, ${l.status})`).join(", ")} still run on their old executor: ${stopped.length ? `set_run_executor again with repin_lanes: true moves ${stopped.map((l) => l.lane_id).join(", ")} (nothing in flight) to ${executor} in place; or ` : ""}reset_lane a 'checking' or 'attesting' one, then assign_lane_iteration its task for a new lane on ${executor} that continues from the lane's branch`
           : `new lanes use ${executor}`,
         ...(s.pause ? { paused: s.pause, unpause: `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} when ready` } : {}),
       };
@@ -10447,11 +10575,12 @@ export function registerImplTools(tools, H) {
     // a run whose executor was switched (set_run_executor) names each lane's real executor and every change
     if (s.executor_changes?.length) {
       md.push("", "## Executors", "", `- now: ${s.executor}${s.executor_model ? ` (${s.executor_model})` : ""}${s.executor_effort ? ` @${s.executor_effort}` : ""}, attester ${s.attester}`);
-      for (const c of s.executor_changes) md.push(`- ${c.at} by ${c.by}: ${c.from.executor}${c.from.executor_model ? ` (${c.from.executor_model})` : ""} -> ${c.to.executor}${c.to.executor_model ? ` (${c.to.executor_model})` : ""}, attester ${c.from.attester} -> ${c.to.attester}; ${c.pinned_lanes.length} lane(s) kept their executor. Reason: ${c.reason}`);
+      for (const c of s.executor_changes) md.push(`- ${c.at} by ${c.by}: ${c.from.executor}${c.from.executor_model ? ` (${c.from.executor_model})` : ""} -> ${c.to.executor}${c.to.executor_model ? ` (${c.to.executor_model})` : ""}, attester ${c.from.attester} -> ${c.to.attester}; ${c.pinned_lanes.length} lane(s) kept their executor${c.repinned_lanes?.length ? `, ${c.repinned_lanes.join(", ")} moved to it` : ""}. Reason: ${c.reason}`);
       md.push("", "| lane | task | executor | settings |", "|---|---|---|---|");
       for (const l of s.lanes) {
         const p = l.executor_pinned;
-        const cfg = p ? `${p.executor_model ?? "default"}${p.executor_effort ? ` @${p.executor_effort}` : ""} (created before ${p.at})` : (l.visual ? "visual" : "run settings");
+        const moved = (l.executor_repins ?? []).map((r) => `; ran ${r.from.executor} for its first ${r.after_iterations} iteration(s), moved ${r.at}`).join("");
+        const cfg = (p ? `${p.executor_model ?? "default"}${p.executor_effort ? ` @${p.executor_effort}` : ""} (created before ${p.at})` : (l.visual ? "visual" : "run settings")) + moved;
         md.push(`| ${l.id} | ${l.task_id} | ${l.executor} | ${cfg} |`);
       }
     }

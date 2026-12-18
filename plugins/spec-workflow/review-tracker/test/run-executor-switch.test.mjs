@@ -282,3 +282,84 @@ test("effort cap and routing menu follow the new executor; a menu without its ti
   assert.equal(b.execution.vendor, "claude");
   assert.equal(b.execution.effort, "low");
 });
+
+// slack-relay i-e138a454 (2026-12-17): L-1 was running on agy, reset_lane left it 'interrupted', set_run_executor moved the
+// run to claude, and L-1 stayed pinned to agy: a second reset_lane kept it 'interrupted' and assign_lane_iteration would
+// re-dispatch it on agy. repin_lanes moves every lane with nothing in flight ('interrupted', 'checking') to the run's
+// current executor, also when the settings themselves do not change; a running lane keeps its executor.
+test("repin_lanes moves an interrupted lane to the run's current executor; a running lane keeps its own", async (t) => {
+  const ctx = await setup(t);
+  const { tools, run_id } = ctx;
+  await tools.route_wave.run({ run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
+  const a1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
+  const a2 = tools.assign_lane_iteration.run({ run_id, task_id: "T-2" });
+  assert.equal(a1.execution.vendor, "agy");
+  const reset = await tools.reset_lane.run({ run_id, lane_id: a1.lane_id });
+  assert.equal(reset.status, "interrupted");
+
+  const sw = tools.set_run_executor.run({ run_id, executor: "claude", reason: "operator: don't use agy" });
+  assert.equal(sw.changed, true);
+  assert.ok(sw.change.pinned_lanes.includes(a1.lane_id));
+  assert.match(sw.note, /repin_lanes/, "the note names the option for a lane with nothing in flight");
+
+  // same settings, repin only
+  const re = tools.set_run_executor.run({ run_id, executor: "claude", reason: "move L-1 off agy", repin_lanes: true });
+  assert.deepEqual(re.repinned_lanes.map((l) => l.lane_id), [a1.lane_id]);
+  assert.equal(re.repinned_lanes[0].from.executor, "agy");
+  const st = ctx.read();
+  const l1 = st.lanes.find((l) => l.id === a1.lane_id);
+  const l2 = st.lanes.find((l) => l.id === a2.lane_id);
+  assert.equal(l1.executor, "claude");
+  assert.equal(l1.executor_pinned, undefined);
+  assert.equal(l1.executor_repins.length, 1);
+  assert.equal(l1.executor_repins[0].from.executor, "agy");
+  assert.equal(l2.executor, "agy", "a running lane is not moved");
+  assert.ok(l2.executor_pinned);
+  assert.deepEqual(st.executor_changes.at(-1).repinned_lanes, [a1.lane_id]);
+
+  // the interrupted iteration is re-dispatched in the same lane, on claude
+  const b1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
+  assert.equal(b1.lane_id, a1.lane_id);
+  assert.equal(b1.execution.vendor, "claude");
+  assert.equal(lanerArg(b1.command, "--executor-lane"), "claude");
+  assert.doesNotMatch(b1.command, /gemini/);
+});
+
+test("repin_lanes moves a 'checking' lane in place: its next iteration runs, records and is attested on the new executor", async (t) => {
+  const ctx = await setup(t);
+  const { tools, run_id } = ctx;
+  await tools.route_wave.run({ run_id, candidates: [{ task_id: "T-1" }] });
+  const a1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
+  assert.equal(a1.execution.vendor, "agy");
+  finish(ctx, a1, { n: 1, pass: true });
+  await tools.record_lane_iteration.run({ run_id, lane_id: a1.lane_id, jev: false, jev_skip_reason: "fixture" });
+  const att = tools.assign_lane_attest.run({ run_id, lane_id: a1.lane_id });
+  fs.writeFileSync(att.output_file, "ATTEST T-1: NOT-FIXED — f1 has the wrong content.\n");
+  await tools.record_lane_attest.run({ run_id, lane_id: a1.lane_id });
+  const rowsBefore = ctx.read().lanes.find((l) => l.id === a1.lane_id).history.length;
+
+  const sw = tools.set_run_executor.run({ run_id, executor: "claude", reason: "agy quota out", repin_lanes: true });
+  assert.equal(sw.changed, true);
+  assert.deepEqual(sw.repinned_lanes.map((l) => l.lane_id), [a1.lane_id]);
+  assert.deepEqual(sw.change.pinned_lanes, [], "a moved lane is not also listed as keeping its executor");
+  assert.deepEqual(sw.change.repinned_lanes, [a1.lane_id]);
+  const moved = ctx.read().lanes.find((l) => l.id === a1.lane_id);
+  assert.equal(moved.history.length, rowsBefore, "no history row is added");
+  assert.equal(moved.executor_repins[0].after_iterations, 1);
+
+  const b1 = tools.assign_lane_iteration.run({ run_id, task_id: "T-1" });
+  assert.equal(b1.lane_id, a1.lane_id);
+  assert.equal(b1.iteration, 2);
+  assert.equal(b1.execution.vendor, "claude");
+  finish(ctx, b1, { n: 1, pass: true });
+  const rec = await tools.record_lane_iteration.run({ run_id, lane_id: b1.lane_id, jev: false, jev_skip_reason: "fixture" });
+  assert.equal(rec.all_passed, true);
+  const att2 = tools.assign_lane_attest.run({ run_id, lane_id: b1.lane_id });
+  assert.equal(att2.attester, "codex");
+  fs.writeFileSync(att2.output_file, "ATTEST T-1: FIXED — f1 is right now.\n");
+  const done = await tools.record_lane_attest.run({ run_id, lane_id: b1.lane_id });
+  assert.equal(done.stance, "FIXED");
+  const closed = await tools.close_impl_run.run({ run_id, outcome: "aborted", reason: "test over" });
+  const report = fs.readFileSync(closed.report ?? path.join(ctx.repo, ".spec-ralph", "report.md"), "utf8");
+  assert.match(report, new RegExp(`\\| ${a1.lane_id} \\| T-1 \\| claude \\| run settings; ran agy for its first 1 iteration\\(s\\)`));
+});

@@ -1328,7 +1328,22 @@ function reviewDeploymentTarget(state) {
   const key = `review:${state.cycle}:${gatedSnapshot(state) ?? "-"}`;
   if (state.gate_for) {
     const build = loadRun(state.gate_for, { kind: "implement" });
-    if (build.waves.at(-1)?.merge?.head_sha !== gatedSnapshot(state)) throw new ToolError("review snapshot differs from the current merged wave");
+    const latest = build.waves.at(-1);
+    const snapshot = gatedSnapshot(state);
+    if (latest?.merge?.head_sha !== snapshot) {
+      // name the way forward: the gate run reviews an older head than the build's newest wave
+      const where = `this gate run reviews cycle ${state.cycle} at ${snapshot ?? "no snapshot"}`;
+      if (latest && !latest.merge) {
+        throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} has not merged yet (${where}). A deployment of one of its lanes belongs to the build: start_deployment with run_id ${build.run_id} and that lane_id. For the gate, record_wave_merge first; open_wave_gate then moves this run to the merged head`,
+          [{ tool: "start_deployment", args: { run_id: build.run_id }, needs: "the lane_id of the lane to deploy" }]);
+      }
+      if (latest && latest.gate_cycle == null) {
+        throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} after this run's cycle was opened (${where}). open_wave_gate with run_id ${build.run_id} moves the gate run to the merged head; then make this call again`,
+          [{ tool: "open_wave_gate", args: { run_id: build.run_id } }]);
+      }
+      throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest?.n ?? "-"} merged at ${latest?.merge?.head_sha ?? "-"} (${where}). For the merged head itself, start_deployment with run_id ${build.run_id} and no lane_id`,
+        [{ tool: "start_deployment", args: { run_id: build.run_id } }]);
+    }
     return { ...implRuntimeTarget(build), key };
   }
   return { ...state.runtime_baseline, key };

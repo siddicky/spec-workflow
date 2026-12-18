@@ -987,6 +987,24 @@ export function deploymentStore(stateDir) {
     return path.join(runDir(run), id);
   };
   const metadata = (dir) => json(path.join(dir, "deployment.json"));
+  // The deployment a call names, or a refusal that says whose it is: a deployment id the run does not hold used to throw the
+  // raw ENOENT of its deployment.json (a deployment started under a build, used with its gate run). next_action names
+  // start_deployment for this run.
+  const owned = (run, id) => {
+    const dir = location(run, id);
+    if (fs.existsSync(path.join(dir, "deployment.json"))) return metadata(dir);
+    let owner = null;
+    try {
+      owner = fs.readdirSync(path.join(stateDir, "orbstack"))
+        .find((other) => other !== run && runtimeRunId.test(other) && fs.existsSync(path.join(stateDir, "orbstack", other, id, "deployment.json"))) ?? null;
+    } catch {}
+    const ready = list(run).filter((info) => info.status === "ready").map((info) => info.deployment_id);
+    const err = new Error(owner
+      ? `deployment ${id} is not a deployment of run ${run}: it belongs to run ${owner}. A receipt is kept under the run whose deployment took it, so start_deployment with run_id ${run} and run the check on that deployment${ready.length ? ` (or use one of its ready deployments: ${ready.join(", ")})` : ""}`
+      : `no deployment ${id} in run ${run}; start_deployment with run_id ${run} first${ready.length ? ` (or use one of its ready deployments: ${ready.join(", ")})` : ""}`);
+    err.nextAction = [{ tool: "start_deployment", args: { run_id: run } }];
+    throw err;
+  };
   const composeModel = (dir) => { try { return withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
@@ -1182,7 +1200,7 @@ export function deploymentStore(stateDir) {
   };
   const status = async (run, id, logService) => {
     const dir = location(run, id);
-    const info = metadata(dir);
+    const info = owned(run, id);
     const rows = info.status === "ready" ? await services(dir, info) : null;
     if (logService === undefined) return { ...info, ...(rows ? { services: rows } : {}) };
     if (!rows?.some((row) => row.service === logService)) throw new Error("logs require a service in this deployment");
@@ -1465,12 +1483,12 @@ export function deploymentStore(stateDir) {
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
   const check = async (run, params, ceiling = DEFAULT_CLAIM_CHECK_CEILING, batch) => {
-    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false } = params;
+    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false, replayed_from } = params;
     const argv = synthesizeCheckArgv(params) ?? params.argv;
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
-    const info = metadata(dir);
+    const info = owned(run, id);
     if (info.status !== "ready") throw new Error("deployment is not ready");
     const { images } = await snapshotServices(dir, info, service, batch);
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
@@ -1725,6 +1743,7 @@ export function deploymentStore(stateDir) {
     // Raw program output can contain secrets. Persist only the selected assertion, the outcome and scrubbed facts.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
       ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
+      ...(typeof replayed_from === "string" && /^E-[0-9a-f]{32}$/.test(replayed_from) ? { replayed_from } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
@@ -1983,7 +2002,7 @@ export function registerDeploymentTools(tools, { store, startDeployment, claimCh
       description, schema: { type: "object", properties: { run_id: string, ...properties }, required: ["run_id", ...required] },
       async run(params) {
         try { requireFormat?.(params.run_id); return await run(params); }
-        catch (error) { throw new ToolError(error.message); }
+        catch (error) { throw new ToolError(error.message, error.nextAction); }
       },
     };
   }
