@@ -770,6 +770,39 @@ function programOf(span) {
   return null;
 }
 
+// The program a shell one-liner runs first, read the way /bin/sh reads it: quotes, `$(...)` and backticks stay inside
+// one word, so `r=$(mktemp -d) && cp ...` is not split at `-d)`. Leading VAR=value words (whatever their value holds),
+// `!`, `(`, `{` and the compound keywords are skipped; a command of assignments only hands over to the next command.
+// -> the program word with its quotes removed, or null when the line runs none.
+function shellFirstProgram(cmd) {
+  const tokens = [];
+  let word = "", quote = null, depth = 0, tick = false;
+  const end = () => { if (word) tokens.push({ word }); word = ""; };
+  const text = String(cmd ?? "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { word += c; if (c === "\\" && quote === '"') word += text[++i] ?? ""; else if (c === quote) quote = null; continue; }
+    if (c === "'" || c === '"') { quote = c; word += c; continue; }
+    if (c === "\\") { word += c + (text[++i] ?? ""); continue; }
+    if (c === "$" && text[i + 1] === "(") { depth++; word += "$("; i++; continue; }
+    if (c === "`") { tick = !tick; word += c; continue; }
+    if (depth > 0) { if (c === "(") depth++; else if (c === ")") depth--; word += c; continue; }
+    if (tick) { word += c; continue; }
+    if (c === " " || c === "\t") { end(); continue; }
+    if ("\n;|&()".includes(c)) { end(); tokens.push({ op: c }); continue; }
+    word += c;
+  }
+  end();
+  const skip = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "time"]);
+  let start = true;
+  for (const t of tokens) {
+    if (t.op) { start = true; continue; }
+    if (!start || skip.has(t.word) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.word)) continue;
+    return t.word.replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return null;
+}
+
 // P7: a span is a check when its program resolves under the user's login PATH.
 function resolves(span, pathEnv, repo, commandCache) {
   let prog = programOf(span);
@@ -8797,7 +8830,7 @@ export function registerImplTools(tools, H) {
         discovery_findings: { type: "object", description: "Map each pending lane discovery ID to its adjudicated gate finding ID" },
         finding_checks: {
           type: "object",
-          description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check',
+          description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check. The command runs with /bin/sh -c in the finding\'s repo and must parse as /bin/sh; a shell one-liner is fine (`r=$(mktemp -d) && cp -r src "$r"/ && ...`): the first command it runs, after any leading VAR=value assignments, must name a program on the run\'s path_env or an executable file in the repo. At most 2000 characters: put a longer program in an executable file outside the repo\'s tracked tree (the run\'s output_dir, finding-checks/F-NNN.sh) and pass its absolute path, or `bash <that file>`',
         },
         bundles: {
           type: "array",
@@ -8850,12 +8883,18 @@ export function registerImplTools(tools, H) {
       const findingChecks = {};
       for (const [fid, cmd] of Object.entries(rawChecks)) {
         if (!/^F-\d+$/.test(fid)) throw new ToolError(`finding_checks: "${fid}" is not a finding id (F-NNN)`);
+        if (typeof cmd === "string" && cmd.length > 2000)
+          throw new ToolError(`finding_checks.${fid}: ${cmd.length} characters, over the 2000 limit. Put the program in an executable file outside the repo's tracked tree (for example ${path.join(od(s), "finding-checks", `${fid}.sh`)}) and pass its absolute path, or \`bash <that file>\``);
         H.requireString(cmd, `finding_checks.${fid}`, { max: 2000 });
         const fr = repoForFinding(fid);
         if (multi(s) && !fr) throw new ToolError(`finding_checks.${fid}: say which repo the check runs in (finding_repos {"${fid}": "<alias>"}; repos: ${repoIds(s).join(", ")})`);
         const bare = checkRepo(cmd) ? cmd.replace(SR_REPO_RE, "") : cmd;
         if (multi(s) && checkRepo(cmd) && checkRepo(cmd) !== fr) throw new ToolError(`finding_checks.${fid}: the command names repo ${checkRepo(cmd)}, but the finding's fix goes in ${fr}`);
-        if (!resolves(bare, s.path_env, repoPath(s, fr))) throw new ToolError(`finding_checks.${fid}: the program of \`${cmd}\` does not resolve on the run's path_env`);
+        const parsed = spawnSync("/bin/sh", ["-n", "-c", bare], { encoding: "utf8", timeout: 10000 });
+        if (parsed.status !== 0) throw new ToolError(`finding_checks.${fid}: \`${cmd}\` does not parse as /bin/sh (${String(parsed.stderr ?? parsed.error?.message ?? "").trim().split("\n")[0] || `exit ${parsed.status}`})`);
+        const first = shellFirstProgram(bare);
+        if (!(first && resolves(first, s.path_env, repoPath(s, fr))) && !resolves(bare, s.path_env, repoPath(s, fr)))
+          throw new ToolError(`finding_checks.${fid}: the first program of \`${cmd}\` (${first ?? "none"}) does not resolve on the run's path_env. A finding check runs with /bin/sh -c in the finding's repo: the first command it runs, after any leading VAR=value assignments (which may hold $(...)), must name a program on path_env or an executable file in the repo`);
         findingChecks[fid] = multi(s) ? withRepo(fr, bare) : cmd;
       }
       if (s.runtime && wave.merge.all_checks_passed && Object.keys(wave.merge.runtime_evidence ?? {}).length)
