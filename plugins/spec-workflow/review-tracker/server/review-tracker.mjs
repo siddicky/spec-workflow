@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.31.0";
+const SERVER_VERSION = "1.32.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1617,6 +1617,7 @@ tools.create_run = {
       routing_policy: { type: "string", enum: Object.keys(Router.ROUTING_POLICIES), description: "the routing policy this run decides under, kept for its whole life. Default: routing-policy-v2 while routing is shadow, routing-policy-v1 otherwise (a gate run gets its build's)" },
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
       monotonic_gate: { type: "boolean", description: "default false; fixed at creation. Pure test_hardening findings are capped non-blocking, and a fix-locked cycle caps newly surfaced MAJOR coverage, test_hardening or outside_diff findings; CRITICAL, stakes, gate_defect and IN-DIFF regressions keep holding" },
+      plan_adherence: { type: "boolean", description: "internal (spec-ralph): default false; fixed at creation. Set on the gate run of a build created with plan_adherence: true" },
       reachability_rules: { type: "boolean", description: "default false; fixed at creation. On a runtime run, adopting a CRITICAL/MAJOR on a new receipt whose command only inspects code (grep, sed and the like) is refused unless every CRITICAL/MAJOR report of it is a gate_defect or coverage report" },
     },
   },
@@ -1625,6 +1626,7 @@ tools.create_run = {
     if (params.auto !== undefined && typeof params.auto !== "boolean") throw new ToolError("auto must be a boolean");
     if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
     if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
+    if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
     if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
@@ -1890,6 +1892,7 @@ tools.create_run = {
         ...(params.auto !== undefined ? { auto: params.auto } : {}),
         ...(params.reachability_rules === true ? { reachability_rules: true } : {}),
         ...(params.monotonic_gate === true ? { monotonic_gate: true } : {}),
+        ...(params.plan_adherence === true ? { plan_adherence: true } : {}),
         revision: 0,
         lanes,
         findings: carried ? carried.findings : [],
@@ -5569,6 +5572,7 @@ const SERVER_CAPABILITIES = Object.freeze([
   "auto_mode_audit",
   // structured Vitest runtime checks ({runner, files, pins?}) generate the strict per-file and per-pin predicate
   "strict_structured_checks",
+  "plan_adherence",
 ]);
 
 tools.list_runs = {
