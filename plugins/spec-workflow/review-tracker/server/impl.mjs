@@ -8572,7 +8572,7 @@ export function registerImplTools(tools, H) {
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,
@@ -9554,7 +9554,7 @@ export function registerImplTools(tools, H) {
       const boards = new Map(s.tasks.map((t) => [t.id, OR.reviewBoard(s, t, laneDirOf(s))]));
       let eligibleKnownIssues;
       if (open && s.gate_run_id) {
-        try { eligibleKnownIssues = GM.defectViews(H.loadRun(s.gate_run_id)).filter(knownIssueEligible).map((view) => view.id); }
+        try { const gate = H.loadRun(s.gate_run_id); eligibleKnownIssues = GM.defectViews(gate).filter(knownIssueEligible(s, gate)).map((view) => view.id); }
         catch { /* an unreadable gate cannot supply eligibility guidance */ }
       }
       return {
@@ -10322,8 +10322,27 @@ export function registerImplTools(tools, H) {
     },
   };
 
-  const knownIssueEligible = (view) => view?.disposition === "ADOPTED" && !view.must_fix &&
-    !view.root.gate_defect && !["requirement", "stakes"].includes(view.root.scope_kind);
+  const scopeKindOf = (x) => x?.claim?.scope_kind ?? x?.scope_kind;
+  const membersOf = (gate, view) => (gate.findings ?? []).filter((m) => view.members?.includes(m.id) || m.id === view.id);
+  const downgradedEdgeStakesReport = (gate, view) => Object.values(gate.lanes ?? {})
+    .flatMap((lane) => lane.results ?? [])
+    .filter((r) => !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error)
+    .some(({ review_reconciliation: receipt }) => Object.values(receipt.resolutions ?? {}).some((res) => {
+      const f = receipt.findings.find((x) => x.local_id === res.local_id);
+      const mapped = (gate.findings ?? []).find((x) => x.id === res.finding_id);
+      return ["new", "duplicate"].includes(res.disposition) && GM.liveRoot(gate.findings, res.finding_id)?.id === view.id &&
+        typeof res.downgrade_evidence === "string" && res.downgrade_evidence.trim() !== "" &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[mapped?.severity] ?? Infinity) &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[view.severity] ?? Infinity) &&
+        f?.scope_kind === "stakes" && f.realism === "EDGE" && f.gate_defect !== true;
+    }));
+  const edgeStakesKnownIssue = (gate, view) => ["MINOR", "NOTE"].includes(view.severity) &&
+    !view.reports.some((r) => r.gate_defect) && downgradedEdgeStakesReport(gate, view);
+  const knownIssueEligible = (s, gate) => (view) => {
+    if (view?.disposition !== "ADOPTED" || view.must_fix || view.root.gate_defect || view.root.scope_kind === "requirement") return false;
+    if (!membersOf(gate, view).flatMap((m) => [m, ...(m.independent_reports ?? [])]).some((x) => scopeKindOf(x) === "stakes")) return true;
+    return s.plan_adherence === true && scopeKindOf(view.root) === "stakes" && edgeStakesKnownIssue(gate, view);
+  };
 
   tools.record_build_known_issue = {
     description: "Link an adopted non-required gate finding to a durable known issue for the completed build.",
@@ -10343,7 +10362,7 @@ export function registerImplTools(tools, H) {
       if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) throw new ToolError("a gate finding and a KI-n id are required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
-      if (!knownIssueEligible(view)) {
+      if (!knownIssueEligible(s, gate)(view)) {
         throw new ToolError(`only an adopted non-required finding can be linked as a known issue (${params.finding_id}: ${view?.disposition ?? "not adopted"}${view?.must_fix ? ", must-fix" : ""})`);
       }
       const repo = multi(s) ? params.repo : SOLO;
