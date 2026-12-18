@@ -25,7 +25,7 @@ async function record(t, blocks, {
   earlier = false, stance = "PARTIAL", citeOn = true, hasAc = true, exists = null, stakes = stake,
 } = {}) {
   const text = blocks.join("") + (earlier ? "PRIOR L-1#1: FIXED — verified\n" : "") +
-    `ATTEST T-1: ${stance} — reviewed\n`;
+    `PLAN: FOLLOWS\nATTEST T-1: ${stance} — reviewed\n`;
   const iter = earlier ? 2 : 1;
   const task = {
     id: "T-1", status: "assigned", local_checks: [], ac_refs: hasAc ? ["AC-1"] : [], history: [],

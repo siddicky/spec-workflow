@@ -58,7 +58,7 @@ const block = (id, { cites = null, realism = null } = {}) => {
   const body = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("t", () => assert.equal(1, 2));\n';
   return `REPRO ${id}: behaviour ${id}\nFILE: ${f}\nCMD: node --test ${f}\n${cites ? `CITES: ${cites}\n` : ""}${realism ? `${realism}\n` : ""}\`\`\`js\n${body}\`\`\`\n`;
 };
-const answer = (task, blocks, stance = "PARTIAL") => `${blocks.join("")}ATTEST ${task}: ${stance} — read the diff and ran the checks\n`;
+const answer = (task, blocks, stance = "PARTIAL", plan = false) => `${blocks.join("")}${plan ? "PLAN: FOLLOWS\n" : ""}ATTEST ${task}: ${stance} — read the diff and ran the checks\n`;
 const adsBlocks = () => [block("R-1", { cites: CITE_STAKES, realism: EDGE_ADS }), block("R-2", { cites: CITE_STAKES, realism: EDGE_ADS })];
 
 async function build(params = {}) {
@@ -102,7 +102,7 @@ async function attest(b, laneId, text) {
 async function t1(blocks, params = { plan_adherence: true }) {
   const b = await build(params);
   const lanes = await toAttesting(b, ["T-1"]);
-  return { ...b, laneId: lanes["T-1"], ...(await attest(b, lanes["T-1"], answer("T-1", blocks))) };
+  return { ...b, laneId: lanes["T-1"], ...(await attest(b, lanes["T-1"], answer("T-1", blocks, "PARTIAL", params.plan_adherence === true))) };
 }
 
 const ids = (xs) => (xs ?? []).map((x) => x.id);
