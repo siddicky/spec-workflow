@@ -105,8 +105,11 @@ async function t1(blocks, params = { plan_adherence: true }) {
 
 const ids = (xs) => (xs ?? []).map((x) => x.id);
 
-test("P-1.1..P-1.3 flagged: the ADS-366 replay stores no reproduction, files two cites_stakes notes and closes T-1 done on them", async () => {
-  const r = await t1(adsBlocks());
+let ads;
+const adsRun = () => (ads ??= t1(adsBlocks()));
+
+test("P-1.1 flagged: the ADS-366 replay stores no reproduction and files two cites_stakes EDGE notes with their trigger and signal", async () => {
+  const r = await adsRun();
   assert.deepEqual(r.task("T-1").repros ?? [], []);
   const notes = r.task("T-1").repro_notes;
   assert.equal(notes.length, 2);
@@ -115,15 +118,27 @@ test("P-1.1..P-1.3 flagged: the ADS-366 replay stores no reproduction, files two
     assert.equal(note.stakes_quote, STAKES_QUOTE);
     assert.deepEqual(note.realism, { rating: "EDGE", trigger: TRIGGER, signal: SIGNAL });
   }
+  assert.ok(r.rec.repros.filed.every((f) => f.cites_stakes === true));
+});
+
+test("P-1.2 flagged: the replay closes the lane and T-1 done, listing both notes under accepted_on_notes", async () => {
+  const r = await adsRun();
   assert.equal(r.rec.lane_status, "done", JSON.stringify(r.rec));
   assert.equal(r.rec.task_status, "done");
   assert.equal(r.lane(r.laneId).status, "done");
   assert.equal(r.task("T-1").status, "done");
-  assert.deepEqual(r.rec.accepted_on_notes, ids(notes));
+  assert.deepEqual(r.rec.accepted_on_notes, ids(r.task("T-1").repro_notes));
+});
+
+test("P-1.3 flagged: the replay's record answer lists no block as citing STAKES and not stored", async () => {
+  const r = await adsRun();
   assert.ok(!JSON.stringify(r.rec).includes("cites STAKES"), JSON.stringify(r.rec));
   assert.ok(!(r.lane(r.laneId).attest.repros.blocked_convergence ?? []).some((x) => x.why.includes("cites STAKES")));
-  assert.ok(r.rec.repros.filed.every((f) => f.cites_stakes === true));
+});
 
+test("flagged: the close-time open risks and the report's Filed as notes section mark the replay's notes as citing Stakes", async () => {
+  const r = await adsRun();
+  const notes = r.task("T-1").repro_notes;
   const closed = await call("close_impl_run", { run_id: r.run.run_id, outcome: "aborted" });
   const filed = closed.open_risks.filter((x) => x.kind === "not_kept" && x.task === "T-1" && ids(notes).includes(x.id));
   assert.deepEqual(filed.map((x) => [x.id, x.cites_stakes]), notes.map((x) => [x.id, true]));
@@ -189,18 +204,39 @@ test("P-2.3 P-2.4 flagged: EDGE blocks citing AC-1 or pin P-1.1 are filed as not
   }
 });
 
-test("P-3.1 P-3.2 unflagged: the replay keeps both blocks as reproductions, and so does a resume that asks for plan_adherence", async () => {
+let unflagged;
+const unflaggedRun = () => (unflagged ??= (async () => {
   const b = await build();
   const lanes = await toAttesting(b, ["T-1", "T-2"]);
   const first = await attest(b, lanes["T-1"], answer("T-1", adsBlocks()));
+  return { b, lanes, first };
+})());
+let resumedUnflagged;
+const resumedRun = () => (resumedUnflagged ??= (async () => {
+  const { b, lanes } = await unflaggedRun();
+  const resumed = await tools.create_impl_run.run({ ...b.again, plan_adherence: true });
+  const second = await attest(b, lanes["T-2"], answer("T-2", adsBlocks()));
+  return { b, resumed, second };
+})());
+
+test("P-3.1 unflagged: the replay keeps both blocks as reproductions and files no note", async () => {
+  const { b, first } = await unflaggedRun();
   assert.equal(first.rec.repros.filed, undefined);
   assert.deepEqual(ids(b.task("T-1").repros), ["R-1", "R-2"]);
   assert.deepEqual(b.task("T-1").repro_notes ?? [], []);
+});
 
-  const resumed = await tools.create_impl_run.run({ ...b.again, plan_adherence: true });
+test("P-3.2 unflagged: a resume that asks for plan_adherence keeps it off, and a second replay keeps both blocks as reproductions", async () => {
+  const { b, resumed } = await resumedRun();
   assert.equal(resumed.resumed, true);
   assert.equal(resumed.plan_adherence, false);
-  await attest(b, lanes["T-2"], answer("T-2", adsBlocks()));
   assert.deepEqual(ids(b.task("T-2").repros), ["R-1", "R-2"]);
   assert.deepEqual(b.task("T-2").repro_notes ?? [], []);
+});
+
+test("P-3.3 unflagged: after that resume the attest prompt keeps the STAKES exception", async () => {
+  const { second } = await resumedRun();
+  assert.ok(second.prompt.includes("unless it cites STAKES"));
+  assert.ok(second.prompt.includes("is a check whatever its REALISM"));
+  assert.ok(!second.prompt.includes("is a check when it is EXPECTED"));
 });
