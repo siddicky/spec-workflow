@@ -254,17 +254,19 @@ function kindOf(a) {
   return /^replan:/.test(a.why ?? "") ? "replan"
     : /open_wave_gate|record_wave_gate/.test(a.tool) ? "gate"
     : a.tool === "resolve_remote_hold" ? "remote_hold"
+    : a.tool === "answer_plan_hold" ? "plan_hold"
     : a.tool === "close_impl_run" ? "close"
     : a.tool === "reset_lane" ? "lane_failed"
     : /^assign_wave_merge|retry_wave_verification/.test(a.tool) ? "merge_failed"
     : "decision";
 }
 
-// Why a decision is the operator's whatever the decider is: a remote ref moved (only a person can say who published), and a close
-// that is not `complete` (the wave cap, an abort).
+// Why a decision is the operator's whatever the decider is: a remote ref moved (only a person can say who published), a lane held
+// for a plan decision, and a close that is not `complete` (the wave cap, an abort).
 function operatorOnly(a) {
   const kind = kindOf(a);
   if (kind === "remote_hold") return "a remote ref moved: only the operator can say who published";
+  if (kind === "plan_hold") return "a lane is held for a plan decision: only the operator answers it";
   if (kind === "close" && a.args?.outcome !== "complete") return `closing the run as ${a.args?.outcome ?? "an outcome other than complete"} is the operator's call`;
   return null;
 }
@@ -272,7 +274,7 @@ function operatorOnly(a) {
 // A stop for the dispatcher to end on, or to hand to the decider when `decide` is true.
 function stopFor(a) {
   const kind = kindOf(a);
-  return { code: 0, kind, reason: `${kind}: ${a.tool} needs a decision (${trim(a.why, 220)})`, decide: !operatorOnly(a), sig: "" };
+  return { code: 0, kind, reason: `${kind}: ${a.tool} needs a decision (${trim(a.why, 220)})`, decide: !operatorOnly(a), sig: "", action: a };
 }
 
 // Per next action: go (take it now), wait (its worker is still running or has not shown itself yet), gone (nothing is running it
@@ -398,6 +400,7 @@ async function main() {
       const d = decide(ctx.st);
       for (const a of d.go) console.log(`would ${a.tool} ${JSON.stringify(brief(a.args))}${/^assign_/.test(a.tool) ? " and launch the command it returns" : ""}`);
       if (d.gone) console.log(`would stop: ${d.gone.tool}: ${d.gone.what}`);
+      else if (d.stop?.kind === "plan_hold") console.log(`would pause the run and stop: ${d.stop.reason}`);
       else if (d.stop?.decide && deciderOn) console.log(`would run the decider for ${d.stop.reason} (session ${sessionsUsed(ctx.runDir) + 1} of at most ${opts.maxDecisions}): ${deciderPlan(ctx.st, sessionsUsed(ctx.runDir) + 1).command}`);
       else if (d.stop) console.log(`would stop: ${d.stop.reason}`);
       else if (d.waiting && !d.go.length) console.log("would wait: a worker is still running");
@@ -583,8 +586,21 @@ async function main() {
       return undefined;
     };
 
+    const pauseForPlanHold = async (stop) => {
+      const a = stop.action;
+      const reason = `plan hold on ${a.args?.lane_id ?? "a lane"}: ${trim(a.why, 300)}`;
+      try {
+        await tracker.call("pause_impl_run", { run_id: opts.run, reason });
+        ctx.lastAction = { tool: "pause_impl_run", args: { reason: trim(reason, 120) }, outcome: "ok", at: nowIso() };
+        log({ tool: "pause_impl_run", args: { reason: trim(reason, 200) }, outcome: "ok" });
+      } catch (e) {
+        return finish(2, `error: ${trim(stop.reason, 160)}; pause_impl_run failed: ${trim(e.message)}`);
+      }
+      return finish(stop.code, stop.reason);
+    };
+
     // a stop that is not the end of the run: the decider takes it when there is one and it is not the operator's, else the dispatcher ends
-    const stopOrDecide = async (stop) => (deciderOn && stop.decide ? decision(stop) : finish(stop.code, stop.reason));
+    const stopOrDecide = async (stop) => (deciderOn && stop.decide ? decision(stop) : stop.kind === "plan_hold" ? pauseForPlanHold(stop) : finish(stop.code, stop.reason));
 
     for (;;) {
       if (ctx.shutdown) return finish(0, `signal: ${ctx.shutdown}`);
