@@ -136,6 +136,18 @@ test("P-4.3 on a flagged gate run the EDGE stakes MAJOR deferred with downgrade_
   assert.equal(d.call("gate_status", { run_id: b.gateId }).gate, "OPEN");
 });
 
+test("on a flagged non-monotonic gate run the EDGE stakes downgrade needs a stakes entry, which keeps its classification", async () => {
+  const b = await gateWithReview([edgeStakes("D1")], { plan_adherence: true, monotonic_gate: false });
+  const plainEntry = d.call("ledger_add", { run_id: b.gateId, lane: b.reporter, severity: "MINOR",
+    description: "src/app1.mjs:3 the export box is wrong on a multi-track export", evidence: "read src/app1.mjs" });
+  assert.match(await refusedCall("reconcile_review", { run_id: b.gateId, lane: b.reporter, resolutions: [downgrade("D1", plainEntry.id)] }), /D1 is a stakes finding: \S+ is not a stakes entry/);
+  const entry = minorStakesEntry(b);
+  const rec = await d.call("reconcile_review", { run_id: b.gateId, lane: b.reporter, resolutions: [downgrade("D1", entry.id)] });
+  assert.deepEqual(rec.pending, []);
+  const gateState = read(read(path.join(stateDir, "runs-index.json"))[b.gateId].state_path);
+  assert.equal(gateState.findings.find((f) => f.id === entry.id).scope_kind, "stakes");
+});
+
 test("P-4.4 P-4.5 on an unflagged gate run the EDGE stakes MAJOR keeps its severity, and an adopted MINOR stakes finding is not a known issue", async () => {
   const b = await gateWithReview([edgeStakes("D1")]);
   const entry = minorStakesEntry(b);

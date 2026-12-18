@@ -10329,6 +10329,7 @@ export function registerImplTools(tools, H) {
       const f = receipt.findings.find((x) => x.local_id === res.local_id);
       return ["new", "duplicate"].includes(res.disposition) && GM.liveRoot(gate.findings, res.finding_id)?.id === view.id &&
         typeof res.downgrade_evidence === "string" && res.downgrade_evidence.trim() !== "" &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[view.severity] ?? Infinity) &&
         f?.scope_kind === "stakes" && f.realism === "EDGE" && f.gate_defect !== true;
     }));
   const edgeStakesKnownIssue = (gate, view) => view.root.scope_kind === "stakes" && ["MINOR", "NOTE"].includes(view.severity) &&

@@ -3191,12 +3191,14 @@ function flaggedGateDefects(reviews) {
   }
   return [...out.values()];
 }
-function flaggedStakes(reviews) {
+function flaggedStakes(reviews, { withRealism = false } = {}) {
   const out = new Map();
   for (const r of reviews) for (const f of Array.isArray(r?.findings) ? r.findings : []) {
     if (f?.scope_kind !== "stakes" || !validLocalId(f.local_id) || !SEVERITIES.includes(f.severity)) continue;
     const prev = out.get(f.local_id);
-    if (!prev || SEVERITIES.indexOf(f.severity) < SEVERITIES.indexOf(prev.severity)) out.set(f.local_id, { local_id: f.local_id, severity: f.severity });
+    const severity = !prev || SEVERITIES.indexOf(f.severity) < SEVERITIES.indexOf(prev.severity) ? f.severity : prev.severity;
+    const edge = f.realism === "EDGE" && (!prev || prev.edge === true);
+    out.set(f.local_id, { local_id: f.local_id, severity, ...(withRealism ? { edge } : {}) });
   }
   return [...out.values()];
 }
@@ -3219,7 +3221,9 @@ function reachabilityProblem(f, { monotonicGate = false } = {}) {
   });
   return missing.length ? `${id}: reachability required on an EXPECTED finding, ${missing.join(", ")} ${rule}` : null;
 }
-function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false, monotonicGate = false } = {}) {
+function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null, { reachability = false, monotonicGate = false, planAdherence = false } = {}) {
+  const keepsStakes = monotonicGate === true || planAdherence === true;
+  const stakesOf = (reviews) => flaggedStakes(reviews, { withRealism: planAdherence === true });
   // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
   let gateDefects = [];
   let stakes = [];
@@ -3227,13 +3231,13 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
     let value;
     try { value = structured ?? extractStructuredReview(raw); } catch (e) {
       gateDefects = flaggedGateDefects(e.candidates ?? []);
-      if (monotonicGate === true) stakes = flaggedStakes(e.candidates ?? []);
+      if (keepsStakes) stakes = stakesOf(e.candidates ?? []);
       throw e;
     }
     // before any other check: a malformed sibling or version must not drop the flag from the errored receipt. The floor
     // is the flagged severity when it is CRITICAL, else MAJOR; an ID the receipt rules would refuse cannot be matched.
     gateDefects = flaggedGateDefects([value]);
-    if (monotonicGate === true) stakes = flaggedStakes([value]);
+    if (keepsStakes) stakes = stakesOf([value]);
     if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
     if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
     if (target?.snapshot && value.reviewed_revision.trim() !== target.snapshot) {
@@ -3415,6 +3419,8 @@ function mapResolution(state, params, receipt, resolution, f, ledger, downgraded
   const effective = view?.severity_uncapped ?? view?.severity ?? ledger.severity;
   if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
     if (f.scope_kind === "stakes" && !edgeStakesDowngradable(state, f)) throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
+    if (f.scope_kind === "stakes" && !isStakesEntry(reported) && !isStakesEntry(ledger) && !viewIsStakes(view))
+      throw ownEntryRefusal(`${f.local_id} is a stakes finding: ${ledger.id} is not a stakes entry, so the downgrade would drop its protection (ledger_add it with scope_kind stakes)`);
     if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
     if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
   }
@@ -3475,7 +3481,7 @@ tools.reconcile_review = {
     if (!result) throw new ToolError("no returned review to reconcile");
     if (params.count_mismatch_evidence !== undefined) requireString(params.count_mismatch_evidence, "count_mismatch_evidence");
     if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
-      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true });
+      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, planAdherence: state.plan_adherence === true });
       if (replacement.error) throw new ToolError(replacement.error);
       // a repair may fix a malformed contract, never strip a gate defect so it can be downgraded or deferred
       const prior = result.review_reconciliation;
@@ -3485,12 +3491,15 @@ tools.reconcile_review = {
         if (!now || now.gate_defect !== true || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
           throw new ToolError(`${old.local_id} is a gate defect in the returned review: a replacement review_result keeps it, flagged, at ${old.severity} or above`);
       }
-      if (state.monotonic_gate === true) {
-        const priorStakes = !prior ? [] : prior.error ? prior.stakes_findings ?? [] : flaggedStakes([prior]);
+      if (state.monotonic_gate === true || state.plan_adherence === true) {
+        const planAdherence = state.plan_adherence === true;
+        const priorStakes = !prior ? [] : prior.error ? prior.stakes_findings ?? [] : flaggedStakes([prior], { withRealism: planAdherence });
         for (const old of priorStakes) {
           const now = replacement.findings.find((f) => f.local_id === old.local_id);
           if (!now || now.scope_kind !== "stakes" || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
             throw new ToolError(`${old.local_id} is a stakes finding in the returned review: a replacement review_result keeps it scope_kind stakes at ${old.severity} or above`);
+          if (planAdherence && old.edge !== true && now.realism === "EDGE")
+            throw new ToolError(`${old.local_id} is a stakes finding the returned review did not rate realism EDGE: a replacement review_result cannot rate it EDGE`);
         }
       }
       if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
@@ -3660,7 +3669,7 @@ tools.record_result = {
     const structuredReview = params.review_result ?? submission?.review;
     const reviewHandedIn = structuredReview !== undefined || outputHasStructuredReview(rawOutput);
     const receiptChecked = state.review_contract_version === 1 || ((state.reachability_rules === true || state.monotonic_gate === true) && reviewHandedIn);
-    const reconciliation = receiptChecked && !dead ? reviewReceipt(rawOutput, structuredReview, lane.task?.target, parsed?.must_fix ?? mustFix, null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true }) : null;
+    const reconciliation = receiptChecked && !dead ? reviewReceipt(rawOutput, structuredReview, lane.task?.target, parsed?.must_fix ?? mustFix, null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, planAdherence: state.plan_adherence === true }) : null;
     lane.results.push({
       raw_output: rawOutput,
       ...launchSettings(lane, lane.task),
@@ -3978,7 +3987,7 @@ tools.ledger_add = {
       ...(params.gate_defect === true ? { gate_defect: true } : {}),
       ...(params.coverage === true ? { coverage: true } : {}),
       ...(params.test_hardening === true ? { test_hardening: true } : {}),
-      ...(state.monotonic_gate === true && params.scope_kind === "stakes" ? { scope_kind: "stakes" } : {}),
+      ...((state.monotonic_gate === true || state.plan_adherence === true) && params.scope_kind === "stakes" ? { scope_kind: "stakes" } : {}),
     };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
