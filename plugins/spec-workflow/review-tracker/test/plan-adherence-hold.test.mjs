@@ -220,7 +220,7 @@ test("the last PLAN line wins, and a PLAN line inside a REPRO block's test file 
   assert.equal(r.rec.lane_status, "done", JSON.stringify(r.rec));
 });
 
-test("P-8.1 P-8.2 a missing PLAN line re-attests once, then holds on the second miss", async () => {
+test("P-8.1 a first attestation with no PLAN line is not recorded: it asks for a re-attest and the lane stays attesting", async () => {
   const b = await build();
   const first = await attest(b, answer("FIXED"));
   assert.equal(first.rec.needs_reattest, true, JSON.stringify(first.rec));
@@ -231,6 +231,12 @@ test("P-8.1 P-8.2 a missing PLAN line re-attests once, then holds on the second 
   assert.ok(st.next.some((h) => h.startsWith(`assign_lane_attest ${b.laneId} (re-attest: no PLAN line)`)), JSON.stringify(st.next));
   const again = await refusal("record_lane_attest", { run_id: b.run.run_id, lane_id: b.laneId });
   assert.ok(again.includes("no PLAN line"), again);
+});
+
+test("P-8.2 a second attestation with no PLAN line on the same head holds the lane", async () => {
+  const b = await build();
+  const first = await attest(b, answer("FIXED"));
+  assert.equal(first.rec.missing_plan_line, true, JSON.stringify(first.rec));
   const second = await attest(b, answer("FIXED"));
   assert.ok(second.prompt.includes("gave no PLAN line"), "the re-attest prompt asks for the PLAN line");
   assert.equal(second.rec.lane_status, "held", JSON.stringify(second.rec));
