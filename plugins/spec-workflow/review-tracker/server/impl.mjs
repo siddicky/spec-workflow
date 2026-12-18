@@ -9881,7 +9881,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_run_executor = {
     description:
-      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
+      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. repin_lanes: true instead moves every lane with nothing in flight ('interrupted', which reset_lane leaves a running lane in, or 'checking') to the run's executor in place, also with unchanged settings; lane.executor_repins keeps what it ran on before. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes, repinned_lanes?}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
     schema: {
       type: "object",
       required: ["run_id", "executor", "reason"],
@@ -9896,12 +9896,14 @@ export function registerImplTools(tools, H) {
         attester_effort: { type: "string", description: "default: kept when the attester is unchanged, else the build effort for that vendor" },
         reason: { type: "string", maxLength: 2000, description: "why (kept in executor_changes and the event log)" },
         by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
+        repin_lanes: { type: "boolean", description: "also move every existing lane with nothing in flight ('interrupted' or 'checking', not visual) to the run's executor after this call: it drops its executor_pinned and its next iteration (an interrupted one re-dispatched in the same worktree) runs on the new executor; lane.executor_repins keeps what it ran on before. Works when the settings themselves do not change. A 'running' or 'attesting' lane is not moved" },
       },
     },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.repin_lanes !== undefined && typeof params.repin_lanes !== "boolean") throw new ToolError("repin_lanes must be true or false");
       if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
       const executor = params.executor;
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
@@ -9955,8 +9957,39 @@ export function registerImplTools(tools, H) {
       const from = executorSettingsOf(s);
       const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== executor && !l.visual)
         .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
+      // repin_lanes: a lane with nothing in flight ('interrupted': reset_lane stopped it; 'checking': between iterations)
+      // that is on another executor, or pinned to older settings, moves to the run's executor. What it ran on is kept in
+      // lane.executor_repins, so its earlier iterations stay attributed to the executor that ran them.
+      const REPINNABLE = new Set(["interrupted", "checking"]);
+      const repin = (at) => {
+        if (params.repin_lanes !== true) return [];
+        const moved = [];
+        for (const l of s.lanes) {
+          if (l.visual || !REPINNABLE.has(l.status)) continue;
+          if (l.executor === executor && !l.executor_pinned) continue;
+          const was = l.executor_pinned && l.executor === l.executor_pinned.executor
+            ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
+            : { executor: l.executor };
+          // kept on the lane, not as a history row: record_lane_iteration reads the previous row (empty_diff) and the
+          // attest records amend the last one
+          (l.executor_repins ??= []).push({ at, from: was, to: executor, after_iterations: l.iterations ?? 0, status: l.status });
+          l.executor = executor;
+          delete l.executor_pinned;
+          moved.push({ lane_id: l.id, task_id: l.task_id, status: l.status, from: was });
+        }
+        return moved;
+      };
+      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
       if (isDeepStrictEqual(from, to)) {
-        return { run_id: s.run_id, changed: false, settings: to, old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
+        const at = H.nowIso();
+        const repinned = repin(at);
+        if (repinned.length) {
+          const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: [], repinned_lanes: repinned.map((l) => l.lane_id) };
+          (s.executor_changes ??= []).push(change);
+          H.pushEvent(s, `lanes moved to the run's executor ${show(to)} by ${change.by}: ${change.repinned_lanes.join(", ")}: ${change.reason}`);
+          H.saveRun(s);
+        }
+        return { run_id: s.run_id, changed: false, settings: to, ...(params.repin_lanes === true ? { repinned_lanes: repinned } : {}), old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
       }
       const at = H.nowIso();
       const executorMoved = ["executor", "executor_model", "executor_effort", "executor_advisor_model"].some((k) => from[k] !== to[k]);
@@ -9969,19 +10002,22 @@ export function registerImplTools(tools, H) {
         }
       }
       Object.assign(s, to);
-      const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: pinned };
+      const repinned = repin(at);
+      const kept = pinned.filter((id) => !repinned.some((l) => l.lane_id === id));
+      const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: kept, ...(repinned.length ? { repinned_lanes: repinned.map((l) => l.lane_id) } : {}) };
       (s.executor_changes ??= []).push(change);
-      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
-      H.pushEvent(s, `executor changed by ${change.by}: ${show(from)} -> ${show(to)}; ${pinned.length} existing lane(s) keep their settings: ${change.reason}`);
+      H.pushEvent(s, `executor changed by ${change.by}: ${show(from)} -> ${show(to)}; ${kept.length} existing lane(s) keep their settings${repinned.length ? `, ${repinned.length} moved to the new executor (${change.repinned_lanes.join(", ")})` : ""}: ${change.reason}`);
       H.saveRun(s);
       const old = activeOld(s.lanes);
+      const stopped = old.filter((l) => REPINNABLE.has(l.status));
       return {
         run_id: s.run_id,
         changed: true,
         change,
+        ...(params.repin_lanes === true ? { repinned_lanes: repinned } : {}),
         old_executor_lanes: old,
         note: old.length
-          ? `new lanes use ${executor}; ${old.map((l) => `${l.lane_id} (${l.task_id}, ${l.status})`).join(", ")} still run on their old executor: reset_lane a 'checking' or 'attesting' one, then assign_lane_iteration its task for a new lane on ${executor} that continues from the lane's branch`
+          ? `new lanes use ${executor}; ${old.map((l) => `${l.lane_id} (${l.task_id}, ${l.status})`).join(", ")} still run on their old executor: ${stopped.length ? `set_run_executor again with repin_lanes: true moves ${stopped.map((l) => l.lane_id).join(", ")} (nothing in flight) to ${executor} in place; or ` : ""}reset_lane a 'checking' or 'attesting' one, then assign_lane_iteration its task for a new lane on ${executor} that continues from the lane's branch`
           : `new lanes use ${executor}`,
         ...(s.pause ? { paused: s.pause, unpause: `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} when ready` } : {}),
       };
@@ -10539,11 +10575,12 @@ export function registerImplTools(tools, H) {
     // a run whose executor was switched (set_run_executor) names each lane's real executor and every change
     if (s.executor_changes?.length) {
       md.push("", "## Executors", "", `- now: ${s.executor}${s.executor_model ? ` (${s.executor_model})` : ""}${s.executor_effort ? ` @${s.executor_effort}` : ""}, attester ${s.attester}`);
-      for (const c of s.executor_changes) md.push(`- ${c.at} by ${c.by}: ${c.from.executor}${c.from.executor_model ? ` (${c.from.executor_model})` : ""} -> ${c.to.executor}${c.to.executor_model ? ` (${c.to.executor_model})` : ""}, attester ${c.from.attester} -> ${c.to.attester}; ${c.pinned_lanes.length} lane(s) kept their executor. Reason: ${c.reason}`);
+      for (const c of s.executor_changes) md.push(`- ${c.at} by ${c.by}: ${c.from.executor}${c.from.executor_model ? ` (${c.from.executor_model})` : ""} -> ${c.to.executor}${c.to.executor_model ? ` (${c.to.executor_model})` : ""}, attester ${c.from.attester} -> ${c.to.attester}; ${c.pinned_lanes.length} lane(s) kept their executor${c.repinned_lanes?.length ? `, ${c.repinned_lanes.join(", ")} moved to it` : ""}. Reason: ${c.reason}`);
       md.push("", "| lane | task | executor | settings |", "|---|---|---|---|");
       for (const l of s.lanes) {
         const p = l.executor_pinned;
-        const cfg = p ? `${p.executor_model ?? "default"}${p.executor_effort ? ` @${p.executor_effort}` : ""} (created before ${p.at})` : (l.visual ? "visual" : "run settings");
+        const moved = (l.executor_repins ?? []).map((r) => `; ran ${r.from.executor} for its first ${r.after_iterations} iteration(s), moved ${r.at}`).join("");
+        const cfg = (p ? `${p.executor_model ?? "default"}${p.executor_effort ? ` @${p.executor_effort}` : ""} (created before ${p.at})` : (l.visual ? "visual" : "run settings")) + moved;
         md.push(`| ${l.id} | ${l.task_id} | ${l.executor} | ${cfg} |`);
       }
     }
