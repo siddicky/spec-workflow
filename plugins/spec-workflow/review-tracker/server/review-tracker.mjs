@@ -3987,7 +3987,7 @@ tools.ledger_add = {
       ...(params.gate_defect === true ? { gate_defect: true } : {}),
       ...(params.coverage === true ? { coverage: true } : {}),
       ...(params.test_hardening === true ? { test_hardening: true } : {}),
-      ...((state.monotonic_gate === true || state.plan_adherence === true) && params.scope_kind === "stakes" ? { scope_kind: "stakes" } : {}),
+      ...((state.review_contract_version === 1 || state.monotonic_gate === true || state.plan_adherence === true) && params.scope_kind === "stakes" ? { scope_kind: "stakes" } : {}),
     };
     const claim = {};
     if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {

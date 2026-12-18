@@ -10322,20 +10322,27 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  const scopeKindOf = (x) => x?.claim?.scope_kind ?? x?.scope_kind;
+  const membersOf = (gate, view) => (gate.findings ?? []).filter((m) => view.members?.includes(m.id) || m.id === view.id);
   const downgradedEdgeStakesReport = (gate, view) => Object.values(gate.lanes ?? {})
     .flatMap((lane) => lane.results ?? [])
     .filter((r) => !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error)
     .some(({ review_reconciliation: receipt }) => Object.values(receipt.resolutions ?? {}).some((res) => {
       const f = receipt.findings.find((x) => x.local_id === res.local_id);
+      const mapped = (gate.findings ?? []).find((x) => x.id === res.finding_id);
       return ["new", "duplicate"].includes(res.disposition) && GM.liveRoot(gate.findings, res.finding_id)?.id === view.id &&
         typeof res.downgrade_evidence === "string" && res.downgrade_evidence.trim() !== "" &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[mapped?.severity] ?? Infinity) &&
         (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[view.severity] ?? Infinity) &&
         f?.scope_kind === "stakes" && f.realism === "EDGE" && f.gate_defect !== true;
     }));
-  const edgeStakesKnownIssue = (gate, view) => view.root.scope_kind === "stakes" && ["MINOR", "NOTE"].includes(view.severity) &&
+  const edgeStakesKnownIssue = (gate, view) => ["MINOR", "NOTE"].includes(view.severity) &&
     !view.reports.some((r) => r.gate_defect) && downgradedEdgeStakesReport(gate, view);
-  const knownIssueEligible = (s, gate) => (view) => view?.disposition === "ADOPTED" && !view.must_fix && !view.root.gate_defect &&
-    (!["requirement", "stakes"].includes(view.root.scope_kind) || (s.plan_adherence === true && edgeStakesKnownIssue(gate, view)));
+  const knownIssueEligible = (s, gate) => (view) => {
+    if (view?.disposition !== "ADOPTED" || view.must_fix || view.root.gate_defect || view.root.scope_kind === "requirement") return false;
+    if (!membersOf(gate, view).flatMap((m) => [m, ...(m.independent_reports ?? [])]).some((x) => scopeKindOf(x) === "stakes")) return true;
+    return s.plan_adherence === true && scopeKindOf(view.root) === "stakes" && edgeStakesKnownIssue(gate, view);
+  };
 
   tools.record_build_known_issue = {
     description: "Link an adopted non-required gate finding to a durable known issue for the completed build.",

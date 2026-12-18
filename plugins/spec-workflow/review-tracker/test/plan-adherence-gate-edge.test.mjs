@@ -62,13 +62,13 @@ async function gateWithReview(findings, params = {}) {
   return { run, gate, gateId: gate.gate_run_id, reporter, state: () => read(run.state_file) };
 }
 
-async function receipt(gateId, claim) {
+async function receipt(gateId, claim, verdict = "verified") {
   allow([claim]);
   const dep = await d.call("start_deployment", { run_id: gateId });
   try {
     const got = await d.call("run_claim_check", { run_id: gateId, deployment_id: dep.deployment_id, claim, service: "web",
-      argv: ["echo", `${claim}: ok`], expected: `${claim}: ok`, observation: `${claim} holds` });
-    assert.equal(got.outcome, "verified", JSON.stringify(got));
+      argv: ["echo", `${claim}: ok`], expected: `${claim}: ok`, observation: `${claim} holds`, ...(verdict === "verified" ? {} : { verdict }) });
+    assert.equal(got.outcome, verdict, JSON.stringify(got));
     return got.evidence_id;
   } finally {
     await d.call("stop_deployment", { run_id: gateId, deployment_id: dep.deployment_id });
@@ -158,6 +158,54 @@ test("P-4.4 P-4.5 on an unflagged gate run the EDGE stakes MAJOR keeps its sever
   await adopt(b, entry.id);
   assert.ok(!(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings ?? []).includes(entry.id));
   assert.throws(() => recordKnownIssue(b, entry.id), /only an adopted non-required finding can be linked/);
+});
+
+test("P-4.5 on an unflagged gate run with monotonic gating off, an adopted MINOR stakes entry keeps its classification and is not a known issue", async () => {
+  const b = await gateWithReview([], { monotonic_gate: false });
+  const entry = minorStakesEntry(b);
+  await adopt(b, entry.id);
+  const gateState = read(read(path.join(stateDir, "runs-index.json"))[b.gateId].state_path);
+  assert.equal(gateState.findings.find((f) => f.id === entry.id).scope_kind, "stakes");
+  assert.ok(!(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings ?? []).includes(entry.id));
+  assert.throws(() => recordKnownIssue(b, entry.id), /only an adopted non-required finding can be linked/);
+});
+
+test("on an unflagged gate run a MINOR stakes entry merged into an adopted non-stakes entry takes the defect out of known issues", async () => {
+  const b = await gateWithReview([], { monotonic_gate: false });
+  const plain = d.call("ledger_add", { run_id: b.gateId, lane: b.reporter, severity: "MINOR",
+    description: "src/app1.mjs:3 the export box is off by one pixel", evidence: "read src/app1.mjs" });
+  await adopt(b, plain.id);
+  assert.ok(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings.includes(plain.id));
+  const stakes = minorStakesEntry(b);
+  d.call("link_duplicate", { run_id: b.gateId, finding_id: stakes.id, duplicate_of: plain.id, evidence: await receipt(b.gateId, stakes.id) });
+  assert.ok(!(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings ?? []).includes(plain.id));
+  assert.throws(() => recordKnownIssue(b, plain.id), /only an adopted non-required finding can be linked/);
+});
+
+test("on an unflagged gate run a MINOR stakes re-report of an adopted non-stakes entry takes the defect out of known issues", async () => {
+  const b = await gateWithReview([], { monotonic_gate: false });
+  const plain = d.call("ledger_add", { run_id: b.gateId, lane: b.reporter, severity: "MINOR",
+    description: "src/app1.mjs:3 the export box is off by one pixel", evidence: "read src/app1.mjs" });
+  await adopt(b, plain.id);
+  assert.ok(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings.includes(plain.id));
+  const other = b.gate.gate_lanes.find((l) => l.lane !== b.reporter).lane;
+  minorStakesEntry(b, { lane: other, duplicate_of: plain.id, evidence: await receipt(b.gateId, plain.id) });
+  assert.ok(!(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings ?? []).includes(plain.id));
+  assert.throws(() => recordKnownIssue(b, plain.id), /only an adopted non-required finding can be linked/);
+});
+
+test("on a flagged gate run downgrade evidence on an equal-severity mapping, merged later into an adopted MINOR stakes entry, does not make it a known issue", async () => {
+  const b = await gateWithReview([edgeStakes("D1")], { plan_adherence: true });
+  const major = d.call("ledger_add", { run_id: b.gateId, lane: b.reporter, severity: "MAJOR",
+    description: "src/app1.mjs:3 the export box is wrong on a multi-track export", evidence: "read src/app1.mjs", ...STAKES });
+  await d.call("reconcile_review", { run_id: b.gateId, lane: b.reporter, resolutions: [downgrade("D1", major.id)] });
+  const contradicted = await receipt(b.gateId, major.id, "contradicted");
+  d.call("adjudicate", { run_id: b.gateId, finding_id: major.id, disposition: "ADJUDICATED-INVALID", evidence: contradicted, note: "MAJOR impact not reproduced" });
+  const minor = minorStakesEntry(b, { description: "src/app1.mjs:3 the export box is wrong after a retry" });
+  await adopt(b, minor.id);
+  d.call("link_duplicate", { run_id: b.gateId, finding_id: major.id, duplicate_of: minor.id, force: true, evidence: contradicted });
+  assert.ok(!(d.call("impl_status", { run_id: b.run.run_id }).eligible_known_issue_findings ?? []).includes(minor.id));
+  assert.throws(() => recordKnownIssue(b, minor.id), /only an adopted non-required finding can be linked/);
 });
 
 test("P-4.6 on a flagged build an adopted gate-defect entry, or a MINOR stakes entry no lane downgraded, is not a known issue", async () => {
