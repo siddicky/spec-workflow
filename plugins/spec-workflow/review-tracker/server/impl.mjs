@@ -1943,10 +1943,12 @@ export function reproCiteProblem(raw, contract) {
 // The REALISM line of a REPRO block with citations on (D1, D2), and its rule.
 export const REALISM_LINE = "REALISM: EXPECTED | EDGE — trigger: <what must coincide>; signal: <what would show it in production>";
 export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block, after its CITES line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, not a check, unless it cites STAKES. A block without a REALISM line counts as EXPECTED.";
+export const REALISM_RULE_PLAN_ADHERENCE = REALISM_RULE.replace(", unless it cites STAKES.", ".");
+const realismRule = (planAdherence) => (planAdherence ? REALISM_RULE_PLAN_ADHERENCE : REALISM_RULE);
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
-export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
+export function reproCitePrompt(contract, { monotonicGate = false, planAdherence = false } = {}) {
   const clip = citeClip;
   const base = reproPrompt({ monotonicGate });
   const list = contract.flatMap((x) =>
@@ -1958,7 +1960,7 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     REALISM_LINE,
     ...base.slice(5, -2),
-    REALISM_RULE,
+    realismRule(planAdherence),
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
     "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
@@ -1972,7 +1974,7 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
 
 // The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
 // format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
-export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
+export function reproStakesPrompt(stakes, { monotonicGate = false, planAdherence = false } = {}) {
   const lines = (stakes ?? []).filter(Boolean);
   const base = reproPrompt({ monotonicGate });
   return [
@@ -1981,8 +1983,10 @@ export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
     ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
     REALISM_LINE,
     ...base.slice(5, -2),
-    ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
-    REALISM_RULE,
+    ...(lines.length ? [planAdherence
+      ? "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check when it is EXPECTED; an EDGE one is filed as a note. One whose quote is not in those lines is filed as a note for the operator."
+      : "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
+    realismRule(planAdherence),
     ...base.slice(-2),
     ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
@@ -2020,6 +2024,12 @@ export function reproEnd(r) {
   return `never passed${tail}`;
 }
 
+// RE.openRisks, with each filed note that cites the plan's Stakes marked cites_stakes.
+export function openRisksMarked(s) {
+  const stakesNote = (r) => r.kind === "not_kept" && r.id && s.tasks.find((t) => t.id === r.task)?.repro_notes?.find((n) => n.id === r.id)?.cites_stakes === true;
+  return RE.openRisks(s).map((r) => (stakesNote(r) ? { ...r, cites_stakes: true } : r));
+}
+
 // The report's "Reproductions" section: per task, each reproduction's id, behaviour, origin, status and where it ended, then
 // the notes of attestations whose blocks were partly or wholly not kept. [] when nothing was ever proposed or noted.
 export function reproReportLines(s) {
@@ -2044,7 +2054,7 @@ export function reproReportLines(s) {
     for (const t of filed)
       for (const n of t.repro_notes) {
         const edge = n.realism?.rating === "EDGE" && !String(n.why ?? "").includes("trigger:") ? `; rated EDGE (trigger: ${n.realism.trigger ?? "not given"}; signal: ${n.realism.signal ?? "not given"})` : "";
-        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+        lines.push(`- ${t.id} ${n.id}${n.cites_stakes ? " (cites Stakes)" : ""}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
       }
   }
   return lines;
@@ -5673,15 +5683,16 @@ export function registerImplTools(tools, H) {
     const contract = citeContract(s, task);
     if (notesOnly && !contract) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
     // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
-    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
+    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3); on a plan_adherence run it is filed whatever it cites.
     const citeOn = reproCiteOn(s);
     const stakesContract = citeOn && !contract ? reproContract(s, task).filter((x) => x.kind === "stakes") : null;
     const citesStakes = (b) => parseCite(b.cites).id === "STAKES";
     const edgeWhy = (r) => `rated EDGE by the attester (trigger: ${r.trigger ?? "not given"}; signal: ${r.signal ?? "not given"})`;
-    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && !citesStakes(b);
+    const planAdherence = s.plan_adherence === true;
+    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && (planAdherence || !citesStakes(b));
     const sha = lane.attest.snapshot;
     // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
-    const file = (b, why, realism = null) => {
+    const file = (b, why, realism = null, extra = {}) => {
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       let contentFile = null;
@@ -5697,7 +5708,7 @@ export function registerImplTools(tools, H) {
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
-        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}), ...extra,
         ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
       };
       task.repro_notes.push(entry);
@@ -5728,7 +5739,8 @@ export function registerImplTools(tools, H) {
       const fileEdge = () => {
         if (filed.length >= REPRO_MAX) { over++; return; }
         const r = reproRealism(b);
-        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal });
+        const stakes = citesStakes(b) ? { cites_stakes: true, stakes_quote: parseCite(b.cites).quote.slice(0, 300) } : {};
+        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal }, stakes);
       };
       if (notesOnly) { if (isEdge(b) && !b.problem) fileEdge(); else ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
@@ -5743,7 +5755,7 @@ export function registerImplTools(tools, H) {
       if (stored.length >= REPRO_MAX && !isEdge(b)) { over++; continue; }
       // `git cat-file -e` prints nothing: "" is a hit, null a miss
       if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
-      // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
+      // a block that would be kept, rated EDGE (and not citing STAKES unless plan_adherence): a note, not a check (D3)
       if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
       const contentFile = od(s, "repros", task.id, s.repro_container?.on ? `${id}-${crypto.randomUUID()}.src` : `${id}.src`);
@@ -5782,7 +5794,7 @@ export function registerImplTools(tools, H) {
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
     if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
     if (monotonic && !notesOnly)
-      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b)) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
+      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b) && !(planAdherence && reproRealism(b).rating === "EDGE")) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
     return withBlocked({ stored, notes, filed, malformed });
   }
 
@@ -7247,7 +7259,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -7490,7 +7502,7 @@ export function registerImplTools(tools, H) {
           reproAnswer = {
             stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file, ...(s.repro_container?.on ? { status: r.status, class: r.runs?.at(-1)?.class } : {}) })),
             notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why, ...(n.cites_stakes ? { cites_stakes: true } : {}) })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
             ...(ro.stored.length ? { then: s.repro_container?.on ? "only container-confirmed reproductions are handed to the next executor" : "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
           };
         }
@@ -9548,7 +9560,7 @@ export function registerImplTools(tools, H) {
         visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
         repro_container: s.repro_container ?? { on: false, service: null, reason: "existing build" },
-        open_risks: RE.openRisks(s),
+        open_risks: openRisksMarked(s),
         ...(eligibleKnownIssues ? { eligible_known_issue_findings: eligibleKnownIssues } : {}),
         routing: { ...routingView(s), summary: routingSummaryOf(s) },
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
@@ -10768,7 +10780,7 @@ export function registerImplTools(tools, H) {
         run_id: s.run_id,
         status: "closed",
         outcome: s.outcome,
-        open_risks: RE.openRisks(s),
+        open_risks: openRisksMarked(s),
         report,
         integration_branch: multi(s) ? null : s.integration_branch,
         head_sha: multi(s) ? null : s.final_head,
