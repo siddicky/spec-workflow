@@ -1943,10 +1943,13 @@ export function reproCiteProblem(raw, contract) {
 // The REALISM line of a REPRO block with citations on (D1, D2), and its rule.
 export const REALISM_LINE = "REALISM: EXPECTED | EDGE — trigger: <what must coincide>; signal: <what would show it in production>";
 export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block, after its CITES line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, not a check, unless it cites STAKES. A block without a REALISM line counts as EXPECTED.";
+export const REALISM_RULE_PLAN_ADHERENCE = REALISM_RULE.replace(", unless it cites STAKES.", ".");
+const realismRule = (planAdherence) => (planAdherence ? REALISM_RULE_PLAN_ADHERENCE : REALISM_RULE);
+export const REALISM_RULE_NO_CITES = "- REALISM: put one REALISM line in each REPRO block, after its CMD line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, never a check. A block without a REALISM line counts as EXPECTED.";
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
-export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
+export function reproCitePrompt(contract, { monotonicGate = false, planAdherence = false } = {}) {
   const clip = citeClip;
   const base = reproPrompt({ monotonicGate });
   const list = contract.flatMap((x) =>
@@ -1958,8 +1961,10 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     REALISM_LINE,
     ...base.slice(5, -2),
-    REALISM_RULE,
-    "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
+    realismRule(planAdherence),
+    planAdherence
+      ? "- CITES and REALISM decide what happens to the block. One rated EXPECTED that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. One rated EDGE is filed as a note for the operator whatever it cites, and so is any other block; neither ever becomes a check."
+      : "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
     "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
     "Reproductions are optional: a verdict without them is recorded as it is.",
@@ -1970,9 +1975,15 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
   ];
 }
 
+// The attester's prompt section with repro_cite off on a plan_adherence run: the old format and the REALISM line.
+export function reproRealismPrompt({ monotonicGate = false } = {}) {
+  const base = reproPrompt({ monotonicGate });
+  return [...base.slice(0, 5), REALISM_LINE, ...base.slice(5, -2), REALISM_RULE_NO_CITES, ...base.slice(-2)];
+}
+
 // The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
 // format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
-export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
+export function reproStakesPrompt(stakes, { monotonicGate = false, planAdherence = false } = {}) {
   const lines = (stakes ?? []).filter(Boolean);
   const base = reproPrompt({ monotonicGate });
   return [
@@ -1981,8 +1992,10 @@ export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
     ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
     REALISM_LINE,
     ...base.slice(5, -2),
-    ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
-    REALISM_RULE,
+    ...(lines.length ? [planAdherence
+      ? "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check when it is EXPECTED; an EDGE one is filed as a note. One whose quote is not in those lines is filed as a note for the operator."
+      : "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
+    realismRule(planAdherence),
     ...base.slice(-2),
     ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
@@ -2044,7 +2057,7 @@ export function reproReportLines(s) {
     for (const t of filed)
       for (const n of t.repro_notes) {
         const edge = n.realism?.rating === "EDGE" && !String(n.why ?? "").includes("trigger:") ? `; rated EDGE (trigger: ${n.realism.trigger ?? "not given"}; signal: ${n.realism.signal ?? "not given"})` : "";
-        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+        lines.push(`- ${t.id} ${n.id}${n.cites_stakes ? " (cites Stakes)" : ""}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
       }
   }
   return lines;
@@ -4402,12 +4415,12 @@ export function registerImplTools(tools, H) {
         repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
         executor_guidance: { type: "string", enum: ["off", "vendor-v1", "model-v1"], description: "Opt-in executor guidance profile recorded on each attempt" },
         repro_service: { type: "string", description: "Approved service for isolated reproduction runs on a new single-repo build" },
-        repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
+        repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check, except that on a plan_adherence run one rated REALISM: EDGE is filed as a note" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run" },
+        plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -5661,7 +5674,7 @@ export function registerImplTools(tools, H) {
   // record_lane_attest: the attester's REPRO blocks, validated one by one and stored on the TASK (a lane that is returned
   // takes them with the task into the next lane). A block that cannot be kept becomes a note; this never refuses a verdict.
   // No git call and no file unless the output holds a block.
-  // `notesOnly` (a FIXED verdict): nothing becomes a check; with citations on, the blocks that cite nothing are still filed.
+  // `notesOnly` (a FIXED verdict): nothing becomes a check; with citations on, or on a plan_adherence run, notes are still filed.
   function storeRepros(s, lane, task, text, { notesOnly = false } = {}) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
@@ -5671,17 +5684,24 @@ export function registerImplTools(tools, H) {
     const withBlocked = (out) => (monotonic ? { ...out, blocked_convergence: blocked } : out);
     if (!blocks.length) return withBlocked({ stored, notes, filed, malformed: [] });
     const contract = citeContract(s, task);
-    if (notesOnly && !contract) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
+    const planAdherence = s.plan_adherence === true;
+    if (notesOnly && !contract && !(planAdherence && blocks.some((b) => reproRealism(b).rating === "EDGE"))) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
     // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
-    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
+    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3). On a plan_adherence run
+    // every EDGE block is filed, whatever it cites and with citations off, and a FIXED verdict on a task without a contract files its EDGE blocks only.
     const citeOn = reproCiteOn(s);
     const stakesContract = citeOn && !contract ? reproContract(s, task).filter((x) => x.kind === "stakes") : null;
     const citesStakes = (b) => parseCite(b.cites).id === "STAKES";
     const edgeWhy = (r) => `rated EDGE by the attester (trigger: ${r.trigger ?? "not given"}; signal: ${r.signal ?? "not given"})`;
-    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && !citesStakes(b);
+    const isEdge = (b) => reproRealism(b).rating === "EDGE" && (planAdherence || (citeOn && !citesStakes(b)));
+    const edgeRealism = (b) => {
+      const r = reproRealism(b);
+      return { rating: "EDGE", trigger: r.trigger, signal: r.signal };
+    };
+    const filedBlocks = new Set();
     const sha = lane.attest.snapshot;
     // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
-    const file = (b, why, realism = null) => {
+    const file = (b, why, realism = null, extra = {}) => {
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       let contentFile = null;
@@ -5697,11 +5717,12 @@ export function registerImplTools(tools, H) {
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
-        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}), ...extra,
         ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
       };
       task.repro_notes.push(entry);
       filed.push(entry);
+      filedBlocks.add(b);
       H.pushEvent(s, `repro note ${task.id}/${id} filed from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     };
     let ignored = 0;
@@ -5718,17 +5739,18 @@ export function registerImplTools(tools, H) {
     for (const b of blocks) {
       if (b.problem && !notesOnly) malformed.push(b.attester_id);
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
+      if (notesOnly && !contract && !isEdge(b)) { ignored++; continue; }
       const citeProblem = contract ? reproCiteProblem(b.cites, contract) : stakesContract && citesStakes(b) ? reproCiteProblem(b.cites, stakesContract) : null;
       if (citeProblem) {
         if (filed.length >= REPRO_MAX) { over++; continue; }
-        file(b, citeProblem);
+        file(b, citeProblem, planAdherence && reproRealism(b).rating === "EDGE" ? edgeRealism(b) : null);
         continue;
       }
       // an EDGE block rated with a FIXED verdict is still filed for the operator (a malformed one is ignored with the rest)
       const fileEdge = () => {
         if (filed.length >= REPRO_MAX) { over++; return; }
-        const r = reproRealism(b);
-        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal });
+        const stakes = citesStakes(b) ? { cites_stakes: true, stakes_quote: parseCite(b.cites).quote } : {};
+        file(b, edgeWhy(reproRealism(b)), edgeRealism(b), stakes);
       };
       if (notesOnly) { if (isEdge(b) && !b.problem) fileEdge(); else ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
@@ -5743,7 +5765,7 @@ export function registerImplTools(tools, H) {
       if (stored.length >= REPRO_MAX && !isEdge(b)) { over++; continue; }
       // `git cat-file -e` prints nothing: "" is a hit, null a miss
       if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
-      // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
+      // a block that would be kept, rated EDGE (and not citing STAKES unless plan_adherence): a note, not a check (D3)
       if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
       const contentFile = od(s, "repros", task.id, s.repro_container?.on ? `${id}-${crypto.randomUUID()}.src` : `${id}.src`);
@@ -5780,9 +5802,9 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `repro ${task.id}/${id} stored from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
-    if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
+    if (ignored) notes.push(contract ? "the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored" : "the verdict is FIXED: the reproductions were ignored");
     if (monotonic && !notesOnly)
-      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b)) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
+      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b) && !(isEdge(b) && filedBlocks.has(b))) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
     return withBlocked({ stored, notes, filed, malformed });
   }
 
@@ -7247,7 +7269,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -7490,7 +7512,7 @@ export function registerImplTools(tools, H) {
           reproAnswer = {
             stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file, ...(s.repro_container?.on ? { status: r.status, class: r.runs?.at(-1)?.class } : {}) })),
             notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why, ...(n.cites_stakes ? { cites_stakes: true } : {}) })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
             ...(ro.stored.length ? { then: s.repro_container?.on ? "only container-confirmed reproductions are handed to the next executor" : "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
           };
         }
