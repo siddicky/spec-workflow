@@ -173,7 +173,18 @@ build creation to automate checks for those IDs using the same tool arguments
 (`service`, `argv`, `expected`, `observation`, optional `timeout_sec`). The
 runner reuses those definitions at the lane and merged-wave stages and tears
 down the automatic deployments. Manually run checks for any IDs missing from
-that mapping. After a restart, call `get_deployment_status` for the run to
+that mapping. A claim with no automatic check and no manual procedure (a
+finding check `F-NNN` from `record_wave_gate`, a `check-…` ID with no
+`runtime.checks` entry) needs that manual receipt once: after a recorded lane
+iteration or wave merge cites a verified receipt for it, later lane iterations
+and merges replay that receipt's `service`, `argv`, `expected` and
+`observation` in the same deployment as the automatic checks, and record a
+fresh receipt for the new target (`replayed_from` names the cited one). A
+verified receipt no record cited is never replayed. A replay that fails is a
+failed lane iteration; at a merge the record is refused and names the failed
+receipt, as for any automatic check, never a pass on the old receipt. The
+refusal for a missing receipt lists `start_deployment` first, then one
+`run_claim_check` per claim, all on that one deployment. After a restart, call `get_deployment_status` for the run to
 recover deployment IDs and `stop_deployment` to finish cleanup if necessary.
 `get_deployment_status` can return a bounded log tail for a named test service.
 Run the live integration fixture with `node test/orbstack.mjs` from this directory

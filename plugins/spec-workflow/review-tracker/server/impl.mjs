@@ -2345,10 +2345,21 @@ export function registerImplTools(tools, H) {
       const rest = current.missing.filter((claim) => !current.foreign.includes(claim));
       const parts = [];
       if (current.foreign.length) parts.push(`The receipt for ${current.foreign.join(", ")} on ${target.key} comes from a deployment that was not started from the approved recipe${current.environmentProblem ? ` (${current.environmentProblem})` : ""}. Start a deployment from the approved recipe and run_claim_check again.`);
-      if (rest.length) parts.push(`OrbStack evidence required for ${rest.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
-      throw new ToolError(parts.join(" "), current.missing.map((claim) => ({
-        tool: "run_claim_check", args: { run_id: s.run_id, claim, verdict: "verified" }, target: target.key,
-      })));
+      // a claim whose newest receipt here did not verify ran and failed (an automatic check or a replay): say so
+      const failed = rest.filter((claim) => current.latest.get(claim));
+      const none = rest.filter((claim) => !current.latest.get(claim));
+      for (const claim of failed) {
+        const r = current.latest.get(claim);
+        parts.push(`OrbStack evidence required for ${claim} on ${target.key}: its newest receipt ${r.evidence_id} is ${r.outcome}${r.reason ? ` (${r.reason})` : ""}${r.replayed_from ? `, a replay of ${r.replayed_from}` : ""}: the check ran here and did not verify.`);
+      }
+      if (none.length) parts.push(`OrbStack evidence required for ${none.join(", ")} on ${target.key}. Start the deployment for this run/target once (next_action[0]), run_claim_check for each pending claim with its deployment_id, then retry recording. Once a recorded iteration or merge cites a verified receipt for a claim with no automatic check, later iterations and merges replay it.`);
+      const lane = /^lane:([^:]+):/.exec(target.key)?.[1];
+      throw new ToolError(parts.join(" "), [
+        { tool: "start_deployment", args: { run_id: s.run_id, ...(lane ? { lane_id: lane } : {}) }, target: target.key },
+        ...current.missing.map((claim) => ({
+          tool: "run_claim_check", args: { run_id: s.run_id, claim, verdict: "verified" }, target: target.key, needs: "deployment_id from start_deployment",
+        })),
+      ]);
     }
     return current.evidence;
   };
@@ -2392,18 +2403,60 @@ export function registerImplTools(tools, H) {
     if (multi(s)) return alias ? repoOf(s, alias)?.base_sha ?? null : null;
     return s.base_sha ?? null;
   };
+  // A claim with no automatic check and no manual procedure (a finding check F-NNN from record_wave_gate, a bare command
+  // check-<hash> the build was not given a check for) gets its receipt from run_claim_check by hand. Once a recorded lane
+  // iteration or wave merge has cited a verified receipt for it, a later target replays that receipt's definition in the
+  // deployment its automatic checks use: the new target gets its own fresh receipt (bound to its own source,
+  // replayed_from the cited one), so nothing is credited across revisions, and the orchestrator does not start a
+  // deployment per lane iteration and merge for it. Only a receipt the tracker accepted as the claim's proof is replayed
+  // (never a stray one: a replacement baseline that shows the defect, a reproduction's), and only one that would qualify
+  // now (a new-rules build: the approved recipe). -> Map claim -> definition
+  const citedProof = (s) => {
+    const cited = new Set();
+    const add = (evidence) => { for (const [claim, id] of Object.entries(evidence ?? {})) cited.add(`${claim} ${id}`); };
+    for (const lane of s.lanes) for (const row of lane.history ?? []) add(row.runtime_evidence);
+    for (const wave of s.waves) add(wave.merge?.runtime_evidence);
+    return cited;
+  };
+  const replayDefinitions = (s, claims, ceiling) => {
+    const out = new Map();
+    const open = claims.filter((claim) => !Object.hasOwn(s.runtime.checks ?? {}, claim) && !Object.hasOwn(s.runtime.manual_checks ?? {}, claim));
+    if (!open.length) return out;
+    let hash = null;
+    if (s.rules === 2) {
+      const required = requiredEnvironment(s);
+      if (required.problem) return out;
+      hash = required.hash;
+    }
+    const cited = citedProof(s);
+    if (!cited.size) return out;
+    const verified = H.runtimeStore.receipts(s.run_id)
+      .filter((item) => item.outcome === "verified" && !item.repro && open.includes(item.claim) && cited.has(`${item.claim} ${item.evidence_id}`) && (hash === null || item.environment_sha256 === hash))
+      .sort((a, b) => a.finished_at.localeCompare(b.finished_at));
+    const latest = new Map();
+    for (const item of verified) latest.set(item.claim, item);
+    for (const [claim, item] of latest) {
+      const def = { service: item.service, argv: item.argv, expected: item.expected, observation: item.observation,
+        ...(item.level ? { level: item.level } : {}), ...(item.artifact_path ? { artifact_path: item.artifact_path } : {}),
+        timeout_sec: ceiling, replayed_from: item.evidence_id };
+      if (!Orb.claimCheckProblem({ ...def, claim, verdict: "verified" }, ceiling)) out.set(claim, def);
+    }
+    return out;
+  };
   const autoRuntimeClaims = async (s, target, claims, onProgress = null) => {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
     const { missing } = runtimeReceiptSet(s, target, claims);
-    const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
-    if (!configured.length) return;
     const ceiling = Orb.claimCheckCeiling(s);
+    const replays = replayDefinitions(s, missing, ceiling);
+    const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim) || replays.has(claim));
+    if (!configured.length) return;
+    const definitionOf = (claim) => replays.get(claim) ?? s.runtime.checks[claim];
     let deployment;
     try {
       // Prewarming executes commands, so validate the entire batch before starting it.
       for (const claim of configured) {
-        const problem = Orb.claimCheckProblem({ ...s.runtime.checks[claim], claim, verdict: "verified" }, ceiling);
+        const problem = Orb.claimCheckProblem({ ...definitionOf(claim), claim, verdict: "verified" }, ceiling);
         if (problem) throw new Error(`runtime.checks[${claim}]: ${problem}`);
       }
       deployment = await startDeployment(s, target, {});
@@ -2412,7 +2465,7 @@ export function registerImplTools(tools, H) {
       // while claims within one service stay serialized (preserving Encore's shared local test-DB isolation).
       const byService = new Map();
       for (const claim of configured) {
-        const def = { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id };
+        const def = { ...definitionOf(claim), claim, verdict: "verified", lifecycle: true, ...verificationStrategy(s, claim), deployment_id: deployment.deployment_id };
         const svc = def.service || "__default__";
         if (!byService.has(svc)) byService.set(svc, []);
         byService.get(svc).push(def);

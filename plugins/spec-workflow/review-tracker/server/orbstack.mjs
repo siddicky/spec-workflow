@@ -1465,7 +1465,7 @@ export function deploymentStore(stateDir) {
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
   const check = async (run, params, ceiling = DEFAULT_CLAIM_CHECK_CEILING, batch) => {
-    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false } = params;
+    const { deployment_id: id, claim, service, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false, runner, files, cwd, prefix, return_output = false, replayed_from } = params;
     const argv = synthesizeCheckArgv(params) ?? params.argv;
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path, runner, files, cwd, prefix }, ceiling);
     if (problem) throw new Error(problem);
@@ -1725,6 +1725,7 @@ export function deploymentStore(stateDir) {
     // Raw program output can contain secrets. Persist only the selected assertion, the outcome and scrubbed facts.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
       ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
+      ...(typeof replayed_from === "string" && /^E-[0-9a-f]{32}$/.test(replayed_from) ? { replayed_from } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
