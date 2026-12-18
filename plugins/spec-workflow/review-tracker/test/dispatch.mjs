@@ -516,12 +516,12 @@ try {
     assert.deepEqual(toolsOf(once.log), ["assign_lane_iteration", "assign_lane_iteration"]);
     assert.deepEqual(actionsOf(once.log).map((e) => e.args.task_id), ["T-1", "T-2"]);
     assert.match(once.stop.reason, /^once: nothing more to take \(workers are still running\)/);
-    const st = await fx.status();
-    assert.equal(fx.state().max_lanes, 2);
-    assert.deepEqual(st.lanes.map((l) => [l.status, l.reported_status !== "interrupted"]), [["running", true], ["running", true]], "both workers outlive the dispatcher");
     // both executors are inside their iteration at once: each has started and neither has ended, until the test lets them go
     await waitFor(() => execLines(fx).filter((l) => / start /.test(l)).length === 2, "both executors to start");
     assert.equal(execLines(fx).filter((l) => / end /.test(l)).length, 0);
+    const st = await fx.status();
+    assert.equal(fx.state().max_lanes, 2);
+    assert.deepEqual(st.lanes.map((l) => [l.status, l.reported_status]), [["running", "running"], ["running", "running"]], "both workers outlive the dispatcher");
     fx.release("exec");
     const r = dispatch(fx);
     assert.equal(r.code, 0, `${r.out}${r.err}`);
