@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, drivers, read, write } from "./helpers/realign.mjs";
+import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, claimsOf, drivers, read, write } from "./helpers/realign.mjs";
 
 const root = tmpRoot("rt-plan-adherence-edge-");
 const stateDir = path.join(root, "state");
@@ -49,6 +49,8 @@ const EDGE_ADS = `REALISM: EDGE — trigger: ${TRIGGER}; signal: ${SIGNAL}`;
 const EDGE_XY = "REALISM: EDGE — trigger: x; signal: y";
 const EXEC = { "T-1": "mkdir -p src && echo one > src/f1.txt", "T-2": "mkdir -p src && echo two > src/f2.txt" };
 const CLAIMS = ["AC-1", "P-1.1", "T-2"];
+const PLAN_OPTS = { steps: 1 };
+const UNPROVABLE = { "P-1.1": "a fixture pin with no runtime check of its own", "T-2": "a fixture task with no check of its own" };
 
 let n = 0;
 const block = (id, { cites = null, realism = null } = {}) => {
@@ -68,8 +70,8 @@ async function build(params = {}) {
   write(planFile, planText({ steps: 2, extra: EXTRA }).replace(/^\| AC-2 \| 2 \|.*\n/m, ""));
   write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n`);
   const all = { monotonic_gate: true, ...params };
-  const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: { steps: 1 }, runtime: runtimeFor(CLAIMS), params: all });
-  const again = { plan_path: planFile, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(CLAIMS), ...all };
+  const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: PLAN_OPTS, unprovable: UNPROVABLE, params: all });
+  const again = { plan_path: planFile, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(claimsOf(PLAN_OPTS)), unprovable: UNPROVABLE, ...all };
   const state = () => read(run.state_file);
   const task = (id) => state().tasks.find((t) => t.id === id);
   const lane = (id) => state().lanes.find((l) => l.id === id);
@@ -161,6 +163,7 @@ test("P-1.4 the flagged attest prompt drops 'unless it cites STAKES'; an unflagg
   const flagged = await t1([], { plan_adherence: true });
   assert.ok(flagged.prompt.includes("REALISM:"));
   assert.ok(!flagged.prompt.includes("unless it cites STAKES"));
+  assert.ok(!flagged.prompt.includes("CITES decides what happens to the block"));
   const plain = await t1([], {});
   assert.ok(plain.prompt.includes("unless it cites STAKES"));
 });
