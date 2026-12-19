@@ -2998,6 +2998,41 @@ export function registerImplTools(tools, H) {
       stamp(s, { kind: "check_added", task: task.id, what: `the regression check of ${fid} (\`${c.cmd}\`) was added` });
     }
   };
+  const convergedNoteFiler = (lane, task, filedAt) => {
+    const fileNote = (fields) => {
+      task.repro_notes ??= [];
+      const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+      const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: filedAt };
+      task.repro_notes.push(entry);
+      return entry;
+    };
+    const fileRepro = (rep) => {
+      const entry = fileNote({
+        from_repro: rep.id, behaviour: rep.behaviour,
+        why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
+        ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
+      });
+      rep.converged_note_id = entry.id;
+      return entry.id;
+    };
+    return { fileNote, fileRepro };
+  };
+  const closeOnUnconfirmed = (s, lane, task, historyAt, current, carried, { fileNote, fileRepro }) => {
+    const currentIds = current.map(fileRepro);
+    const earlier = carried.map(fileRepro);
+    const summary = currentIds.length ? [] : [fileNote({
+      behaviour: `${lane.attest.stance} without a confirmed reproduction`,
+      why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
+      evidence: lane.attest.evidence ?? null,
+    }).id];
+    const accepted = [...currentIds, ...earlier, ...summary];
+    lane.attest.accepted_on_unconfirmed = true;
+    lane.attest.accepted_on_notes = accepted;
+    Object.assign(lane.history[historyAt], { accepted_on_unconfirmed: true, accepted_on_notes: accepted });
+    task.accepted_on_unconfirmed = true;
+    H.pushEvent(s, `task ${task.id} closed on an unconfirmed ${lane.attest.stance} from ${lane.id}: filed as notes ${accepted.join(", ")}`);
+    return accepted;
+  };
   const readJson = (file, what) => {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -5471,6 +5506,13 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
+    if (task.plan_guidance?.length) {
+      out.push("## Return to the plan");
+      out.push("A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
+      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". The operator: "${g.reason}"`);
+      out.push("Use the design this step names and restore each pin's expected values in the tests; do not keep the deviation.");
+      out.push("");
+    }
     const laneCks = task.local_checks;
     if (laneCks.length) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
@@ -7589,23 +7631,7 @@ export function registerImplTools(tools, H) {
           const claims = recordedRowClaims(s, lane, task);
           if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
         }
-        const convergedAt = H.nowIso();
-        const fileNote = (fields) => {
-          task.repro_notes ??= [];
-          const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
-          const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: convergedAt };
-          task.repro_notes.push(entry);
-          return entry;
-        };
-        const fileRepro = (rep) => {
-          const entry = fileNote({
-            from_repro: rep.id, behaviour: rep.behaviour,
-            why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
-            ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
-          });
-          rep.converged_note_id = entry.id;
-          return entry.id;
-        };
+        const { fileNote, fileRepro } = convergedNoteFiler(lane, task, H.nowIso());
         const carriedRepros = () => (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved");
         const fileCarried = () => carriedRepros().map(fileRepro);
         const stored = ro?.stored ?? [];
@@ -7638,21 +7664,8 @@ export function registerImplTools(tools, H) {
           lane.attest.accepted_on_notes = accepted;
           lane.history[lane.history.length - 1].accepted_on_notes = accepted;
         }
-        if (unconfirmedPartial && !holdReason) {
-          const current = stored.filter((rep) => rep.status === "unresolved").map(fileRepro);
-          const earlier = fileCarried();
-          const summary = current.length ? [] : [fileNote({
-            behaviour: `${lane.attest.stance} without a confirmed reproduction`,
-            why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
-            evidence: lane.attest.evidence ?? null,
-          }).id];
-          const accepted = [...current, ...earlier, ...summary];
-          lane.attest.accepted_on_unconfirmed = true;
-          lane.attest.accepted_on_notes = accepted;
-          Object.assign(lane.history[lane.history.length - 1], { accepted_on_unconfirmed: true, accepted_on_notes: accepted });
-          task.accepted_on_unconfirmed = true;
-          H.pushEvent(s, `task ${task.id} closed on an unconfirmed ${lane.attest.stance} from ${lane.id}: filed as notes ${accepted.join(", ")}`);
-        }
+        if (unconfirmedPartial && !holdReason)
+          closeOnUnconfirmed(s, lane, task, lane.history.length - 1, stored.filter((rep) => rep.status === "unresolved"), carriedRepros(), { fileNote, fileRepro });
         let next;
         if (holdReason) {
           lane.status = "held";
@@ -10313,6 +10326,99 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  const mdCell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  const PLAN_HOLD_ANSWERS = ["back_to_plan", "accept_deviation", "return_task"];
+  const planHoldRows = (s) => s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.plan_hold_answer).map((h) => ({
+    lane: l.id, task: l.task_id, head: h.head, deviates: h.deviates, answer: h.plan_hold_answer, reason: h.reason, decision_ref: h.decision_ref, at: h.at,
+  })));
+
+  tools.answer_plan_hold = {
+    description:
+      "The operator's answer to a lane held for a plan decision (a PLAN: DEVIATES line, or no PLAN line twice). back_to_plan: task.plan_guidance gets {from_lane, head, deviates, reason, decision_ref, at}, the lane goes 'checking' ('returned' with its task, last_branch kept, at lane_iter_cap) and every later iteration prompt of the task gets a '## Return to the plan' section. accept_deviation: task.accepted_deviations gets {lane, head, deviates, reason, decision_ref, at} and the lane takes plan_hold.would ('done': task done, regression checks added and the close the hold kept back written; 'checking'; 'returned'); a later DEVIATES holds again. return_task: lane and task 'returned', last_branch kept. Each answer goes to lane.history and the task's notes, clears plan_hold, and is listed in the report's Plan holds section and close_impl_run's plan_holds. Works on a paused run without unpausing it (next then names unpause_impl_run). Refused for a lane that is not held, an unknown answer, a closed run, and auto: true (an operator answers, never --auto).",
+    schema: {
+      type: "object",
+      required: ["run_id", "lane_id", "answer", "reason", "decision_ref"],
+      properties: {
+        run_id: { type: "string" },
+        lane_id: { type: "string" },
+        answer: { type: "string", enum: PLAN_HOLD_ANSWERS },
+        reason: { type: "string", description: "the operator's words" },
+        decision_ref: { type: "string", description: "where the operator gave the answer" },
+        auto: { type: "boolean", description: "refused when true: a plan hold is answered by the operator, never under --auto" },
+      },
+    },
+    run(params) {
+      if (params.auto === true) throw new ToolError("a plan hold is answered by the operator, never under --auto");
+      H.requireString(params.reason, "reason", { max: 2000 });
+      H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+      if (!PLAN_HOLD_ANSWERS.includes(params.answer)) throw new ToolError(`answer must be one of ${PLAN_HOLD_ANSWERS.join("|")}`);
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const lane = laneOf(s, params.lane_id);
+      if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
+      const task = taskOf(s, lane.task_id);
+      const hold = lane.plan_hold;
+      const at = H.nowIso();
+      const decision = { reason: params.reason, decision_ref: params.decision_ref, at };
+      const toReturned = () => {
+        lane.status = "returned";
+        task.status = "returned";
+        task.last_branch = lane.branch;
+      };
+      let closed = null;
+      let noteText;
+      if (params.answer === "back_to_plan") {
+        (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+        if (lane.iterations >= s.lane_iter_cap) toReturned();
+        else lane.status = "checking";
+        noteText = `${lane.id} sent back to the plan by the operator: ${params.reason} (${params.decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
+      } else if (params.answer === "accept_deviation") {
+        (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+        if (hold.would === "done") {
+          closed = writeHeldClose(s, lane, task, hold);
+          lane.status = "done";
+          task.status = "done";
+          addRegressionChecks(s, task, s.wave);
+        } else if (hold.would === "returned") toReturned();
+        else lane.status = "checking";
+        noteText = `${lane.id} deviation accepted by the operator: ${params.reason} (${params.decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
+      } else {
+        toReturned();
+        noteText = `${lane.id} returned by the operator after a plan hold: ${params.reason} (${params.decision_ref})`;
+      }
+      lane.history.push({ plan_hold_answer: params.answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status });
+      note(task, s.wave, noteText);
+      delete lane.plan_hold;
+      H.pushEvent(s, `lane ${lane.id} plan hold answered ${params.answer} by the operator -> ${lane.status}`);
+      H.saveRun(s);
+      const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
+      return {
+        lane_id: lane.id,
+        task_id: task.id,
+        answer: params.answer,
+        lane_status: lane.status,
+        task_status: task.status,
+        ...(closed ? { accepted_on_notes: closed } : {}),
+        ...(params.answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
+        ...(params.answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
+        next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${next}` : next,
+      };
+    },
+  };
+
+  function writeHeldClose(s, lane, task, hold) {
+    const pending = hold.pending_close;
+    if (!pending) return null;
+    const historyAt = lane.history.findLastIndex((h) => h.plan_hold && h.snapshot === hold.head);
+    const filer = convergedNoteFiler(lane, task, H.nowIso());
+    const repros = (ids) => (ids ?? []).map((id) => (task.repros ?? []).find((rep) => rep.id === id)).filter(Boolean);
+    if (pending.kind === "unconfirmed_partial") return closeOnUnconfirmed(s, lane, task, historyAt, repros(pending.current), repros(pending.carried), filer);
+    const accepted = [...pending.filed, ...repros(pending.carried).map(filer.fileRepro)];
+    lane.attest.accepted_on_notes = accepted;
+    if (historyAt >= 0) lane.history[historyAt].accepted_on_notes = accepted;
+    return accepted;
+  }
+
   // replace_finding_check's second accepted shape: the new procedure shows the defect on the original base (the run's
   // base, or the base of the wave the task's lane was routed in) and the fix on the current merged head or on the task's
   // own lane head. A broken finding check blocks its own fix from merging (AC-14 F-018), and a done task's check may have
@@ -10658,20 +10764,19 @@ export function registerImplTools(tools, H) {
     const last = s.waves.findLast((w) => w.merge);
     const evidence = { ...last?.merge?.runtime_evidence, ...s.final_manual_evidence };
     const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
-    const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
     const rows = s.acs.map(({ ac }) => {
-      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
-      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
+      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${mdCell(s.proof_reasons[ac])} | - |`;
+      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${mdCell(revision)} |` : `| ${ac} | no proof recorded | - |`;
     });
     const dispositions = verificationDispositions(s);
     const verified = dispositions.some((o) => o.disposition === "waived")
-      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${cell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
+      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${mdCell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
       : [];
     if (verified.length === 3) verified.push("none");
     return [
       "## Proof", "",
       "Not shown locally:", "",
-      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${mdCell(why)}`) : ["none"]),
       ...verified,
       "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
     ];
@@ -10827,6 +10932,9 @@ export function registerImplTools(tools, H) {
     // the tasks that kept failing review, and where the run's wall clock went (ready-time.mjs, orchestration.mjs)
     md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
     md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
+    const holds = planHoldRows(s);
+    if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
+      ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
@@ -10903,6 +11011,7 @@ export function registerImplTools(tools, H) {
         unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
+        plan_holds: planHoldRows(s),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
           const st = OR.reviewStatus(s, t, laneDirOf(s));
