@@ -25,7 +25,7 @@ test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
-const call = D.call;
+const call = async (name, args) => D.call(name, args);
 
 let seq = 0;
 function freshDir(label) {
