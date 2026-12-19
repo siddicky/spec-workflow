@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bd3deef5271bdb2ed6c2391d4d3cc4f796725d30bbbc27835aca98bf06aab4f2",
+  "pageVersion": "sha256:ee44ff7f793d399152453a36fb72f4e1c036727b58308180ac6cc30658a43979",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
@@ -109,7 +109,7 @@
       "statement": "A rules-2 gate run uses the parent build's pinned approved recipe and records receipts with its hash; a changed recipe, even if different content is approved again, gives the gate the same refusal as the build before any Docker command.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2579-L2615",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2608-L2644",
           "version": "repo-lines-v1:sha256:d4fd82562b97b04c6013cfa643e1800fb73f183c8093e80bcfc566efa562ab79:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MzNhM2MxOTA1N2U4YTEyZDFlOWY2OTJiMjJkODUwY2VkMDhmYmY5MmNlN2Y4Nzk3ZjQ3OTNiOTQyMGFhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyM2IxMDhlODM0OGZhZTQ4Y2JkZGQ5YTlmZjg0NDdhNmRkYTgwOGE2Njc4M2NlY2JmNTc4N2VlOTJjZDE2NTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5ZTY2OGIwZWZhYmUwNTZlMWM3ZThhYjc1ZTQ2ZTMxODA0Njc4ODljYWQyMWNlZDgwMzVhNjA5NDE1MTJiNDAifQ"
         },
         {
@@ -250,27 +250,15 @@
     },
     {
       "id": "claim_e7069c997ace473390542fd341405460",
-      "statement": "P-24 pins the Claude and Antigravity manifests and Claude marketplace entry at 0.31.0 and SERVER_VERSION at 1.31.0, separately requiring stated skill floors to remain 1.29.0. Its README assertion still checks historical 0.22.0 local-proof notes; other checks cover known-issue wording, underscore aliases, preview errors outside Git, absence of red_first in tool contracts, and error.log exclusion.",
+      "statement": "P-24 pins Claude and Antigravity manifests and the Claude marketplace at package version 0.32.0 and SERVER_VERSION at 1.32.0, separately checking skill floors of 1.29.0. It still checks historical 0.22.0 local-proof notes, known-issue wording, underscore aliases, preview errors outside Git, absence of red_first, and error.log exclusion.",
       "evidence": [
         {
-          "resource": "repo://.claude-plugin/marketplace.json",
-          "version": "repo-file-v1:sha256:cd30208b8af3b413b746ad4a889ceba626ff4c959fccb9c7aa15861ca01f94a8"
-        },
-        {
-          "resource": "repo://plugins/spec-workflow/.antigravity-plugin/plugin.json",
-          "version": "repo-file-v1:sha256:5cf333ddeb9ba8a33d5c246dd4d299e0f358e7511b895726827f3cc0130b4955"
-        },
-        {
-          "resource": "repo://plugins/spec-workflow/.claude-plugin/plugin.json",
-          "version": "repo-file-v1:sha256:cdb8700b2693248b2693436851bf541e0cee947cc7493aed8f7c2b10ed422f8c"
-        },
-        {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L112-L112",
-          "version": "repo-lines-v1:sha256:87c5ce3035064ffe057ec0bac24bd2100dcb34bdc0c579eb9a55f565b421cb18:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODdjNWNlMzAzNTA2NGZmZTA1N2VjMGJhYzI0YmQyMTAwZGNiMzRiZGMwYzU3OWViOWE1NWY1NjViNDIxY2IxOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODdjNWNlMzAzNTA2NGZmZTA1N2VjMGJhYzI0YmQyMTAwZGNiMzRiZGMwYzU3OWViOWE1NWY1NjViNDIxY2IxOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzkzMjAzMjZkOWYwZjZjZjRmY2UyYzU5YjZjMzc0NTE5Y2E1OTAyYTJhNmRlZTA2ZmQwYjhjMmYyMDc4OTY0NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGNjYzQ3NzUwOWJiNzYzMDdhMzYxODJlYjdkNDQ4NTg2MDM4ZTVhNzZhNmRiZmM3NGNhZWMxMjRjMGY5NjhkNyJ9"
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:2352881de269d7fe016997ccd4b8a628e3c22346a88572cca319289fbce87a37"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs",
-          "version": "repo-file-v1:sha256:6dcd9d4c8bd34f6bb864cb6bc33db25a7a6661956d47dee5303a4c9cb22d16ca"
+          "version": "repo-file-v1:sha256:c909b17d3deeaded7cfa69b4d4ddd99ce0d65bee199f1e66fd642f2327c47ffe"
         }
       ]
     },
@@ -395,7 +383,7 @@
           "version": "repo-lines-v1:sha256:9d43afeab3665ba1f5a7a0601046be2072d686f94aa12ec8b5eaf531d396627d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjA1ODkwYzU3OWQ3YmU2OWU3ZDk4YWM0ZmY5YTZhYjkyMjhmZDFiYzU4ZWI2NjhhOWQwNDFmZjhhNGNmMTFmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWMyODExYTYzMWQzN2UxOWVkZmNmYTc5ZDAwYjE2NTZlYWUyMTA0NDk3ODdmMjQ4MjViODQ1NjNiOWExOGJiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzY4NGRmYjkzYjczZDYxYTEzZjQ0YjU4ZGMwYTZlMTc0ODZlZTFmZDYyNzRkNWFkZGM5NTI3YzQxNTA1ZjBlYyJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6450-L6479",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6464-L6493",
           "version": "repo-lines-v1:sha256:ef38ee0e1bd605a3e7a89a6f928f7176e4a32ce5c3ffca52754dbf4ac74f8e11:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyMDIwZjRkNjdlYTZlOTgzYzgwM2IzYzEzZDliNzJjYTRkMDU2M2Q2OTg2NWJiZTE2NzE2Yjk4OTg4OTk4ODUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5ODBlOTNiNmI4YWY4NzgyMDVhN2IxZjRiNTg2NmY4ZTdjMDIyYWM5NDY5YTRkZmY5MjU2NjA1ZmVhZWJkNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxNDZmZDI1ODA0OTk2NWJkMmFmZTg3ODMyMTUwMjc0ZDhhZTM4ZWU2OWQzNjg2OWVlMmZjNmE5MzRmMzhkMjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJiM2QxZTllNjYzZjAyNWJjMDU5MGU1NDA2ZmUzMzk1Y2VlYWI5MmY2ZmZkYzY2MzE1ODJmNzcxZjJkMDcyZDEifQ"
         },
         {
@@ -960,11 +948,15 @@
     },
     {
       "id": "claim_9328d7495ff14abab197afad7ec073d1",
-      "statement": "P-24 checks that the Codex root manifest and overlay match the Claude marketplace version and that the named local Codex marketplace points to the same plugin directory; it does not install the plugin.",
+      "statement": "P-24.5 checks both Codex manifests against the Claude marketplace version and verifies that the named local Codex marketplace resolves to the same plugin directory, without installing it.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99",
-          "version": "repo-lines-v1:sha256:b1600dd6e104dac647f1d2f81ad3a7e8cd8bc58581d9a7fa338f6a97b29282ef:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5NzBjMjNiZGE0YzU3ODQwMzMzMDg3Y2RlODYwM2JjYmIzMTI4MWQ2YzU5ODI5YTFkZjYzNDQ5NTM2ZDk1YTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc4ODQ2Nzg3MTVkZDU3YWUzNmU0N2Y5ODUyYmQzYjYyNDkyN2ExOTBmYmNmMjM3YmEyMDhjNDllZDhhYjIyMTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViMWVhMTVhMGY3YjFkNzc0MWMwOTJkZTgwMmQzOWZkYTQ0MzRlY2YwNWY5NDM1OGM2ZjM2OWNhOTExNmUyMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVlMmNiYzEzYzA3NDBjNDY4MDk3Zjg2NDNkOTRiZWM4MWQzOTc5NDk0YzVjYjZmZWEwNmEzMGI4YzAxNWIxOGIifQ"
+          "resource": "repo://.agents/plugins/marketplace.json",
+          "version": "repo-file-v1:sha256:b7043da98c008cc71d372c728eee5871ce97534c1f93a2ee1193ffa4737c4c9b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/release.test.mjs",
+          "version": "repo-file-v1:sha256:c909b17d3deeaded7cfa69b4d4ddd99ce0d65bee199f1e66fd642f2327c47ffe"
         }
       ]
     },
@@ -984,7 +976,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs",
-          "version": "repo-file-v1:sha256:cb7bdea7c782c207c131cc3b911ec67b78983b188cdd997483a73949ac7fe25b"
+          "version": "repo-file-v1:sha256:b4c9636c81920b7fc2e27561b3d9790386787713165e0ab8b431e21a7cdf73b9"
         }
       ]
     },
@@ -1115,7 +1107,7 @@
       "statement": "The in-process executor regression proves that a non-conflict lane with an existing diff and explicit committed:false at an unchanged head records a failed iteration despite green checks; executor exit is diagnostic, and a moved head with green checks can proceed to attestation even after a nonzero exit or a self-commit. The fixture mocks result.json, Git and state and does not run an executor; it also covers empty-diff, conflict and old-result compatibility.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L7030-L7038",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L7117-L7125",
           "version": "repo-lines-v1:sha256:c0784c31fea86333240711642965028d5704695c3f40540471a7c334b22550da:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjUzZWVmZWYyZTEzOGMyOGY5MzgxMjI4ZWNmMzdkZjk3YTIyYTI2MTExMDhhZGQ0NzJkM2E2OWVlYzQzYzZhNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDJhMmNiMjVhMTIyYjQ0MjIxYTYyMzRlYzY2MGE3YjVmYjdmOWJkZTdiM2I5ZTJiM2M1NTlhMGQ5NmZhYzczOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDgyODc4ZjU2NzA0YTkwY2FjYjYzNWJkMzE2OThkNTIzMDQzMTFmYTM1NDJjNDk3MzBlMDY2YTQ5ZDg4N2U1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDY2YTkzNzliYmNiNzI3N2ViMzRkZjZlZTljM2Y3ODQzZTU1NmEyYzY0MDM2NGI4YTBmMDJlOWFiNzg2NDMyYSJ9"
         },
         {
@@ -1241,11 +1233,11 @@
       "statement": "The dispatch integration shard uses a real dispatcher subprocess, MCP stdio server, lane runner and merge runner on legacy-rule builds, with fake executor, attester and decider; it checks process recovery and locks without running model sessions.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L372-L497",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L375-L500",
           "version": "repo-lines-v1:sha256:44b402fbc5219b4225d2bdf5b233dbc2160e367bf87726ea1faafeda965f983a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NWU5N2QzMjNmMzgzZjhhNDNiZDU3NzE2NTBkN2NhNjkyOThiYzBmZGVlZTZjMmM0ODY5M2QzNzNjNGViZTA3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkODE2ZjMwNGU2NzRhNjllYTU1ZmVmYWQwMjk5NWIwMzMyNWZjNDQ0OTMxYzkzOGFjZjg0MDg0NjMxNzVmZDkyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiYzc0YWFhMWJhYjU1NmQxNTlkMWZkNTAwOWRkYjQ3NmM0OWI2MDk2ODVkMDc0MTE5ZmZiNDExOTM4MTM1ODE5In0"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L959-L989",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L987-L1017",
           "version": "repo-lines-v1:sha256:5a39fc3c3a55f164d183233cbdcdac8ae66692b7f96c44b432c2bf28769406df:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmMzUzMjdiMGQ5ODEyOTQzMDQ1NmJhY2Q1MDFmZmVjODJiYmNkNTcxMGE5MTZhMmUzNjY4NzYxZDAxNzE5OWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUxOGNjNjM3ZGRmZGE1ZmQ2MzJhMDMxMTY4NTVkZTRiNTAzOGIwYTY3ZGM4YTQ4MzhlYTU4Mzg4YjMzZjNjNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA2MTY0ZDdjODM3ZDc5YjI0YjliZWI2ZGVhNjRhYTI1ZWI0MTk4MTFhY2I4ZGVhODRhMzNkMDg0NDkyNzY0NDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3MzliYTNlZjQxZmQ0NDYwMTMwOTAzN2M2NmUxMTRlMTk1ZTBjYTlmYzc3ZTY1MDhkNGI1YzFiMTc5NTRiYmEifQ"
         },
         {
@@ -1260,15 +1252,11 @@
     },
     {
       "id": "claim_81cebb83f71440cf83acb84963bde4eb",
-      "statement": "Dispatch regressions distinguish a mechanical stop under --no-decider from progress after scripted decisions, and verify that a pause or revoked authorization stops dispatch and two attempts at the same unresolved decision pause the run.",
+      "statement": "Dispatch regressions distinguish gate and replan stops under --no-decider from progress after scripted decisions. Pause or revoked authorization stops dispatch, and two attempts leaving the same decision pending pause the run.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L617-L681",
-          "version": "repo-lines-v1:sha256:83ce8ba9a9bd737ad15caaa78e32aa436acff65e1c20645b27f51ce9aa57e783:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZGJmMzBmZDVmMGJhZTEwZDk0OGFkZDUxMjRkYjEyNzBmMjhlZDZmOGZlZjU2MThlOTBlZTQ2ZDc5M2NkYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlYTJlYzhlMzA1MzQwNjA2YTJmZGRlYThiMTE1ZmI5NDVlMTA3Mzc5ODQyMzE3MDQwYWRkOTA3ZWE3NjVkMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0YjFlNjBiODZmMjU1YWY0OTdiZWQzMmQ4NThlZDU0ZmMyMjA0MzQzMjFiM2IwYTUyNDA3YjQ5YWRlYjY3Y2YifQ"
-        },
-        {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs#L731-L820",
-          "version": "repo-lines-v1:sha256:6cee389689b790afe3615595a4f15b1eb9bbb17c508de460f0fac640b1e37131:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlNzc2YWEwOWExODIxNDJjM2E4MTMxMGU3YjE3YzY0ZWFiNThjMzk5MjgzYTUxNjk5MTNjOWJmMTZhNjk4N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzYTlmOTdmMzIyMTlmYjk3YmE1YjdmOTBkMzgwZWNjMDY4NDA2ODQ3M2NkMDJjMjUzZjBiMmNmY2RjN2FmNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmZTc5ZGY1ODM2YmZhM2RiMDFlNmE4NjYyYzBkMjdkODIyOTlmZWIyMmY5MTBkYzc2ZDFmMTBlNTQ0NDY5NTgifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:7c1f809c45e9849654f59f31716e58ddcffe5c8337d575eabbacb9c6f6648956"
         }
       ]
     },
@@ -1421,7 +1409,7 @@
       "statement": "For missing finding or bare-command proof without an automatic check or manual procedure, the tracker can replay a cited verified definition alongside automatic checks and issue fresh target-bound evidence marked replayed_from; uncited and reproduction receipts are excluded, and rules-2 candidates must match the required environment hash.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2439-L2492",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2468-L2521",
           "version": "repo-lines-v1:sha256:9784558811ae0ce454305632577f4b990733fa7bca8a6b810784dc34906bbb8f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiMGI0YWExMjc1MjkyYzUwZDYzYTk5MWQzY2M1MDZkYzMyMWQ4ZGQwOWJlZDk5OGViMjA3YTllNWQ2N2FkNGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyYWJhMDY5M2IyMGU4YzY0MmExNzMxNzY1ZGVhZDYwMDE0ZWJmMDRkMDA3N2E5ZTIzMDk2NjgxNDY4YzM5N2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViODc3YWNkZDhjMzk4MTdlYTA2YTdlZDc2ODJjNGRhOTMzNmRjNDU5MjM2ZDE3MzBkYzY0NzJmM2M4MGJkYzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjMTFhNGE4ODRkYzM3NmQ2NmJiZjQ4Yzk2MjFmMDI2MTcyMTA3NWUyNGVlMjk1ZjlmYjk3MGYxYjRlYjZkYmYifQ"
         },
         {
@@ -1439,10 +1427,108 @@
           "version": "repo-lines-v1:sha256:f09b4e5d10e65c5d0c92a85cd615719809d790464810a850b9579205f40adbc1:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0ZTBhZWZmNWNlOWM5ZjQ0MDg2YzI0YzdjNTIwNTMxNmJiNjVhNWFmNTRiZThjY2U1NmEwMjJjYTBkM2RiOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjNmIzZTY0M2YwZjFlN2YyN2RkZWJiOTg2OGFmOGU5NGIxMWY3OTk4OTMzMzMwZGVjMWRmZjJjNzYzYmFhMGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE0MzAxYjk0OTAyYTdiZGYyMGU0ZjRiZjQwOWQ1NmEzYjUyNDMzMjdmODU4OWQxOTQ0MGE1OTg2ODQ4NTIxMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxMzdiMjBiYzJiYmQzMjY2YWM1YjJjODJmYjk2NGZlMDkyODJjNmJmZjgwYTFjYjY5NTk0MGFkZGNmM2Q0MzIifQ"
         }
       ]
+    },
+    {
+      "id": "claim_f51d483e881b417bb2a3659503913e13",
+      "statement": "The plan_adherence flag is boolean, advertised as a tracker capability, and visible in build status, the gate run and the report. Resume preserves the original setting rather than retrofitting unflagged builds.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs",
+          "version": "repo-file-v1:sha256:31a2020cb415056110548db5d13fe285aefd2954ee72c35687331a262ec19b45"
+        }
+      ]
+    },
+    {
+      "id": "claim_b8a284f5f07f47c2bd50e57f482b3376",
+      "statement": "A flagged lane holds on PLAN: DEVIATES even with FIXED, keeping the task active. A first missing PLAN line requests re-attestation and a second omission on the same head holds. Unflagged lanes do not require or act on the line.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs",
+          "version": "repo-file-v1:sha256:a356befd55ba7872dece4eaea9ad4a8fc5c7898d7e39ae6d14528eb66a1bc153"
+        }
+      ]
+    },
+    {
+      "id": "claim_4a66e2c744bf42409674c3332b468835",
+      "statement": "A held lane offers non-mechanical answer_plan_hold instead of routing or merge. Dispatch pauses the open run, points its stop record to the answer action, and starts no decider.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:7c1f809c45e9849654f59f31716e58ddcffe5c8337d575eabbacb9c6f6648956"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs",
+          "version": "repo-file-v1:sha256:a356befd55ba7872dece4eaea9ad4a8fc5c7898d7e39ae6d14528eb66a1bc153"
+        }
+      ]
+    },
+    {
+      "id": "claim_ccf66be0cfd14ac489ed6c19addaa0f9",
+      "statement": "Hold answers can retry with plan guidance, accept the pending outcome, or return the task with its branch. At the iteration cap back_to_plan returns the task but preserves guidance for its next lane.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs",
+          "version": "repo-file-v1:sha256:e1436975153842a5f0d056d7a710b9ff750e5398e8a0fc9a31a12abff3122eb3"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ef3576dca3d45e58c2928611f615da8",
+      "statement": "Hold answers require a reason and decision reference, are reflected in history and the close report, and refuse auto mode. Answering an already-paused build does not unpause it.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs",
+          "version": "repo-file-v1:sha256:e1436975153842a5f0d056d7a710b9ff750e5398e8a0fc9a31a12abff3122eb3"
+        }
+      ]
+    },
+    {
+      "id": "claim_fb6c548c4844465fa13d2b18939d43e0",
+      "statement": "Flagged EDGE blocks citing Stakes can be filed as notes rather than kept as reproductions. EXPECTED Stakes blocks and the unflagged replay remain reproductions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-notes.test.mjs",
+          "version": "repo-file-v1:sha256:b8fbd1184827498d3e4983caec445558104d3fcc124de2edc3caf8e2e86b485a"
+        }
+      ]
+    },
+    {
+      "id": "claim_2c58b2d9ec764ce1b5f39b78b9b5c6a9",
+      "statement": "Flagged gates can retain EDGE Stakes findings at lower severity with explicit downgrade evidence and allow an adopted qualifying entry to be linked as a known issue. EXPECTED and unrated findings do not get the exception, and merely being an adopted MINOR Stakes entry or a gate defect does not qualify.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs",
+          "version": "repo-file-v1:sha256:c97a685fd6d156afac7c56a89ad2ae1122887a4cf63bd142dedffe373083b253"
+        }
+      ]
+    },
+    {
+      "id": "claim_039be5fdf1f44178b2fd9bbb79a3acf4",
+      "statement": "The plan-adherence text fixtures require spec-ralph to request the flag and stop if the capability is absent, and spec-flow to document plan holds as unattended stops. These tests validate wording, not model behavior.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-adherence-docs.test.mjs",
+          "version": "repo-file-v1:sha256:47f15465383e287b9a01a903739fc22186e5cdfe65e2f544622208f5fb6ad8d7"
+        }
+      ]
+    },
+    {
+      "id": "claim_1cc8e51ecb9c49f683d129f13a491a85",
+      "statement": "The directly invoked dispatch fixture accepts a scenario-name regex and exits 1 with a diagnostic when the filter matches nothing.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch-filter.test.mjs",
+          "version": "repo-file-v1:sha256:612e81cfff2631f60c0f64ad89b6b97ce8bfd3f5c2f2169f11a6c30b35f39d75"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:7c1f809c45e9849654f59f31716e58ddcffe5c8337d575eabbacb9c6f6648956"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.10.0",
-    "at": "2026-12-18T08:12:00.281Z"
+    "at": "2026-12-19T08:11:12.915Z"
   }
 }

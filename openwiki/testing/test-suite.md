@@ -1,14 +1,14 @@
 ---
 type: testing guide
-title: Test Suite and Regression Fixtures
-description: Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.
+title: Testing the Workflow Harness
+description: Choose focused regressions for skill instructions, release packaging, lane holds, gates, and runtime proof. Distinguish offline fixture coverage from checks that need an installed CLI or live services.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
-  - id: openwiki-source-09160a15c85836458c6d2077
-    resource: repo://.claude-plugin/marketplace.json
+  - id: openwiki-source-8e7150eb410f39fb723ea62d
+    resource: repo://.agents/plugins/marketplace.json
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
   - id: openwiki-source-385e8348f9dc91e4d21d43b4
@@ -17,10 +17,6 @@ sources:
     resource: repo://orca-plugin/test/read-state.test.mjs
   - id: openwiki-source-f8f7485c982d16fb1dbda63a
     resource: repo://orca-plugin/test/worker.test.mjs
-  - id: openwiki-source-c41b5f81f895f465e3d91f01
-    resource: repo://plugins/spec-workflow/.antigravity-plugin/plugin.json
-  - id: openwiki-source-097bc59f6e3da0207b021839
-    resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
   - id: openwiki-source-0e11e55bb7db61651accf866
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-552a575d1cf79b9b27935e6c
@@ -57,6 +53,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/default-node.txt
   - id: openwiki-source-73b67a6e3c2afb3d5c13d2a9
     resource: repo://plugins/spec-workflow/review-tracker/test/deployment-snapshot-recipe-files.test.mjs
+  - id: openwiki-source-66498998e7dd6b432c3ff82c
+    resource: repo://plugins/spec-workflow/review-tracker/test/dispatch-filter.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
   - id: openwiki-source-10b3d280ad4105662b38982f
@@ -133,6 +131,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-feature-status.test.mjs
   - id: openwiki-source-bf3a45e7ac00ba10a9c09ad7
     resource: repo://plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs
+  - id: openwiki-source-413f5baab18294cafd80e713
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
+  - id: openwiki-source-a25f760e1cf19ab6062e0d23
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-docs.test.mjs
+  - id: openwiki-source-386a25964dd0a862a2a495a1
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-notes.test.mjs
+  - id: openwiki-source-ac1a3bacad6ffd49811950fc
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs
+  - id: openwiki-source-21827d0fd8c9bf6153b336e6
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs
+  - id: openwiki-source-5bff1f4a446780428253b987
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
   - id: openwiki-source-3e57ba38bbb7b26e488fb47f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs
   - id: openwiki-source-726ff348a061c998c99e61d3
@@ -221,10 +231,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
-# Test Suite and Regression Fixtures
+# Testing the Workflow Harness
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -308,6 +318,33 @@ For **unanswered reproduction flags**, start with [`ki20-ac2.test.mjs`](../../pl
 | Routing policy or replay | [`routing-policy-creation.test.mjs`](../../plugins/spec-workflow/review-tracker/test/routing-policy-creation.test.mjs) checks the shadow default (`v2`), live or unrouted default (`v1`), policy overrides, resume compatibility, and gate inheritance. [`routing-replay-reasons.test.mjs`](../../plugins/spec-workflow/review-tracker/test/routing-replay-reasons.test.mjs) verifies offline agreement for untouched decisions and detects changed fallback reasons or evidence. Use [`routing-attestation-stamps.test.mjs`](../../plugins/spec-workflow/review-tracker/test/routing-attestation-stamps.test.mjs) when changing retry floors or fixed-settings locks: a routing-off retry does not erase an earlier high floor or fixed-settings defect lock when live routing resumes. |
 | TLC input validation | [`tlc-property-preflight.test.mjs`](../../plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs) removes `Property.md` from a fixture checkout and invokes `tlc-check.sh` with fake TLC. It expects exit `2`, a `NOT CHECKED` line naming the missing file, and no fake invocation log. This proves the early refusal, not Java or model behavior; see [Property Guards](../workflows/property-guards.md). |
 
+### Plan adherence: compatibility, lane holds, and EDGE evidence
+
+Run these Node fixtures directly from the repository root; use the dispatch scenario after the table when the change also crosses the subprocess boundary.
+
+| Boundary | Focused fixture and controls |
+|---|---|
+| Creation and resume | [`plan-adherence-flag.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs) checks boolean validation, capability discovery through `list_runs`, and propagation into status, the gate run, and the report. Resume keeps the original setting; asking for the flag does not retrofit an unflagged build. |
+| Attestation to hold | [`plan-adherence-hold.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs) checks that `PLAN: DEVIATES` holds the lane with the task still active, even with `FIXED`. The first missing `PLAN` line requests re-attestation; a second omission on the same head holds. `PLAN: FOLLOWS` permits the normal verdict path, and unflagged builds neither require the line nor hold on it. On hold, `next_actions` offers non-mechanical `answer_plan_hold`, not routing or merge. |
+| Operator answer | [`plan-adherence-answer.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) uses real lane execution with a scripted executor, fake Docker, and hand-written attestations. `back_to_plan` resumes checking below the cap (or returns the task at the cap) and carries guidance into the next prompt. `accept_deviation` applies the pending outcome: `FIXED` can finish, while a `PARTIAL` that would have kept checking still does. `return_task` preserves the last branch. The answers require a reason and decision reference, appear in history and the close report, and are rejected under `auto: true`. Answering a paused hold does not unpause the build. |
+| Lane EDGE notes versus gate findings | [`plan-adherence-edge-notes.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-edge-notes.test.mjs) checks that flagged `EDGE` blocks citing Stakes can be filed as notes instead of kept reproductions, while `EXPECTED` Stakes blocks and the unflagged replay stay reproductions. At the gate, [`plan-adherence-gate-edge.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs) checks a different contract: explicit `downgrade_evidence` can retain a flagged `EDGE` Stakes `MAJOR` as a `MINOR` without holding the gate, and an adopted qualifying entry can be linked as a known issue. A deferral in the fixture also supplies a receipt. Missing downgrade evidence, `EXPECTED` or unrated findings, and unflagged runs are refusal controls; gate defects and merely adopted `MINOR` Stakes entries without a qualifying downgrade do not become eligible. |
+| Skill and README contract | [`plan-adherence-docs.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-adherence-docs.test.mjs) checks that `spec-ralph` requests the flag and stops if the capability is absent, names the operator answers and unpause step, and that `spec-flow` describes the unattended stop. These assertions check instructions, not model behavior. |
+
+```mermaid
+flowchart TD
+    Attest["Flagged lane attestation"] -->|First missing PLAN line| Retry["Request re-attestation"]
+    Retry -->|Second omission on the same head| Held["Hold lane for operator"]
+    Attest -->|DEVIATES| Held
+    Attest -->|FOLLOWS| Normal["Apply normal verdict"]
+    Held -->|back_to_plan| Guide["Carry guidance into retry or return at cap"]
+    Held -->|accept_deviation| Pending["Apply pending outcome"]
+    Held -->|return_task| Return["Return task and keep last branch"]
+```
+
+*The hold fixtures distinguish re-attestation, normal verdict handling, and the operator's three answers.*
+
+For the operator-only stop through real MCP stdio, run `node plugins/spec-workflow/review-tracker/test/dispatch.mjs '^plan hold:'`. The scenario checks that dispatch pauses the open run, leaves the hold unanswered, and starts no decider; the stop file points to `answer_plan_hold` for the held lane. The first argument to the Node fixture is a scenario-name regex, not an `RT_ONLY` shard selector. [`dispatch-filter.test.mjs`](../../plugins/spec-workflow/review-tracker/test/dispatch-filter.test.mjs) checks that a filter matching nothing reports `no scenario matches` and exits `1`.
+
 ## Study, comparison, and plan compatibility regressions
 
 These offline fixtures check parsing, archive and CLI behavior, and analysis arithmetic. A passing fixture does not qualify a real evaluator, certify a corpus as fresh, or measure reviewer performance. For the operator workflow, see [Experiment Capture](../operations/experiment-capture.md).
@@ -374,7 +411,7 @@ Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to che
 
 P-25 uses real tracker/runner paths and Git, scripted executors, canned attestation and review output, and fake `docker` on `PATH`. It proves that the build lifecycle enforces and reports the simulated deployment evidence, not that a real service started or that a model found the right defects.
 
-[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. It pins the Claude and Antigravity manifests and the Claude marketplace entry to `0.31.0`, and `SERVER_VERSION` to `1.31.0`. It also requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
+[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. Run it directly with `node plugins/spec-workflow/review-tracker/test/release.test.mjs`. P-24.5 pins the Claude and Antigravity manifests and the Claude marketplace entry to package version `0.32.0`, and separately pins the tracker’s `SERVER_VERSION` to `1.32.0`. [The same assertion](../../plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99) requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
 
 For a runtime packaging check, the [`launcher` shard](../../plugins/spec-workflow/review-tracker/test/launcher.sh) starts the commands from `.mcp.json`, checks tool discovery and clean startup, and compares the initialization version to `SERVER_VERSION` read from source. The opt-in Codex smoke test uses an installed `codex` CLI and temporary homes, not just manifest reads:
 
@@ -386,7 +423,7 @@ It installs from the local marketplace, discovers the skills and both MCP server
 
 [`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) reads `SERVER_VERSION` from `server/review-tracker.mjs` and compares it with stdio `list_runs`, rather than duplicating the release literal. It checks [PR Review](../workflows/pr-review.md) prompt skeletons and placeholder refusals, and assigns a lane in a fixture PR-head repo. There is no deployment: the test exercises missing-evidence refusals, the operator-ruling exception, and a receipt-free PR `CONFIRM` that is stored as `read` and counts for no evidenced confirmation. Citing a nonexistent receipt still fails.
 
-[`skill-text.test.mjs`](../../plugins/spec-workflow/review-tracker/test/skill-text.test.mjs) checks wording in context: `Project state` follows `Goal` and blocks approval in both the entity block and the later instruction; every plan step gets `Builds on:` and preview warnings or problems block the approval offer; property-pin instructions move out of interview and plan; and the guard row requires a `complete` build and a rooted guards-file path. The final brief must actually offer guard, which starts only on the operator's Go. Separate pins in this **file** also cover 0.23.0: `/spec-environment` writes only on **Write it** and approves through the trial, while `spec-flow` only offers it and `spec-ralph` never writes or approves a recipe.
+[`skill-text.test.mjs`](../../plugins/spec-workflow/review-tracker/test/skill-text.test.mjs) checks wording in context: `Project state` follows `Goal` and blocks approval in both the entity block and the later instruction; every plan step gets `Builds on:` and preview warnings or problems block the approval offer; property-pin instructions move out of interview and plan; and the guard row requires a `complete` build and a rooted guards-file path. The final brief must actually offer guard, which starts only on the operator's Go. Run this file directly for skill copy changes. Its `P-25.1` and `P-25.2` are 0.23.0 text contracts, not the P-25 lifecycle checks in `realign-e2e.test.mjs`: `/spec-environment` writes only on **Write it** and approves through the trial, while `spec-flow` only offers it and `spec-ralph` never writes or approves a recipe.
 
 The same file pins the plan-stage service-status wording: research read-only before asking, include the findings in the question, wait for approval before messaging colleagues, and treat the operator's answer as authoritative. Its negative controls reverse that order or authority, permit premature messages, or let paid lanes run before the status rows are settled.
 
