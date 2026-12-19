@@ -1,0 +1,297 @@
+import crypto from "node:crypto";
+import MarkdownIt from "markdown-it";
+import YAML from "yaml";
+
+const MD = new MarkdownIt({ html: true });
+const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
+const LONE_CR = "\uE000";
+const LINE_END_RE = /\r?\n/;
+const BULLET_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s+([^\n]*)$/;
+const AC_LINE_RE = /^\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i;
+const RAW_AC_RE = /^\s*ac\s*:\s*["']?(AC-\d+)["']?\s*(?:#.*)?$/m;
+const AC_ID_RE = /^AC-\d+$/;
+const ASSUME_ID_RE = /^A-\d+$/;
+const ALLOWED_KEYS = new Set(["ac", "requires", "ensures", "invariants", "assumes", "verify"]);
+const CLAUSE_SECTIONS = [
+  ["requires", /^R\d+$/, "R"],
+  ["ensures", /^E\d+$/, "E"],
+  ["invariants", /^I\d+$/, "I"],
+];
+const PROPERTY_PREFIX_RE = /^\[\s*property\s*:\s*[\w-]*\s*\]\s*/i;
+const CITE_BRACKET_RE = /^\[\s*(AC-\d+\.[REI]\d+(?:\s*,\s*AC-\d+\.[REI]\d+)*)\s*\]\s*([\s\S]*)$/;
+
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function stripListMarker(line) {
+  const m = BULLET_RE.exec(String(line ?? ""));
+  return m ? m[1] : String(line ?? "");
+}
+
+function parseMarkdown(lines) {
+  const src = lines.map((l) => String(l ?? ""));
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), {});
+  const visible = [...src];
+  const find = (str, from, end) => {
+    for (let l = from.l; l < end && l < visible.length; l++) {
+      const i = visible[l].indexOf(str, l === from.l ? from.c : 0);
+      if (i >= 0) return { l, c: i };
+    }
+    return null;
+  };
+  let row = null;
+  for (const t of tokens) {
+    if (t.type === "tr_open") row = t.map;
+    if (HIDDEN_BLOCKS.has(t.type) && t.map) {
+      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) visible[i] = "";
+      continue;
+    }
+    if (t.type !== "inline" || !t.children?.some((c) => c.type === "html_inline")) continue;
+    const [start, end] = t.map ?? row ?? [];
+    if (start === undefined) continue;
+    const before = visible.slice(start, end);
+    let at = { l: start, c: 0 };
+    for (const c of t.children) {
+      if (c.type === "code_inline") {
+        const open = find(c.markup, at, end);
+        if (!open) continue;
+        const close = find(c.markup, { l: open.l, c: open.c + c.markup.length }, end);
+        at = close ? { l: close.l, c: close.c + c.markup.length } : { l: open.l, c: open.c + c.markup.length };
+        continue;
+      }
+      if (c.type !== "html_inline") continue;
+      const frags = c.content.replaceAll(LONE_CR, "\r").split("\n");
+      const first = find(frags[0], at, end);
+      if (!first) continue;
+      if (frags.length === 1) {
+        visible[first.l] = visible[first.l].slice(0, first.c) + visible[first.l].slice(first.c + frags[0].length);
+        at = first;
+        continue;
+      }
+      const lastL = first.l + frags.length - 1;
+      if (lastL >= end) continue;
+      const last = frags[frags.length - 1];
+      const j = visible[lastL].indexOf(last);
+      if (j < 0) continue;
+      visible[first.l] = visible[first.l].slice(0, first.c);
+      for (let l = first.l + 1; l < lastL; l++) visible[l] = "";
+      const prefix = visible[lastL].match(/^[\s>]*/)[0];
+      visible[lastL] = prefix + visible[lastL].slice(j + last.length);
+      at = { l: lastL, c: prefix.length };
+    }
+    for (let l = start; l < end; l++) {
+      if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
+    }
+  }
+  return { tokens, visible };
+}
+
+function extractAcs(tokens, visible) {
+  const heads = [];
+  tokens.forEach((t, i) => {
+    if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i);
+  });
+  const acs = [];
+  const seen = new Set();
+  for (let k = 0; k < heads.length; k++) {
+    const i = heads[k];
+    const heading = tokens[i + 1]?.content.replaceAll(LONE_CR, "\r").trim().toLowerCase();
+    if (heading !== "acceptance criteria") continue;
+    const next = heads[k + 1];
+    const from = tokens[i].map[1];
+    const to = next === undefined ? visible.length : tokens[next].map[0];
+    for (const line of visible.slice(from, to)) {
+      const m = stripListMarker(line).match(AC_LINE_RE);
+      if (!m) continue;
+      const id = m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1");
+      if (!seen.has(id)) {
+        seen.add(id);
+        acs.push(id);
+      }
+    }
+  }
+  return acs;
+}
+
+function formatYamlError(err) {
+  return String(err?.message ?? err)
+    .split(LINE_END_RE)
+    .map((l) => l.trim())
+    .filter((l) => l && !/^\^+$/.test(l))
+    .join(" ");
+}
+
+function rawAcHint(text, blockNum) {
+  const m = RAW_AC_RE.exec(text);
+  return m ? { label: m[1], ac: m[1] } : { label: `block ${blockNum}`, ac: null };
+}
+
+export function parseSpecContracts(specText) {
+  const lines = String(specText ?? "").split(LINE_END_RE);
+  const { tokens, visible } = parseMarkdown(lines);
+  const acs = extractAcs(tokens, visible);
+  const acSet = new Set(acs);
+  const contracts = {};
+  const problems = [];
+  const seenAcs = new Set();
+
+  let blockNum = 0;
+  for (const token of tokens) {
+    if (token.type !== "fence" || token.info.trim() !== "contract") continue;
+    blockNum += 1;
+    const body = token.content.replaceAll(LONE_CR, "\r");
+
+    let raw;
+    try {
+      raw = YAML.parse(body, { uniqueKeys: true });
+    } catch (err) {
+      const { label, ac } = rawAcHint(body, blockNum);
+      if (ac) {
+        if (seenAcs.has(ac)) delete contracts[ac];
+        seenAcs.add(ac);
+      }
+      problems.push(`${label}: invalid YAML: ${formatYamlError(err)}`);
+      continue;
+    }
+
+    if (!isPlainObject(raw)) {
+      problems.push(`block ${blockNum}: contract block must be a YAML mapping`);
+      continue;
+    }
+
+    const validAc = typeof raw.ac === "string" && AC_ID_RE.test(raw.ac);
+    const ac = validAc ? raw.ac : null;
+    const label = ac ?? `block ${blockNum}`;
+    const blockProblems = [];
+
+    if (!validAc) {
+      blockProblems.push(`${label}: missing or invalid ac (expected AC-<n>)`);
+    } else {
+      if (!acSet.has(ac)) blockProblems.push(`${ac}: not an AC of the spec`);
+      if (seenAcs.has(ac)) {
+        blockProblems.push(`${ac}: duplicate contract block`);
+        delete contracts[ac];
+      }
+      seenAcs.add(ac);
+    }
+
+    for (const key of Object.keys(raw)) {
+      if (!ALLOWED_KEYS.has(key)) blockProblems.push(`${label}: unknown key ${key}`);
+    }
+
+    const sections = { requires: {}, ensures: {}, invariants: {} };
+    for (const [name, idRe, prefix] of CLAUSE_SECTIONS) {
+      const val = raw[name];
+      if (val === undefined || val === null) continue;
+      if (!isPlainObject(val)) {
+        blockProblems.push(`${label}: ${name} must be a mapping`);
+        continue;
+      }
+      for (const [cid, text] of Object.entries(val)) {
+        if (!idRe.test(cid)) {
+          blockProblems.push(`${label}: invalid clause id ${cid} in ${name} (expected ${prefix}<n>)`);
+          continue;
+        }
+        if (typeof text !== "string" || !text.trim()) {
+          blockProblems.push(`${label}: ${name}.${cid} must be non-empty text`);
+          continue;
+        }
+        sections[name][cid] = text.trim();
+      }
+    }
+
+    const assumes = [];
+    if (raw.assumes !== undefined && raw.assumes !== null) {
+      if (!Array.isArray(raw.assumes)) {
+        blockProblems.push(`${label}: assumes must be a list of A-<n> ids`);
+      } else {
+        for (const item of raw.assumes) {
+          if (typeof item !== "string" || !ASSUME_ID_RE.test(item)) {
+            blockProblems.push(`${label}: invalid assumes id ${JSON.stringify(item)} (expected A-<n>)`);
+          } else {
+            assumes.push(item);
+          }
+        }
+      }
+    }
+
+    const verify = {};
+    if (raw.verify !== undefined && raw.verify !== null) {
+      if (!isPlainObject(raw.verify)) {
+        blockProblems.push(`${label}: verify must be a mapping`);
+      } else {
+        for (const [cid, mode] of Object.entries(raw.verify)) {
+          if (!Object.hasOwn(sections.ensures, cid) && !Object.hasOwn(sections.invariants, cid)) {
+            blockProblems.push(`${label}: verify entry ${cid} does not name an ensures or invariant clause`);
+          } else if (mode !== "review") {
+            blockProblems.push(`${label}: verify entry ${cid} must be "review"`);
+          } else {
+            verify[cid] = "review";
+          }
+        }
+      }
+    }
+
+    if (Object.keys(sections.ensures).length === 0 && Object.keys(sections.invariants).length === 0) {
+      blockProblems.push(`${label}: contract must declare at least one ensures or invariant clause`);
+    }
+
+    if (blockProblems.length) {
+      problems.push(...blockProblems);
+    } else {
+      contracts[ac] = {
+        ac,
+        requires: sections.requires,
+        ensures: sections.ensures,
+        invariants: sections.invariants,
+        assumes,
+        verify,
+      };
+    }
+  }
+
+  const missing = acs.filter((ac) => !seenAcs.has(ac));
+  return { acs, contracts, missing, problems };
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function contractSha256(contracts) {
+  return crypto.createHash("sha256").update(canonicalJson(contracts ?? {})).digest("hex");
+}
+
+function numericSuffixOrder(prefixRe) {
+  return (a, b) => {
+    const na = Number(String(a).replace(prefixRe, ""));
+    const nb = Number(String(b).replace(prefixRe, ""));
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return String(a).localeCompare(String(b));
+  };
+}
+
+const acOrder = numericSuffixOrder(/^AC-/i);
+const clauseOrder = numericSuffixOrder(/^[REI]/i);
+
+export function obligationIds(contracts) {
+  const ids = [];
+  for (const ac of Object.keys(contracts ?? {}).sort(acOrder)) {
+    const c = contracts[ac];
+    if (!c) continue;
+    for (const id of Object.keys(c.ensures ?? {}).sort(clauseOrder)) ids.push(`${ac}.${id}`);
+    for (const id of Object.keys(c.invariants ?? {}).sort(clauseOrder)) ids.push(`${ac}.${id}`);
+  }
+  return ids;
+}
+
+export function pinCitations(pinText) {
+  const afterProp = String(pinText ?? "").trim().replace(PROPERTY_PREFIX_RE, "");
+  const m = CITE_BRACKET_RE.exec(afterProp);
+  if (!m) return { cites: [], rest: afterProp };
+  return { cites: m[1].split(/\s*,\s*/), rest: m[2].trim() };
+}
