@@ -349,3 +349,12 @@ test("pinLines preserves order, duplicates, property markers and continuations w
     unknown: [],
   });
 });
+
+test("nonexistent spec path exits 2 with cannot read on stderr", () => {
+  const missingSpec = path.join(HERE, "nonexistent-spec.md");
+  const anyPlan = path.join(HERE, "any-plan.md");
+  const res = spawnSync(process.execPath, [CHECK_BIN, missingSpec, anyPlan], { encoding: "utf8" });
+  assert.equal(res.status, 2);
+  assert.equal(res.stdout, "");
+  assert.ok(res.stderr.includes("cannot read"));
+});
