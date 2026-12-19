@@ -42,8 +42,8 @@ const retryVerificationOutside = async (run) => {
   return call("record_wave_merge", { run_id: run.run_id });
 };
 
-test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obligations, next hint adds no action, repair wave clears and completes", async () => {
-  const dir = freshDir("p71-p73");
+async function setupFailingMergeBuild(label) {
+  const dir = freshDir(label);
   const claims = ["AC-1", "AC-2", "P-1.1", "P-1.2", "P-2.1"];
   installFakeDocker(dir, { exec: execRules(claims) });
   const repo = makeRepo(dir, "repo", { stateDir });
@@ -98,12 +98,19 @@ test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obl
     await retryVerificationOutside(run);
   }
   D.gateOpen(run);
+  return run;
+}
 
+test("P-7.1 failing merge refuses complete listing violated obligations", async () => {
+  const run = await setupFailingMergeBuild("p71-fail");
   const err = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
   assert.match(err, /contract obligations outstanding:/);
   assert.match(err, /AC-1\.E1 \(violated\)/);
   assert.match(err, /AC-1\.I1 \(violated\)/);
+});
 
+test("P-7.2 failing merge adds one contract obligations next hint that produces no next_actions", async () => {
+  const run = await setupFailingMergeBuild("p72-hint");
   const stFail = await call("impl_status", { run_id: run.run_id });
   const contractHints = stFail.next.filter((h) => h.startsWith("contract obligations outstanding:"));
   assert.equal(contractHints.length, 1, JSON.stringify(stFail.next));
@@ -119,7 +126,10 @@ test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obl
     stFail.next_actions,
     OR.nextActions(run.run_id, withoutContract),
   );
+});
 
+test("P-7.3 repair wave clears contract obligations blocker and complete succeeds", async () => {
+  const run = await setupFailingMergeBuild("p73-repair");
   const repairTask = read(run.state_file).tasks.find((t) => t.source === "verification" && t.status === "pending");
   assert.ok(repairTask, "failing merge created a verification repair task");
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: repairTask.id }] });

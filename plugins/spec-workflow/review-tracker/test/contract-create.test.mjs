@@ -229,8 +229,8 @@ test("P-2.5 an older run with no contract key resumes cleanly with empty obligat
   assert.equal(routed.routed, true);
 });
 
-test("P-4.1 and P-4.2 contracted build stores snapshot, sha256, obligations, satisfies on merge and writes report section", async () => {
-  const dir = freshDir("p41");
+async function setupSingleAcBuild(label) {
+  const dir = freshDir(label);
   const claims = ["AC-1", "P-1.1", "P-1.2"];
   installFakeDocker(dir, { exec: execRules(claims) });
   const repo = makeRepo(dir, "repo", { stateDir });
@@ -286,6 +286,11 @@ test("P-4.1 and P-4.2 contracted build stores snapshot, sha256, obligations, sat
   const expectedSha = sha256(expectedCanonical);
 
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, runtime: runtimeFor(claims) });
+  return { run, specFile, cmd, expectedSnapshot, expectedSha };
+}
+
+test("P-4.1 contracted build stores snapshot, sha256 and pending obligations before merge", async () => {
+  const { run, specFile, cmd, expectedSnapshot, expectedSha } = await setupSingleAcBuild("p41");
   const disk = read(run.state_file);
   assert.deepEqual(disk.contract.snapshot, expectedSnapshot);
   assert.equal(disk.contract.sha256, expectedSha);
@@ -309,6 +314,10 @@ test("P-4.1 and P-4.2 contracted build stores snapshot, sha256, obligations, sat
   assert.deepEqual(i1.checker, [cmd, "receipt:AC-1"]);
   assert.deepEqual(i1.assumptions, ["A-1"]);
   assert.equal(i1.status, "pending");
+});
+
+test("P-4.2 merge satisfies obligations with machine evidence and writes report section at close", async () => {
+  const { run, cmd } = await setupSingleAcBuild("p42");
 
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const { lane, rec } = await iterateOutside(run, "T-1", "mkdir -p src && echo ok > src/a.mjs");
