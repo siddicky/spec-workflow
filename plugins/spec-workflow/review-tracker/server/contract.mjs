@@ -19,12 +19,23 @@ const CLAUSE_SECTIONS = [
 ];
 const PROPERTY_PREFIX_RE = /^\[\s*property\s*:\s*[\w-]*\s*\]\s*/i;
 const CITE_BRACKET_RE = /^\[\s*(AC-\d+\.[REI]\d+(?:\s*,\s*AC-\d+\.[REI]\d+)*)\s*\]\s*([\s\S]*)$/;
+const PIN_LINE_RE = /^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i;
+const PIN_ID_RE = /^P-(\d+)\.(\d+)$/;
+const PIN_PROPERTY_RE = /^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i;
+const PIN_COVERS_RE = /^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i;
+const PIN_NO_TEST_RE = /^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i;
+const IN_TRACE_TABLE = Symbol("inTraceTable");
+const UNMAPPED_DISPOSITION = "block: approved postcondition not discharged";
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-function stripListMarker(line) {
+function listItemText(line) {
   const m = BULLET_RE.exec(String(line ?? ""));
-  return m ? m[1] : String(line ?? "");
+  return m ? m[1] : null;
+}
+
+function stripListMarker(line) {
+  return listItemText(line) ?? String(line ?? "");
 }
 
 function parseMarkdown(lines) {
@@ -294,4 +305,134 @@ export function pinCitations(pinText) {
   const m = CITE_BRACKET_RE.exec(afterProp);
   if (!m) return { cites: [], rest: afterProp };
   return { cites: m[1].split(/\s*,\s*/), rest: m[2].trim() };
+}
+
+function extractH2Sections(tokens, visible) {
+  const heads = [];
+  tokens.forEach((t, i) => {
+    if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i);
+  });
+  const out = {};
+  for (let k = 0; k < heads.length; k++) {
+    const i = heads[k];
+    const next = heads[k + 1];
+    const from = tokens[i].map[1];
+    const to = next === undefined ? visible.length : tokens[next].map[0];
+    const name = tokens[i + 1]?.content.replaceAll(LONE_CR, "\r").trim().toLowerCase() ?? "";
+    out[name] = visible.slice(from, to);
+  }
+  return out;
+}
+
+function sectionMatching(secs, pred) {
+  const key = Object.keys(secs).find(pred);
+  return key ? secs[key] : null;
+}
+
+function splitTableRow(line) {
+  const t = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "\\" && t[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (t[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += t[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTraceTableAcNums(lines) {
+  const nums = new Set();
+  for (const line of lines ?? []) {
+    if (!/^\s*\|/.test(line)) continue;
+    const cells = splitTableRow(line);
+    if (cells.length < 3 || /^:?-{2,}:?$/.test(cells[0]) || /^ac$/i.test(cells[0])) continue;
+    const m = cells[0].replace(/[`*]/g, "").trim().match(/^AC-?(\d+)/i);
+    if (m) nums.add(Number(m[1]));
+  }
+  return nums;
+}
+
+export function pinLines(planText) {
+  const lines = String(planText ?? "").split(LINE_END_RE);
+  const { tokens, visible } = parseMarkdown(lines);
+  const secs = extractH2Sections(tokens, visible);
+  const pinSection = sectionMatching(secs, (k) => /^pins\b/.test(k));
+  if (!pinSection) return [];
+  const traceNums = parseTraceTableAcNums(sectionMatching(secs, (k) => k.includes("ac trace")));
+
+  const pins = [];
+  let last = null;
+  for (const line of pinSection) {
+    const pm = stripListMarker(line).match(PIN_LINE_RE);
+    if (pm) {
+      last = null;
+      const id = pm[1].toUpperCase().replace(/\.+$/, "");
+      const im = id.match(PIN_ID_RE);
+      const text = pm[2].replace(/^[*_`\s]+/, "").trim();
+      const km = text.match(PIN_PROPERTY_RE);
+      const body = km && im ? km[2].trim() : text;
+      if (!im || !body) continue;
+      const entry = { id, text };
+      Object.defineProperty(entry, IN_TRACE_TABLE, {
+        value: traceNums.has(Number(im[1])),
+        enumerable: false,
+      });
+      pins.push((last = entry));
+      continue;
+    }
+    if (last && PIN_COVERS_RE.test(line)) continue;
+    if (PIN_NO_TEST_RE.test(stripListMarker(line))) {
+      last = null;
+      continue;
+    }
+    if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) {
+      last.text += ` ${line.trim()}`;
+    } else {
+      last = null;
+    }
+  }
+  return pins;
+}
+
+export function contractCoverage(contracts, pins) {
+  const known = new Set();
+  for (const [ac, c] of Object.entries(contracts ?? {})) {
+    if (!c) continue;
+    for (const id of Object.keys(c.requires ?? {})) known.add(`${ac}.${id}`);
+    for (const id of Object.keys(c.ensures ?? {})) known.add(`${ac}.${id}`);
+    for (const id of Object.keys(c.invariants ?? {})) known.add(`${ac}.${id}`);
+  }
+
+  const covered = new Set();
+  const unknown = [];
+  const seenIds = new Set();
+
+  for (const pin of pins ?? []) {
+    if (!pin || typeof pin.id !== "string") continue;
+    const isDuplicate = seenIds.has(pin.id);
+    seenIds.add(pin.id);
+    const inTrace = pin[IN_TRACE_TABLE] !== false;
+    const retained = !isDuplicate && inTrace;
+
+    const { cites } = pinCitations(pin.text);
+    for (const cite of cites) {
+      if (!known.has(cite)) {
+        unknown.push({ pin: pin.id, cite });
+      } else if (retained) {
+        covered.add(cite);
+      }
+    }
+  }
+
+  const unmapped = obligationIds(contracts)
+    .filter((id) => !covered.has(id))
+    .map((id) => ({ id, disposition: UNMAPPED_DISPOSITION }));
+
+  return { unmapped, unknown };
 }
