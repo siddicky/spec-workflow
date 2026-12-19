@@ -1,6 +1,6 @@
 ---
 name: spec-ralplan
-description: "Turns an approved .claude/specs spec into an implementation plan that survives adversarial multi-model review, then asks the user to approve it. It makes paid lane calls, so it runs only on /spec-ralplan or when spec-flow invokes it after the operator's go-ahead, never on Claude's own judgment."
+description: "Turns an approved .claude/specs spec into an implementation plan that survives adversarial multi-model review, then asks the user to approve it. It makes paid lane calls, so it runs only on /spec-ralplan or when spec-flow invokes it after the operator's go-ahead, never on the agent's own judgment."
 argument-hint: "<spec path> [--auto | --no-auto] [--mode advisory|combo|adversary|light] [--lanes a:role,b:role] [--cycles N] [--resume RUN_ID] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---

@@ -1,6 +1,6 @@
 ---
 name: spec-ralph
-description: "Implements an approved /spec-ralplan plan as a persistent ralph loop: waves of concurrent lanes, each in its own git worktree, routed by rules, merged and gate-reviewed every wave. It makes paid lane calls and runs executors with a full shell, so it runs only on /spec-ralph or when spec-flow invokes it after the operator's go-ahead, never on Claude's own judgment."
+description: "Implements an approved /spec-ralplan plan as a persistent ralph loop: waves of concurrent lanes, each in its own git worktree, routed by rules, merged and gate-reviewed every wave. It makes paid lane calls and runs executors with a full shell, so it runs only on /spec-ralph or when spec-flow invokes it after the operator's go-ahead, never on the agent's own judgment."
 argument-hint: "<plan path> [--auto | --no-auto] [--light] [--gate-lanes a:role,b:role] [--max-lanes N] [--wave-cap N] [--workspace <root>] [--unattended] [--replan-after N] [--repro-handoff on|off] [--repro-citations on|off] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---

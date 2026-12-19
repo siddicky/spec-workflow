@@ -1,6 +1,6 @@
 ---
 name: spec-guard
-description: "Checks the edge cases a build shipped with. After a spec-ralph build closed `complete`, it takes the known issues the operator picks, states each as a rule with bounds and a broken configuration (a small TLA+ model), runs the model checker through the recording script, and writes the result into the guards file beside the spec and the entry's Status in the known-issues file. A failure is offered as a fix spec through spec-flow. It runs the checker and may use Java or Docker, so it runs only on /spec-guard or when spec-flow starts it after the operator's go-ahead, never on Claude's own judgment. Not part of a build and never a gate: shipping stays the operator's call."
+description: "Checks the edge cases a build shipped with. After a spec-ralph build closed `complete`, it takes the known issues the operator picks, states each as a rule with bounds and a broken configuration (a small TLA+ model), runs the model checker through the recording script, and writes the result into the guards file beside the spec and the entry's Status in the known-issues file. A failure is offered as a fix spec through spec-flow. It runs the checker and may use Java or Docker, so it runs only on /spec-guard or when spec-flow starts it after the operator's go-ahead, never on the agent's own judgment. Not part of a build and never a gate: shipping stays the operator's call."
 ---
 
 # spec-guard

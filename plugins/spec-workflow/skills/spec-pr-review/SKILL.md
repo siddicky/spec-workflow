@@ -1,6 +1,6 @@
 ---
 name: spec-pr-review
-description: "Reviews someone else's pull request with tracked model lanes: Claude lanes search the diff from separate angles, Codex verifies the PR's own claims and cross-examines every finding, each must-fix is reproduced on a local deployment of the PR head, and the review goes to the draft queue for the operator to send. It makes paid lane calls, so it runs only on /spec-pr-review or when spec-flow routes a PR review here after the operator's go-ahead, never on Claude's own judgment. Not for the operator's own PRs (use /code-review or spec-deep-dive) or for fixing a PR (hand the findings to /spec-interview afterwards)."
+description: "Reviews someone else's pull request with tracked model lanes: Claude lanes search the diff from separate angles, Codex verifies the PR's own claims and cross-examines every finding, each must-fix is reproduced on a local deployment of the PR head, and the review goes to the draft queue for the operator to send. It makes paid lane calls, so it runs only on /spec-pr-review or when spec-flow routes a PR review here after the operator's go-ahead, never on the agent's own judgment. Not for the operator's own PRs (use /code-review or spec-deep-dive) or for fixing a PR (hand the findings to /spec-interview afterwards)."
 argument-hint: "<PR url | owner/repo#N | N> [--lanes a:role:lens,...] [--search-model <id>] [--event comment|request-changes|approve] [--no-deploy] [--resume RUN_ID] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---

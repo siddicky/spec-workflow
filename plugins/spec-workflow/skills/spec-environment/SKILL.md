@@ -1,6 +1,6 @@
 ---
 name: spec-environment
-description: "Creates or revises a repo's environment recipe (the repo's .spec-ralph/environment.json): surveys the repo, drafts an inline Compose recipe, shows it to the operator, writes it on their answer, checks it, runs it once on the host and in containers, and approves it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers, so it runs only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on Claude's own judgment and never from inside a build. Not for editing a recipe to make a build pass."
+description: "Creates or revises a repo's environment recipe (the repo's .spec-ralph/environment.json): surveys the repo, drafts an inline Compose recipe, shows it to the operator, writes it on their answer, checks it, runs it once on the host and in containers, and approves it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers, so it runs only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on the agent's own judgment and never from inside a build. Not for editing a recipe to make a build pass."
 argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--auto | --no-auto] [--verification [--feature <id>] [--maintain]]"
 ---
 

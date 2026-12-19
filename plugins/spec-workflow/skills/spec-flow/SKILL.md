@@ -67,24 +67,18 @@ When it is single-repo and a workspace exists above the cwd, still read `claims`
 
 ## 1b. Flags and features: ask on every run
 
-On every spec-flow invocation, a resume included, ask the operator which optional flags and features to turn on for this run, after the target and repos are resolved (sections 1 and 1a) and before the first checkpoint brief. Ask once per invocation, not per stage; the answers hold for every stage this invocation runs and go into each brief and each `Next:` line. Flags already given on the command line or saved with `/spec-settings` are shown as on, and the operator can turn them off here.
+On every spec-flow invocation, a resume included, ask the operator which optional flags and features to turn on, after the target and repos are resolved (sections 1 and 1a) and before the first checkpoint brief. Ask once per invocation, not per stage; the answers hold for every stage this invocation runs and go into each brief and each `Next:` line. Flags given on the command line or saved with `/spec-settings` show as already on, and the operator can turn them off here. Nothing is on unless the operator picks it or already set it.
 
-Ask with one `AskUserQuestion` call, `multiSelect: true`, with only the groups that apply to the stages ahead (at most four questions, four options each; leave out options that cannot apply, such as `--light` for a multi-repo plan or `--deep-dive` for a target that is already a spec). Every option says what it costs. Recommended state is the defaults below; nothing is on unless the operator picks it.
+Ask with one `AskUserQuestion` call: four questions at most, `multiSelect: true`, four options each, and only the questions and options that apply to the stages still ahead (no `--light` for a multi-repo plan, no `--deep-dive` for a target that is already a spec). Each option says what it costs. An option that needs a value (a number, a manifest path) gets a follow-up question for the value once it is picked.
 
-| Group | Option (flag or feature) | Default | Stage | What it costs or changes |
-|---|---|---|---|---|
-| Path | `--deep-dive` | off | 0 | Three read-only hypothesis lanes before the spec (paid). |
-| Path | `--light` | off | 2, 3 | One review lane per stage and per wave; single repo, small specs only. |
-| Review | `--mode combo` or `adversary`, `--lanes`, `--cycles N` | `adversary`, 3 cycles | 2 | More or fewer plan-review lanes and cycles (paid). |
-| Review | Attack gate lane (`--gate-lanes ...,codex-attack:attack`), `light_gate_max_lines 0` | off | 3 | A full gate with an attack lane on every landed wave (paid). |
-| Build | `--unattended` | off | 3 | A dispatcher continues the build with paid headless sessions; still asked again with Go (section 3). |
-| Build | `--repro-handoff off`, `--repro-citations off`, `--replan-after N`, `--wave-cap N`, `--max-lanes N` | on, on, 2, 8, plan's | 3 | Turns off attester-written reproductions, changes the replan streak, caps waves or lanes. |
-| Lanes | Muse or Grok review lanes, effort routing (`/spec-settings`), `executor_timeout_sec` | off | 2, 3 | Extra vendors or per-turn effort; extra cost. |
-| Measurement | `--experiment <manifest>`, `--review-policy reduced` with `--review-boundary-interval N` | off | 2, 3 | Capture for a study, or a reduced review policy (opt-in, section 3a and 7). |
+1. **Path and review:** `--deep-dive` (three paid read-only lanes before the spec) · `--light` (one review lane per stage and per wave; single repo, small specs) · `--mode combo` (more plan-review lanes, paid) · an attack lane on every wave gate (`--gate-lanes …,codex-attack:attack` with `light_gate_max_lines: 0`, paid).
+2. **Build:** `--unattended` (a dispatcher continues with paid headless sessions; still asked again with Go, section 3) · `--repro-handoff off` · `--repro-citations off` · change the caps (`--wave-cap N`, default 8; `--max-lanes N`; `--replan-after N`, default 2).
+3. **Lanes and effort:** Muse or Grok review lanes (`--lanes`, `--gate-lanes`) · effort-only routing from `/spec-settings` · more or fewer plan-review cycles (`--cycles N`, default 3).
+4. **Measurement:** `--experiment <manifest>` (sections 3a) · `--review-policy reduced` with `--review-boundary-interval N` (section 7).
 
-Some features stay outside this question because they are their own stages or need the operator's own words: `/spec-environment --verification`, `/spec-guard`, the TypeSafe test-edit review (needs a key in `/spec-settings`), and unprovable or preflight-bypass reasons. Mention them in the brief when they apply. `monotonic_gate` and `plan_adherence` are not options: every new run passes both.
+On a resume, what the open run fixed at creation (its lane roster, experiment enrollment, monotonic gate and plan adherence) is shown, not offered; only settings for stages not yet started take new picks. `monotonic_gate` and `plan_adherence` are never options: every new run passes both. Features that are their own stages or need the operator's own words stay out of this question and are mentioned in the brief when they apply: `/spec-environment --verification`, the optional model-check stage after a build, the TypeSafe test-edit review (needs a key in `/spec-settings`), and unprovable or preflight-bypass reasons.
 
-Under `--auto` (section 3), do not ask: use the defaults plus the command-line and saved flags, and print `[auto] Flags: <list, or defaults>` before the first stage. A flag the operator picks that a stage then refuses (for example `--light` on a multi-repo plan) is a changed brief: stop and ask again, never substitute.
+Under `--auto` (section 3), do not ask: use the command-line and saved flags with defaults for the rest, and print `[auto] Flags: <list, or defaults>` before the first stage. A picked flag that a stage then refuses (for example `--light` on a multi-repo plan) is a changed brief: stop and ask again, never substitute.
 
 ## 2. Derive the stage from artifacts
 
