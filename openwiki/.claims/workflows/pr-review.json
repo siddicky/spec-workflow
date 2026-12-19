@@ -489,7 +489,7 @@
       "statement": "The optional draft queue receives a head-bound github-review draft with repo, PR number, event, headSha and comments. The default is comment, approval requires explicit operator direction, and the operator controls sending. Send failures are corrected and requeued, never posted directly by the skill. Without the queue, the review and evidence remain in the run directory, the operator gets the draft path, and closure records local-only delivery with normal cleanup.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md#L12-L12",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md#L12-L12",
           "version": "repo-lines-v1:sha256:203726fe5d61f24384eabe6d405a3115b92709b29de9855f4834e49b1677f1f4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjAzNzI2ZmU1ZDYxZjI0Mzg0ZWFiZTZkNDA1YTMxMTViOTI3MDliMjlkZTk4NTVmNDgzNGU0OWIxNjc3ZjFmNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjAzNzI2ZmU1ZDYxZjI0Mzg0ZWFiZTZkNDA1YTMxMTViOTI3MDliMjlkZTk4NTVmNDgzNGU0OWIxNjc3ZjFmNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjBhZDljNTE2NzVjZjZlNmNjMDYxMWYyYTdiMDk5ZDExMWM2NjU5Y2I4YThiZmUzNTY4YzNmYmNlMTM4NTA4YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
         },
         {

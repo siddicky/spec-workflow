@@ -1,13 +1,13 @@
 ---
 name: spec-ralplan
-description: "Turn an approved .claude/specs spec into an implementation plan that survives adversarial multi-model review, then ask the user to approve it. It makes paid lane calls: run only on /spec-ralplan or when spec-flow invokes it after the operator's go-ahead, never on your own judgment."
+description: "Turns an approved .claude/specs spec into an implementation plan that survives adversarial multi-model review, then asks the user to approve it. It makes paid lane calls, so it runs only on /spec-ralplan or when spec-flow invokes it after the operator's go-ahead, never on Claude's own judgment."
 argument-hint: "<spec path> [--auto | --no-auto] [--mode advisory|combo|adversary|light] [--lanes a:role,b:role] [--cycles N] [--resume RUN_ID] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---
 
 # Spec Ralplan
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 Spec in, adversarially reviewed plan out. Writes only `.claude/specs/<slug>.plan.md` and `review-run/` under the project root. Never implements, never commits to the user's repo, never enters plan mode.
 

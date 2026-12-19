@@ -93,8 +93,8 @@ test("Codex discovers all skills, calls the tracker, and resumes through the sha
       .filter((skill) => skill.pluginId === plugin && skill.enabled);
     assert.deepEqual(loaded.map((skill) => skill.name).sort(), skills);
     for (const skill of loaded) {
-      const runtime = path.resolve(path.dirname(skill.path), "../codex-runtime.md");
-      assert.match(fs.readFileSync(skill.path, "utf8"), /\.\.\/codex-runtime\.md/);
+      const runtime = path.resolve(path.dirname(skill.path), "../../references/codex-runtime.md");
+      assert.match(fs.readFileSync(skill.path, "utf8"), /references\/codex-runtime\.md/);
       assert.ok(fs.existsSync(runtime), `${skill.name} needs its runtime guide`);
     }
 

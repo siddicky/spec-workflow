@@ -1,13 +1,13 @@
 ---
 name: spec-ralph
-description: "Implement an approved /spec-ralplan plan as a persistent ralph loop: waves of concurrent lanes, each in its own git worktree, routed by rules, merged and gate-reviewed every wave. It makes paid lane calls and runs executors with a full shell: run only on /spec-ralph or when spec-flow invokes it after the operator's go-ahead, never on your own judgment."
+description: "Implements an approved /spec-ralplan plan as a persistent ralph loop: waves of concurrent lanes, each in its own git worktree, routed by rules, merged and gate-reviewed every wave. It makes paid lane calls and runs executors with a full shell, so it runs only on /spec-ralph or when spec-flow invokes it after the operator's go-ahead, never on Claude's own judgment."
 argument-hint: "<plan path> [--auto | --no-auto] [--light] [--gate-lanes a:role,b:role] [--max-lanes N] [--wave-cap N] [--workspace <root>] [--unattended] [--replan-after N] [--repro-handoff on|off] [--repro-citations on|off] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---
 
 # Spec Ralph
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 Approved plan in, local integration branch out. You are the outer loop: the tracker (`mcp__plugin_spec-workflow_review-tracker__*`, bundled with this plugin at `${CLAUDE_SKILL_DIR}/../../review-tracker/`) holds all state, `route_wave` picks each wave by rules (no model call), lanes are background CLI processes in their own worktrees. Nothing is ever pushed and no PR is opened (AC-10); the result is `spec-ralph/<slug>-<run8>/integration` plus `<repo>/.spec-ralph/report.md`. A run keeps its lane, wave and gate output under `<repo>/.spec-ralph/<run8>/` (`tracker.json`, `report.md`, `worktrees/` and `qa/` stay at the top), so runs on one repo never share files; `create_impl_run` and `impl_status` return `output_dir`.
 

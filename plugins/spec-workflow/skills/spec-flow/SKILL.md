@@ -1,12 +1,12 @@
 ---
 name: spec-flow
-description: "Drive spec-workflow from idea or problem through interview, reviewed plan and gated build. Use to start, resume or check a spec, plan or build, find the next stage, build across repositories, or diagnose a production issue from a shipped build. Brief the operator and apply the workflow’s approval rules at each handoff. Skip for one-off changes outside spec-workflow."
+description: "Drives spec-workflow from idea or problem through interview, reviewed plan and gated build, asking the operator at the start of every run which optional flags and features to turn on. Use to start, resume or check a spec, plan or build, find the next stage, build across repositories, or diagnose a production issue from a shipped build. Briefs the operator and applies the workflow's approval rules at each handoff. Skip for one-off changes outside spec-workflow."
 argument-hint: "[idea | problem | spec path | plan path | slug] [--auto | --no-auto] [--deep-dive] [--light] [--mode advisory|combo|adversary] [--lanes a:role,b:role] [--gate-lanes a:role,b:role] [--cycles N] [--max-lanes N] [--wave-cap N] [--unattended] [--replan-after N] [--repro-handoff on|off] [--experiment <manifest.json>]"
 ---
 
 # Spec Flow
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 You are the layer between the operator and the harness. The harness is four stage skills, an optional investigation in front of them, and the review-tracker MCP:
 
@@ -64,6 +64,27 @@ When it is multi-repo:
 - **Server**: 1.29.0 or later (section 3 preflight).
 
 When it is single-repo and a workspace exists above the cwd, still read `claims`: a repo held by an open workspace build cannot take a single-repo build (`create_impl_run` refuses), so it goes in `Blocks:` at stage 3.
+
+## 1b. Flags and features: ask on every run
+
+On every spec-flow invocation, a resume included, ask the operator which optional flags and features to turn on for this run, after the target and repos are resolved (sections 1 and 1a) and before the first checkpoint brief. Ask once per invocation, not per stage; the answers hold for every stage this invocation runs and go into each brief and each `Next:` line. Flags already given on the command line or saved with `/spec-settings` are shown as on, and the operator can turn them off here.
+
+Ask with one `AskUserQuestion` call, `multiSelect: true`, with only the groups that apply to the stages ahead (at most four questions, four options each; leave out options that cannot apply, such as `--light` for a multi-repo plan or `--deep-dive` for a target that is already a spec). Every option says what it costs. Recommended state is the defaults below; nothing is on unless the operator picks it.
+
+| Group | Option (flag or feature) | Default | Stage | What it costs or changes |
+|---|---|---|---|---|
+| Path | `--deep-dive` | off | 0 | Three read-only hypothesis lanes before the spec (paid). |
+| Path | `--light` | off | 2, 3 | One review lane per stage and per wave; single repo, small specs only. |
+| Review | `--mode combo` or `adversary`, `--lanes`, `--cycles N` | `adversary`, 3 cycles | 2 | More or fewer plan-review lanes and cycles (paid). |
+| Review | Attack gate lane (`--gate-lanes ...,codex-attack:attack`), `light_gate_max_lines 0` | off | 3 | A full gate with an attack lane on every landed wave (paid). |
+| Build | `--unattended` | off | 3 | A dispatcher continues the build with paid headless sessions; still asked again with Go (section 3). |
+| Build | `--repro-handoff off`, `--repro-citations off`, `--replan-after N`, `--wave-cap N`, `--max-lanes N` | on, on, 2, 8, plan's | 3 | Turns off attester-written reproductions, changes the replan streak, caps waves or lanes. |
+| Lanes | Muse or Grok review lanes, effort routing (`/spec-settings`), `executor_timeout_sec` | off | 2, 3 | Extra vendors or per-turn effort; extra cost. |
+| Measurement | `--experiment <manifest>`, `--review-policy reduced` with `--review-boundary-interval N` | off | 2, 3 | Capture for a study, or a reduced review policy (opt-in, section 3a and 7). |
+
+Some features stay outside this question because they are their own stages or need the operator's own words: `/spec-environment --verification`, `/spec-guard`, the TypeSafe test-edit review (needs a key in `/spec-settings`), and unprovable or preflight-bypass reasons. Mention them in the brief when they apply. `monotonic_gate` and `plan_adherence` are not options: every new run passes both.
+
+Under `--auto` (section 3), do not ask: use the defaults plus the command-line and saved flags, and print `[auto] Flags: <list, or defaults>` before the first stage. A flag the operator picks that a stage then refuses (for example `--light` on a multi-repo plan) is a changed brief: stop and ask again, never substitute.
 
 ## 2. Derive the stage from artifacts
 

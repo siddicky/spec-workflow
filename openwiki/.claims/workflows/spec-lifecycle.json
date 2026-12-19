@@ -631,7 +631,7 @@
       "statement": "Codex follows the same consent rules as Claude Code but uses structured input or waits for an explicit chat choice, and hands off by reading the sibling skill from the same installation in the same session. In Plan mode it pauses before actions that write files or start runs.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -641,7 +641,7 @@
       "statement": "Codex uses read-only explorers for deep dive when available; otherwise external read-only lanes require a brief disclosing provider, model, effort, and cost. If declined, the trace lanes are skipped and the cause remains unverified.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -651,7 +651,7 @@
       "statement": "When Codex authors a plan, a separate Codex reviewer can read independently but shares the authoring vendor; disclose the overlap without substituting the approved roster.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -661,7 +661,7 @@
       "statement": "A Codex-started unattended build still defaults to Claude Code for headless decisions; the brief discloses this and its cost, and the executable must be checked on PATH before starting.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]

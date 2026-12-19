@@ -721,7 +721,7 @@
           "version": "repo-file-v1:sha256:cb7bdea7c782c207c131cc3b911ec67b78983b188cdd997483a73949ac7fe25b"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -749,7 +749,7 @@
       "statement": "On Codex, checkpoints use structured input when available and otherwise wait for a chat reply; silence or earlier-stage approval cannot authorize the next stage.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -763,7 +763,7 @@
           "version": "repo-file-v1:sha256:2d080ce4b4e68881531c69083bc2ad0c12d29041a1bdda217aae70ebef8808fd"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]
@@ -777,7 +777,7 @@
           "version": "repo-file-v1:sha256:2d080ce4b4e68881531c69083bc2ad0c12d29041a1bdda217aae70ebef8808fd"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md",
           "version": "repo-file-v1:sha256:573a54c9c95293405972633b5c8a869bf96d3a2318dbdb15ba17a3aaafb01488"
         }
       ]

@@ -1,13 +1,13 @@
 ---
 name: spec-pr-review
-description: "Review someone else's pull request with tracked model lanes: Claude lanes search the diff from separate angles, Codex verifies the PR's own claims and cross-examines every finding, each must-fix is reproduced on a local deployment of the PR head, and the review goes to the draft queue for the operator to send. It makes paid lane calls: run only on /spec-pr-review or when spec-flow routes a PR review here after the operator's go-ahead, never on your own judgment. Not for the operator's own PRs (use /code-review or spec-deep-dive) or for fixing a PR (hand the findings to /spec-interview afterwards)."
+description: "Reviews someone else's pull request with tracked model lanes: Claude lanes search the diff from separate angles, Codex verifies the PR's own claims and cross-examines every finding, each must-fix is reproduced on a local deployment of the PR head, and the review goes to the draft queue for the operator to send. It makes paid lane calls, so it runs only on /spec-pr-review or when spec-flow routes a PR review here after the operator's go-ahead, never on Claude's own judgment. Not for the operator's own PRs (use /code-review or spec-deep-dive) or for fixing a PR (hand the findings to /spec-interview afterwards)."
 argument-hint: "<PR url | owner/repo#N | N> [--lanes a:role:lens,...] [--search-model <id>] [--event comment|request-changes|approve] [--no-deploy] [--resume RUN_ID] [--experiment <manifest.json>]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---
 
 # Spec PR Review
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 PR in, a tested review in the operator's draft queue out. Every finding comes from a tracker lane, Codex checks each one, a local deployment of the PR head reproduces each must-fix, and the review text cites only what survived. This skill never pushes to the PR branch, never posts a review itself and never edits the author's code.
 

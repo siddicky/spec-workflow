@@ -58,7 +58,7 @@ sources:
   - id: openwiki-source-2da284d1849d9984ee2a07d9
     resource: repo://plugins/spec-workflow/rules/AGENTS.md
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
