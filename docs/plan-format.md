@@ -6,7 +6,7 @@ Both files live in `.claude/specs/` (for a multi-repo plan, the workspace's `.cl
 
 Written by `/spec-interview`.
 
-```markdown
+````markdown
 # Export as JSON
 > Status: APPROVED by user on 2026-11-14
 
@@ -21,7 +21,23 @@ Written by `/spec-interview`.
 ## Unconfirmed assumptions
 ## Acceptance criteria
 - AC-1: `export --json` writes one JSON object per record to stdout.
+```contract
+ac: AC-1
+requires:
+  R1: store is readable
+ensures:
+  E1: stdout contains one JSON object per record
+invariants:
+  I1: text export output is unchanged
+assumes:
+  - A-1
+```
 - AC-2: an unknown field name exits 2 with the field named on stderr.
+```contract
+ac: AC-2
+ensures:
+  E1: unknown field exits 2 and names the field on stderr
+```
 ## Stakes
 - Never acceptable: a record dropped from the export without an error.
 - Routine scale and workflow: up to 10,000 records, run by hand.
@@ -30,10 +46,10 @@ Written by `/spec-interview`.
 ## Open items
 ## Ambiguity
 ## Challenge mode
-```
+````
 
 - **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
-- **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor).
+- **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor), followed by a fenced ```` ```contract ```` YAML block (`ac`, `requires` (`R<n>`), `ensures` (`E<n>`), `invariants` (`I<n>`), `assumes` (`A-<n>`), and optional `verify: {E1: review}`). Every `ensures` and `invariants` clause becomes a verification obligation tracked by the build.
 - **Stakes.** Three lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against it.
 - **Project state.** Three lines directly after the Goal: whether the work is new or existing, what exists that the change must fit (modules, interfaces, data, conventions, with `path:lines`), and the limits the change must respect. The interview counts it as a weight-3 entity, and the spec is not offered for approval while the section is empty. `/spec-ralplan` checks every step against it, and the plan review reports a step that ignores a stated limit.
 - **Promises over retries and order.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) is written over all those cases, with an AC for what must remain possible. The build ships with the examples it can test; the rest is checked after the build by the [guard stage](#the-guard-stage-spec-guard).
@@ -72,8 +88,8 @@ None: no step depends on a service.
 | AC-2 | 2 | `npx vitest run test/cli-fields.test.ts` |
 
 ## Pins
-- P-1.1 each record is one line of valid JSON
-- P-2.1 an unknown field exits 2 and names the field on stderr
+- P-1.1 [AC-1.E1, AC-1.I1] each record is one line of valid JSON and text export is unchanged
+- P-2.1 [AC-2.E1] an unknown field exits 2 and names the field on stderr
 
 ## Verification
 - `npm test`
@@ -153,8 +169,8 @@ A `Verified by` cell may also carry optional bidirectional witness polarity tags
 
 The behaviours the tests must cover, one per line:
 
-- `- P-<ac>.<n> <behaviour>`: for example `P-3.1`, `P-3.2` for AC-3. An indented line continues the pin above it.
-- `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an AC no test can pin.
+- `- P-<ac>.<n> [AC-<ac>.<clause>, ...] <behaviour>`: for example `- P-3.1 [AC-3.E1] ...`, `- P-3.2 [AC-3.I1] ...` for AC-3. The leading bracket cites the spec contract clauses the pin discharges (a pin of any AC may cite a clause; every `ensures` and `invariants` clause needs at least one citing retained pin). An indented line continues the pin above it.
+- `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an uncontracted AC no test can pin (a contracted AC cannot take a `no test:` line because every `ensures` and `invariants` clause requires a citing pin).
 
 A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage.
 
