@@ -38,7 +38,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, contractSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage } from "./contract.mjs";
+import { parseSpecContracts, contractSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
 import { obligationStatuses } from "./obligations.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
@@ -3224,6 +3224,224 @@ export function registerImplTools(tools, H) {
       return `${CONTRACT_BLOCKER_PREFIX}${outstanding.map((o) => `${o.id} (${o.status})`).join(", ")}`;
     };
 
+    const DISPOSITION_STATUS = {
+      block: "blocked",
+      pending_approval: "held",
+      needs_justification: "held",
+      permitted: "permitted",
+    };
+    const CONTRACT_CHANGE_DROPS = /(?<![a-z_])(?:route_wave|assign_wave_merge|close_impl_run)(?![a-z_])/;
+    const contractChangeTarget = (c) => (c.ac && c.clause ? `${c.ac}.${c.clause}` : c.ac ? c.ac : String(c.after ?? "spec"));
+    const contractChangeRefusal = (s, c) =>
+      c.status === "blocked"
+        ? `contract change ${c.id} blocks the build: ${c.kind} ${contractChangeTarget(c)}; restore it in ${s.contract?.spec_path ?? "the spec"}`
+        : `contract change ${c.id} is held for an operator decision: approve_contract_change`;
+    const openContractChanges = (s) => (s.contract_changes ?? []).filter((c) => c.status === "blocked" || c.status === "held");
+    const openContractChangeError = (s) => {
+      const open = openContractChanges(s);
+      if (!open.length) return null;
+      const ordered = [...open.filter((c) => c.status === "blocked"), ...open.filter((c) => c.status === "held")];
+      return ordered.map((c) => contractChangeRefusal(s, c)).join("; ");
+    };
+    const requireNoOpenContractChanges = (s) => {
+      const err = openContractChangeError(s);
+      if (err) throw new ToolError(err);
+    };
+    const statePins = (s) => (s.acs ?? []).flatMap((a) => (a.pins ?? []).map((p) => ({ ...p, ac: a.ac })));
+    function syncObligationsWithSnapshot(s) {
+      if (!s.contract?.snapshot) return;
+      const existingById = new Map((s.contract_obligations ?? []).map((o) => [o.id, o]));
+      const rebuilt = buildContractObligations(s.contract.snapshot, {
+        tasks: s.tasks,
+        mergeChecks: s.merge_checks,
+        pins: statePins(s),
+        runtime: s.runtime,
+      });
+      s.contract_obligations = rebuilt.map((fresh) => {
+        const prev = existingById.get(fresh.id);
+        if (!prev) return fresh;
+        return {
+          ...prev,
+          predicate: fresh.predicate,
+          assumptions: fresh.assumptions,
+          verify: fresh.verify,
+        };
+      });
+      const memo = scopeFor(s);
+      if (memo) {
+        memo.contractStatuses = null;
+        memo.blockers = null;
+      }
+    }
+    function applyContractChange(s, change) {
+      if (!s.contract?.snapshot) return;
+      const snap = s.contract.snapshot;
+      const ensureAc = (ac) => {
+        if (!snap[ac]) snap[ac] = { ac, requires: {}, ensures: {}, invariants: {}, assumes: [], verify: {} };
+        snap[ac].requires ??= {};
+        snap[ac].ensures ??= {};
+        snap[ac].invariants ??= {};
+        snap[ac].assumes ??= [];
+        snap[ac].verify ??= {};
+        return snap[ac];
+      };
+      switch (change.kind) {
+        case "contract_added":
+          snap[change.ac] = structuredClone(change.after);
+          break;
+        case "ensures_added":
+        case "ensures_changed":
+          ensureAc(change.ac).ensures[change.clause] = change.after;
+          break;
+        case "invariant_added":
+        case "invariant_changed":
+          ensureAc(change.ac).invariants[change.clause] = change.after;
+          break;
+        case "requires_added":
+        case "requires_changed":
+          ensureAc(change.ac).requires[change.clause] = change.after;
+          break;
+        case "requires_removed":
+          delete ensureAc(change.ac).requires[change.clause];
+          break;
+        case "assumes_added": {
+          const target = ensureAc(change.ac);
+          if (!target.assumes.includes(change.clause)) target.assumes.push(change.clause);
+          break;
+        }
+        case "assumes_removed": {
+          const target = ensureAc(change.ac);
+          target.assumes = target.assumes.filter((id) => id !== change.clause);
+          break;
+        }
+        case "verify_review_added":
+          ensureAc(change.ac).verify[change.clause] = "review";
+          break;
+        case "verify_review_removed":
+          delete ensureAc(change.ac).verify[change.clause];
+          break;
+        default:
+          return;
+      }
+      s.contract.sha256 = contractSha256(snap);
+      syncObligationsWithSnapshot(s);
+    }
+    function syncContractDrift(s) {
+      if (!s.contract || typeof s.contract !== "object" || !s.contract.spec_path) return false;
+      const changes = (s.contract_changes ??= []);
+      let mutated = false;
+      const nextChangeId = () => {
+        let max = 0;
+        for (const c of changes) {
+          const m = /^C-(\d+)$/.exec(c?.id ?? "");
+          if (m) max = Math.max(max, Number(m[1]));
+        }
+        return `C-${max + 1}`;
+      };
+      const sameChange = (a, b) =>
+        a.ac === b.ac &&
+        a.clause === b.clause &&
+        a.kind === b.kind &&
+        isDeepStrictEqual(a.before, b.before) &&
+        isDeepStrictEqual(a.after, b.after);
+
+      let specText;
+      let readProblem = null;
+      try {
+        specText = fs.readFileSync(s.contract.spec_path, "utf8");
+      } catch (err) {
+        readProblem = `spec not readable: ${s.contract.spec_path} (${err.code ?? err.message})`;
+      }
+      if (readProblem) {
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "spec_unreadable" && c.after === readProblem);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            ac: null,
+            clause: null,
+            kind: "spec_unreadable",
+            disposition: "block",
+            before: null,
+            after: readProblem,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
+
+      const parsed = parseSpecContracts(specText, { requireObligationClause: false });
+      if (parsed.problems.length) {
+        const problemText = parsed.problems.join("; ");
+        for (const c of changes) {
+          if (c.status === "blocked" && c.kind === "spec_unreadable") {
+            c.status = "restored";
+            mutated = true;
+          }
+        }
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "spec_parse_error" && c.after === problemText);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && c.kind === "spec_parse_error") {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            ac: null,
+            clause: null,
+            kind: "spec_parse_error",
+            disposition: "block",
+            before: null,
+            after: problemText,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
+
+      for (const c of changes) {
+        if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
+          c.status = "restored";
+          mutated = true;
+        }
+      }
+
+      const afterSha = contractSha256(parsed.contracts);
+      const hasOpenBlocked = changes.some((c) => c.status === "blocked");
+      if (afterSha === s.contract.sha256 && !hasOpenBlocked) return mutated;
+
+      const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
+      for (const c of changes) {
+        if (c.status === "blocked" && !classified.some((d) => sameChange(c, d))) {
+          c.status = "restored";
+          mutated = true;
+        }
+      }
+
+      for (const d of classified) {
+        const status = DISPOSITION_STATUS[d.disposition];
+        if (d.disposition === "permitted") {
+          const entry = { id: nextChangeId(), ...d, status };
+          changes.push(entry);
+          applyContractChange(s, entry);
+          mutated = true;
+        } else if (!changes.some((c) => c.status === status && sameChange(c, d))) {
+          changes.push({ id: nextChangeId(), ...d, status });
+          mutated = true;
+        }
+      }
+      return mutated;
+    }
+
   const attributionLine = (a) =>
     a.method === "single-change"
       ? `Introduced by the change in repo ${a.introduced_by[0]}, the only repo this wave changed.`
@@ -4724,10 +4942,15 @@ export function registerImplTools(tools, H) {
         const s = loadImpl(ex.run_id);
         ensureIntegration(s);
         resumeSettings(s, params, cfg.replanAfter, cfg.unattended);
+        if (s.contract) syncContractDrift(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         syncWorkspace(s);
-        return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
+        return summary(s, {
+          resumed: true,
+          ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
+          note: "call impl_status for the board, then continue from its next[] hints",
+        });
       }
     }
     cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester, cfg.visualProvider], cfg.executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
@@ -5088,9 +5311,14 @@ export function registerImplTools(tools, H) {
         const s = loadImpl(existing.run_id);
         ensureIntegration(s);
         resumeSettings(s, params, replanAfter, unattended);
+        if (s.contract) syncContractDrift(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
-        return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
+        return summary(s, {
+          resumed: true,
+          ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
+          note: "call impl_status for the board, then continue from its next[] hints",
+        });
       }
       cfg.routingIn.menu = routingMenu(params.routing_menu, [attester, visualProvider], executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
       // a repo of a workspace that an open workspace run holds is that run's until it closes
@@ -5409,11 +5637,14 @@ export function registerImplTools(tools, H) {
     const memo = scopeFor(s);
     if (memo?.blockers) return [...memo.blockers];
     perfCounters.completeBlockers++;
+    const changeErr = openContractChangeError(s);
     const early = earlyCompleteBlocker(s);
     const contractLine = contractBlocker(s);
-    const out = early
-      ? [early, ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
-      : mainCompleteBlockers(s, contractLine);
+    const out = changeErr
+      ? [changeErr, ...(early ? [early] : []), ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
+      : early
+        ? [early, ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
+        : mainCompleteBlockers(s, contractLine);
     if (memo) memo.blockers = out;
     return [...out];
   };
@@ -5661,6 +5892,8 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       noAbort(s);
       noPause(s);
+      if (syncContractDrift(s)) H.saveRun(s);
+      requireNoOpenContractChanges(s);
       const prev = curWave(s);
       if (prev && (!prev.merge || !prev.gate))
         throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
@@ -8158,6 +8391,8 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       noAbort(s);
       noPause(s);
+      if (syncContractDrift(s)) H.saveRun(s);
+      requireNoOpenContractChanges(s);
       const wave = needWave(s);
       if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
       const busy = s.lanes.filter((l) => wave.lanes.includes(l.id) && !LANE_TERMINAL.has(l.status));
@@ -9691,8 +9926,19 @@ export function registerImplTools(tools, H) {
   // (completeBlockers, emptyWave, routeCall), so a hint cannot offer what they refuse.
   function nextHints(s) {
     return withCallScope(() => {
-      const hints = nextHintsOf(s);
+      let hints = nextHintsOf(s);
       if (s.status !== "open") return hints;
+      const openChanges = openContractChanges(s);
+      if (openChanges.length) {
+        hints = hints.filter((h) => !CONTRACT_CHANGE_DROPS.test(h));
+        const blocked = openChanges.filter((c) => c.status === "blocked");
+        const held = openChanges.filter((c) => c.status === "held");
+        const changeHints = [
+          ...blocked.map((c) => contractChangeRefusal(s, c)),
+          ...held.map((c) => `approve_contract_change ${JSON.stringify({ run_id: s.run_id, change_id: c.id })} (${c.kind} ${contractChangeTarget(c)}: operator decision)`),
+        ];
+        hints = [...changeHints, ...hints];
+      }
       const line = contractBlocker(s);
       if (!line) return hints;
       return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`];
@@ -10102,6 +10348,7 @@ export function registerImplTools(tools, H) {
         contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
         ...(s.contract_warning ? { contract_warning: s.contract_warning } : {}),
         contract_obligations: contractStatuses(s),
+        contract_changes: s.contract_changes ?? [],
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
         verification_obligations: verificationDispositions(s),
         ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
@@ -10817,6 +11064,48 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  tools.approve_contract_change = {
+    description:
+      "Record the operator's approval of a held contract change (pending_approval or needs_justification). Refused under auto: true (operator only, never under --auto), for a change that is not held, for a missing or empty reason or decision_ref, or for a closed run. Marks that one change approved with reason, decision_ref and timestamp, applies it to the stored contract snapshot and obligations, and returns the full contract_changes list. Other held changes stay held.",
+    schema: {
+      type: "object",
+      required: ["run_id", "change_id", "reason", "decision_ref"],
+      properties: {
+        run_id: { type: "string" },
+        change_id: { type: "string" },
+        reason: { type: "string", description: "the operator's reason or justification" },
+        decision_ref: { type: "string", description: "where the operator approved the change" },
+        auto: { type: "boolean", description: "refused when true: a contract change is approved by the operator, never under --auto" },
+      },
+    },
+    run(params) {
+      if (params.auto === true) throw new ToolError("a contract change is approved by the operator, never under --auto");
+      H.requireString(params.change_id, "change_id", { max: 100 });
+      H.requireString(params.reason, "reason", { max: 2000 });
+      H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const change = (s.contract_changes ?? []).find((c) => c.id === params.change_id);
+      if (!change) throw new ToolError(`unknown contract change ${params.change_id}`);
+      if (change.status !== "held") throw new ToolError(`contract change ${change.id} is ${change.status}, not held`);
+      const at = H.nowIso();
+      change.status = "approved";
+      change.reason = params.reason.trim();
+      change.decision_ref = params.decision_ref.trim();
+      change.at = at;
+      applyContractChange(s, change);
+      H.pushEvent(s, `contract change ${change.id} (${change.kind} ${contractChangeTarget(change)}) approved by the operator (${change.decision_ref})`);
+      H.saveRun(s);
+      return {
+        run_id: s.run_id,
+        change_id: change.id,
+        change: { ...change },
+        contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
+        contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })),
+      };
+    },
+  };
+
   function writeHeldClose(s, lane, task, hold) {
     const pending = hold.pending_close;
     if (!pending) return null;
@@ -11367,6 +11656,19 @@ export function registerImplTools(tools, H) {
         }
       }
     }
+    const contractChanges = s.contract_changes ?? [];
+    if (contractChanges.length) {
+      md.push(
+        "",
+        "## Contract changes",
+        "",
+        "| id | target | kind | disposition | status | reason | decision ref |",
+        "|---|---|---|---|---|---|---|",
+        ...contractChanges.map((c) =>
+          `| ${c.id} | ${mdCell(contractChangeTarget(c))} | ${mdCell(c.kind)} | ${c.disposition} | ${c.status} | ${c.reason ? mdCell(c.reason) : "-"} | ${c.decision_ref ? mdCell(c.decision_ref) : "-"} |`,
+        ),
+      );
+    }
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
@@ -11386,6 +11688,7 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s0);
       if (!OUTCOMES.includes(params.outcome)) throw new ToolError(`outcome must be one of ${OUTCOMES.join("|")}`);
       if (params.reason !== undefined) H.requireString(params.reason, "reason");
+      if (syncContractDrift(s0)) H.saveRun(s0);
       const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
       if (params.outcome === "complete") {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
