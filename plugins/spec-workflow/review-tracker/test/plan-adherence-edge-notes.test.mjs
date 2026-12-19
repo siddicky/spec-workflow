@@ -196,7 +196,18 @@ test("P-2.2 flagged: AC-1 blocks rated EXPECTED or with no REALISM line are kept
   assert.deepEqual(r.task("T-1").repro_notes ?? [], []);
 });
 
-test("P-2.3 P-2.4 flagged: EDGE blocks citing AC-1 or pin P-1.1 are filed as notes without cites_stakes", async () => {
+test("P-2.3 flagged: an EDGE block citing AC-1 is filed as a note without cites_stakes (with its sibling block)", async () => {
+  const r = await t1([block("R-1", { cites: CITE_AC1, realism: EDGE_XY }), block("R-2", { cites: CITE_P11, realism: EDGE_XY })]);
+  assert.deepEqual(r.task("T-1").repros ?? [], []);
+  const notes = r.task("T-1").repro_notes;
+  assert.equal(notes.length, 2);
+  for (const note of notes) {
+    assert.equal(Object.hasOwn(note, "cites_stakes"), false);
+    assert.deepEqual(note.realism, { rating: "EDGE", trigger: "x", signal: "y" });
+  }
+});
+
+test("P-2.4 flagged: an EDGE block citing pin P-1.1 is filed as a note without cites_stakes (with its sibling block)", async () => {
   const r = await t1([block("R-1", { cites: CITE_AC1, realism: EDGE_XY }), block("R-2", { cites: CITE_P11, realism: EDGE_XY })]);
   assert.deepEqual(r.task("T-1").repros ?? [], []);
   const notes = r.task("T-1").repro_notes;
