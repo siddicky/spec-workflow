@@ -421,7 +421,7 @@ test("P-9.2 the baseline inventory covers the five families, the sentinels pass 
     }
   }
   for (const s of SENTINELS) assert.ok(all.includes(s), s + " is a baseline file");
-  assert.match(fs.readFileSync(SERVER, "utf8"), /^const SERVER_VERSION = "1\.32\.0";/m);
+  assert.match(fs.readFileSync(SERVER, "utf8"), /^const SERVER_VERSION = "1\.33\.0";/m);
 
   const sentinels = pins([PINS, "--verify-files", ...SENTINELS.map((f) => path.join(HERE, f))]);
   assert.equal(sentinels.status, 0, sentinels.stdout + sentinels.stderr);

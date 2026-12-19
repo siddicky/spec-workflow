@@ -85,10 +85,10 @@ test("P-24.4 error.log is not tracked and is ignored", () => {
 });
 
 test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor a skill states agree on this release", () => {
-  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.32.0");
-  assert.equal(JSON.parse(read(path.join(PLUGIN, ".antigravity-plugin", "plugin.json"))).version, "0.32.0");
+  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.33.0");
+  assert.equal(JSON.parse(read(path.join(PLUGIN, ".antigravity-plugin", "plugin.json"))).version, "0.33.0");
   const entry = JSON.parse(read(path.join(REPO, ".claude-plugin", "marketplace.json"))).plugins.find((p) => p.name === "spec-workflow");
-  assert.equal(entry.version, "0.32.0");
+  assert.equal(entry.version, "0.33.0");
   const codexManifest = JSON.parse(read(path.join(PLUGIN, "plugin.json")));
   const codexOverlay = JSON.parse(read(path.join(PLUGIN, ".codex-plugin", "plugin.json")));
   assert.equal(codexManifest.version, entry.version);
@@ -96,7 +96,7 @@ test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor 
   const codexMarket = JSON.parse(read(path.join(REPO, ".agents", "plugins", "marketplace.json")));
   assert.equal(codexMarket.name, "spec-workflow-local");
   assert.equal(path.resolve(REPO, codexMarket.plugins.find((p) => p.name === entry.name).source.path), PLUGIN);
-  assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.32.0");
+  assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.33.0");
   const V = "(\\d+\\.\\d+\\.\\d+)";
   const forms = [
     new RegExp(`min_server_version\`?:?\\s*"?\`?${V}`, "g"),
