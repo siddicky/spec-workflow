@@ -11694,11 +11694,9 @@ export function registerImplTools(tools, H) {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
         // the close whatever else is open, and so does an open task
         const blockers = withCallScope(() => completeBlockers(s0));
-        if (blockers.length) {
-          const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
-          const msg = contractLine && blockers[0] !== contractLine ? `${blockers[0]}; ${contractLine}` : blockers[0];
-          throw new ToolError(`complete refused: ${msg}`);
-        }
+        const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
+        if (contractLine && blockers[0] !== contractLine) blockers[0] = `${blockers[0]}; ${contractLine}`;
+        if (blockers.length) throw new ToolError(`complete refused: ${blockers[0]}`);
       } else if (params.outcome === "wave_cap") {
         if (s0.wave < s0.wave_cap) throw new ToolError(`wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
         if (inFlight.length) throw new ToolError(`wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
