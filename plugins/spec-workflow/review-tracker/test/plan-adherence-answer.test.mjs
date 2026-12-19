@@ -247,3 +247,27 @@ test("P-6.6 a notes-only PARTIAL with DEVIATES holds without the close fields, a
   assert.deepEqual(lane.history.findLast((h) => h.attest).accepted_on_notes, lane.attest.accepted_on_notes);
   assert.equal(b.task("T-1").accepted_on_unconfirmed, undefined);
 });
+
+test("P-6.6 an unconfirmed PARTIAL with DEVIATES holds without accepted_on_unconfirmed, and accept_deviation sets it", async () => {
+  const b = await build();
+  const first = await attest(b, answer("PARTIAL", { plan: "PLAN: FOLLOWS" }));
+  assert.equal(first.lane_status, "checking", JSON.stringify(first));
+  await iterate(b.run, "T-1", "mkdir -p src && echo again > src/f2.txt");
+  const at = await call("assign_lane_attest", { run_id: b.run_id, lane_id: b.laneId });
+  const earlier = [...fs.readFileSync(at.prompt_file, "utf8").matchAll(/^- (L-\d+#\d+) (?:PARTIAL|NOT-FIXED)/gm)].map((m) => m[1]);
+  assert.ok(earlier.length > 0, "the prompt lists the earlier PARTIAL");
+  const prior = earlier.map((id) => `PRIOR ${id}: FIXED — checked\n`).join("");
+  write(at.output_file, prior + answer("PARTIAL", { plan: "PLAN: DEVIATES — x" }));
+  const rec = await call("record_lane_attest", { run_id: b.run_id, lane_id: b.laneId });
+  assert.equal(rec.lane_status, "held", JSON.stringify(rec));
+  const hold = b.lane(b.laneId).plan_hold;
+  assert.equal(hold.would, "done");
+  assert.equal(hold.pending_close?.kind, "unconfirmed_partial", JSON.stringify(hold));
+  assert.equal(b.task("T-1").accepted_on_unconfirmed, undefined);
+  assert.equal(b.lane(b.laneId).attest.accepted_on_unconfirmed, undefined);
+  const res = await answerHold(b, "accept_deviation");
+  assert.equal(res.lane_status, "done", JSON.stringify(res));
+  assert.equal(b.lane(b.laneId).status, "done");
+  assert.equal(b.task("T-1").status, "done");
+  assert.equal(b.task("T-1").accepted_on_unconfirmed, true);
+});
