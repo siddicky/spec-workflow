@@ -38,6 +38,8 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
+import { parseSpecContracts, contractSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage } from "./contract.mjs";
+import { obligationStatuses } from "./obligations.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -1393,6 +1395,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       names_text: s.names_text,
       // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
       files: s.files,
+      files_line: s.files_line,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
@@ -1551,8 +1554,9 @@ export function selectWave(candidates, {
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths, approvedPaths = []) {
+export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = []) {
   const approved = new Set(approvedPaths);
+  const strict = new Set(strictPaths);
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
@@ -1563,7 +1567,7 @@ export function tamperFailures(result, task, protectedPaths, approvedPaths = [])
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || taskNames(task, f.path) || approved.has(f.path)) continue;
+    if (!hit || seen.has(f.path) || (!strict.has(f.path) && taskNames(task, f.path)) || approved.has(f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
@@ -2083,13 +2087,156 @@ export function reproReportLines(s) {
 
 // AC texts from the spec beside the plan (<slug>.md next to <slug>.plan.md, or a .claude/specs path
 // the plan mentions): lines like "AC-3: ..." / "- **AC-3** ...".
+function specCandidates(planPath, planText) {
+  const out = [];
+  const add = (p) => { if (p && p !== planPath && !out.includes(p)) out.push(p); };
+  add(planPath.replace(/\.plan\.md$/i, ".md"));
+  for (const m of String(planText).matchAll(/[\w./~-]*\.claude\/specs\/[\w.-]+\.md/g)) {
+    if (!m[0].endsWith(".plan.md")) add(path.join(path.dirname(planPath), path.basename(m[0])));
+  }
+  return out;
+}
+
+function findSpec(planPath, planText) {
+  for (const f of specCandidates(planPath, planText)) {
+    try {
+      return { path: f, text: fs.readFileSync(f, "utf8") };
+    } catch {}
+  }
+  return null;
+}
+
+export function headsSnapshot(heads) {
+  const full = Object.keys(heads)
+    .sort()
+    .map((id) => `${id}@${String(heads[id]).slice(0, 12)}`)
+    .join("+");
+  return full.length <= 300 ? full : `repos@${sha256(full)}`;
+}
+
+export function receiptRevision(s, receipt) {
+  const heads = receipt?.source?.heads;
+  if (!heads || typeof heads !== "object") return null;
+  const isWorkspace = s?.layout >= 3 || (s?.repos && typeof s.repos === "object" && Object.keys(s.repos).length > 0);
+  if (isWorkspace) {
+    const entries = Object.entries(s.repos ?? {});
+    if (!entries.length) return null;
+    const byAlias = {};
+    for (const [alias, info] of entries) {
+      const candidates = typeof info === "string"
+        ? [info, alias]
+        : [info?.rel, info?.path, s.workspace && info?.path ? path.relative(s.workspace, info.path) : null, alias];
+      const key = candidates.find((k) => typeof k === "string" && k.length > 0 && Object.hasOwn(heads, k));
+      if (!key || !heads[key]) return null;
+      byAlias[alias] = heads[key];
+    }
+    return headsSnapshot(byAlias);
+  }
+  return heads["."] ?? null;
+}
+
+function repoRelativeFile(filePath, repoDir) {
+  if (!filePath || !repoDir) return null;
+  const resolveReal = (p) => {
+    try { return fs.realpathSync(p); }
+    catch {
+      try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); }
+      catch { return path.resolve(p); }
+    }
+  };
+  const rel = path.relative(resolveReal(repoDir), resolveReal(filePath));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join("/");
+}
+
+function runtimeDeclaresStructured(runtime, claim) {
+  if (!runtime || typeof runtime !== "object") return false;
+  if (Object.hasOwn(runtime.checks ?? {}, claim)) return true;
+  const manual = runtime.manual_checks?.[claim];
+  return Boolean(manual && typeof manual === "object" && !Array.isArray(manual) && Array.isArray(manual.argv));
+}
+
+function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null } = {}) {
+  const pinsByClause = new Map();
+  const citingAcsByClause = new Map();
+  for (const p of pins ?? []) {
+    if (!p?.id) continue;
+    const m = /^P-(\d+)\./.exec(p.id);
+    const ac = p.ac ?? (m ? `AC-${m[1]}` : null);
+    const { cites } = pinCitations(p.text);
+    for (const cite of cites) {
+      if (!pinsByClause.has(cite)) pinsByClause.set(cite, []);
+      if (!pinsByClause.get(cite).includes(p.id)) pinsByClause.get(cite).push(p.id);
+      if (ac) {
+        if (!citingAcsByClause.has(cite)) citingAcsByClause.set(cite, []);
+        if (!citingAcsByClause.get(cite).includes(ac)) citingAcsByClause.get(cite).push(ac);
+      }
+    }
+  }
+  const checkerForAc = (ac) => {
+    const out = [];
+    const add = (entry) => { if (entry && !out.includes(entry)) out.push(entry); };
+    for (const t of tasks ?? []) {
+      for (const c of t.local_checks ?? []) {
+        if (c.ac === ac && c.cmd) add(c.cmd);
+      }
+    }
+    for (const c of mergeChecks ?? []) {
+      if (c.ac === ac && c.cmd) add(c.cmd);
+    }
+    if (runtimeDeclaresStructured(runtime, ac)) add(`receipt:${ac}`);
+    return out;
+  };
+  return obligationIds(contracts).map((id) => {
+    const dot = id.indexOf(".");
+    const ac = id.slice(0, dot);
+    const clause = id.slice(dot + 1);
+    const c = contracts[ac];
+    const predicate = c.ensures?.[clause] ?? c.invariants?.[clause] ?? "";
+    const dependencies = [];
+    for (const t of tasks ?? []) {
+      if (!(t.ac_refs ?? []).includes(ac)) continue;
+      for (const f of t.files_line ?? []) {
+        if (!dependencies.includes(f)) dependencies.push(f);
+      }
+    }
+    const checkerAcs = [ac];
+    for (const citingAc of citingAcsByClause.get(id) ?? []) {
+      if (!checkerAcs.includes(citingAc)) checkerAcs.push(citingAc);
+    }
+    const checker = [];
+    for (const a of checkerAcs) {
+      for (const entry of checkerForAc(a)) {
+        if (!checker.includes(entry)) checker.push(entry);
+      }
+    }
+    return {
+      id,
+      acceptance_criterion: ac,
+      predicate,
+      dependencies,
+      checker,
+      assumptions: [...(c.assumes ?? [])],
+      verify: c.verify?.[clause] === "review" ? "review" : "machine",
+      pins: [...(pinsByClause.get(id) ?? [])],
+    };
+  });
+}
+
+function commandNamesFile(cmd, normFile) {
+  if (!cmd || !normFile) return false;
+  if (firstSimpleCommand) return namedPathsOf(cmd, new Set([normFile])).includes(normFile);
+  const words = String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/);
+  return words.some((w, i) => (i > 0 || w.includes("/")) && path.posix.normalize(w) === normFile);
+}
+
+const NO_SPEC_WARNING = "no spec beside the plan: no contract obligations";
+const CONTRACT_BLOCKER_PREFIX = "contract obligations outstanding: ";
+
 export function specAcTexts(planPath, planText) {
-  const candidates = [planPath.replace(/\.plan\.md$/i, ".md")];
-  for (const m of String(planText).matchAll(/[\w./~-]*\.claude\/specs\/[\w.-]+\.md/g)) if (!m[0].endsWith(".plan.md")) candidates.push(path.join(path.dirname(planPath), path.basename(m[0])));
-  for (const f of candidates) {
+  for (const f of specCandidates(planPath, planText)) {
     let text;
     try {
-      if (f === planPath) continue;
       text = fs.readFileSync(f, "utf8");
     } catch {
       continue;
@@ -2282,7 +2429,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map() }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -2887,19 +3034,202 @@ export function registerImplTools(tools, H) {
   // One string for the heads of every repo, the gate's snapshot of a workspace run: "api@<12 hex>+web@<12 hex>", sorted
   // by alias. Compared only for equality; past 300 characters (many repos) it is the sha256 of that string instead.
   // How a failing Verification command of a workspace run was traced to a repo's change (wave-merge), for a person.
+    const allRunReceipts = (s) => {
+      const memo = scopeFor(s);
+      if (memo?.allReceipts) return memo.allReceipts;
+      const list = H.runtimeStore.receipts(s.run_id);
+      if (memo) memo.allReceipts = list;
+      return list;
+    };
+    const currentIntegrationHead = (s) => {
+      const heads = Object.fromEntries(repoIds(s).map((id) => [id, integrationHeadOrNull(s, id)]));
+      if (multi(s)) {
+        if (Object.values(heads).every(Boolean)) return headsSnapshot(heads);
+        const fallback = s.final_heads ?? s.integration_heads;
+        return fallback ? headsSnapshot(fallback) : null;
+      }
+      return Object.values(heads)[0] ?? s.final_head ?? s.integration_head ?? null;
+    };
+    const contractReceipts = (s, claims) => {
+      if (!claims.length || !s.runtime) return {};
+      let envHash = null;
+      if (s.rules === 2) {
+        const required = requiredEnvironment(s);
+        if (required.problem) return {};
+        envHash = required.hash;
+      }
+      const all = allRunReceipts(s);
+      const ceiling = Orb.claimCheckCeiling(s);
+      const replays = replayDefinitions(s, claims, ceiling);
+      const out = {};
+      for (const claim of claims) {
+        const checkDef = replays.get(claim) ?? (Object.hasOwn(s.runtime.checks ?? {}, claim) ? s.runtime.checks[claim] : null);
+        const manualProc = !checkDef && isObject(s.runtime.manual_checks?.[claim]) && Array.isArray(s.runtime.manual_checks[claim].argv)
+          ? s.runtime.manual_checks[claim]
+          : null;
+        if (!checkDef && !manualProc) continue;
+        const matching = all
+          .filter((r) => {
+            if (r.claim !== claim) return false;
+            if (typeof r.target !== "string" || !r.target.startsWith("merge:")) return false;
+            if (envHash !== null && r.environment_sha256 !== envHash) return false;
+            if (checkDef) {
+              return r.service === checkDef.service
+                && JSON.stringify(r.argv) === JSON.stringify(checkDef.argv)
+                && r.expected === checkDef.expected;
+            }
+            return Orb.manualReceiptMatches(manualProc, r);
+          })
+          .sort((a, b) => String(a.finished_at ?? "").localeCompare(String(b.finished_at ?? "")));
+        const latest = matching.at(-1);
+        if (!latest) continue;
+        out[claim] = {
+          evidence_id: latest.evidence_id,
+          outcome: latest.outcome,
+          revision: receiptRevision(s, latest),
+          ...(latest.observation_class ? { observation_class: latest.observation_class } : {}),
+          ...(latest.reason ? { reason: latest.reason } : {}),
+        };
+      }
+      return out;
+    };
+    const taskAcCommands = (s, t) => {
+      const cmds = [];
+      const add = (cmd) => { if (cmd && !cmds.includes(cmd)) cmds.push(cmd); };
+      for (const c of t.local_checks ?? []) if (c.ac && c.cmd) add(c.cmd);
+      const refs = new Set(t.ac_refs ?? []);
+      for (const c of s.merge_checks ?? []) if (c.ac && refs.has(c.ac) && c.cmd) add(c.cmd);
+      for (const a of s.acs ?? []) if (refs.has(a.ac) && a.check?.cmd) add(a.check.cmd);
+      return cmds;
+    };
+    const obligationAcs = (def) => {
+      const acs = new Set();
+      if (def.acceptance_criterion) acs.add(def.acceptance_criterion);
+      for (const p of def.pins ?? []) {
+        const m = /^P-(\d+)\./.exec(String(p));
+        if (m) acs.add(`AC-${m[1]}`);
+      }
+      return acs;
+    };
+    const contractHolds = (s) => {
+      const holds = new Map();
+      const addHold = (obId, text) => {
+        let list = holds.get(obId);
+        if (!list) holds.set(obId, (list = []));
+        if (!list.includes(text)) list.push(text);
+      };
+      for (const sourceTask of s.tasks ?? []) {
+        const lane = (s.lanes ?? []).findLast((l) => l.task_id === sourceTask.id);
+        if (!lane) continue;
+        const fl = lane.facts?.integrity_flags;
+        if (!fl) continue;
+        const tiFlags = [
+          ...(fl.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", file: x.file })),
+          ...(fl.test_disabled ?? []).map((x) => ({ kind: "test_disabled", file: x.file })),
+        ].map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file }));
+        if (!tiFlags.length) continue;
+
+        const lastAttest = (lane.history ?? []).findLast((h) => h.attest !== undefined);
+        const coversLatest = Boolean(
+          lastAttest
+          && (Number.isInteger(lastAttest.reviewed_iter)
+            ? lastAttest.reviewed_iter === lane.facts?.iter
+            : lastAttest.snapshot === lane.last_head_sha),
+        );
+        const openFlags = tiFlags.filter((f) => {
+          if (!coversLatest) return true;
+          const answered = (lastAttest.flags ?? []).find((af) => af.id === f.id && af.file === f.file && af.kind === f.kind);
+          return answered?.answer !== "OK";
+        });
+        if (!openFlags.length) continue;
+
+        const flagRepo = taskRepo(s, sourceTask);
+        for (const flag of openFlags) {
+          const normFile = flag.file ? path.posix.normalize(flag.file) : null;
+          const affectedAcs = new Set();
+          for (const t of s.tasks ?? []) {
+            if (multi(s) && taskRepo(s, t) !== flagRepo) continue;
+            const matches = t.id === sourceTask.id
+              || (normFile && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
+              || (normFile && taskAcCommands(s, t).some((cmd) => commandNamesFile(cmd, normFile)));
+            if (matches) {
+              for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
+            }
+          }
+          if (!affectedAcs.size) continue;
+          const holdText = `${flag.id} ${flag.file}: ${flag.kind}`;
+          for (const def of s.contract_obligations ?? []) {
+            const obAcs = obligationAcs(def);
+            if ([...obAcs].some((ac) => affectedAcs.has(ac))) addHold(def.id, holdText);
+          }
+        }
+      }
+      return holds;
+    };
+    function contractStatuses(s) {
+      if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
+      const memo = scopeFor(s);
+      if (memo?.contractStatuses) return memo.contractStatuses;
+      const merges = (s.waves ?? [])
+        .filter((w) => w.merge)
+        .map((w) => ({
+          wave: w.n,
+          head_sha: w.merge.head_sha ?? null,
+          rows: [
+            ...(w.merge.verification ?? []),
+            ...(w.merge.merge_checks ?? []),
+            ...(w.merge.local_checks ?? []),
+          ],
+        }));
+      const currentHead = currentIntegrationHead(s);
+      const reviewAccepted = new Set();
+      for (const t of s.tasks ?? []) {
+        if (t.status !== "done") continue;
+        const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
+        const stance = lane?.history?.findLast((h) => h.attest)?.attest ?? lane?.attest?.stance ?? null;
+        if (stance === "FIXED") {
+          for (const ac of t.ac_refs ?? []) reviewAccepted.add(ac);
+        }
+      }
+      const receiptClaims = [];
+      const effectiveDefs = s.contract_obligations.map((def) => {
+        const checker = [];
+        for (const entry of def.checker ?? []) {
+          if (typeof entry === "string" && entry.startsWith("receipt:")) {
+            const claim = entry.slice("receipt:".length);
+            if (!runtimeDeclaresStructured(s.runtime, claim)) continue;
+            if (!receiptClaims.includes(claim)) receiptClaims.push(claim);
+          }
+          checker.push(entry);
+        }
+        return { ...def, checker };
+      });
+      const receipts = contractReceipts(s, receiptClaims);
+      const holds = contractHolds(s);
+      const computed = obligationStatuses({
+        obligations: effectiveDefs,
+        merges,
+        currentHead,
+        reviewAccepted,
+        holds,
+        receipts,
+      });
+      const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
+      if (memo) memo.contractStatuses = out;
+      return out;
+    }
+    const contractBlocker = (s) => {
+      const outstanding = contractStatuses(s).filter((o) => o.status !== "satisfied");
+      if (!outstanding.length) return null;
+      return `${CONTRACT_BLOCKER_PREFIX}${outstanding.map((o) => `${o.id} (${o.status})`).join(", ")}`;
+    };
+
   const attributionLine = (a) =>
     a.method === "single-change"
       ? `Introduced by the change in repo ${a.introduced_by[0]}, the only repo this wave changed.`
       : a.method === "bisect"
         ? `Introduced by the change in repo ${a.introduced_by.join(" and ")}: with ${a.introduced_by.length === 1 ? "that repo" : "either"} put back on its wave base the failure is gone (repos changed in this wave: ${a.changed.join(", ")}).`
         : `Not traced to one repo's change (${a.reason ?? "inconclusive"}; repos changed in this wave: ${a.changed.join(", ")}).`;
-  const headsSnapshot = (heads) => {
-    const full = Object.keys(heads)
-      .sort()
-      .map((id) => `${id}@${String(heads[id]).slice(0, 12)}`)
-      .join("+");
-    return full.length <= 300 ? full : `repos@${sha256(full)}`;
-  };
   // A plan's path globs ("## Protected paths", "## Test paths") for one repo. In a workspace run an entry tagged with
   // an alias ("api:src/golden/**") belongs to that repo; an untagged one to every repo.
   const pathsFor = (s, list, id = SOLO) => {
@@ -3894,6 +4224,15 @@ export function registerImplTools(tools, H) {
     }
     if (cfg.setupCmdsGiven) problems.push("setup_cmds is not accepted: setup commands come from the approved environment recipe");
     problems.push(...propertyPlanProblems(cfg.planText, parsed, cfg.runtime));
+    const spec = findSpec(cfg.planPath, cfg.planText);
+    if (spec) {
+      const parsedSpec = parseSpecContracts(spec.text);
+      for (const ac of parsedSpec.missing) problems.push(`${ac} has no contract block in ${spec.path}`);
+      for (const problem of parsedSpec.problems) problems.push(problem);
+      const cov = contractCoverage(parsedSpec.contracts, contractPinLines(cfg.planText));
+      for (const u of cov.unmapped) problems.push(`contract obligation ${u.id} is not discharged by any pin (${u.disposition})`);
+      for (const u of cov.unknown) problems.push(`pin ${u.pin} cites unknown contract clause ${u.cite}`);
+    }
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
@@ -4145,6 +4484,54 @@ export function registerImplTools(tools, H) {
       }
     }
     return problems;
+  }
+
+  function contractCreationFields(cfg, parsed, repos) {
+    const spec = findSpec(cfg.planPath, cfg.planText);
+    if (!spec) {
+      return {
+        contract: null,
+        contract_warning: NO_SPEC_WARNING,
+        contract_obligations: [],
+        protectedPaths: [...parsed.protectedPaths],
+        tasks: parsed.tasks.map(({ files_line: _, ...t }) => t),
+      };
+    }
+    const parsedSpec = parseSpecContracts(spec.text);
+    const hasValidContracts = parsedSpec.missing.length === 0 && parsedSpec.problems.length === 0;
+    if (H.legacyRules?.() && (!hasValidContracts || Object.keys(parsedSpec.contracts).length === 0)) {
+      return {
+        contract: null,
+        contract_obligations: [],
+        protectedPaths: [...parsed.protectedPaths],
+        tasks: parsed.tasks.map(({ files_line: _, ...t }) => t),
+      };
+    }
+    const contract = {
+      spec_path: spec.path,
+      sha256: contractSha256(parsedSpec.contracts),
+      snapshot: parsedSpec.contracts,
+    };
+    const contract_obligations = buildContractObligations(parsedSpec.contracts, {
+      tasks: parsed.tasks,
+      mergeChecks: parsed.mergeChecks,
+      pins: parsed.pins,
+      runtime: cfg.runtime,
+    });
+    const protectedPaths = [...parsed.protectedPaths];
+    const isWs = Boolean(parsed.repos);
+    for (const [alias, repoDir] of Object.entries(repos)) {
+      const rel = repoRelativeFile(spec.path, repoDir);
+      if (!rel) continue;
+      const entry = isWs ? `${alias}:${rel}` : rel;
+      if (!protectedPaths.includes(entry)) protectedPaths.push(entry);
+    }
+    return {
+      contract,
+      contract_obligations,
+      protectedPaths,
+      tasks: parsed.tasks,
+    };
   }
 
   function checkBuild(cfg, parsed, repos) {
@@ -4405,6 +4792,7 @@ export function registerImplTools(tools, H) {
     }
     return H.withIndexLock(() => {
       const index = H.loadIndex();
+      const contractInit = contractCreationFields(cfg, parsed, repos);
       const s = runFields(cfg, {
         run_id: runId,
         layout: 3, // workspace run: repos{}, state under <workspace>/.spec-ralph/runs/<run8>/ (see sr())
@@ -4418,7 +4806,10 @@ export function registerImplTools(tools, H) {
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
-        protected_paths: parsed.protectedPaths,
+        contract: contractInit.contract,
+        ...(contractInit.contract_warning ? { contract_warning: contractInit.contract_warning } : {}),
+        contract_obligations: contractInit.contract_obligations,
+        protected_paths: contractInit.protectedPaths,
         test_paths: parsed.testPaths,
         task_seq: parsed.maxStep,
         acs: parsed.acs,
@@ -4427,7 +4818,7 @@ export function registerImplTools(tools, H) {
         verification_obligations: parsed.verificationObligations,
         manual_verification: parsed.manualVerification,
         warnings,
-        tasks: parsed.tasks,
+        tasks: contractInit.tasks,
       });
       H.pushEvent(s, `implementation run created over ${Object.keys(repos).length} repos (${Object.keys(repos).join(", ")}): ${parsed.tasks.length} tasks, ${parsed.mergeChecks.length} merge checks, ${parsed.verification.length} verification commands`);
       index[runId] = { name: s.name, mode: s.mode, base_dir: root, state_path: trackerFile, created_at: s.created_at, status: "open", kind: "implement" };
@@ -4749,6 +5140,7 @@ export function registerImplTools(tools, H) {
         }
         const runId = `i-${crypto.randomUUID()}`;
         const run8 = runId.slice(2, 10);
+        const contractInit = contractCreationFields(cfg, parsed, repos);
         const s = {
           kind: "implement",
           run_id: runId,
@@ -4805,7 +5197,10 @@ export function registerImplTools(tools, H) {
           repro_container: reproContainer,
           repro_cite: reproCite,
           stakes: reproCite ? stakesLines(planText) : [],
-          protected_paths: parsed.protectedPaths,
+          contract: contractInit.contract,
+          ...(contractInit.contract_warning ? { contract_warning: contractInit.contract_warning } : {}),
+          contract_obligations: contractInit.contract_obligations,
+          protected_paths: contractInit.protectedPaths,
           test_paths: parsed.testPaths,
           gate_run_id: null,
           wave: 0,
@@ -4824,7 +5219,7 @@ export function registerImplTools(tools, H) {
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
           warnings,
-          tasks: parsed.tasks,
+          tasks: contractInit.tasks,
           waves: [],
           lanes: [],
           revision: 0,
@@ -5015,7 +5410,10 @@ export function registerImplTools(tools, H) {
     if (memo?.blockers) return [...memo.blockers];
     perfCounters.completeBlockers++;
     const early = earlyCompleteBlocker(s);
-    const out = early ? [early, ...obligationBlockers(s)] : mainCompleteBlockers(s);
+    const contractLine = contractBlocker(s);
+    const out = early
+      ? [early, ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
+      : mainCompleteBlockers(s, contractLine);
     if (memo) memo.blockers = out;
     return [...out];
   };
@@ -5042,7 +5440,7 @@ export function registerImplTools(tools, H) {
     if (key !== null) memo.env.set(key, value);
     return value;
   };
-  const mainCompleteBlockers = (s) => {
+  const mainCompleteBlockers = (s, contractLine = contractBlocker(s)) => {
     const w = curWave(s);
     const open = openTasks(s);
     const out = [];
@@ -5054,6 +5452,7 @@ export function registerImplTools(tools, H) {
       if (env && environmentReceipt && env.fingerprint !== environmentReceiptOnce(s, c.cwd, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
     out.push(...obligationBlockers(s));
+    if (contractLine) out.push(contractLine);
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
         const obligationClaims = new Set((s.verification_obligations ?? []).map((o) => o.claim));
@@ -6981,7 +7380,8 @@ export function registerImplTools(tools, H) {
         changed_files: (effResult.changed_files ?? []).length,
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
-      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
+      const specRel = s.contract?.spec_path ? repoRelativeFile(s.contract.spec_path, repoPath(s, laneRepo(s, lane))) : null;
+      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : []);
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -9289,7 +9689,15 @@ export function registerImplTools(tools, H) {
   // What to call next. While the run is open every state names at least one call the server accepts as written
   // (the exact route_wave arguments included): close_impl_run and route_wave decide with the same functions
   // (completeBlockers, emptyWave, routeCall), so a hint cannot offer what they refuse.
-  function nextHints(s) { return withCallScope(() => nextHintsOf(s)); }
+  function nextHints(s) {
+    return withCallScope(() => {
+      const hints = nextHintsOf(s);
+      if (s.status !== "open") return hints;
+      const line = contractBlocker(s);
+      if (!line) return hints;
+      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`];
+    });
+  }
   function nextHintsOf(s) {
     const w = curWave(s);
     const out = [];
@@ -9691,6 +10099,9 @@ export function registerImplTools(tools, H) {
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
+        contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
+        ...(s.contract_warning ? { contract_warning: s.contract_warning } : {}),
+        contract_obligations: contractStatuses(s),
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
         verification_obligations: verificationDispositions(s),
         ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
@@ -10942,6 +11353,20 @@ export function registerImplTools(tools, H) {
         md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
+    if (s.contract || s.contract_warning) {
+      md.push("", "## Contract obligations", "");
+      if (s.contract_warning) {
+        md.push(`- warning: ${s.contract_warning}`);
+      } else {
+        const obs = withCallScope(() => contractStatuses(s));
+        if (!obs.length) md.push("none");
+        else {
+          for (const o of obs) {
+            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"})${o.reason ? ` — ${o.reason}` : ""}`);
+          }
+        }
+      }
+    }
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
@@ -10965,8 +11390,12 @@ export function registerImplTools(tools, H) {
       if (params.outcome === "complete") {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
         // the close whatever else is open, and so does an open task
-        const blockers = completeBlockers(s0);
-        if (blockers.length) throw new ToolError(`complete refused: ${blockers[0]}`);
+        const blockers = withCallScope(() => completeBlockers(s0));
+        if (blockers.length) {
+          const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
+          const msg = contractLine && blockers[0] !== contractLine ? `${blockers[0]}; ${contractLine}` : blockers[0];
+          throw new ToolError(`complete refused: ${msg}`);
+        }
       } else if (params.outcome === "wave_cap") {
         if (s0.wave < s0.wave_cap) throw new ToolError(`wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
         if (inFlight.length) throw new ToolError(`wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);

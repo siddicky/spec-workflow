@@ -43,10 +43,10 @@ const runShell = (command, env = {}) => {
 
 const AC1_TEXT = "The file src/f1.txt holds the word one after step 1.";
 const PIN_TEXT = 'src/f1.txt reads exactly "one".';
-const EXTRA = `\n## Pins\n\n- P-1.1 ${PIN_TEXT}\n\n## Stakes\n\n- Never acceptable:\n  - A feature credited without a successful execution.\n- Routine scale and workflow:\n  - One operator runs one build at a time.\n`;
+const EXTRA = `\n## Pins\n\n- P-1.1 [AC-1.E1] ${PIN_TEXT}\n- P-2.1 [AC-2.E1] src/f2.txt exists after step 2.\n\n## Stakes\n\n- Never acceptable:\n  - A feature credited without a successful execution.\n- Routine scale and workflow:\n  - One operator runs one build at a time.\n`;
 const PLAN = planText({ steps: 2, extra: EXTRA })
   .replace("2. **Add file 2.** Files: `src/f2.txt`.\n   Depends on: none", "2. **Add file 2.** Files: `src/f2.txt`.\n   Depends on: step 1");
-const CLAIMS = ["AC-1", "P-1.1", "AC-2"];
+const CLAIMS = ["AC-1", "P-1.1", "AC-2", "P-2.1"];
 const REASON = "T-1 passed every plan check; the open findings go to the known-issue offer";
 const TRIGGER = "two merges land in the same second";
 const SIGNAL = "a duplicate merge row in the report";
@@ -107,7 +107,7 @@ async function scenario() {
   const repo = makeRepo(dir, "repo", { stateDir, files: { "src/add.mjs": BUGGY } });
   const planFile = path.join(dir, "build.plan.md");
   write(planFile, PLAN);
-  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n- AC-2 The file src/f2.txt exists after step 2.\n`);
+  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n\n\`\`\`contract\nac: AC-1\nensures:\n  E1: src/f1.txt holds the word one\n\`\`\`\n\n- AC-2 The file src/f2.txt exists after step 2.\n\n\`\`\`contract\nac: AC-2\nensures:\n  E1: src/f2.txt exists\n\`\`\`\n`);
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: { steps: 2 }, runtime: runtimeFor(CLAIMS), params: { lane_iter_cap: 2 } });
   const created = read(run.state_file);
   delete created.runtime;

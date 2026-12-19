@@ -40,7 +40,7 @@ async function iterate(run, taskId, executor) {
 // ---- the fixture of the plan's Pins section
 
 const AC1_TEXT = "The file src/one.txt holds the word one after step 1.";
-const PIN_TEXT = 'src/one.txt reads exactly "one".';
+const PIN_TEXT = '[AC-1.E1] src/one.txt reads exactly "one".';
 const STAKE = "A feature credited without a successful execution.";
 const ROUTINE = "One operator runs one build at a time.";
 const EXTRA = `\n## Pins\n\n- P-1.1 ${PIN_TEXT}\n\n## Stakes\n\n- Never acceptable:\n  - ${STAKE}\n- Routine scale and workflow:\n  - ${ROUTINE}\n`;
@@ -69,7 +69,7 @@ async function build({ params = {} } = {}) {
   const repo = makeRepo(dir, "repo", { stateDir });
   const planFile = path.join(dir, "build.plan.md");
   write(planFile, planText({ steps: 2, extra: EXTRA }).replace(/^\| AC-2 \| 2 \|.*\n/m, ""));
-  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n`);
+  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n\n\`\`\`contract\nac: AC-1\nensures:\n  E1: src/one.txt holds the word one\n\`\`\`\n`);
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: { steps: 1 }, runtime: runtimeFor(CLAIMS), params });
   // Preserve the stored format these historical fixtures exercise. Current builds use the S05 suite.
   const existing = read(run.state_file);
