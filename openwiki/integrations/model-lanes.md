@@ -90,7 +90,7 @@ sources:
   - id: openwiki-source-ccb47191a10a438cc1e81cf8
     resource: repo://plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
 generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
@@ -132,7 +132,7 @@ sequenceDiagram
 
 ## Attended host versus worker
 
-When Codex hosts the attended workflow, it follows the stage skills, obtains operator approvals, and calls the tracker. A tracker-assigned Codex worker instead executes its lane prompt in a separate CLI invocation; its companion disables the local spec-workflow plugin in both headless and Rex launches. A separate Codex review can read independently, but it is still same-vendor if Codex authored the plan. Keep the configured roster and disclose that overlap in the brief. This is distinct from build attestation, where the tracker requires a different vendor from the executor. See [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
+When Codex hosts the attended workflow, it follows the stage skills, obtains operator approvals, and calls the tracker. A tracker-assigned Codex worker instead executes its lane prompt in a separate CLI invocation; its companion disables the local spec-workflow plugin in both headless and Rex launches. A separate Codex review can read independently, but it is still same-vendor if Codex authored the plan. Keep the configured roster and disclose that overlap in the brief. This is distinct from build attestation, where the tracker requires a different vendor from the executor. See [Codex runtime conventions](../../plugins/spec-workflow/references/codex-runtime.md).
 
 ## From assignment to result
 

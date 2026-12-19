@@ -1,12 +1,12 @@
 ---
 name: spec-settings
-description: "Show and change the operator's settings for the spec-workflow plugin: the TypeSafe API key, --auto mode, JSON stage/role model presets (RALPLAN, RALPH executor/attester/visual/gate), and effort-only routing defaults (mode, effort ladders, ceiling) that spec-flow, spec-environment, spec-ralplan and spec-ralph pass to every new run. Use when the operator asks to set, replace or check the TypeSafe or Jev API key, toggle auto mode, turn effort-only routing on/off/shadow, adjust model presets or effort tiers, or says 'settings', 'configure routing' or 'plugin settings'. It writes two files under ~/.config, makes no paid call and changes no run."
+description: "Shows and changes the operator's settings for the spec-workflow plugin: the TypeSafe API key, --auto mode, JSON stage/role model presets (RALPLAN, RALPH executor/attester/visual/gate), and effort-only routing defaults (mode, effort ladders, ceiling) that spec-flow, spec-environment, spec-ralplan and spec-ralph pass to every new run. Use when the operator asks to set, replace or check the TypeSafe or Jev API key, toggle auto mode, turn effort-only routing on/off/shadow, adjust model presets or effort tiers, or says 'settings', 'configure routing' or 'plugin settings'. It writes two files under ~/.config, makes no paid call and changes no run."
 argument-hint: "[show]"
 ---
 
 # Spec Settings
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 One menu for what every new run inherits. Default provider capabilities, stage/role model presets (including `stages.build.visual` = `codex:gpt-6.1-terra`), and model-aware effort ladders live in `review-tracker/server/models.json` and `review-tracker/server/routing-menu.json`; `~/.config/spec-workflow/settings.json` holds your overrides. Every change runs through `review-tracker/bin/spec-settings.mjs`, which validates against the tracker's own schemas before writing.
 

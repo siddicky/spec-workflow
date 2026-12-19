@@ -421,6 +421,8 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
+const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
+const heldRefusal = (lane) => `lane ${lane.id} is held for an operator decision: answer_plan_hold`;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const uniqArr = (a) => [...new Set(a)];
@@ -1943,10 +1945,27 @@ export function reproCiteProblem(raw, contract) {
 // The REALISM line of a REPRO block with citations on (D1, D2), and its rule.
 export const REALISM_LINE = "REALISM: EXPECTED | EDGE — trigger: <what must coincide>; signal: <what would show it in production>";
 export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block, after its CITES line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, not a check, unless it cites STAKES. A block without a REALISM line counts as EXPECTED.";
+export const REALISM_RULE_PLAN_ADHERENCE = REALISM_RULE.replace(", unless it cites STAKES.", ".");
+const realismRule = (planAdherence) => (planAdherence ? REALISM_RULE_PLAN_ADHERENCE : REALISM_RULE);
+export const REALISM_RULE_NO_CITES = "- REALISM: put one REALISM line in each REPRO block, after its CMD line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, never a check. A block without a REALISM line counts as EXPECTED.";
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
+// The attester's PLAN line on a plan_adherence run (D3): one line before the ATTEST line, read by record_lane_attest.
+export function planAdherencePrompt({ reattest = false } = {}) {
+  return [
+    "## Plan adherence",
+    "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
+    "Write one line before the ATTEST line, on its own with no list marker or backticks:",
+    "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
+    "- `PLAN: DEVIATES — <the named design or pin value, and what the diff does instead>` otherwise.",
+    "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict. A DEVIATES line stops the lane until the operator decides.",
+    ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
+    "",
+  ];
+}
+
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
-export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
+export function reproCitePrompt(contract, { monotonicGate = false, planAdherence = false } = {}) {
   const clip = citeClip;
   const base = reproPrompt({ monotonicGate });
   const list = contract.flatMap((x) =>
@@ -1958,8 +1977,10 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     REALISM_LINE,
     ...base.slice(5, -2),
-    REALISM_RULE,
-    "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
+    realismRule(planAdherence),
+    planAdherence
+      ? "- CITES and REALISM decide what happens to the block. One rated EXPECTED that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. One rated EDGE is filed as a note for the operator whatever it cites, and so is any other block; neither ever becomes a check."
+      : "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
     "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
     "Reproductions are optional: a verdict without them is recorded as it is.",
@@ -1970,9 +1991,15 @@ export function reproCitePrompt(contract, { monotonicGate = false } = {}) {
   ];
 }
 
+// The attester's prompt section with repro_cite off on a plan_adherence run: the old format and the REALISM line.
+export function reproRealismPrompt({ monotonicGate = false } = {}) {
+  const base = reproPrompt({ monotonicGate });
+  return [...base.slice(0, 5), REALISM_LINE, ...base.slice(5, -2), REALISM_RULE_NO_CITES, ...base.slice(-2)];
+}
+
 // The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
 // format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
-export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
+export function reproStakesPrompt(stakes, { monotonicGate = false, planAdherence = false } = {}) {
   const lines = (stakes ?? []).filter(Boolean);
   const base = reproPrompt({ monotonicGate });
   return [
@@ -1981,8 +2008,10 @@ export function reproStakesPrompt(stakes, { monotonicGate = false } = {}) {
     ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
     REALISM_LINE,
     ...base.slice(5, -2),
-    ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
-    REALISM_RULE,
+    ...(lines.length ? [planAdherence
+      ? "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check when it is EXPECTED; an EDGE one is filed as a note. One whose quote is not in those lines is filed as a note for the operator."
+      : "- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
+    realismRule(planAdherence),
     ...base.slice(-2),
     ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
@@ -2044,7 +2073,7 @@ export function reproReportLines(s) {
     for (const t of filed)
       for (const n of t.repro_notes) {
         const edge = n.realism?.rating === "EDGE" && !String(n.why ?? "").includes("trigger:") ? `; rated EDGE (trigger: ${n.realism.trigger ?? "not given"}; signal: ${n.realism.signal ?? "not given"})` : "";
-        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+        lines.push(`- ${t.id} ${n.id}${n.cites_stakes ? " (cites Stakes)" : ""}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
       }
   }
   return lines;
@@ -2969,6 +2998,41 @@ export function registerImplTools(tools, H) {
       stamp(s, { kind: "check_added", task: task.id, what: `the regression check of ${fid} (\`${c.cmd}\`) was added` });
     }
   };
+  const convergedNoteFiler = (lane, task, filedAt) => {
+    const fileNote = (fields) => {
+      task.repro_notes ??= [];
+      const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+      const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: filedAt };
+      task.repro_notes.push(entry);
+      return entry;
+    };
+    const fileRepro = (rep) => {
+      const entry = fileNote({
+        from_repro: rep.id, behaviour: rep.behaviour,
+        why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
+        ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
+      });
+      rep.converged_note_id = entry.id;
+      return entry.id;
+    };
+    return { fileNote, fileRepro };
+  };
+  const closeOnUnconfirmed = (s, lane, task, historyAt, current, carried, { fileNote, fileRepro }) => {
+    const currentIds = current.map(fileRepro);
+    const earlier = carried.map(fileRepro);
+    const summary = currentIds.length ? [] : [fileNote({
+      behaviour: `${lane.attest.stance} without a confirmed reproduction`,
+      why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
+      evidence: lane.attest.evidence ?? null,
+    }).id];
+    const accepted = [...currentIds, ...earlier, ...summary];
+    lane.attest.accepted_on_unconfirmed = true;
+    lane.attest.accepted_on_notes = accepted;
+    Object.assign(lane.history[historyAt], { accepted_on_unconfirmed: true, accepted_on_notes: accepted });
+    task.accepted_on_unconfirmed = true;
+    H.pushEvent(s, `task ${task.id} closed on an unconfirmed ${lane.attest.stance} from ${lane.id}: filed as notes ${accepted.join(", ")}`);
+    return accepted;
+  };
   const readJson = (file, what) => {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -3598,6 +3662,7 @@ export function registerImplTools(tools, H) {
     unattended: s.unattended === true,
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
+    plan_adherence: s.plan_adherence === true,
     ...extra,
   });
 
@@ -4111,6 +4176,7 @@ export function registerImplTools(tools, H) {
     unattended: cfg.unattended,
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
+    ...(cfg.planAdherence ? { plan_adherence: true } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4400,11 +4466,12 @@ export function registerImplTools(tools, H) {
         repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
         executor_guidance: { type: "string", enum: ["off", "vendor-v1", "model-v1"], description: "Opt-in executor guidance profile recorded on each attempt" },
         repro_service: { type: "string", description: "Approved service for isolated reproduction runs on a new single-repo build" },
-        repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
+        repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check, except that on a plan_adherence run one rated REALISM: EDGE is filed as a note" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
+        plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -4488,6 +4555,7 @@ export function registerImplTools(tools, H) {
       const unattended = params.unattended === true;
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
+      if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -4569,7 +4637,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -4714,6 +4782,7 @@ export function registerImplTools(tools, H) {
           unattended,
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
+          ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4999,7 +5068,7 @@ export function registerImplTools(tools, H) {
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
     const deferredNow = w.merge.deferred_merge_checks ?? [];
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
-    const inFlight = s.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting");
+    const inFlight = s.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
     if (inFlight.length) out.push(`lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
     if (open.length) out.push(`${open.length} task(s) are still open (${open.slice(0, 8).map((t) => `${t.id} ${t.status}`).join(", ")}${open.length > 8 ? ", ..." : ""}): route them, or resolve_task what will not run`);
     return out;
@@ -5437,6 +5506,13 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
+    if (task.plan_guidance?.length) {
+      out.push("## Return to the plan");
+      out.push("A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
+      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". The operator: "${g.reason}"`);
+      out.push("Use the design this step names and restore each pin's expected values in the tests; do not keep the deviation.");
+      out.push("");
+    }
     const laneCks = task.local_checks;
     if (laneCks.length) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
@@ -5656,7 +5732,7 @@ export function registerImplTools(tools, H) {
   // record_lane_attest: the attester's REPRO blocks, validated one by one and stored on the TASK (a lane that is returned
   // takes them with the task into the next lane). A block that cannot be kept becomes a note; this never refuses a verdict.
   // No git call and no file unless the output holds a block.
-  // `notesOnly` (a FIXED verdict): nothing becomes a check; with citations on, the blocks that cite nothing are still filed.
+  // `notesOnly` (a FIXED verdict): nothing becomes a check; with citations on, or on a plan_adherence run, notes are still filed.
   function storeRepros(s, lane, task, text, { notesOnly = false } = {}) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
@@ -5666,17 +5742,24 @@ export function registerImplTools(tools, H) {
     const withBlocked = (out) => (monotonic ? { ...out, blocked_convergence: blocked } : out);
     if (!blocks.length) return withBlocked({ stored, notes, filed, malformed: [] });
     const contract = citeContract(s, task);
-    if (notesOnly && !contract) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
+    const planAdherence = s.plan_adherence === true;
+    if (notesOnly && !contract && !(planAdherence && blocks.some((b) => reproRealism(b).rating === "EDGE"))) return withBlocked({ stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] });
     // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
-    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
+    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3). On a plan_adherence run
+    // every EDGE block is filed, whatever it cites and with citations off, and a FIXED verdict on a task without a contract files its EDGE blocks only.
     const citeOn = reproCiteOn(s);
     const stakesContract = citeOn && !contract ? reproContract(s, task).filter((x) => x.kind === "stakes") : null;
     const citesStakes = (b) => parseCite(b.cites).id === "STAKES";
     const edgeWhy = (r) => `rated EDGE by the attester (trigger: ${r.trigger ?? "not given"}; signal: ${r.signal ?? "not given"})`;
-    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && !citesStakes(b);
+    const isEdge = (b) => reproRealism(b).rating === "EDGE" && (planAdherence || (citeOn && !citesStakes(b)));
+    const edgeRealism = (b) => {
+      const r = reproRealism(b);
+      return { rating: "EDGE", trigger: r.trigger, signal: r.signal };
+    };
+    const filedBlocks = new Set();
     const sha = lane.attest.snapshot;
     // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
-    const file = (b, why, realism = null) => {
+    const file = (b, why, realism = null, extra = {}) => {
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       let contentFile = null;
@@ -5692,11 +5775,12 @@ export function registerImplTools(tools, H) {
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
-        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}), ...extra,
         ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
       };
       task.repro_notes.push(entry);
       filed.push(entry);
+      filedBlocks.add(b);
       H.pushEvent(s, `repro note ${task.id}/${id} filed from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     };
     let ignored = 0;
@@ -5713,17 +5797,18 @@ export function registerImplTools(tools, H) {
     for (const b of blocks) {
       if (b.problem && !notesOnly) malformed.push(b.attester_id);
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
+      if (notesOnly && !contract && !isEdge(b)) { ignored++; continue; }
       const citeProblem = contract ? reproCiteProblem(b.cites, contract) : stakesContract && citesStakes(b) ? reproCiteProblem(b.cites, stakesContract) : null;
       if (citeProblem) {
         if (filed.length >= REPRO_MAX) { over++; continue; }
-        file(b, citeProblem);
+        file(b, citeProblem, planAdherence && reproRealism(b).rating === "EDGE" ? edgeRealism(b) : null);
         continue;
       }
       // an EDGE block rated with a FIXED verdict is still filed for the operator (a malformed one is ignored with the rest)
       const fileEdge = () => {
         if (filed.length >= REPRO_MAX) { over++; return; }
-        const r = reproRealism(b);
-        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal });
+        const stakes = citesStakes(b) ? { cites_stakes: true, stakes_quote: parseCite(b.cites).quote } : {};
+        file(b, edgeWhy(reproRealism(b)), edgeRealism(b), stakes);
       };
       if (notesOnly) { if (isEdge(b) && !b.problem) fileEdge(); else ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
@@ -5738,7 +5823,7 @@ export function registerImplTools(tools, H) {
       if (stored.length >= REPRO_MAX && !isEdge(b)) { over++; continue; }
       // `git cat-file -e` prints nothing: "" is a hit, null a miss
       if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
-      // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
+      // a block that would be kept, rated EDGE (and not citing STAKES unless plan_adherence): a note, not a check (D3)
       if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
       const contentFile = od(s, "repros", task.id, s.repro_container?.on ? `${id}-${crypto.randomUUID()}.src` : `${id}.src`);
@@ -5775,9 +5860,9 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `repro ${task.id}/${id} stored from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
-    if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
+    if (ignored) notes.push(contract ? "the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored" : "the verdict is FIXED: the reproductions were ignored");
     if (monotonic && !notesOnly)
-      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b)) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
+      for (const b of blocks) if (citesStakes(b) && !storedBlocks.has(b) && !(isEdge(b) && filedBlocks.has(b))) blocked.push({ attester_id: b.attester_id, why: "it cites STAKES and was not stored as a reproduction" });
     return withBlocked({ stored, notes, filed, malformed });
   }
 
@@ -6435,6 +6520,8 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const task = taskOf(s, params.task_id);
+      const heldLane = s.lanes.find((l) => l.task_id === task.id && l.status === "held");
+      if (heldLane) throw new ToolError(heldRefusal(heldLane));
       if (params.review_rule !== undefined) {
         const rule = params.review_rule;
         for (const field of ["rule", "command", "fails_with", "passes_with"]) {
@@ -7109,6 +7196,7 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const lane = laneOf(s, params.lane_id);
+      if (lane.status === "held") throw new ToolError(heldRefusal(lane));
       if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
       const task = taskOf(s, lane.task_id);
       const visualAttest = needsVisualAttest(s, task, lane);
@@ -7149,6 +7237,8 @@ export function registerImplTools(tools, H) {
       const attestBase = effectiveDiffBase(repoPath(s, lr), wb, lane.last_head_sha);
       const flags = attestFlags(lane, task);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
+      const planAdherence = s.plan_adherence === true;
+      const planReattest = planAdherence && prev?.missing_plan_line === true && prev.snapshot === lane.last_head_sha;
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
@@ -7242,10 +7332,13 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest })] : []),
         reproOn(s)
-          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
-          : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
+          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
+          : flags.length || planAdherence
+            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
+            : "Finish with exactly one line, nothing after it:",
         `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <concise summary covering every blocking defect and concrete evidence: commands run, files, lines>`,
         "",
       ].join("\n");
@@ -7322,7 +7415,8 @@ export function registerImplTools(tools, H) {
         execution: launchConfiguration({ vendor: H.laneBase(attester), model, effort }),
         flags,
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
-        flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
+        flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest ? prev.flag_misses ?? 0 : 0,
+        ...(planAdherence ? { plan_misses: planReattest ? prev.plan_misses ?? 1 : 0 } : {}),
       };
       H.pushEvent(s, `lane ${lane.id} attest assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
       H.saveRun(s);
@@ -7349,6 +7443,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
       if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
+      if (lane.attest.missing_plan_line) throw new ToolError(`lane ${lane.id}: the last attestation gave no PLAN line and was not recorded — assign_lane_attest again, then record that one`);
       if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) throw new ToolError(`attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
       if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
       const staleIssue = divergentLaneIssue(s, lane, { checkAttest: true });
@@ -7380,25 +7475,50 @@ export function registerImplTools(tools, H) {
       }
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
-      if (unanswered.length && !(lane.attest.flag_misses >= 1)) {
-        lane.attest.flag_misses = 1;
-        lane.attest.needs_reattest = unanswered;
+      const planAdherence = s.plan_adherence === true;
+      let planHit = null;
+      if (planAdherence) {
+        for (const raw of scan.split("\n")) {
+          const m = raw.trim().match(PLAN_RE);
+          if (m) planHit = m;
+        }
+      }
+      const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
+      const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
+      if (flagReattest || planReattest) {
+        if (flagReattest) {
+          lane.attest.flag_misses = 1;
+          lane.attest.needs_reattest = unanswered;
+        }
+        if (planReattest) {
+          lane.attest.plan_misses = 1;
+          lane.attest.missing_plan_line = true;
+        }
+        const missing = [...(flagReattest ? [`flag(s) ${unanswered.join(", ")} unanswered`] : []), ...(planReattest ? ["no PLAN line"] : [])].join("; ");
         // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
         // record, so a fixed-settings PARTIAL/NOT-FIXED holds the re-attestation too (step 5's lock, P-7.7)
         const attestTs = H.nowIso();
         (task.attest_runs ??= []).push({ ts: attestTs, verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
-        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
-        H.pushEvent(s, `lane ${lane.id} attestation not recorded: flag(s) ${unanswered.join(", ")} unanswered — re-attest`);
+        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, ...(flagReattest ? { unanswered_flags: unanswered } : {}), ...(planReattest ? { missing_plan_line: true } : {}), ...(finishedAt ? { finished_at: finishedAt } : {}) });
+        H.pushEvent(s, `lane ${lane.id} attestation not recorded: ${missing} — re-attest`);
         H.saveRun(s);
+        const asks = [...(flagReattest ? [`answer ${unanswered.join(", ")} with FLAG lines`] : []), ...(planReattest ? ["give a PLAN line"] : [])].join(" and ");
         return {
           lane_id: lane.id,
           task_id: task.id,
           needs_reattest: true,
-          unanswered_flags: unanswered,
+          ...(flagReattest ? { unanswered_flags: unanswered } : {}),
+          ...(planReattest ? { missing_plan_line: true } : {}),
           lane_status: lane.status,
-          next: `assign_lane_attest ${lane.id} again: the attester must answer ${unanswered.join(", ")} with FLAG lines`,
+          next: `assign_lane_attest ${lane.id} again: the attester must ${asks}`,
         };
       }
+      const plan = !planAdherence
+        ? null
+        : planHit
+          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? { text: planHit[2].trim() || "no detail given" } : {}) }
+          : { verdict: "MISSING" };
+      const holdReason = plan?.verdict === "DEVIATES" ? plan.text : plan?.verdict === "MISSING" ? `the attester gave no PLAN line twice on ${lane.attest.snapshot}` : null;
       let stance = hit[2].toUpperCase();
       let evidence = (hit[3] ?? "").trim() || null;
       const problems = flags.filter((f) => f.answer === "PROBLEM");
@@ -7456,6 +7576,7 @@ export function registerImplTools(tools, H) {
       lane.attest.stance = stance;
       lane.attest.evidence = evidence;
       lane.attest.flags = flags;
+      if (plan) lane.attest.plan = plan;
       if (unanswered.length) lane.attest.unanswered_flags = unanswered;
       lane.attest.recorded_at = H.nowIso();
       // the task's attestation stamps (step 5's lock): the verdict and the tier this attestation launched at
@@ -7470,6 +7591,7 @@ export function registerImplTools(tools, H) {
         ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(contradiction ? { contradiction } : {}),
+        ...(plan ? { plan } : {}),
       });
       // The finding-to-test handoff. On unflagged runs every reproduction flag this attestation was asked is marked answered
       // now; on flagged runs (monotonic_gate) only flags answered OK or PROBLEM are, so unanswered ones are asked again. The
@@ -7485,7 +7607,7 @@ export function registerImplTools(tools, H) {
           reproAnswer = {
             stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file, ...(s.repro_container?.on ? { status: r.status, class: r.runs?.at(-1)?.class } : {}) })),
             notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+            ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why, ...(n.cites_stakes ? { cites_stakes: true } : {}) })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
             ...(ro.stored.length ? { then: s.repro_container?.on ? "only container-confirmed reproductions are handed to the next executor" : "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
           };
         }
@@ -7509,50 +7631,47 @@ export function registerImplTools(tools, H) {
           const claims = recordedRowClaims(s, lane, task);
           if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
         }
-        const convergedAt = H.nowIso();
-        const fileNote = (fields) => {
-          task.repro_notes ??= [];
-          const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
-          const entry = { id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: lane.attest.snapshot, by: lane.attest.lane, ...fields, converged: true, filed_at: convergedAt };
-          task.repro_notes.push(entry);
-          return entry;
-        };
-        const fileRepro = (rep) => {
-          const entry = fileNote({
-            from_repro: rep.id, behaviour: rep.behaviour,
-            why: `unconfirmed reproduction (${rep.unresolved_kind}): ${rep.unresolved_reason}`,
-            ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}),
-          });
-          rep.converged_note_id = entry.id;
-          return entry.id;
-        };
-        const fileCarried = () => (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved").map(fileRepro);
-        if (notesOnly) {
-          const accepted = [...lane.attest.repros.filed, ...(monotonicContainer ? fileCarried() : [])];
-          lane.attest.accepted_on_notes = accepted;
-          lane.history[lane.history.length - 1].accepted_on_notes = accepted;
-        }
+        const { fileNote, fileRepro } = convergedNoteFiler(lane, task, H.nowIso());
+        const carriedRepros = () => (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && isConvergeableUnconfirmed(rep) && rep.status === "unresolved");
+        const fileCarried = () => carriedRepros().map(fileRepro);
         const stored = ro?.stored ?? [];
         const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&
           !unanswered.length && !(lane.attest.repros?.malformed ?? []).length && !blockedConvergence.length && priorHist.all_fixed &&
           allVerifiedPass && runtimeReady && carriedReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
-        if (unconfirmedPartial) {
-          const current = stored.filter((rep) => rep.status === "unresolved").map(fileRepro);
-          const earlier = fileCarried();
-          const summary = current.length ? [] : [fileNote({
-            behaviour: `${lane.attest.stance} without a confirmed reproduction`,
-            why: `the reviewer's remaining concern, closed unconfirmed: ${lane.attest.evidence ?? "(no evidence given)"}`,
-            evidence: lane.attest.evidence ?? null,
-          }).id];
-          const accepted = [...current, ...earlier, ...summary];
-          lane.attest.accepted_on_unconfirmed = true;
-          lane.attest.accepted_on_notes = accepted;
-          Object.assign(lane.history[lane.history.length - 1], { accepted_on_unconfirmed: true, accepted_on_notes: accepted });
-          task.accepted_on_unconfirmed = true;
-          H.pushEvent(s, `task ${task.id} closed on an unconfirmed ${lane.attest.stance} from ${lane.id}: filed as notes ${accepted.join(", ")}`);
+        if (holdReason) {
+          const closes = lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial;
+          lane.plan_hold = {
+            reason: holdReason,
+            by: lane.attest.lane,
+            head: lane.attest.snapshot,
+            stance: lane.attest.stance,
+            would: closes ? "done" : lane.iterations >= s.lane_iter_cap ? "returned" : "checking",
+            at: H.nowIso(),
+            ...(notesOnly || unconfirmedPartial
+              ? {
+                  pending_close: {
+                    kind: notesOnly ? "notes_only" : "unconfirmed_partial",
+                    ...(notesOnly ? { filed: [...lane.attest.repros.filed] } : { current: stored.filter((rep) => rep.status === "unresolved").map((rep) => rep.id) }),
+                    carried: monotonicContainer ? carriedRepros().map((rep) => rep.id) : [],
+                  },
+                }
+              : {}),
+          };
+          lane.history[lane.history.length - 1].plan_hold = { reason: holdReason, would: lane.plan_hold.would };
         }
+        if (notesOnly && !holdReason) {
+          const accepted = [...lane.attest.repros.filed, ...(monotonicContainer ? fileCarried() : [])];
+          lane.attest.accepted_on_notes = accepted;
+          lane.history[lane.history.length - 1].accepted_on_notes = accepted;
+        }
+        if (unconfirmedPartial && !holdReason)
+          closeOnUnconfirmed(s, lane, task, lane.history.length - 1, stored.filter((rep) => rep.status === "unresolved"), carriedRepros(), { fileNote, fileRepro });
         let next;
-        if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
+        if (holdReason) {
+          lane.status = "held";
+          note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
+          next = `answer_plan_hold ${lane.id} (operator decision)`;
+        } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
           lane.status = "done";
           task.status = "done";
           note(task, s.wave, notesOnly
@@ -7584,8 +7703,10 @@ export function registerImplTools(tools, H) {
           task_id: task.id,
           stance: lane.attest.stance,
           evidence: lane.attest.evidence,
-          ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
-          ...(unconfirmedPartial ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
+          ...(notesOnly && !holdReason ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
+          ...(unconfirmedPartial && !holdReason ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
+          ...(plan ? { plan } : {}),
+          ...(holdReason ? { plan_hold: lane.plan_hold } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
           ...(prior.length ? { prior } : {}),
@@ -8545,7 +8666,7 @@ export function registerImplTools(tools, H) {
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,
@@ -8636,6 +8757,7 @@ export function registerImplTools(tools, H) {
             ...(s.auto !== undefined ? { auto: s.auto } : {}),
             reachability_rules: s.reachability_rules === true,
             monotonic_gate: s.monotonic_gate === true,
+            plan_adherence: s.plan_adherence === true,
             // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
             ...(s.routing ? {
               routing: s.routing.mode,
@@ -9194,6 +9316,7 @@ export function registerImplTools(tools, H) {
       if (!l && (t.status === "done" || t.status === "skipped")) continue; // resolved before it got a lane
       if (!l) out.push(`assign_lane_iteration ${id}`);
       else if (l.status === "checking") out.push(`assign_lane_iteration ${id}`);
+      else if (l.status === "held") out.push(`answer_plan_hold ${l.id} (operator decision: ${l.plan_hold?.reason ?? "plan hold"})`);
       else if (l.status === "attesting") {
         // an attestation left from an earlier iteration (already recorded, or assigned on an older head) is not in
         // flight: record_lane_attest would refuse it as stale, so the call is a fresh assignment
@@ -9206,8 +9329,8 @@ export function registerImplTools(tools, H) {
               ? `reset_lane ${l.id} then assign_lane_iteration ${t.id}`
               : issue?.kind === "stale_attest"
                 ? `assign_lane_attest ${l.id} (re-assign: pending attestation used wave base instead of merge-base)`
-                : cur?.needs_reattest
-                  ? `assign_lane_attest ${l.id} (re-attest: flag(s) ${cur.needs_reattest.join(", ")} unanswered)`
+                : cur?.needs_reattest || cur?.missing_plan_line
+                  ? `assign_lane_attest ${l.id} (re-attest: ${[...(cur.needs_reattest ? [`flag(s) ${cur.needs_reattest.join(", ")} unanswered`] : []), ...(cur.missing_plan_line ? ["no PLAN line"] : [])].join("; ")})`
                   : cur
                     ? `record_lane_attest ${l.id} (after the attester finishes)`
                     : `assign_lane_attest ${l.id}`,
@@ -9526,7 +9649,7 @@ export function registerImplTools(tools, H) {
       const boards = new Map(s.tasks.map((t) => [t.id, OR.reviewBoard(s, t, laneDirOf(s))]));
       let eligibleKnownIssues;
       if (open && s.gate_run_id) {
-        try { eligibleKnownIssues = GM.defectViews(H.loadRun(s.gate_run_id)).filter(knownIssueEligible).map((view) => view.id); }
+        try { const gate = H.loadRun(s.gate_run_id); eligibleKnownIssues = GM.defectViews(gate).filter(knownIssueEligible(s, gate)).map((view) => view.id); }
         catch { /* an unreadable gate cannot supply eligibility guidance */ }
       }
       return {
@@ -9537,6 +9660,7 @@ export function registerImplTools(tools, H) {
         unattended: s.unattended === true,
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
         ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
+        plan_adherence: s.plan_adherence === true,
         visual_provider: s.visual_provider ?? null,
         visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
@@ -10032,6 +10156,7 @@ export function registerImplTools(tools, H) {
       const s0 = loadImpl(params.run_id);
       H.requireOpen(s0);
       const l0 = laneOf(s0, params.lane_id);
+      if (l0.status === "held") throw new ToolError(heldRefusal(l0));
       const doneStaleIssue = l0.status === "done" && !l0.merged
         ? divergentLaneIssue(s0, l0, { checkAttest: !l0.accepted && Boolean(l0.attest) })
         : null;
@@ -10116,8 +10241,8 @@ export function registerImplTools(tools, H) {
   // its iteration is finished and waiting to be recorded (the record is what a reproduction with no container receipt blocks).
   // An 'attesting' lane may have a reviewer reading the old prompt, a 'running' one has an executor, so neither qualifies.
   const reproRetirementOpen = (task, s) => {
-    const lanes = s.lanes.filter((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
-    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(s, l));
+    const lanes = s.lanes.filter((l) => l.task_id === task.id && (LANE_ACTIVE.has(l.status) || l.status === "held"));
+    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || l.status === "held" || laneFinishedUnrecorded(s, l));
   };
 
   // relax(task, s): true when this call may go ahead although the wave is open or a lane of the task is active
@@ -10200,6 +10325,99 @@ export function registerImplTools(tools, H) {
       return edit;
     },
   };
+
+  const mdCell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  const PLAN_HOLD_ANSWERS = ["back_to_plan", "accept_deviation", "return_task"];
+  const planHoldRows = (s) => s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.plan_hold_answer).map((h) => ({
+    lane: l.id, task: l.task_id, head: h.head, deviates: h.deviates, answer: h.plan_hold_answer, reason: h.reason, decision_ref: h.decision_ref, at: h.at,
+  })));
+
+  tools.answer_plan_hold = {
+    description:
+      "The operator's answer to a lane held for a plan decision (a PLAN: DEVIATES line, or no PLAN line twice). back_to_plan: task.plan_guidance gets {from_lane, head, deviates, reason, decision_ref, at}, the lane goes 'checking' ('returned' with its task, last_branch kept, at lane_iter_cap) and every later iteration prompt of the task gets a '## Return to the plan' section. accept_deviation: task.accepted_deviations gets {lane, head, deviates, reason, decision_ref, at} and the lane takes plan_hold.would ('done': task done, regression checks added and the close the hold kept back written; 'checking'; 'returned'); a later DEVIATES holds again. return_task: lane and task 'returned', last_branch kept. Each answer goes to lane.history and the task's notes, clears plan_hold, and is listed in the report's Plan holds section and close_impl_run's plan_holds. Works on a paused run without unpausing it (next then names unpause_impl_run). Refused for a lane that is not held, an unknown answer, a closed run, and auto: true (an operator answers, never --auto).",
+    schema: {
+      type: "object",
+      required: ["run_id", "lane_id", "answer", "reason", "decision_ref"],
+      properties: {
+        run_id: { type: "string" },
+        lane_id: { type: "string" },
+        answer: { type: "string", enum: PLAN_HOLD_ANSWERS },
+        reason: { type: "string", description: "the operator's words" },
+        decision_ref: { type: "string", description: "where the operator gave the answer" },
+        auto: { type: "boolean", description: "refused when true: a plan hold is answered by the operator, never under --auto" },
+      },
+    },
+    run(params) {
+      if (params.auto === true) throw new ToolError("a plan hold is answered by the operator, never under --auto");
+      H.requireString(params.reason, "reason", { max: 2000 });
+      H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+      if (!PLAN_HOLD_ANSWERS.includes(params.answer)) throw new ToolError(`answer must be one of ${PLAN_HOLD_ANSWERS.join("|")}`);
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const lane = laneOf(s, params.lane_id);
+      if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
+      const task = taskOf(s, lane.task_id);
+      const hold = lane.plan_hold;
+      const at = H.nowIso();
+      const decision = { reason: params.reason, decision_ref: params.decision_ref, at };
+      const toReturned = () => {
+        lane.status = "returned";
+        task.status = "returned";
+        task.last_branch = lane.branch;
+      };
+      let closed = null;
+      let noteText;
+      if (params.answer === "back_to_plan") {
+        (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+        if (lane.iterations >= s.lane_iter_cap) toReturned();
+        else lane.status = "checking";
+        noteText = `${lane.id} sent back to the plan by the operator: ${params.reason} (${params.decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
+      } else if (params.answer === "accept_deviation") {
+        (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+        if (hold.would === "done") {
+          closed = writeHeldClose(s, lane, task, hold);
+          lane.status = "done";
+          task.status = "done";
+          addRegressionChecks(s, task, s.wave);
+        } else if (hold.would === "returned") toReturned();
+        else lane.status = "checking";
+        noteText = `${lane.id} deviation accepted by the operator: ${params.reason} (${params.decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
+      } else {
+        toReturned();
+        noteText = `${lane.id} returned by the operator after a plan hold: ${params.reason} (${params.decision_ref})`;
+      }
+      lane.history.push({ plan_hold_answer: params.answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status });
+      note(task, s.wave, noteText);
+      delete lane.plan_hold;
+      H.pushEvent(s, `lane ${lane.id} plan hold answered ${params.answer} by the operator -> ${lane.status}`);
+      H.saveRun(s);
+      const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
+      return {
+        lane_id: lane.id,
+        task_id: task.id,
+        answer: params.answer,
+        lane_status: lane.status,
+        task_status: task.status,
+        ...(closed ? { accepted_on_notes: closed } : {}),
+        ...(params.answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
+        ...(params.answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
+        next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${next}` : next,
+      };
+    },
+  };
+
+  function writeHeldClose(s, lane, task, hold) {
+    const pending = hold.pending_close;
+    if (!pending) return null;
+    const historyAt = lane.history.findLastIndex((h) => h.plan_hold && h.snapshot === hold.head);
+    const filer = convergedNoteFiler(lane, task, H.nowIso());
+    const repros = (ids) => (ids ?? []).map((id) => (task.repros ?? []).find((rep) => rep.id === id)).filter(Boolean);
+    if (pending.kind === "unconfirmed_partial") return closeOnUnconfirmed(s, lane, task, historyAt, repros(pending.current), repros(pending.carried), filer);
+    const accepted = [...pending.filed, ...repros(pending.carried).map(filer.fileRepro)];
+    lane.attest.accepted_on_notes = accepted;
+    if (historyAt >= 0) lane.history[historyAt].accepted_on_notes = accepted;
+    return accepted;
+  }
 
   // replace_finding_check's second accepted shape: the new procedure shows the defect on the original base (the run's
   // base, or the base of the wave the task's lane was routed in) and the fix on the current merged head or on the task's
@@ -10293,8 +10511,27 @@ export function registerImplTools(tools, H) {
     },
   };
 
-  const knownIssueEligible = (view) => view?.disposition === "ADOPTED" && !view.must_fix &&
-    !view.root.gate_defect && !["requirement", "stakes"].includes(view.root.scope_kind);
+  const scopeKindOf = (x) => x?.claim?.scope_kind ?? x?.scope_kind;
+  const membersOf = (gate, view) => (gate.findings ?? []).filter((m) => view.members?.includes(m.id) || m.id === view.id);
+  const downgradedEdgeStakesReport = (gate, view) => Object.values(gate.lanes ?? {})
+    .flatMap((lane) => lane.results ?? [])
+    .filter((r) => !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error)
+    .some(({ review_reconciliation: receipt }) => Object.values(receipt.resolutions ?? {}).some((res) => {
+      const f = receipt.findings.find((x) => x.local_id === res.local_id);
+      const mapped = (gate.findings ?? []).find((x) => x.id === res.finding_id);
+      return ["new", "duplicate"].includes(res.disposition) && GM.liveRoot(gate.findings, res.finding_id)?.id === view.id &&
+        typeof res.downgrade_evidence === "string" && res.downgrade_evidence.trim() !== "" &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[mapped?.severity] ?? Infinity) &&
+        (GM.SEV_RANK[f?.severity] ?? -1) > (GM.SEV_RANK[view.severity] ?? Infinity) &&
+        f?.scope_kind === "stakes" && f.realism === "EDGE" && f.gate_defect !== true;
+    }));
+  const edgeStakesKnownIssue = (gate, view) => ["MINOR", "NOTE"].includes(view.severity) &&
+    !view.reports.some((r) => r.gate_defect) && downgradedEdgeStakesReport(gate, view);
+  const knownIssueEligible = (s, gate) => (view) => {
+    if (view?.disposition !== "ADOPTED" || view.must_fix || view.root.gate_defect || view.root.scope_kind === "requirement") return false;
+    if (!membersOf(gate, view).flatMap((m) => [m, ...(m.independent_reports ?? [])]).some((x) => scopeKindOf(x) === "stakes")) return true;
+    return s.plan_adherence === true && scopeKindOf(view.root) === "stakes" && edgeStakesKnownIssue(gate, view);
+  };
 
   tools.record_build_known_issue = {
     description: "Link an adopted non-required gate finding to a durable known issue for the completed build.",
@@ -10314,7 +10551,7 @@ export function registerImplTools(tools, H) {
       if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) throw new ToolError("a gate finding and a KI-n id are required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
-      if (!knownIssueEligible(view)) {
+      if (!knownIssueEligible(s, gate)(view)) {
         throw new ToolError(`only an adopted non-required finding can be linked as a known issue (${params.finding_id}: ${view?.disposition ?? "not adopted"}${view?.must_fix ? ", must-fix" : ""})`);
       }
       const repo = multi(s) ? params.repo : SOLO;
@@ -10459,6 +10696,8 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       const task = taskOf(s, params.task_id);
+      const heldLane = s.lanes.find((l) => l.task_id === task.id && l.status === "held");
+      if (heldLane) throw new ToolError(heldRefusal(heldLane));
       const kind = params.resolution;
       if (kind === ACCEPTED) {
         if (typeof params.reason !== "string" || !params.reason.trim()) throw new ToolError("accepted needs a reason: the operator's ruling, in words (reason is empty)");
@@ -10525,20 +10764,19 @@ export function registerImplTools(tools, H) {
     const last = s.waves.findLast((w) => w.merge);
     const evidence = { ...last?.merge?.runtime_evidence, ...s.final_manual_evidence };
     const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
-    const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
     const rows = s.acs.map(({ ac }) => {
-      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
-      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
+      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${mdCell(s.proof_reasons[ac])} | - |`;
+      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${mdCell(revision)} |` : `| ${ac} | no proof recorded | - |`;
     });
     const dispositions = verificationDispositions(s);
     const verified = dispositions.some((o) => o.disposition === "waived")
-      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${cell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
+      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${mdCell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
       : [];
     if (verified.length === 3) verified.push("none");
     return [
       "## Proof", "",
       "Not shown locally:", "",
-      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${mdCell(why)}`) : ["none"]),
       ...verified,
       "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
     ];
@@ -10555,6 +10793,7 @@ export function registerImplTools(tools, H) {
     if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (s.auto !== undefined) md.push(`- auto: ${s.auto ? "true" : "false"}`);
+    md.push(`- plan_adherence: ${s.plan_adherence === true ? "true" : "false"}`);
     if (s.visual_provider) md.push(`- visual verification: ${s.visual_provider}${s.visual_model ? ` (${s.visual_model})` : ""}`);
     if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
@@ -10693,6 +10932,9 @@ export function registerImplTools(tools, H) {
     // the tasks that kept failing review, and where the run's wall clock went (ready-time.mjs, orchestration.mjs)
     md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
     md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
+    const holds = planHoldRows(s);
+    if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
+      ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
@@ -10719,7 +10961,7 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s0);
       if (!OUTCOMES.includes(params.outcome)) throw new ToolError(`outcome must be one of ${OUTCOMES.join("|")}`);
       if (params.reason !== undefined) H.requireString(params.reason, "reason");
-      const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting");
+      const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
       if (params.outcome === "complete") {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
         // the close whatever else is open, and so does an open task
@@ -10769,6 +11011,7 @@ export function registerImplTools(tools, H) {
         unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
+        plan_holds: planHoldRows(s),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
           const st = OR.reviewStatus(s, t, laneDirOf(s));

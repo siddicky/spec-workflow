@@ -32,7 +32,7 @@ sources:
   - id: openwiki-source-d540357698bc4fb1742df1a7
     resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/skills/codex-runtime.md
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -125,7 +125,7 @@ Brief the previous output (`Done:`), inherited `Open:` items, exact `Next:` invo
 
 ### Claude Code and Codex
 
-The checkpoint rules are the same on both hosts; the interface differs. Claude Code uses `AskUserQuestion` and the Skill tool. In Codex, use structured input if available; otherwise ask in chat and end the turn until the operator explicitly chooses. For a stage handoff, read the sibling skill from the same installed plugin and follow it in the same session with the approved arguments, run ID, and artifact paths. Return to spec-flow when the stage stops. In Codex Plan mode, pause before any stage action that writes files or starts a run; a read-only interview can still gather facts. See [Codex runtime conventions](../../plugins/spec-workflow/skills/codex-runtime.md).
+The checkpoint rules are the same on both hosts; the interface differs. Claude Code uses `AskUserQuestion` and the Skill tool. In Codex, use structured input if available; otherwise ask in chat and end the turn until the operator explicitly chooses. For a stage handoff, read the sibling skill from the same installed plugin and follow it in the same session with the approved arguments, run ID, and artifact paths. Return to spec-flow when the stage stops. In Codex Plan mode, pause before any stage action that writes files or starts a run; a read-only interview can still gather facts. See [Codex runtime conventions](../../plugins/spec-workflow/references/codex-runtime.md).
 
 In Codex, use read-only explorer agents for deep dive when available. Otherwise, offer external read-only lanes with provider, model, effort, and cost disclosed before launch; if the operator declines, skip the trace lanes and leave the cause unverified. A Codex reviewer can read independently but shares the authoring vendor when Codex wrote the plan; disclose that overlap without changing the approved roster. The unattended dispatcher's default headless decider is Claude Code even for Codex-started builds; disclose its cost and check that the executable is on PATH.
 

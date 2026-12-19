@@ -1,12 +1,12 @@
 ---
 name: spec-environment
-description: "Create or revise a repo's environment recipe (`<repo>/.spec-ralph/environment.json`): survey the repo, draft an inline Compose recipe, show it to the operator, write it on their answer, check it, run it once on the host and in containers, and approve it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers: run only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on your own judgment, and never from inside a build. Not for editing a recipe to make a build pass."
+description: "Creates or revises a repo's environment recipe (the repo's .spec-ralph/environment.json): surveys the repo, drafts an inline Compose recipe, shows it to the operator, writes it on their answer, checks it, runs it once on the host and in containers, and approves it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers, so it runs only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on the agent's own judgment and never from inside a build. Not for editing a recipe to make a build pass."
 argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--auto | --no-auto] [--verification [--feature <id>] [--maintain]]"
 ---
 
 # spec-environment
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 A spec-ralph build runs only from an approved `<repo>/.spec-ralph/environment.json` and from nothing else. This skill is the one place that file gets authored: once, outside any build, shown to the operator in full before it is written, run once before it is approved. Inside a build the recipe stays untouchable (spec-ralph: never derive, write, trim or edit a recipe to make a build pass).
 

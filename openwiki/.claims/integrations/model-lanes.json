@@ -803,7 +803,7 @@
           "version": "repo-lines-v1:sha256:68da289492ed93bab90cf32aa24155514fa496b1685d8ab75eaf25c6900525bb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjN2Q3MjQ3MTYxZDRkY2EzM2U2NTk4NjcyYjkzYTkyODIzN2RhZGM2ZDdhN2NhNGM0NzVhMzU2MWU4YjIxNjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZhMDQzNzdmNDc3YTEyZjllMTUzMjNiZjczNzExN2NiZmY5YTlmZjI3ODcxNmFmMGI2NDA4MGU5YTM5ZTAzNmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5N2ViMDI2N2Q2M2I4MzlmYzRjOTc1ZWI3M2VmMTY0MGNhODE0YmZlMTk1MWY3MTI1MjZlNzYyMGU4Nzk3M2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiOTg2NWQ0MmI5ZjY3YzZkNTEzNzg3MmVhZjYxZTg3NDI0NmNiMmJiOWI5YjdjMzQxZDZkODA1YzJjYTk3YTMifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md#L3-L9",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md#L3-L9",
           "version": "repo-lines-v1:sha256:2f482c23fdf80772c85e60511b18fc75a59c73f68b8bd48340691d26f89debd8:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2EwNzk3MzVkNDU4MzdkNDYyM2FmYTQ2N2RkOWRlZTM0NDQ1N2IwMjQ3MWYzNGE0ZGRkODk1ODEyYWJmYzA2NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzkyOGI1MjlhMmY3NTUyMWIxOTllOTczOGI4NWUwOTUyMjFiZGQ5OTdiYzBmNTcyN2M4YmE4Yjc5OTYxYjQ1YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjIsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTBlM2RlYjQzYTA2MGY2NDhhNjM1ZTMwMGJkNDQyOWUyNjllZjEzYmI2ODFiN2RkYmU2MDIxZjRmZDM1NWQ1ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjRkNDkyZmM5YjYyYTA3ZTVjM2IwNDZiZThjMDFmYzUyYTM0ZDJiMjYzZjhiNTNiOTZjMGU5NTRjZmQ5YTI0ZiJ9"
         }
       ]
@@ -813,7 +813,7 @@
       "statement": "Separate Codex review can provide an independent read but is still same-vendor if Codex authored the plan; the attended workflow keeps the configured roster and discloses that overlap.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/codex-runtime.md#L9-L9",
+          "resource": "repo://plugins/spec-workflow/references/codex-runtime.md#L9-L9",
           "version": "repo-lines-v1:sha256:c928b529a2f75521b199e9738b85e095221bdd997bc0f5727c8ba8b79961b45a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzkyOGI1MjlhMmY3NTUyMWIxOTllOTczOGI4NWUwOTUyMjFiZGQ5OTdiYzBmNTcyN2M4YmE4Yjc5OTYxYjQ1YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzkyOGI1MjlhMmY3NTUyMWIxOTllOTczOGI4NWUwOTUyMjFiZGQ5OTdiYzBmNTcyN2M4YmE4Yjc5OTYxYjQ1YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWYzNTBiNTY2OWY0MjY5ZTJlMWQ5NDZmMjk0ZTUyMTkzMDFiM2M0NWI2MGJjNjE5NGU1NzUzMTVjOTQzYmFlMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjRkNDkyZmM5YjYyYTA3ZTVjM2IwNDZiZThjMDFmYzUyYTM0ZDJiMjYzZjhiNTNiOTZjMGU5NTRjZmQ5YTI0ZiJ9"
         }
       ]

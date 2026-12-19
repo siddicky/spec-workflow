@@ -6,7 +6,7 @@ argument-hint: "[--threshold PCT] [--resume <spec path>] [--trace <trace path>] 
 
 # Spec Interview
 
-**On Codex**, read [Codex runtime conventions](../codex-runtime.md) before following this procedure.
+**On Codex**, read [Codex runtime conventions](../../references/codex-runtime.md) before following this procedure.
 
 Turn an underspecified but real goal into `.claude/specs/<slug>.md`, a spec the user has approved and `/spec-ralplan` can plan from. Ask only what the code cannot answer, and measure what is left unknown after every round.
 
