@@ -247,3 +247,50 @@ test("P-6.6 a notes-only PARTIAL with DEVIATES holds without the close fields, a
   assert.deepEqual(lane.history.findLast((h) => h.attest).accepted_on_notes, lane.attest.accepted_on_notes);
   assert.equal(b.task("T-1").accepted_on_unconfirmed, undefined);
 });
+
+const commandShapeBlock = (id) => {
+  const f = `tests/a${++n}.test.mjs`;
+  const body = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("t", () => assert.equal(1, 2));\n';
+  return `REPRO ${id}: behaviour ${id}\nFILE: ${f}\nCMD: node --test ${f} README.md\nCITES: P-1.1 — "src/one.txt reads exactly"\nREALISM: EXPECTED\n\`\`\`js\n${body}\`\`\`\n`;
+};
+
+test("P-6.6 an unconfirmed PARTIAL with DEVIATES holds without filing its reproduction, and accept_deviation files it and sets accepted_on_unconfirmed", async () => {
+  const b = await build();
+  const first = await attest(b, answer("PARTIAL", { plan: "PLAN: FOLLOWS" }));
+  assert.equal(first.lane_status, "checking", JSON.stringify(first));
+  await iterate(b.run, "T-1", "mkdir -p src && echo again > src/f2.txt");
+  const at = await call("assign_lane_attest", { run_id: b.run_id, lane_id: b.laneId });
+  const earlier = [...fs.readFileSync(at.prompt_file, "utf8").matchAll(/^- (L-\d+#\d+) (?:PARTIAL|NOT-FIXED)/gm)].map((m) => m[1]);
+  assert.ok(earlier.length > 0, "the prompt lists the earlier PARTIAL");
+  const prior = earlier.map((id) => `PRIOR ${id}: FIXED — checked\n`).join("");
+  write(at.output_file, prior + answer("PARTIAL", { plan: "PLAN: DEVIATES — x", blocks: [commandShapeBlock("R-1")] }));
+  const rec = await call("record_lane_attest", { run_id: b.run_id, lane_id: b.laneId });
+  assert.equal(rec.lane_status, "held", JSON.stringify(rec));
+  const reproduction = () => (b.task("T-1").repros ?? []).find((rep) => rep.behaviour === "behaviour R-1");
+  const rep = reproduction();
+  assert.ok(rep, JSON.stringify(b.task("T-1")));
+  assert.equal(rep.status, "unresolved");
+  assert.equal(rep.unresolved_kind, "command_shape");
+  assert.equal(rep.converged_note_id, undefined);
+  const hold = b.lane(b.laneId).plan_hold;
+  assert.equal(hold.would, "done");
+  assert.equal(hold.pending_close?.kind, "unconfirmed_partial", JSON.stringify(hold));
+  assert.deepEqual(hold.pending_close.current, [rep.id]);
+  assert.equal(b.lane(b.laneId).attest.accepted_on_notes, undefined);
+  assert.equal(b.lane(b.laneId).attest.accepted_on_unconfirmed, undefined);
+  assert.equal(b.task("T-1").accepted_on_unconfirmed, undefined);
+  assert.ok(!(b.task("T-1").repro_notes ?? []).some((note) => note.from_repro === rep.id));
+  const res = await answerHold(b, "accept_deviation");
+  assert.equal(res.lane_status, "done", JSON.stringify(res));
+  const lane = b.lane(b.laneId);
+  assert.equal(lane.status, "done");
+  assert.equal(b.task("T-1").status, "done");
+  assert.equal(b.task("T-1").accepted_on_unconfirmed, true);
+  assert.equal(lane.attest.accepted_on_unconfirmed, true);
+  const noteId = reproduction().converged_note_id;
+  assert.ok(noteId, JSON.stringify(reproduction()));
+  assert.deepEqual(lane.attest.accepted_on_notes, [noteId]);
+  assert.deepEqual(res.accepted_on_notes, [noteId]);
+  assert.deepEqual(lane.history.findLast((h) => h.attest).accepted_on_notes, [noteId]);
+  assert.equal(b.task("T-1").repro_notes.find((note) => note.id === noteId)?.from_repro, rep.id);
+});
