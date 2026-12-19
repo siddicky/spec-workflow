@@ -33,6 +33,12 @@ const edgeStakes = (local_id, extra = {}) => ({
   description: `src/app1.mjs:3 ${local_id} the export box is wrong`, evidence: "read src/app1.mjs", fix: "use masterBox()", ...STAKES, ...extra,
 });
 
+async function attestLane(run, laneId, flagged) {
+  const at = await d.call("assign_lane_attest", { run_id: run.run_id, lane_id: laneId });
+  write(at.output_file, `${flagged ? "PLAN: FOLLOWS\n" : ""}ATTEST T-1: FIXED — checked the diff and ran it\n`);
+  return d.call("record_lane_attest", { run_id: run.run_id, lane_id: laneId });
+}
+
 let n = 0;
 async function gateWithReview(findings, params = {}) {
   const dir = path.join(root, `b${++n}`);
@@ -46,7 +52,7 @@ async function gateWithReview(findings, params = {}) {
   await d.call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const it = await d.iterate(run, "T-1", "mkdir -p src && echo ok > src/f1.txt && seq 1 20 > src/app1.mjs && git add -A && git commit -qm f1");
   assert.equal(it.rec.lane_status, "attesting", JSON.stringify(it.rec));
-  await d.attest(run, it.lane.lane_id, "T-1");
+  await attestLane(run, it.lane.lane_id, params.plan_adherence === true);
   await d.merge(run);
   const gate = await d.call("open_wave_gate", { run_id: run.run_id });
   const reporter = gate.gate_lanes.find((l) => l.role !== "attack").lane;

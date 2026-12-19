@@ -39,11 +39,17 @@ async function build(params = {}) {
 const gateState = (b) => read(path.join(b.run.output_dir, "gate", "review-run", "tracker.json"));
 const status = (b) => d.call("impl_status", { run_id: b.run.run_id });
 
+async function attestLane(run, laneId, flagged) {
+  const at = await d.call("assign_lane_attest", { run_id: run.run_id, lane_id: laneId });
+  write(at.output_file, `${flagged ? "PLAN: FOLLOWS\n" : ""}ATTEST T-1: FIXED — checked the diff and ran it\n`);
+  return d.call("record_lane_attest", { run_id: run.run_id, lane_id: laneId });
+}
+
 async function openGateAfterWave(b) {
   await d.call("route_wave", { run_id: b.run.run_id, candidates: [{ task_id: "T-1" }] });
   const it = await d.iterate(b.run, "T-1", "mkdir -p src && echo ok > src/f1.txt && seq 1 20 > src/app1.mjs && git add -A && git commit -qm f1");
   assert.equal(it.rec.lane_status, "attesting", JSON.stringify(it.rec));
-  await d.attest(b.run, it.lane.lane_id, "T-1");
+  await attestLane(b.run, it.lane.lane_id, b.run.plan_adherence);
   await d.merge(b.run);
   return d.call("open_wave_gate", { run_id: b.run.run_id });
 }
