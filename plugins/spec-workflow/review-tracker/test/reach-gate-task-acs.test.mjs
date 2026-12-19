@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpRoot, makeRepo, makeWorkspace, writePlan, claimsOf, execRules, createNewRulesBuild, installFakeDocker, drivers, read, write } from "./helpers/realign.mjs";
+import { tmpRoot, makeRepo, makeWorkspace, writePlan, claimsOf, execRules, runtimeFor, createNewRulesBuild, installFakeDocker, drivers, read, write } from "./helpers/realign.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const root = tmpRoot("rt-reach-gate-acs-");
@@ -29,7 +29,7 @@ const D = drivers(tools);
 const call = D.call;
 
 const STEPS = 7;
-const CLAIMS = claimsOf({ steps: STEPS });
+const CLAIMS = [...claimsOf({ steps: STEPS }), "P-3.1", "P-7.1"];
 const CURL = { argv: ["curl", "-s", "http://localhost:4000/x"], line: "price shown: 900" };
 installFakeDocker(root, { exec: [...execRules(CLAIMS), { when: "curl -s http://localhost:4000/x", stdout: `${CURL.line}\n` }] });
 const AC7_TEXT = "The checkout page shows the price a fan pays after every discount.";
@@ -60,9 +60,9 @@ async function newBuild({ flag } = {}) {
   const dir = path.join(root, `b${++n}`);
   fs.mkdirSync(dir);
   const repo = makeRepo(dir, "repo", { stateDir });
-  const plan = writePlan(dir, "build", { steps: STEPS });
-  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-3 ${AC3_TEXT}\n- AC-7 ${AC7_TEXT}\n`);
-  const opts = { repo, plan, plan_opts: { steps: STEPS }, params: { light_gate_max_lines: 0, ...(flag === undefined ? {} : { reachability_rules: flag }) } };
+  const plan = writePlan(dir, "build", { steps: STEPS, extra: "\n## Pins\n\n- P-3.1 [AC-3.E1] receipt email lists every item.\n- P-7.1 [AC-7.E1] checkout shows price after discount.\n" });
+  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-3 ${AC3_TEXT}\n\n\`\`\`contract\nac: AC-3\nensures:\n  E1: receipt email lists every item\n\`\`\`\n\n- AC-7 ${AC7_TEXT}\n\n\`\`\`contract\nac: AC-7\nensures:\n  E1: checkout shows price after discount\n\`\`\`\n`);
+  const opts = { repo, plan, plan_opts: { steps: STEPS }, runtime: runtimeFor(CLAIMS), params: { light_gate_max_lines: 0, ...(flag === undefined ? {} : { reachability_rules: flag }) } };
   const run = await createNewRulesBuild(tools, dir, opts);
   return { dir, run, opts };
 }

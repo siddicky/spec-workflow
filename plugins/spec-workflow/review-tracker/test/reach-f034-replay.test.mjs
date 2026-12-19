@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpRoot, makeRepo, writePlan, claimsOf, execRules, createNewRulesBuild, installFakeDocker, drivers, read, write } from "./helpers/realign.mjs";
+import { tmpRoot, makeRepo, writePlan, claimsOf, execRules, runtimeFor, createNewRulesBuild, installFakeDocker, drivers, read, write } from "./helpers/realign.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "../server/review-tracker.mjs");
@@ -34,7 +34,7 @@ const D = drivers(tools);
 const call = D.call;
 
 const STEPS = 7;
-const CLAIMS = claimsOf({ steps: STEPS });
+const CLAIMS = [...claimsOf({ steps: STEPS }), "P-7.1"];
 const E_5CCCD496 = {
   argv: ["sh", "-c", "cd /app;f=$(sed -n '/export async function findMemberThreadCore/,/^}/p' messaging/member-start.ts);u=$(printf '%s' \"$f\" | grep -c 'viewPricesFor(deps, \\[req.userId\\])');g=$(printf '%s' \"$f\" | grep -ciE 'role|isFan|fanSide');echo \"find price reads by target id: $u; caller-role gates: $g\""],
   line: "find price reads by target id: 1; caller-role gates: 0",
@@ -86,10 +86,10 @@ async function buildAtGate({ flag }) {
   const dir = path.join(root, `b${++n}`);
   fs.mkdirSync(dir);
   const repo = makeRepo(dir, "repo", { stateDir });
-  const plan = writePlan(dir, "build", { steps: STEPS });
-  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-7 ${AC7_TEXT}\n`);
+  const plan = writePlan(dir, "build", { steps: STEPS, extra: "\n## Pins\n\n- P-7.1 [AC-7.E1] a thread shows the artist's price on the fan side only.\n" });
+  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-7 ${AC7_TEXT}\n\n\`\`\`contract\nac: AC-7\nensures:\n  E1: artist price shown on fan side only\n\`\`\`\n`);
   const params = { light_gate_max_lines: 0, gate_lanes: ROSTER, ...(flag ? { reachability_rules: true } : {}) };
-  const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts: { steps: STEPS }, params });
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts: { steps: STEPS }, runtime: runtimeFor(CLAIMS), params });
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const lane = await call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
   runShell(lane.command, { SPEC_RALPH_EXECUTOR_CMD: "mkdir -p src && echo 1 > src/f1.txt" });
