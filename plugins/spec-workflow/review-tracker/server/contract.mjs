@@ -136,7 +136,7 @@ function rawAcHint(text, blockNum) {
   return m ? { label: m[1], ac: m[1] } : { label: `block ${blockNum}`, ac: null };
 }
 
-export function parseSpecContracts(specText) {
+export function parseSpecContracts(specText, { requireObligationClause = true } = {}) {
   const lines = String(specText ?? "").split(LINE_END_RE);
   const { tokens, visible } = parseMarkdown(lines);
   const acs = extractAcs(tokens, visible);
@@ -242,7 +242,7 @@ export function parseSpecContracts(specText) {
       }
     }
 
-    if (Object.keys(sections.ensures).length === 0 && Object.keys(sections.invariants).length === 0) {
+    if (requireObligationClause && Object.keys(sections.ensures).length === 0 && Object.keys(sections.invariants).length === 0) {
       blockProblems.push(`${label}: contract must declare at least one ensures or invariant clause`);
     }
 
@@ -435,4 +435,189 @@ export function contractCoverage(contracts, pins) {
     .map((id) => ({ id, disposition: UNMAPPED_DISPOSITION }));
 
   return { unmapped, unknown };
+}
+
+const DISPOSITION_ORDER = {
+  block: 0,
+  pending_approval: 1,
+  needs_justification: 2,
+  permitted: 3,
+};
+
+const SECTION_ORDER = {
+  contract: 0,
+  requires: 1,
+  ensures: 2,
+  invariants: 3,
+  assumes: 4,
+  verify: 5,
+};
+
+const assumeOrder = numericSuffixOrder(/^A-/i);
+
+export function classifyContractChanges(before, after) {
+  const prev = before ?? {};
+  const next = after ?? {};
+  const allAcs = [...new Set([...Object.keys(prev), ...Object.keys(next)])].sort(acOrder);
+  const changes = [];
+
+  for (const ac of allAcs) {
+    const b = prev[ac];
+    const a = next[ac];
+    if (b && !a) {
+      changes.push({
+        ac,
+        clause: null,
+        kind: "contract_removed",
+        disposition: "block",
+        before: b,
+        after: null,
+        _section: "contract",
+      });
+      continue;
+    }
+    if (!b && a) {
+      changes.push({
+        ac,
+        clause: null,
+        kind: "contract_added",
+        disposition: "permitted",
+        before: null,
+        after: a,
+        _section: "contract",
+      });
+      continue;
+    }
+
+    const diffMap = (section, bMap, aMap, kinds) => {
+      const bm = bMap ?? {};
+      const am = aMap ?? {};
+      const keys = [...new Set([...Object.keys(bm), ...Object.keys(am)])].sort(clauseOrder);
+      for (const cid of keys) {
+        const hasB = Object.hasOwn(bm, cid);
+        const hasA = Object.hasOwn(am, cid);
+        if (hasB && !hasA) {
+          changes.push({
+            ac,
+            clause: cid,
+            kind: kinds.removed.kind,
+            disposition: kinds.removed.disposition,
+            before: bm[cid],
+            after: null,
+            _section: section,
+          });
+        } else if (!hasB && hasA) {
+          changes.push({
+            ac,
+            clause: cid,
+            kind: kinds.added.kind,
+            disposition: kinds.added.disposition,
+            before: null,
+            after: am[cid],
+            _section: section,
+          });
+        } else if (bm[cid] !== am[cid]) {
+          changes.push({
+            ac,
+            clause: cid,
+            kind: kinds.changed.kind,
+            disposition: kinds.changed.disposition,
+            before: bm[cid],
+            after: am[cid],
+            _section: section,
+          });
+        }
+      }
+    };
+
+    diffMap("requires", b.requires, a.requires, {
+      removed: { kind: "requires_removed", disposition: "permitted" },
+      added: { kind: "requires_added", disposition: "pending_approval" },
+      changed: { kind: "requires_changed", disposition: "pending_approval" },
+    });
+    diffMap("ensures", b.ensures, a.ensures, {
+      removed: { kind: "ensures_removed", disposition: "block" },
+      added: { kind: "ensures_added", disposition: "permitted" },
+      changed: { kind: "ensures_changed", disposition: "pending_approval" },
+    });
+    diffMap("invariants", b.invariants, a.invariants, {
+      removed: { kind: "invariant_removed", disposition: "block" },
+      added: { kind: "invariant_added", disposition: "permitted" },
+      changed: { kind: "invariant_changed", disposition: "pending_approval" },
+    });
+
+    const bAssumes = new Set(b.assumes ?? []);
+    const aAssumes = new Set(a.assumes ?? []);
+    const allAssumes = [...new Set([...bAssumes, ...aAssumes])].sort(assumeOrder);
+    for (const id of allAssumes) {
+      if (bAssumes.has(id) && !aAssumes.has(id)) {
+        changes.push({
+          ac,
+          clause: id,
+          kind: "assumes_removed",
+          disposition: "permitted",
+          before: id,
+          after: null,
+          _section: "assumes",
+        });
+      } else if (!bAssumes.has(id) && aAssumes.has(id)) {
+        changes.push({
+          ac,
+          clause: id,
+          kind: "assumes_added",
+          disposition: "needs_justification",
+          before: null,
+          after: id,
+          _section: "assumes",
+        });
+      }
+    }
+
+    const bVerify = b.verify ?? {};
+    const aVerify = a.verify ?? {};
+    const verifyIds = [...new Set([...Object.keys(bVerify), ...Object.keys(aVerify)])].sort(clauseOrder);
+    for (const cid of verifyIds) {
+      const wasReview = bVerify[cid] === "review";
+      const isReview = aVerify[cid] === "review";
+      if (!wasReview && isReview) {
+        changes.push({
+          ac,
+          clause: cid,
+          kind: "verify_review_added",
+          disposition: "pending_approval",
+          before: "machine",
+          after: "review",
+          _section: "verify",
+        });
+      } else if (wasReview && !isReview) {
+        const clauseStillExists = Object.hasOwn(a.ensures ?? {}, cid) || Object.hasOwn(a.invariants ?? {}, cid);
+        if (clauseStillExists) {
+          changes.push({
+            ac,
+            clause: cid,
+            kind: "verify_review_removed",
+            disposition: "permitted",
+            before: "review",
+            after: "machine",
+            _section: "verify",
+          });
+        }
+      }
+    }
+  }
+
+  changes.sort((x, y) => {
+    const d = (DISPOSITION_ORDER[x.disposition] ?? 99) - (DISPOSITION_ORDER[y.disposition] ?? 99);
+    if (d !== 0) return d;
+    const a = acOrder(x.ac, y.ac);
+    if (a !== 0) return a;
+    const s = (SECTION_ORDER[x._section] ?? 99) - (SECTION_ORDER[y._section] ?? 99);
+    if (s !== 0) return s;
+    if (x.clause === y.clause) return 0;
+    if (x.clause === null) return -1;
+    if (y.clause === null) return 1;
+    return x._section === "assumes" ? assumeOrder(x.clause, y.clause) : clauseOrder(x.clause, y.clause);
+  });
+
+  return changes.map(({ _section, ...rest }) => rest);
 }
