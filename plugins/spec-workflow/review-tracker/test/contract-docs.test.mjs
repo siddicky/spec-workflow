@@ -281,3 +281,23 @@ test("P-10.6 docs/plan-format.md documents contract blocks and pin citations", (
   assert.ok(section(PLAN_FORMAT, "## Spec: `<slug>.md`").includes("```contract"), "Spec section lacks ```contract");
   assert.ok(section(PLAN_FORMAT, "### Pins").includes("[AC-"), "Pins section lacks [AC-");
 });
+
+test("F-022 spec-ralplan section 4 re-runs contract-check.mjs before every Approve, HELD override, --auto approval, and re-ask", () => {
+  const sec4 = section(RALPLAN, "## 4. Approval gate");
+  const rule = sec4
+    .split(/\r?\n\s*\r?\n/)
+    .find((para) => para.includes("contract-check.mjs"));
+  assert.ok(rule, "## 4. Approval gate has a rule naming contract-check.mjs");
+  assert.ok(
+    rule.includes('node "${CLAUDE_SKILL_DIR}/../../review-tracker/bin/contract-check.mjs"'),
+    "section 4 rule invokes contract-check.mjs via CLAUDE_SKILL_DIR",
+  );
+  assert.match(rule, /HELD.*override/i, "section 4 rule covers the HELD-gate override");
+  assert.ok(rule.includes("--auto"), "section 4 rule covers --auto approval");
+  assert.match(rule, /Request changes/i, "section 4 rule covers the re-ask after Request changes");
+  assert.match(
+    rule,
+    /(?:do not|does not|never) offer Approve.*non-zero/i,
+    "section 4 rule withholds Approve while contract-check.mjs exits non-zero",
+  );
+});
