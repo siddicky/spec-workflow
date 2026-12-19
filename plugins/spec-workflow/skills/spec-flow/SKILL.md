@@ -71,7 +71,7 @@ On every spec-flow invocation, a resume included, ask the operator which optiona
 
 Ask with one `AskUserQuestion` call: four questions at most, `multiSelect: true`, four options each, and only the questions and options that apply to the stages still ahead (no `--light` for a multi-repo plan, no `--deep-dive` for a target that is already a spec). Each option says what it costs. An option that needs a value (a number, a manifest path) gets a follow-up question for the value once it is picked.
 
-1. **Path and review:** `--deep-dive` (three paid read-only lanes before the spec) · `--light` (one review lane per stage and per wave; single repo, small specs) · `--mode combo` (more plan-review lanes, paid) · an attack lane on every wave gate (`--gate-lanes …,codex-attack:attack` with `light_gate_max_lines: 0`, paid).
+1. **Path and review:** `--deep-dive` (three paid read-only lanes before the spec) · `--light` (one review lane per stage and per wave; single repo, small specs) · `--mode combo` (adds an attack review of the plan, paid) · an attack lane on every wave gate (`--gate-lanes …,codex-attack:attack` with `light_gate_max_lines: 0`, paid).
 2. **Build:** `--repro-handoff off` · `--repro-citations off` · change the caps (`--wave-cap N`, default 8; `--max-lanes N`; `--replan-after N`, default 2). `--unattended` is not asked here: the stage 3 checkpoint asks it with Go (section 3).
 3. **Lanes and effort:** Muse or Grok review lanes (`--lanes`, `--gate-lanes`) · effort-only routing from `/spec-settings` · more or fewer plan-review cycles (`--cycles N`, default 3).
 4. **Measurement:** `--experiment <manifest>` (section 3a) · `--review-policy reduced` with `--review-boundary-interval N` (section 7).
