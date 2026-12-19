@@ -46,6 +46,7 @@ process.env.PATH = `${path.join(root, "shim")}${path.delimiter}${process.env.PAT
 const FAKE_ROOT = path.join(root, "companions");
 const FAKE_ATTESTER = `// fake codex companion: task --read-only [--effort X] <prompt>. Verdicts per task come from $FAKE_ATTEST_DIR/verdicts.json
 // ({"T-1": ["PARTIAL", "FIXED"]}, the last one repeats; NONE prints no verdict), the call count from $FAKE_ATTEST_DIR/<task>.n.
+// $FAKE_ATTEST_PLAN: a PLAN line printed before each verdict (a plan_adherence run).
 import fs from "node:fs";
 import path from "node:path";
 const prompt = process.argv[process.argv.length - 1];
@@ -60,6 +61,7 @@ await new Promise((r) => setTimeout(r, Number(process.env.FAKE_ATTEST_SLEEP_MS ?
 // $FAKE_HOLD_ATTEST: wait (at most two minutes) until the test creates this file, so "still running" is not a matter of timing
 for (let i = 0; process.env.FAKE_HOLD_ATTEST && i < 1200 && !fs.existsSync(process.env.FAKE_HOLD_ATTEST); i++) await new Promise((r) => setTimeout(r, 100));
 const verdict = seq[Math.min(n, seq.length - 1)];
+if (verdict !== "NONE" && process.env.FAKE_ATTEST_PLAN) console.log(process.env.FAKE_ATTEST_PLAN);
 if (verdict !== "NONE") console.log("ATTEST " + task + ": " + verdict + " — fake attester, call " + (n + 1));
 fs.appendFileSync(path.join(dir, "attest.log"), task + " end " + Date.now() + "\\n");
 `;
@@ -116,7 +118,7 @@ ${["f", "s", "r"].slice(0, n).map((flag, i) => `| AC-${i + 1} | ${i + 1} | [stat
 const scenarios = [];
 const launched = []; // process groups started by the test itself (not by the dispatcher)
 // A run on its own repo with its own fake-companion directory; env is what the dispatcher (and so every worker) inherits.
-const scenario = async (name, { steps = 1, verdicts = {}, unattended = true, maxLanes, holdExec = false, holdAttest = false, attestSleepMs = 0, create = {} } = {}) => {
+const scenario = async (name, { steps = 1, verdicts = {}, unattended = true, maxLanes, holdExec = false, holdAttest = false, attestSleepMs = 0, planLine = null, create = {} } = {}) => {
   const repo = makeRepo(name);
   const plan = path.join(root, `${name}.plan.md`); write(plan, planText(steps));
   const run = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, unattended, ...(maxLanes ? { max_lanes: maxLanes } : {}), ...create });
@@ -125,6 +127,7 @@ const scenario = async (name, { steps = 1, verdicts = {}, unattended = true, max
   delete env.REVIEW_TRACKER_NO_STDIO;
   if (holdExec) env.FAKE_HOLD_EXEC = path.join(dir, "release-exec");
   if (holdAttest) env.FAKE_HOLD_ATTEST = path.join(dir, "release-attest");
+  if (planLine) env.FAKE_ATTEST_PLAN = planLine;
   const fx = {
     name, repo, run, id: run.run_id, dir, env, runDir: run.output_dir,
     state: () => read(run.state_file),
@@ -516,12 +519,12 @@ try {
     assert.deepEqual(toolsOf(once.log), ["assign_lane_iteration", "assign_lane_iteration"]);
     assert.deepEqual(actionsOf(once.log).map((e) => e.args.task_id), ["T-1", "T-2"]);
     assert.match(once.stop.reason, /^once: nothing more to take \(workers are still running\)/);
-    const st = await fx.status();
-    assert.equal(fx.state().max_lanes, 2);
-    assert.deepEqual(st.lanes.map((l) => [l.status, l.reported_status !== "interrupted"]), [["running", true], ["running", true]], "both workers outlive the dispatcher");
     // both executors are inside their iteration at once: each has started and neither has ended, until the test lets them go
     await waitFor(() => execLines(fx).filter((l) => / start /.test(l)).length === 2, "both executors to start");
     assert.equal(execLines(fx).filter((l) => / end /.test(l)).length, 0);
+    const st = await fx.status();
+    assert.equal(fx.state().max_lanes, 2);
+    assert.deepEqual(st.lanes.map((l) => [l.status, l.reported_status]), [["running", "running"], ["running", "running"]], "both workers outlive the dispatcher");
     fx.release("exec");
     const r = dispatch(fx);
     assert.equal(r.code, 0, `${r.out}${r.err}`);
@@ -796,6 +799,31 @@ try {
     assert.deepEqual(capped.stop.next_actions.map((a) => [a.tool, a.args.outcome]), [["close_impl_run", "wave_cap"]]);
   });
 
+  await test("plan hold: pauses the run and starts no decider", async () => {
+    const deviates = "packet counting instead of masterBox()";
+    const fx = await scenario("plan-hold", { create: { plan_adherence: true }, planLine: `PLAN: DEVIATES — ${deviates}` });
+    await fx.route(["T-1"]);
+    const r = withDecider(fx, ["auto"]);
+    assert.equal(r.code, 0, `${r.out}${r.err}`);
+    const st = await fx.status();
+    const lane = st.lanes[0];
+    assert.equal(lane.status, "held", JSON.stringify(lane));
+    assert.match(r.stop.reason, /^plan_hold: answer_plan_hold needs a decision/);
+    assert.ok(r.stop.next_actions.some((a) => a.tool === "answer_plan_hold" && a.args.lane_id === lane.id), JSON.stringify(r.stop.next_actions));
+    assert.equal(st.status, "open");
+    assert.ok(st.pause, "the run is paused");
+    assert.ok(st.pause.reason.startsWith(`plan hold on ${lane.id}: `), st.pause.reason);
+    assert.ok(st.pause.reason.includes(deviates), st.pause.reason);
+    assert.deepEqual(deciderLog(fx), [], "no decider session was started");
+    assert.deepEqual(deciderRows(r.log), []);
+    assert.ok(!exists(path.join(fx.runDir, "decider-1.prompt.md")) && !exists(path.join(fx.runDir, "decider-1.log")));
+    assert.ok(!toolsOf(r.log).includes("answer_plan_hold"), JSON.stringify(toolsOf(r.log)));
+    assert.deepEqual(toolsOf(r.log).filter((t) => !ALLOWED.has(t)), ["pause_impl_run"]);
+    assert.ok(fx.state().lanes[0].plan_hold?.reason.includes(deviates), "the hold is still unanswered");
+    assert.ok(DENIED_TOOLS.includes("mcp__plugin_spec-workflow_review-tracker__answer_plan_hold"));
+    assert.ok(ALLOWED_TOOLS.includes("mcp__plugin_spec-workflow_review-tracker__*"), "the tracker wildcard is what the denial has to beat");
+  });
+
   await test("two sessions in a row that leave the same decision pending pause the run and exit 2 (a failing session counts as a try)", async () => {
     const fx = await scenario("no-progress");
     await fx.route(["T-1"]);
@@ -1037,4 +1065,5 @@ try {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // a just-killed worker may still be writing into it
 }
 console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+if (only && passed + failed === 0) console.log(`no scenario matches ${only}`);
+process.exit(failed || (only && passed + failed === 0) ? 1 : 0);

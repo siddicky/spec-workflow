@@ -33,6 +33,8 @@ const REALISM = [
   "- An EDGE finding is MINOR or NOTE and ships as a known issue. Give it three short parts: the trigger, the signal that would show it in production (a log line, an error, what a user would report), and the fix to apply if it happens.",
 ];
 
+const EDGE_STAKES_KNOWN_ISSUE = "- On this build an EDGE finding with scope_kind: stakes is still reported at its severity, with realism EDGE and its signal; the orchestrator records it MINOR [EDGE] as a known issue, not a must-fix. A gate defect is never EDGE.";
+
 const STRUCTURED_REVIEW = [
   "## Handing in",
   '- When your findings are settled, call the `submit_review` tool (MCP server spec-lane) with {"schema_version":1,"reviewed_revision":"<assigned snapshot or concrete revision>","findings":[...]}. It checks every finding against this contract: fix what it rejects and call it again (a later call replaces the earlier one). End your answer with the line it returns.',
@@ -71,21 +73,23 @@ const structuredReview = (reachability, monotonicGate = false) => [
   ...(monotonicGate ? TEST_HARDENING : []),
   ...STRUCTURED_REVIEW.slice(3),
 ];
-const contractVoting = (reachability, monotonicGate) => [
+const contractVoting = (reachability, monotonicGate, edgeStakesKnownIssue = false) => [
   ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
   ...REALISM,
+  ...(edgeStakesKnownIssue ? [EDGE_STAKES_KNOWN_ISSUE] : []),
   "- Ground every finding in something you read or ran; say so when you could not verify it.",
   "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
   "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
-const contractAttack = (reachability, monotonicGate) => [
+const contractAttack = (reachability, monotonicGate, edgeStakesKnownIssue = false) => [
   ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Up to 5 supported attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
   "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. A gate defect (a check meant to run tests that can pass having run none, or a result credited to a revision other than the one it ran against) is always EXPECTED and, when it is the evidence for an AC or a gate, at least MAJOR with gate_defect: true. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
+  ...(edgeStakesKnownIssue ? [EDGE_STAKES_KNOWN_ISSUE] : []),
   "- Each attack names the cheapest experiment that would settle it (a command to run, a file to read, an input to try).",
   "- No verdict line.",
 ];
@@ -155,6 +159,9 @@ const FIX_ONLY_SCOPE = [
   '- Do not submit a new MAJOR finding with coverage: true or with diff_scope: "OUTSIDE-DIFF". Report such a concern as MINOR or NOTE; it ships as a known issue.',
   '- These remain valid blockers: CRITICAL findings, findings with scope_kind: "stakes", gate defects (gate_defect: true), and IN-DIFF production regressions.',
 ];
+const fixOnlyScope = (planAdherence) => planAdherence
+  ? FIX_ONLY_SCOPE.map((line) => line.replace('blockers: CRITICAL findings, findings with scope_kind: "stakes"', 'blockers: CRITICAL findings, EXPECTED findings with scope_kind: "stakes"'))
+  : FIX_ONLY_SCOPE;
 
 const LENSES = {
   ralplan: {
@@ -256,15 +263,17 @@ const VENDOR_ADDENDA = {
 // merged worktree sits at its path relative to the workspace, and {{DIFF_CMD}} is one git diff per repo.
 // monotonicGate: a monotonic_gate run; every contract carries the test_hardening rule.
 // fixOnly: a fix-only (scope-locked) gate cycle; only the gate verify skeleton changes, to the fix-only body and scope.
-// With both false the output is the legacy skeleton, byte for byte.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false }) {
+// planAdherence: a gate run of a plan_adherence build; an EDGE stakes finding is recorded MINOR as a known issue.
+// With all three false the output is the legacy skeleton, byte for byte.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false, planAdherence = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   if (!stageLenses[role]) return null;
   const fixOnlyVerify = stage === "gate" && role === "verify" && fixOnly === true;
+  const edgeStakesKnownIssue = stage === "gate" && planAdherence === true;
   const body = fixOnlyVerify ? FIX_ONLY_GATE_VERIFY : stageLenses[role];
   const scope = fixOnlyVerify
-    ? ["", ...FIX_ONLY_SCOPE]
+    ? ["", ...fixOnlyScope(planAdherence === true)]
     : planDiffCmd && stage === "ralplan" && role === "discover"
     ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))]
     : [];
@@ -315,7 +324,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     "",
     ...toolsAndReach(role, servers),
     "",
-    ...(role === "attack" ? contractAttack(reachability, monotonicGate === true) : contractVoting(reachability, monotonicGate === true)),
+    ...(role === "attack" ? contractAttack(reachability, monotonicGate === true, edgeStakesKnownIssue) : contractVoting(reachability, monotonicGate === true, edgeStakesKnownIssue)),
     ...(VENDOR_ADDENDA[cli] ?? []),
     "",
   ].join("\n");

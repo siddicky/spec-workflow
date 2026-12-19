@@ -100,6 +100,7 @@ export function openRisks(s) {
     ...s.tasks.flatMap((task) => (task.repro_notes ?? []).map((note) => ({
       kind: "not_kept", task: task.id, id: note.id, lane: note.from_lane, note: note.why,
       ...((note.cites ?? note.citation) ? { citation: note.cites ?? note.citation } : {}),
+      ...(note.cites_stakes === true ? { cites_stakes: true } : {}),
     }))),
     ...s.lanes.flatMap((lane) => (lane.history ?? []).flatMap((entry) => (entry.repros?.notes ?? []).map((note) => ({
       kind: "not_kept", task: lane.task_id, lane: lane.id, attestation: entry.snapshot,
