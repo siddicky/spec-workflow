@@ -19,6 +19,7 @@ import {
   specText,
   contractPlanText,
   outsideRunner,
+  writeFileCmd,
   writeManualReceipt,
 } from "./helpers/contract-fixture.mjs";
 
@@ -379,7 +380,6 @@ test("P-4.3 receipt matching checks target and procedure; text-only manual_check
   assert.equal(afterMerge.contract_obligations[0].status, "satisfied");
   assert.ok(afterMerge.contract_obligations[0].evidence.some((e) => e.evidence_id === mergeReceiptId));
 
-  // Wrong argv on merge target: ignored.
   writeManualReceipt(stateDir, run.run_id, mergeReceipt, {
     argv: ["echo", "other"],
     outcome: "contradicted",
@@ -389,7 +389,6 @@ test("P-4.3 receipt matching checks target and procedure; text-only manual_check
   assert.equal(afterWrongArgv.contract_obligations[0].status, "satisfied");
   assert.ok(afterWrongArgv.contract_obligations[0].evidence.some((e) => e.evidence_id === mergeReceiptId));
 
-  // Matching procedure on lane target: ignored.
   writeManualReceipt(stateDir, run.run_id, mergeReceipt, {
     target: `lane:${lane.lane_id}:1`,
     outcome: "contradicted",
@@ -400,7 +399,6 @@ test("P-4.3 receipt matching checks target and procedure; text-only manual_check
   assert.equal(afterLaneTarget.contract_obligations[0].status, "satisfied");
   assert.ok(afterLaneTarget.contract_obligations[0].evidence.some((e) => e.evidence_id === mergeReceiptId));
 
-  // Matching procedure on merge target with contradicted outcome: violated.
   writeManualReceipt(stateDir, run.run_id, mergeReceipt, {
     outcome: "contradicted",
     exit_code: 1,
@@ -409,7 +407,6 @@ test("P-4.3 receipt matching checks target and procedure; text-only manual_check
   const afterMergeContradicted = await call("impl_status", { run_id: run.run_id });
   assert.equal(afterMergeContradicted.contract_obligations[0].status, "violated");
 
-  // Text-only manual_checks adds no receipt entry and a verified receipt changes no status.
   const dir2 = freshDir("p43-manual");
   installFakeDocker(dir2, { exec: execRules(claims) });
   const repo2 = makeRepo(dir2, "repo", { stateDir });
@@ -486,7 +483,6 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
 
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, runtime: runtimeFor(claims) });
 
-  // Wave 1: T-1
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const it1 = await iterateOutside(run, "T-1", "mkdir -p src && echo 1 > src/f1.txt");
   await D.attest(run, it1.lane.lane_id, "T-1", "FIXED");
@@ -502,7 +498,6 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
     [1],
   );
 
-  // Wave 2: T-2
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-2" }] });
   const it2 = await iterateOutside(run, "T-2", "mkdir -p src && echo 2 > src/f2.txt");
   await D.attest(run, it2.lane.lane_id, "T-2", "FIXED");
@@ -518,7 +513,6 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
     [2],
   );
 
-  // Delete AC-1's row from wave 2 merge in tracker.json -> AC-1.E1 becomes stale at wave-1 head.
   const st = read(run.state_file);
   st.waves[1].merge.local_checks = st.waves[1].merge.local_checks.filter((r) => r.cmd !== cmd1);
   write(run.state_file, st);
@@ -528,7 +522,6 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
   assert.equal(obStale.status, "stale");
   assert.equal(obStale.revision, m1.head_sha);
 
-  // Wave 3: T-3 reruns AC-1's check -> satisfied at wave-3 head.
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-3" }] });
   const it3 = await iterateOutside(run, "T-3", "mkdir -p src && echo 3 > src/f3.txt");
   await D.attest(run, it3.lane.lane_id, "T-3", "FIXED");
@@ -699,7 +692,6 @@ test("P-4.8 cross-AC pin citation adds citing AC checker and propagates its fail
   assert.ok(ac2Ob.checker.includes(cmd2));
   assert.ok(ac2Ob.checker.includes(cmd1));
 
-  // Merge where AC-2 passes and AC-1 fails -> AC-2.E1 is violated.
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
   const it1 = await iterateOutside(run, "T-1", "mkdir -p src && echo 1 > src/f1.txt");
   const it2 = await iterateOutside(run, "T-2", "mkdir -p src && echo 2 > src/f2.txt");
@@ -716,11 +708,18 @@ test("P-4.8 cross-AC pin citation adds citing AC checker and propagates its fail
   const failStatus = await call("impl_status", { run_id: run.run_id });
   assert.equal(failStatus.contract_obligations.find((o) => o.id === "AC-2.E1").status, "violated");
 
-  // Second build: both pass, T-1 leaves J-1 unanswered -> AC-2.E1 is blocked with pending_review: J-1.
   const dir2 = freshDir("p48-flag");
   installFakeDocker(dir2, { exec: execRules(claims) });
   const testFile = "test/a.test.mjs";
-  const origTest = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("a", () => { assert.equal(1, 1); assert.equal(2, 2); });\n';
+  const origTest = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'test("a", () => {',
+    "  assert.equal(1, 1);",
+    "  assert.equal(2, 2);",
+    "});",
+    "",
+  ].join("\n");
   const repo2 = makeRepo(dir2, "repo", { stateDir, files: { [testFile]: origTest } });
   const planFile2 = path.join(dir2, "build.plan.md");
   write(
@@ -750,11 +749,17 @@ test("P-4.8 cross-AC pin citation adds citing AC checker and propagates its fail
 
   const run2 = await createNewRulesBuild(tools, dir2, { repo: repo2, plan: planFile2, runtime: runtimeFor(claims) });
   await call("route_wave", { run_id: run2.run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
-  const weakTest = 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("a", () => { assert.equal(1, 1); });\n';
-  const r1 = await iterateOutside(run2, "T-1", `mkdir -p src && echo 1 > src/f1.txt && printf '%s' ${JSON.stringify(weakTest)} > ${testFile}`);
+  const weakTest = [
+    'import test from "node:test";',
+    'import assert from "node:assert/strict";',
+    'test("a", () => {',
+    "  assert.equal(1, 1);",
+    "});",
+    "",
+  ].join("\n");
+  const r1 = await iterateOutside(run2, "T-1", `mkdir -p src && echo 1 > src/f1.txt && ${writeFileCmd(testFile, weakTest)}`);
   assert.ok(r1.rec.integrity_flags?.likely_weakened?.length, JSON.stringify(r1.rec));
   const r2 = await iterateOutside(run2, "T-2", "mkdir -p src && echo 2 > src/f2.txt");
-  // Leave J-1 unanswered twice on T-1.
   const at1First = await call("assign_lane_attest", { run_id: run2.run_id, lane_id: r1.lane.lane_id });
   write(at1First.output_file, "ATTEST T-1: FIXED — looked good\n");
   const rec1First = await call("record_lane_attest", { run_id: run2.run_id, lane_id: r1.lane.lane_id });

@@ -16,6 +16,7 @@ import {
   specText,
   contractPlanText,
   outsideRunner,
+  runShellOutsideRunner,
 } from "./helpers/contract-fixture.mjs";
 import * as OR from "../server/orchestration.mjs";
 
@@ -35,6 +36,11 @@ function freshDir(label) {
 
 const iterateOutside = (run, taskId, executor) => outsideRunner(() => D.iterate(run, taskId, executor));
 const mergeOutside = (run) => outsideRunner(() => D.merge(run));
+const retryVerificationOutside = async (run) => {
+  const retried = await call("retry_wave_verification", { run_id: run.run_id });
+  runShellOutsideRunner(retried.command);
+  return call("record_wave_merge", { run_id: run.run_id });
+};
 
 test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obligations, next hint adds no action, repair wave clears and completes", async () => {
   const dir = freshDir("p71-p73");
@@ -88,15 +94,16 @@ test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obl
   await D.attest(run, it2.lane.lane_id, "T-2", "FIXED");
   const m1 = await mergeOutside(run);
   assert.equal(m1.all_checks_passed, false);
+  while (read(run.state_file).waves.at(-1).verification_retry) {
+    await retryVerificationOutside(run);
+  }
   D.gateOpen(run);
 
-  // P-7.1 (part 1): close_impl_run complete refuses with violated obligations.
   const err = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
   assert.match(err, /contract obligations outstanding:/);
   assert.match(err, /AC-1\.E1 \(violated\)/);
   assert.match(err, /AC-1\.I1 \(violated\)/);
 
-  // P-7.2: impl_status.next has one plain-text contract entry producing no element in next_actions.
   const stFail = await call("impl_status", { run_id: run.run_id });
   const contractHints = stFail.next.filter((h) => h.startsWith("contract obligations outstanding:"));
   assert.equal(contractHints.length, 1, JSON.stringify(stFail.next));
@@ -113,7 +120,6 @@ test("P-7.1, P-7.2 and P-7.3 failing merge refuses complete listing violated obl
     OR.nextActions(run.run_id, withoutContract),
   );
 
-  // P-7.3: repair wave removes src/break.txt so AC-1 passes; gate OPEN -> complete succeeds.
   const repairTask = read(run.state_file).tasks.find((t) => t.source === "verification" && t.status === "pending");
   assert.ok(repairTask, "failing merge created a verification repair task");
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: repairTask.id }] });
@@ -175,7 +181,6 @@ test("P-7.1 review-verified clause without accepted attestation is the first com
   await mergeOutside(run);
   D.gateOpen(run);
 
-  // Accept T-1 without a FIXED attestation so wave 2 lands it and passes AC-1's machine check.
   await call("resolve_task", { run_id: run.run_id, task_id: "T-1", resolution: "accepted", reason: "land without FIXED" });
   await call("route_wave", { run_id: run.run_id, candidates: [] });
   const m2 = await mergeOutside(run);
@@ -221,7 +226,6 @@ test("P-7.4 next_actions is unchanged by the contract hint while a lane is runni
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const assigned = await call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
 
-  // While lane is running:
   const runningStatus = await call("impl_status", { run_id: run.run_id });
   assert.ok(runningStatus.next.some((h) => h.startsWith("contract obligations outstanding:")));
   const runningWithout = runningStatus.next.filter((h) => !h.startsWith("contract obligations outstanding:"));
@@ -231,7 +235,6 @@ test("P-7.4 next_actions is unchanged by the contract hint while a lane is runni
     false,
   );
 
-  // Run the iteration and hold the lane with PLAN: DEVIATES:
   await outsideRunner(async () => {
     const { spawnSync } = await import("node:child_process");
     const ran = spawnSync("/bin/sh", ["-c", assigned.command], {

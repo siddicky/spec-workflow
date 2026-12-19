@@ -160,6 +160,11 @@ export function runShellOutsideRunner(command, env = {}) {
   }
 }
 
+export function writeFileCmd(filePath, content) {
+  const b64 = Buffer.from(content, "utf8").toString("base64");
+  return `node -e 'require("node:fs").writeFileSync(process.argv[1], Buffer.from(process.argv[2], "base64"))' ${JSON.stringify(filePath)} ${b64}`;
+}
+
 export function writeManualReceipt(stateDir, runId, model, changes = {}) {
   const receipt = {
     ...model,

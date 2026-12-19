@@ -4494,7 +4494,7 @@ export function registerImplTools(tools, H) {
         contract_warning: NO_SPEC_WARNING,
         contract_obligations: [],
         protectedPaths: [...parsed.protectedPaths],
-        tasks: parsed.tasks.map(({ files_line: _, ...t }) => t),
+        tasks: parsed.tasks,
       };
     }
     const parsedSpec = parseSpecContracts(spec.text);
@@ -4504,7 +4504,7 @@ export function registerImplTools(tools, H) {
         contract: null,
         contract_obligations: [],
         protectedPaths: [...parsed.protectedPaths],
-        tasks: parsed.tasks.map(({ files_line: _, ...t }) => t),
+        tasks: parsed.tasks,
       };
     }
     const contract = {
