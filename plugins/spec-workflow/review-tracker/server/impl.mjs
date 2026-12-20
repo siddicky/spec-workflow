@@ -7494,6 +7494,11 @@ export function registerImplTools(tools, H) {
       const synced = resolveModelForEffort(vendor, s.visual_model ?? s.model_defaults?.[vendor] ?? null, eff);
       return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
     }
+    if (lane?.reference_oracle && vendor === lane.executor) {
+      const eff = buildEffortFor(vendor);
+      const synced = resolveModelForEffort(vendor, lane.executor_model ?? s.model_defaults?.[vendor] ?? null, eff);
+      return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
+    }
     // a lane created before set_run_executor keeps the executor settings it was created with (lane.executor_pinned)
     const own = lane?.executor_pinned && vendor === lane.executor ? lane.executor_pinned : (vendor === s.executor ? s : null);
     if (own) {
@@ -7568,8 +7573,9 @@ export function registerImplTools(tools, H) {
         // may hold the merge unfinished (never committed) or committed with markers, and lane-iter finds either
         // (a branch that already contains the merge makes the merge a no-op)
         const useConflict = Boolean(task.conflict_branch);
-        const visualTask = isDedicatedVisualTask(s, task);
-        const laneExecutor = visualTask && s.visual_provider ? s.visual_provider : s.executor;
+        const referenceOracle = task.reference_for ?? null;
+        const visualTask = !referenceOracle && isDedicatedVisualTask(s, task);
+        const laneExecutor = referenceOracle ? s.attester : visualTask && s.visual_provider ? s.visual_provider : s.executor;
         lane = {
           id: `L-${n}`,
           task_id: task.id,
@@ -7582,6 +7588,9 @@ export function registerImplTools(tools, H) {
           port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
           executor: laneExecutor,
+          ...(referenceOracle
+            ? { executor_model: s.attester_model ?? null, reference_oracle: referenceOracle, executor_reason: `reference oracle ${referenceOracle}` }
+            : {}),
           ...(visualTask ? { visual: true } : {}),
           iterations: 0,
           current_iter: 0,
@@ -8220,7 +8229,9 @@ export function registerImplTools(tools, H) {
       let attester = params.attester;
       let useVisualModel = false;
       if (attester === undefined) {
-        if (visualAttest && s.visual_provider && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
+        if (lane.reference_oracle) {
+          attester = s.executor;
+        } else if (visualAttest && s.visual_provider && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
           attester = s.visual_provider;
           useVisualModel = true;
         } else if (H.laneBase(s.attester) !== H.laneBase(lane.executor)) {
