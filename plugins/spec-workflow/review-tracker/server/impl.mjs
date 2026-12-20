@@ -3187,19 +3187,39 @@ export function registerImplTools(tools, H) {
       }
       return holds;
     };
-    const ledgerMerges = (s) => (s.waves ?? [])
-      .filter((w) => w.merge)
-      .map((w) => ({
-        wave: w.n,
-        head_sha: w.merge.head_sha ?? null,
-        rows: [
-          ...(w.merge.verification ?? []),
-          ...(w.merge.merge_checks ?? []),
-          ...(w.merge.local_checks ?? []),
-        ],
-        changed_paths: w.merge.changed_paths,
-        assumption_checks: w.merge.assumption_checks ?? [],
-      }));
+    const checkRowsOf = (merge) => [...(merge.verification ?? []), ...(merge.merge_checks ?? []), ...(merge.local_checks ?? [])];
+    const newestRowsByKey = (attempts, rowsOf, keyOf) => {
+      const seen = new Set();
+      const out = [];
+      for (const attempt of [...attempts].reverse()) {
+        const rows = rowsOf(attempt);
+        out.unshift(...rows.filter((row) => !seen.has(keyOf(row))));
+        for (const row of rows) seen.add(keyOf(row));
+      }
+      return out;
+    };
+    const attemptsAtHead = (w) => {
+      const groups = [];
+      for (const merge of [...(w.verification_attempts ?? []).map((a) => a?.merge), w.merge]) {
+        if (!merge) continue;
+        const head = merge.head_sha ?? null;
+        if (groups.at(-1)?.head_sha === head) groups.at(-1).attempts.push(merge);
+        else groups.push({ head_sha: head, attempts: [merge] });
+      }
+      return groups;
+    };
+    const groupChangedPaths = (attempts) => {
+      if (attempts.length === 1) return attempts[0].changed_paths;
+      if (!attempts.every((m) => Array.isArray(m.changed_paths))) return undefined;
+      return [...new Set(attempts.flatMap((m) => m.changed_paths))];
+    };
+    const ledgerMerges = (s) => (s.waves ?? []).flatMap((w) => attemptsAtHead(w).map(({ head_sha, attempts }) => ({
+      wave: w.n,
+      head_sha,
+      rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
+      changed_paths: groupChangedPaths(attempts),
+      assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
+    })));
     const referencedAssumptionIds = (s) => Object.values(s.contract?.snapshot ?? {}).flatMap((c) => c?.assumes ?? []);
     function contractAssumptionStatuses(s) {
       if (!s.contract) return [];
@@ -3255,20 +3275,82 @@ export function registerImplTools(tools, H) {
       return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
     };
     const GLOB_CHARS_RE = /[*?[]/;
-    const pathOperands = (words) => {
-      const out = [];
-      for (const [i, word] of words.entries()) {
-        if (!word.includes("/") || (i > 0 && word.startsWith("-"))) continue;
-        if (GLOB_CHARS_RE.test(word)) return null;
-        const norm = path.posix.normalize(word).replace(/\/+$/, "");
-        if (!norm || norm === ".") continue;
-        out.push(norm, `${norm}/`);
+    const UNREADABLE_SHELL_CHARS = "<>()$`{}";
+    const SHELL_SEPARATORS = ";&|\n";
+    const shellCommands = (cmd) => {
+      const text = String(cmd).replace(SR_REPO_RE, "");
+      if (GLOB_CHARS_RE.test(text)) return null;
+      const commands = [[]];
+      let word = null;
+      const endWord = () => {
+        if (word !== null) commands.at(-1).push(word);
+        word = null;
+      };
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (SHELL_SEPARATORS.includes(c)) {
+          endWord();
+          if (commands.at(-1).length) commands.push([]);
+        } else if (/\s/.test(c)) endWord();
+        else if (UNREADABLE_SHELL_CHARS.includes(c)) return null;
+        else if (word === null && (c === "#" || c === "~")) return null;
+        else if (c === "\\") {
+          if (i + 1 >= text.length) return null;
+          i++;
+          if (text[i] !== "\n") word = (word ?? "") + text[i];
+        } else if (c === "'") {
+          const close = text.indexOf("'", i + 1);
+          if (close === -1) return null;
+          word = (word ?? "") + text.slice(i + 1, close);
+          i = close;
+        } else if (c === '"') {
+          let quoted = "";
+          let j = i + 1;
+          for (; j < text.length && text[j] !== '"'; j++) {
+            if (text[j] === "$" || text[j] === "`") return null;
+            if (text[j] === "\\" && j + 1 < text.length && '$`"\\\n'.includes(text[j + 1])) {
+              j++;
+              if (text[j] !== "\n") quoted += text[j];
+            } else quoted += text[j];
+          }
+          if (j >= text.length) return null;
+          word = (word ?? "") + quoted;
+          i = j;
+        } else word = (word ?? "") + c;
+      }
+      endWord();
+      return commands.filter((words) => words.length);
+    };
+    const UNREADABLE_ARGV_OPERAND_RE = /[\s'"\\;&|<>()$`{}]/;
+    const argvCommands = (argv) => {
+      const words = argv.map(String);
+      if (words.some((w) => GLOB_CHARS_RE.test(w) || (w.includes("/") && UNREADABLE_ARGV_OPERAND_RE.test(w)))) return null;
+      return [words];
+    };
+    const pathOperands = (commands) => {
+      const out = { paths: [], root: false };
+      for (const words of commands) {
+        for (const [i, word] of words.entries()) {
+          if (!word.includes("/") || (i > 0 && word.startsWith("-"))) continue;
+          const norm = path.posix.normalize(word).replace(/\/+$/, "");
+          if (norm === "." || norm === "") {
+            if (word.startsWith("/")) return null;
+            out.root = true;
+            continue;
+          }
+          if (norm === ".." || norm.startsWith("../")) return null;
+          out.paths.push(norm, `${norm}/`);
+        }
       }
       return out;
     };
-    const unquoted = (word) => word.match(/^(['"])(.*)\1$/)?.[2] ?? word;
-    const commandWords = (cmd) => String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean).map(unquoted);
-    const dependencySetOf = (s, def, procedures) => {
+    const receiptCommandRepo = (s, procedure, serviceRepos) => {
+      const { argv } = procedure;
+      const prefixed = String(argv[0] ?? "").match(/^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)$/)?.[1];
+      if (prefixed) return { repo: prefixed, argv: argv.slice(1) };
+      return { repo: multi(s) ? serviceRepos?.[procedure.service] ?? null : null, argv };
+    };
+    const dependencySetOf = (s, def, procedures, merges, serviceRepos) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
       const acRepos = multi(s) ? uniq(acTasks.map((t) => taskRepo(s, t)).filter(Boolean)) : [];
@@ -3285,24 +3367,34 @@ export function registerImplTools(tools, H) {
           if (repo) for (const f of t.files_line ?? []) if (deps.includes(f)) add(repo, f);
         }
       } else for (const f of deps) add(null, f);
+      const rootRepos = new Set();
       for (const entry of def.checker ?? []) {
         if (typeof entry !== "string" || !entry) continue;
-        let words;
+        let commands;
         let repo = null;
         if (entry.startsWith("receipt:")) {
           const procedure = procedures.get(entry.slice("receipt:".length));
-          const argv = (procedure?.checkDef ?? procedure?.manualProc)?.argv;
-          if (!Array.isArray(argv)) continue;
-          words = argv.map(String);
-          repo = soleAcRepo;
+          const declared = procedure?.checkDef ?? procedure?.manualProc;
+          if (!Array.isArray(declared?.argv)) continue;
+          const runsIn = receiptCommandRepo(s, declared, serviceRepos);
+          commands = argvCommands(runsIn.argv);
+          repo = runsIn.repo;
         } else {
-          words = commandWords(entry);
+          commands = shellCommands(entry);
           repo = checkRepo(entry) ?? soleAcRepo;
         }
-        const operands = pathOperands(words);
-        if (operands === null) return [];
-        if (multi(s) && operands.length && !repo) return [];
-        for (const p of operands) add(multi(s) ? repo : null, p);
+        const operands = commands && pathOperands(commands);
+        if (!operands) return [];
+        if (multi(s) && (operands.paths.length || operands.root) && !repo) return [];
+        for (const p of operands.paths) add(multi(s) ? repo : null, p);
+        if (operands.root) rootRepos.add(multi(s) ? repo : null);
+      }
+      for (const repo of rootRepos) {
+        for (const merge of merges) {
+          for (const p of merge.changed_paths ?? []) {
+            if (typeof p === "string" && (repo === null || p.startsWith(`${repo}:`))) add(null, p);
+          }
+        }
       }
       return entries;
     };
@@ -3313,25 +3405,23 @@ export function registerImplTools(tools, H) {
       const merges = ledgerMerges(s);
       const currentHead = currentIntegrationHead(s);
       const { reviewAccepted, reviewHeads } = reviewJudgments(s);
-      const receiptClaims = [];
-      const effectiveDefs = s.contract_obligations.map((def) => {
-        const checker = [];
-        for (const entry of def.checker ?? []) {
-          if (typeof entry === "string" && entry.startsWith("receipt:")) {
-            const claim = entry.slice("receipt:".length);
-            if (!runtimeDeclaresStructured(s.runtime, claim)) continue;
-            if (!receiptClaims.includes(claim)) receiptClaims.push(claim);
-          }
-          checker.push(entry);
-        }
-        return { ...def, checker };
-      });
-      const procedures = receiptProcedures(s, receiptClaims);
+      const receiptClaimOf = (entry) => (typeof entry === "string" && entry.startsWith("receipt:") ? entry.slice("receipt:".length) : null);
+      const slotClaims = uniq(s.contract_obligations.flatMap((def) => (def.checker ?? []).map(receiptClaimOf).filter(Boolean)));
+      const procedures = receiptProcedures(s, slotClaims);
+      const receiptClaims = slotClaims.filter((claim) => runtimeDeclaresStructured(s.runtime, claim) || procedures.has(claim));
+      const effectiveDefs = s.contract_obligations.map((def) => ({
+        ...def,
+        checker: (def.checker ?? []).filter((entry) => {
+          const claim = receiptClaimOf(entry);
+          return claim === null || receiptClaims.includes(claim);
+        }),
+      }));
       const receipts = contractReceipts(s, receiptClaims, procedures);
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
+      const serviceRepos = multi(s) && receiptClaims.length ? requiredEnvironment(s).environment?.service_repos ?? null : null;
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, merges, serviceRepos) })),
         merges,
         currentHead,
         reviewAccepted,

@@ -19,6 +19,7 @@ import {
   outsideRunner,
   runShellOutsideRunner,
 } from "./helpers/contract-fixture.mjs";
+import { registerImplTools } from "../server/impl.mjs";
 
 const { root, stateDir } = initContractEnv("rt-evidence-build-");
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -137,7 +138,7 @@ test("P-2.1 assumption statuses come from the check run at every wave merge", as
   assert.equal(a1Later.evidence.length, 1);
   assert.equal(a1Later.evidence[0].wave, 2);
   assert.equal(a1Later.evidence[0].head_sha, m2.head_sha);
-  assert.notEqual(a1Later.evidence[0].exit, 0);
+  assert.equal(a1Later.evidence[0].exit, 1);
   const wave2Rows = read(run.state_file).waves[1].merge.assumption_checks;
   assert.deepEqual(wave2Rows.map((r) => [r.assumption, r.cmd]), [["A-1", FLAG_CHECK]]);
 
@@ -541,13 +542,136 @@ test("P-6.4 an operator-accepted no-change re-judge lane gives the review obliga
   assert.equal(rejudged.revision, merged.head_sha);
 
   const changed = await staleReviewBuild("p64-changed");
-  await rejudge(changed, "echo again > src/a.mjs", { stance: "PARTIAL" });
+  const { lane: changedLane } = await rejudge(changed, "echo again > src/a.mjs", { stance: "PARTIAL" });
   await outsideRunner(async () => {
     const st = read(changed.run.state_file);
     if (st.waves.at(-1).merge) await call("route_wave", { run_id: changed.run.run_id, candidates: [] });
     return D.merge(changed.run);
   });
+  const changedMerge = read(changed.run.state_file).waves.at(-1).merge;
+  assert.ok([...changedMerge.merged, ...changedMerge.already].includes(changedLane), JSON.stringify(changedMerge));
   const still = obligation(await status(changed.run), "AC-1.E2");
   assert.equal(still.status, "stale");
   assert.equal(still.revision, changed.m1.head_sha);
+});
+
+const OLD_HEAD = "1".repeat(40);
+const NEW_HEAD = "2".repeat(40);
+
+function storedRun({ obligations, waves, runtime = undefined, contract = { snapshot: {}, assumptions: {} } }) {
+  return {
+    run_id: "i-stored", kind: "implement", layout: 2, run8: "stored", status: "closed",
+    repo: process.cwd(), wave: waves.length, integration_branch: "stored",
+    tasks: [], lanes: [], acs: [], verification: [], merge_checks: [],
+    ...(runtime ? { runtime } : {}),
+    contract, contract_obligations: obligations, waves,
+  };
+}
+
+async function storedStatus(state, { receipts = [] } = {}) {
+  const stored = {};
+  registerImplTools(stored, {
+    loadRun: () => state, git: () => NEW_HEAD, nowIso: () => "2026-12-20T00:00:00Z",
+    runtimeStore: { receipts: () => receipts },
+  });
+  return stored.impl_status.run({ run_id: state.run_id });
+}
+
+const twoWaves = (cmd, changed) => [
+  { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], local_checks: [{ cmd, exit: 0 }] } },
+  { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: changed } },
+];
+
+test("P-5.8 a checker the word rule cannot read safely falls back to the head rule", async () => {
+  for (const cmd of [
+    "node test/check-data.mjs < fixtures/data.json",
+    "node test/check-data.mjs $FIXTURES/data.json",
+    "node test/check-data.mjs `ls fixtures/`",
+    "node test/check-data.mjs fixtures/{a,b}.json",
+    "node test/check-data.mjs ../shared/data.json",
+  ]) {
+    const state = storedRun({
+      obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
+      waves: twoWaves(cmd, ["docs/guide.md"]),
+    });
+    const [ob] = (await storedStatus(state)).contract_obligations;
+    assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []], cmd);
+  }
+});
+
+test("P-5.8 a quoted or escaped operand joins the dependency set as the path it names", async () => {
+  const cmd = "node test/check-data.mjs 'fixtures/a b.json' fixtures/c\\ d.json && true";
+  const state = storedRun({
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
+    waves: twoWaves(cmd, ["docs/guide.md"]),
+  });
+  const [ob] = (await storedStatus(state)).contract_obligations;
+  assert.ok(ob.dependency_set.includes("fixtures/a b.json"), JSON.stringify(ob.dependency_set));
+  assert.ok(ob.dependency_set.includes("fixtures/c d.json"), JSON.stringify(ob.dependency_set));
+  assert.deepEqual([ob.status, ob.carried, ob.revision], ["satisfied", true, OLD_HEAD]);
+});
+
+test("P-5.8 a receipt argv word that holds a path inside a shell script falls back to the head rule", async () => {
+  const procedure = { service: "web", argv: ["sh", "-c", "node scripts/probe.mjs fixtures/r.json"], expected: "probe: ok", observation: "the probe reads the fixture" };
+  const state = storedRun({
+    runtime: { checks: { "AC-1": procedure } },
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: ["receipt:AC-1"] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [] } },
+      { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["docs/guide.md"] } },
+    ],
+  });
+  const receipt = { ...procedure, claim: "AC-1", evidence_id: "E-stored", target: "merge:1:-", source: { heads: { ".": OLD_HEAD } }, outcome: "verified", finished_at: "2026-12-20T00:00:00Z" };
+  const [ob] = (await storedStatus(state, { receipts: [receipt] })).contract_obligations;
+  assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
+});
+
+test("P-5.8 a cited replay's receipt slot keeps its procedure operands in the dependency set", async () => {
+  const cmd = "test -f src/a.mjs";
+  const receipt = {
+    claim: "AC-1", evidence_id: "E-replay", target: "merge:1:-", source: { heads: { ".": OLD_HEAD } },
+    outcome: "verified", service: "web", argv: ["node", "scripts/probe.mjs", "fixtures/r.json"],
+    expected: "probe: ok", observation: "the probe reads the fixture", finished_at: "2026-12-20T00:00:00Z",
+  };
+  const state = storedRun({
+    runtime: { checks: {} },
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd, "receipt:AC-1"] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], runtime_evidence: { "AC-1": receipt.evidence_id } } },
+      { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["fixtures/r.json"], local_checks: [{ cmd, exit: 0 }] } },
+    ],
+  });
+  const [ob] = (await storedStatus(state, { receipts: [receipt] })).contract_obligations;
+  assert.deepEqual(
+    [ob.status, ob.revision, ob.invalidated_by],
+    ["stale", OLD_HEAD, [{ wave: 2, paths: ["fixtures/r.json"] }]],
+  );
+});
+
+test("P-6.3 a same-head verification retry's own rows replace the archived attempt's rows", async () => {
+  const cmd = "test -f src/a.mjs";
+  const check = "test -f flag.txt";
+  const archived = {
+    head_sha: NEW_HEAD, conflicts: [], changed_paths: ["src/a.mjs"],
+    local_checks: [{ cmd, exit: 1 }], assumption_checks: [{ assumption: "A-1", cmd: check, exit: 1 }],
+  };
+  const retried = {
+    head_sha: NEW_HEAD, conflicts: [], changed_paths: ["src/a.mjs"],
+    local_checks: [{ cmd, exit: 0 }], assumption_checks: [{ assumption: "A-1", cmd: check, exit: 0 }],
+  };
+  const state = storedRun({
+    contract: { snapshot: { "AC-1": { assumes: ["A-1"] } }, assumptions: { "A-1": { claim: "flag exists", check } } },
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", assumptions: ["A-1"], dependencies: ["src/a.mjs"], checker: [cmd] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [] } },
+      { n: 2, task_ids: [], lanes: [], verification_attempts: [{ merge: archived }], merge: retried },
+    ],
+  });
+  const st = await storedStatus(state);
+  assert.deepEqual(
+    [st.assumptions[0].status, st.assumptions[0].evidence],
+    ["validated", [{ wave: 2, head_sha: NEW_HEAD, cmd: check, exit: 0 }]],
+  );
+  const [ob] = st.contract_obligations;
+  assert.deepEqual([ob.status, ob.revision, ob.evidence], ["satisfied", NEW_HEAD, [{ wave: 2, head_sha: NEW_HEAD, cmd, exit: 0 }]]);
 });
