@@ -245,7 +245,10 @@ export function blockedReason(command, cwd = process.cwd()) {
     const at = w.indexOf("--test");
     if (at < 0) continue;
     // `npx node@22 --test` runs a chosen Node version: the same runner
-    const nodeIdx = nodeAt(w);
+    // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
+    // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
+    let nodeIdx = nodeAt(w);
+    if (nodeIdx < 0 && NODE.test(w[at - 1] ?? "")) nodeIdx = at - 1;
     if (nodeIdx < 0 || nodeIdx >= at) continue;
     // a command substitution among the runner's arguments can supply any list of files: it is never a named file
     if (substitutes) return "node --test takes its file list from a command substitution";

@@ -8182,14 +8182,15 @@ export function registerImplTools(tools, H) {
       let unclear = null;
       if (planAdherence && holdPolicyOf(s) === "auto_policy") {
         const lines = scan.split("\n").map((l) => l.trim());
-        const planLines = lines.filter((l) => /\bPLAN\s*:/i.test(l));
-        const flagLines = lines.filter((l) => /\bFLAG\s+J-\d+/i.test(l));
-        const flagIds = flagLines.map((l) => l.match(FLAG_RE)?.[1]?.toUpperCase() ?? null);
+        // a mention is the upper-case word anywhere in a line (`**PLAN**: ...`, `- FLAG J-1: OK`); bare means the line starts with it
+        const planLines = lines.filter((l) => /\bPLAN\b/.test(l));
+        const flagLines = lines.filter((l) => /\bFLAG\b/.test(l));
+        const flagIds = flagLines.map((l) => (/^FLAG\s/.test(l) ? l.match(FLAG_RE)?.[1]?.toUpperCase() : null) ?? null);
         const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
         if (!rated || /\bFAILS?-?(?:CLOSED|OPEN)\b/i.test(rated[2] ?? "") || flagIds.includes(null) || new Set(flagIds).size !== flagIds.length)
           unclear = "the attestation's PLAN or FLAG lines cannot be read cleanly";
         else planRated = rated;
-        const deviates = planLines.findLast((l) => /\bPLAN\s*:[\s*_`]*DEVIATES\b/i.test(l));
+        const deviates = planLines.findLast((l) => /\bPLAN\b.*\bDEVIATES\b/i.test(l));
         if (deviates && planHit?.[1]?.toUpperCase() !== "DEVIATES")
           planHit = [deviates, "DEVIATES", deviates.replace(/^.*?DEVIATES\b\s*(?:FAILS?-?(?:CLOSED|OPEN)\b)?\s*(?:[—–:-]+\s*)?/i, "")];
       }
