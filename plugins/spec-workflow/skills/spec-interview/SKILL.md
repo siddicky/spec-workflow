@@ -68,7 +68,7 @@ One `AskUserQuestion` per round: 1-3 questions, 2-4 options each, recommended op
 
 Write `.claude/specs/<slug>.md` under the project root (create the directory; if that file exists, pick a new slug or ask, never overwrite). The project root is the nearest directory at or above the cwd holding `.spec-workspace.json` (a workspace of several repos), else the git toplevel. A goal that changes more than one repo is a multi-repo spec: it lives in the workspace's `.claude/specs/`, and the Fact base names each repo it touches. If those repos have no workspace marker above them, ask before writing `{"id": "<name>"}` to `.spec-workspace.json` in the directory that holds them (every child that is a git repo becomes a repo of the workspace under its directory name). Exception: with `--resume <spec path>`, that file is a `DRAFT` you are continuing. Read it first and seed the entity table from it: its Locked decisions stay Locked only if they trace to a round or a `verified:` line, and everything else starts Assumed. Then revise that same file in place. Refuse `--resume` on a spec that is already `APPROVED`. Same template every time:
 
-```
+````
 # <Title>
 > Status: DRAFT — unapproved
 
@@ -87,8 +87,26 @@ Write `.claude/specs/<slug>.md` under the project root (create the directory; if
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
 ## Unconfirmed assumptions
+## Assumptions
+```assumptions
+A-1:
+  claim: "<an environmental fact the ACs rely on>"
+  check: "<optional command that exits 0 while the claim holds>"
+```
 ## Acceptance criteria
 AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor)
+```contract
+ac: AC-1
+requires:
+  R1: "<precondition>"
+ensures:
+  E1: "<observable postcondition>"
+invariants:
+  I1: "<invariant that stays true>"
+assumes:
+  - A-1
+verify: {E1: review} # optional; omit for machine-checked clauses
+```
 ## Stakes
 - Never acceptable: ... (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone)
 - Routine scale and workflow: ... (what a normal day looks like: volumes, who does what, the cases that are common)
@@ -100,9 +118,9 @@ AC-1 ... (numbered; each one names an outcome a test can observe AND that fails 
 ## Ambiguity
 Score X%, threshold Y% (source: flag | default). Weight changes: ...
 ## Challenge mode
-```
+````
 
-Write "None" for an empty section; never invent content to fill one. Every Locked decision traces to a round or a `verified:` line.
+Write "None" for an empty section; never invent content to fill one. Every Locked decision traces to a round or a `verified:` line. Every AC gets a fenced `contract` block directly beneath it (`ac`, `requires`, `ensures`, `invariants`, `assumes`, and optional `verify: {E1: review}` when a clause is settled by reviewer judgment instead of a machine check); clause ids are `R<n>` for `requires`, `E<n>` for `ensures`, and `I<n>` for `invariants`. Each `A-<n>` id a contract lists in `assumes` should have an entry in the `## Assumptions` section's one fenced `assumptions` block: `claim` (required) states the fact, and `check` (optional) is a command the build runs at every wave merge on the merged head; its result alone makes the assumption `validated` or `violated`, and a violated assumption blocks the obligations that assume it. An id with no entry is reported `undefined` and only warned about. Write clause and claim texts double-quoted (`E1: "no duplicates"`, `claim: "..."`), so a colon or `#` in the text does not break the YAML. With no assumptions, write "None" under the heading and leave the block out.
 
 ## 5. Approval gate
 

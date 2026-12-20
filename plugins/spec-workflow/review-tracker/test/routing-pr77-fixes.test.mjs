@@ -164,7 +164,7 @@ test("MAJOR #1: pre-PR open build run with legacy routing.menu keeps routing and
   git(repo, ["branch", "-f", created.integration_branch, head]);
   fs.writeFileSync(merge.result_path, JSON.stringify({
     wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
-    conflicts: [], all_checks_passed: true, merge_checks: [],
+    changed_paths: ["app.mjs"], conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
   await tools.record_wave_merge.run({ run_id: created.run_id });

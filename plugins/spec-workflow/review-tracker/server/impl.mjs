@@ -38,6 +38,9 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
+import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -422,6 +425,55 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
 const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
+// The rated DEVIATES line a hold_policy auto_policy run asks for, read only on such a run: exactly one token, then a dash or
+// colon (or the end of the line). Anything else (no token, two tokens, a token run into the text) is unrated.
+// (a hyphen separator needs a space before it, so `FAILS-CLOSED-ish` is not a rating)
+const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS-(?:CLOSED|OPEN))(?:\s*[—–:]\s*(.*)|\s+-+\s*(.*)|\s*)$/i;
+const matchRated = (line) => {
+  const m = line.match(PLAN_RATED_RE);
+  return m ? [m[0], m[1], m[2] ?? m[3]] : null;
+};
+export const HOLD_POLICIES = ["ask", "auto_policy"];
+export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
+// What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
+// hold_policy auto_policy: ONE fail-safe rule for the attester's spelling instead of a case per spelling. `text` is the whole
+// attester output (REPRO blocks included); `planHit` is the stock parser's PLAN match (last bare PLAN line), or null.
+// Returns {planHit, planRated, unclear}:
+// - the hold: the stock verdict, except that a DEVIATES line wrapped in list or quote marks (`- PLAN: DEVIATES ...`) also
+//   holds the lane. Nothing else creates a hold: an unclear FOLLOWS attestation is not turned into one.
+// - rule 2 needs a clean output, counted over the whole text in any case so no spelling hides a second answer: the word
+//   plan once, on the one bare rated PLAN line, which comes before the one bare ATTEST line; DEVIATES and the rating once;
+//   FOLLOWS and "problem" nowhere; no fence; every FLAG mention a bare `FLAG J-n: OK` line, one per id. Anything else is
+//   unclear: rule 3 on the last iteration, never rule 2.
+export function autoPlanReading(text, planHit) {
+  const lines = String(text).split(/\r\n|\r|\n/).map((l) => l.trimEnd());
+  const count = (re) => (String(text).match(re) ?? []).length;
+  for (const l of lines) {
+    const m = l.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").replace(/`+$/, "").match(PLAN_RE);
+    if (m && m[1].toUpperCase() === "DEVIATES" && planHit?.[1]?.toUpperCase() !== "DEVIATES") planHit = m;
+  }
+  const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
+  const flagLines = lines.filter((l) => /\bflag\b/i.test(l));
+  const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
+  const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
+  const attestAt = lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l));
+  const clean = Boolean(rated) && count(/\bplan\b/gi) === 1 && count(/\bdeviates\b/gi) === 1 &&
+    count(/fails?[\W_]*(?:closed|open)/gi) === 1 && count(/\battest\b/gi) === 1 && attestAt > lines.indexOf(planLines[0]) &&
+    count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
+    !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && count(/\bflag\b/gi) === flagIds.length;
+  return clean ? { planHit, planRated: rated, unclear: null } : { planHit, planRated: null, unclear: "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly" };
+}
+
+export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, unclear = null }) {
+  return [
+    ...(unclear ? [unclear] : []),
+    ...(plan?.verdict === "MISSING" ? ["no PLAN line"] : []),
+    ...(plan?.verdict === "DEVIATES" && !plan.severity ? ["no FAILS-CLOSED rating"] : []),
+    ...problems.map((f) => `FLAG ${f.id} answered PROBLEM`),
+    ...unanswered.map((id) => `FLAG ${id} unanswered`),
+    ...(contradiction ? [`verdict contradicted: ${String(contradiction).slice(0, 200)}`] : []),
+  ];
+}
 const heldRefusal = (lane) => `lane ${lane.id} is held for an operator decision: answer_plan_hold`;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
@@ -1393,6 +1445,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       names_text: s.names_text,
       // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
       files: s.files,
+      files_line: s.files_line,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
@@ -1551,8 +1604,9 @@ export function selectWave(candidates, {
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths, approvedPaths = []) {
+export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = []) {
   const approved = new Set(approvedPaths);
+  const strict = new Set(strictPaths);
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
@@ -1563,7 +1617,7 @@ export function tamperFailures(result, task, protectedPaths, approvedPaths = [])
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || taskNames(task, f.path) || approved.has(f.path)) continue;
+    if (!hit || seen.has(f.path) || (!strict.has(f.path) && taskNames(task, f.path)) || approved.has(f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
@@ -1951,7 +2005,8 @@ export const REALISM_RULE_NO_CITES = "- REALISM: put one REALISM line in each RE
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
 // The attester's PLAN line on a plan_adherence run (D3): one line before the ATTEST line, read by record_lane_attest.
-export function planAdherencePrompt({ reattest = false } = {}) {
+export function planAdherencePrompt({ reattest = false, holdPolicy = "ask" } = {}) {
+  if (holdPolicy === "auto_policy") return planAdherenceAutoPrompt({ reattest });
   return [
     "## Plan adherence",
     "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
@@ -1959,6 +2014,26 @@ export function planAdherencePrompt({ reattest = false } = {}) {
     "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
     "- `PLAN: DEVIATES — <the named design or pin value, and what the diff does instead>` otherwise.",
     "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict. A DEVIATES line stops the lane until the operator decides.",
+    ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
+    "",
+  ];
+}
+
+// The PLAN line on a hold_policy auto_policy run: a DEVIATES line also rates, for the deviation and every defect this
+// attestation reports, whether it fails closed. The tracker answers the hold by that rating, never by a model judgment of its own.
+function planAdherenceAutoPrompt({ reattest = false } = {}) {
+  return [
+    "## Plan adherence",
+    "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
+    "Write one line before the ATTEST line, on its own with no list marker or backticks:",
+    "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
+    "- `PLAN: DEVIATES FAILS-CLOSED — <the named design or pin value, and what the diff does instead>` or `PLAN: DEVIATES FAILS-OPEN — <the same>` otherwise.",
+    "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict.",
+    "Rate the deviation together with every defect this attestation reports:",
+    "- FAILS-CLOSED: each of them can only make the code too strict: it refuses, stops or warns where it should not, gives a missing or wrong reason, or differs from the plan only in test scope or in a pin detail. None can let a false pass, a false score or data loss through.",
+    "- FAILS-OPEN: any of them can let a false pass, a false score or data loss through, or you cannot tell.",
+    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue, unless a FLAG is answered PROBLEM or left unanswered or the verdict is contradicted; anything else returns the task.",
+    "The tracker reads that line by counting words over your whole answer: write the word plan, DEVIATES, FOLLOWS and the rating only on that one line, the ATTEST line once, and the word problem nowhere unless you mean a FLAG answer of PROBLEM. Any other use of them is read as an unclear answer and returns the task on the last iteration.",
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
@@ -2083,13 +2158,156 @@ export function reproReportLines(s) {
 
 // AC texts from the spec beside the plan (<slug>.md next to <slug>.plan.md, or a .claude/specs path
 // the plan mentions): lines like "AC-3: ..." / "- **AC-3** ...".
+function specCandidates(planPath, planText) {
+  const out = [];
+  const add = (p) => { if (p && p !== planPath && !out.includes(p)) out.push(p); };
+  add(planPath.replace(/\.plan\.md$/i, ".md"));
+  for (const m of String(planText).matchAll(/[\w./~-]*\.claude\/specs\/[\w.-]+\.md/g)) {
+    if (!m[0].endsWith(".plan.md")) add(path.join(path.dirname(planPath), path.basename(m[0])));
+  }
+  return out;
+}
+
+function findSpec(planPath, planText) {
+  for (const f of specCandidates(planPath, planText)) {
+    try {
+      return { path: f, text: fs.readFileSync(f, "utf8") };
+    } catch {}
+  }
+  return null;
+}
+
+export function headsSnapshot(heads) {
+  const full = Object.keys(heads)
+    .sort()
+    .map((id) => `${id}@${String(heads[id]).slice(0, 12)}`)
+    .join("+");
+  return full.length <= 300 ? full : `repos@${sha256(full)}`;
+}
+
+export function receiptRevision(s, receipt) {
+  const heads = receipt?.source?.heads;
+  if (!heads || typeof heads !== "object") return null;
+  const isWorkspace = s?.layout >= 3 || (s?.repos && typeof s.repos === "object" && Object.keys(s.repos).length > 0);
+  if (isWorkspace) {
+    const entries = Object.entries(s.repos ?? {});
+    if (!entries.length) return null;
+    const byAlias = {};
+    for (const [alias, info] of entries) {
+      const candidates = typeof info === "string"
+        ? [info, alias]
+        : [info?.rel, info?.path, s.workspace && info?.path ? path.relative(s.workspace, info.path) : null, alias];
+      const key = candidates.find((k) => typeof k === "string" && k.length > 0 && Object.hasOwn(heads, k));
+      if (!key || !heads[key]) return null;
+      byAlias[alias] = heads[key];
+    }
+    return headsSnapshot(byAlias);
+  }
+  return heads["."] ?? null;
+}
+
+function repoRelativeFile(filePath, repoDir) {
+  if (!filePath || !repoDir) return null;
+  const resolveReal = (p) => {
+    try { return fs.realpathSync(p); }
+    catch {
+      try { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); }
+      catch { return path.resolve(p); }
+    }
+  };
+  const rel = path.relative(resolveReal(repoDir), resolveReal(filePath));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join("/");
+}
+
+function runtimeDeclaresStructured(runtime, claim) {
+  if (!runtime || typeof runtime !== "object") return false;
+  if (Object.hasOwn(runtime.checks ?? {}, claim)) return true;
+  const manual = runtime.manual_checks?.[claim];
+  return Boolean(manual && typeof manual === "object" && !Array.isArray(manual) && Array.isArray(manual.argv));
+}
+
+function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null } = {}) {
+  const pinsByClause = new Map();
+  const citingAcsByClause = new Map();
+  for (const p of pins ?? []) {
+    if (!p?.id) continue;
+    const m = /^P-(\d+)\./.exec(p.id);
+    const ac = p.ac ?? (m ? `AC-${m[1]}` : null);
+    const { cites } = pinCitations(p.text);
+    for (const cite of cites) {
+      if (!pinsByClause.has(cite)) pinsByClause.set(cite, []);
+      if (!pinsByClause.get(cite).includes(p.id)) pinsByClause.get(cite).push(p.id);
+      if (ac) {
+        if (!citingAcsByClause.has(cite)) citingAcsByClause.set(cite, []);
+        if (!citingAcsByClause.get(cite).includes(ac)) citingAcsByClause.get(cite).push(ac);
+      }
+    }
+  }
+  const checkerForAc = (ac) => {
+    const out = [];
+    const add = (entry) => { if (entry && !out.includes(entry)) out.push(entry); };
+    for (const t of tasks ?? []) {
+      for (const c of t.local_checks ?? []) {
+        if (c.ac === ac && c.cmd) add(c.cmd);
+      }
+    }
+    for (const c of mergeChecks ?? []) {
+      if (c.ac === ac && c.cmd) add(c.cmd);
+    }
+    if (runtimeDeclaresStructured(runtime, ac)) add(`receipt:${ac}`);
+    return out;
+  };
+  return obligationIds(contracts).map((id) => {
+    const dot = id.indexOf(".");
+    const ac = id.slice(0, dot);
+    const clause = id.slice(dot + 1);
+    const c = contracts[ac];
+    const predicate = c.ensures?.[clause] ?? c.invariants?.[clause] ?? "";
+    const dependencies = [];
+    for (const t of tasks ?? []) {
+      if (!(t.ac_refs ?? []).includes(ac)) continue;
+      for (const f of t.files_line ?? []) {
+        if (!dependencies.includes(f)) dependencies.push(f);
+      }
+    }
+    const checkerAcs = [ac];
+    for (const citingAc of citingAcsByClause.get(id) ?? []) {
+      if (!checkerAcs.includes(citingAc)) checkerAcs.push(citingAc);
+    }
+    const checker = [];
+    for (const a of checkerAcs) {
+      for (const entry of checkerForAc(a)) {
+        if (!checker.includes(entry)) checker.push(entry);
+      }
+    }
+    return {
+      id,
+      acceptance_criterion: ac,
+      predicate,
+      dependencies,
+      checker,
+      assumptions: [...(c.assumes ?? [])],
+      verify: c.verify?.[clause] === "review" ? "review" : "machine",
+      pins: [...(pinsByClause.get(id) ?? [])],
+    };
+  });
+}
+
+function commandNamesFile(cmd, normFile) {
+  if (!cmd || !normFile) return false;
+  if (firstSimpleCommand) return namedPathsOf(cmd, new Set([normFile])).includes(normFile);
+  const words = String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/);
+  return words.some((w, i) => (i > 0 || w.includes("/")) && path.posix.normalize(w) === normFile);
+}
+
+const NO_SPEC_WARNING = "no spec beside the plan: no contract obligations";
+const CONTRACT_BLOCKER_PREFIX = "contract obligations outstanding: ";
+
 export function specAcTexts(planPath, planText) {
-  const candidates = [planPath.replace(/\.plan\.md$/i, ".md")];
-  for (const m of String(planText).matchAll(/[\w./~-]*\.claude\/specs\/[\w.-]+\.md/g)) if (!m[0].endsWith(".plan.md")) candidates.push(path.join(path.dirname(planPath), path.basename(m[0])));
-  for (const f of candidates) {
+  for (const f of specCandidates(planPath, planText)) {
     let text;
     try {
-      if (f === planPath) continue;
       text = fs.readFileSync(f, "utf8");
     } catch {
       continue;
@@ -2282,7 +2500,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map() }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null, assumptionStatuses: null }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -2884,22 +3102,697 @@ export function registerImplTools(tools, H) {
   const routedFrom = (s) => (multi(s) ? { base: null, bases: integrationHeads(s) } : { base: integrationHead(s), bases: null });
   // the head a wave's merge left in a repo (wave.merge.heads for a workspace run)
   const mergedHead = (s, wave, id = SOLO) => (multi(s) ? (wave?.merge?.heads?.[id] ?? null) : (wave?.merge?.head_sha ?? null));
+  const changedSince = (s) => {
+    const last = s.waves.filter((w) => w.merge).at(-1) ?? null;
+    const sinceOf = (id) => mergedHead(s, last, id) ?? repoOf(s, id).base_sha ?? null;
+    if (!multi(s)) return sinceOf(SOLO);
+    const heads = Object.fromEntries(repoIds(s).map((id) => [id, sinceOf(id)]));
+    return Object.values(heads).every(Boolean) ? heads : null;
+  };
+  const contractAssumptions = (s) => s.contract?.assumptions ?? {};
+  const assumptionCheckRows = (s) => Object.entries(contractAssumptions(s))
+    .filter(([, entry]) => typeof entry?.check === "string" && entry.check)
+    .sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)))
+    .map(([assumption, entry]) => ({ assumption, cmd: entry.check }));
   // One string for the heads of every repo, the gate's snapshot of a workspace run: "api@<12 hex>+web@<12 hex>", sorted
   // by alias. Compared only for equality; past 300 characters (many repos) it is the sha256 of that string instead.
   // How a failing Verification command of a workspace run was traced to a repo's change (wave-merge), for a person.
+    const allRunReceipts = (s) => {
+      const memo = scopeFor(s);
+      if (memo?.allReceipts) return memo.allReceipts;
+      const list = H.runtimeStore.receipts(s.run_id);
+      if (memo) memo.allReceipts = list;
+      return list;
+    };
+    const currentIntegrationHead = (s) => {
+      const heads = Object.fromEntries(repoIds(s).map((id) => [id, integrationHeadOrNull(s, id)]));
+      if (multi(s)) {
+        if (Object.values(heads).every(Boolean)) return headsSnapshot(heads);
+        const fallback = s.final_heads ?? s.integration_heads;
+        return fallback ? headsSnapshot(fallback) : null;
+      }
+      return Object.values(heads)[0] ?? s.final_head ?? s.integration_head ?? null;
+    };
+    const contractReceipts = (s, claims) => {
+      if (!claims.length || !s.runtime) return {};
+      let envHash = null;
+      if (s.rules === 2) {
+        const required = requiredEnvironment(s);
+        if (required.problem) return {};
+        envHash = required.hash;
+      }
+      const all = allRunReceipts(s);
+      const ceiling = Orb.claimCheckCeiling(s);
+      const replays = replayDefinitions(s, claims, ceiling);
+      const out = {};
+      for (const claim of claims) {
+        const checkDef = replays.get(claim) ?? (Object.hasOwn(s.runtime.checks ?? {}, claim) ? s.runtime.checks[claim] : null);
+        const manualProc = !checkDef && isObject(s.runtime.manual_checks?.[claim]) && Array.isArray(s.runtime.manual_checks[claim].argv)
+          ? s.runtime.manual_checks[claim]
+          : null;
+        if (!checkDef && !manualProc) continue;
+        const matching = all
+          .filter((r) => {
+            if (r.claim !== claim) return false;
+            if (typeof r.target !== "string" || !r.target.startsWith("merge:")) return false;
+            if (envHash !== null && r.environment_sha256 !== envHash) return false;
+            if (checkDef) {
+              return r.service === checkDef.service
+                && JSON.stringify(r.argv) === JSON.stringify(checkDef.argv)
+                && r.expected === checkDef.expected;
+            }
+            return Orb.manualReceiptMatches(manualProc, r);
+          })
+          .sort((a, b) => String(a.finished_at ?? "").localeCompare(String(b.finished_at ?? "")));
+        const latest = matching.at(-1);
+        if (!latest) continue;
+        out[claim] = {
+          evidence_id: latest.evidence_id,
+          outcome: latest.outcome,
+          revision: receiptRevision(s, latest),
+          ...(latest.observation_class ? { observation_class: latest.observation_class } : {}),
+          ...(latest.reason ? { reason: latest.reason } : {}),
+        };
+      }
+      return out;
+    };
+    const taskAcCommands = (s, t) => {
+      const cmds = [];
+      const add = (cmd) => { if (cmd && !cmds.includes(cmd)) cmds.push(cmd); };
+      for (const c of t.local_checks ?? []) if (c.ac && c.cmd) add(c.cmd);
+      const refs = new Set(t.ac_refs ?? []);
+      for (const c of s.merge_checks ?? []) if (c.ac && refs.has(c.ac) && c.cmd) add(c.cmd);
+      for (const a of s.acs ?? []) if (refs.has(a.ac) && a.check?.cmd) add(a.check.cmd);
+      return cmds;
+    };
+    const obligationAcs = (def) => {
+      const acs = new Set();
+      if (def.acceptance_criterion) acs.add(def.acceptance_criterion);
+      for (const p of def.pins ?? []) {
+        const m = /^P-(\d+)\./.exec(String(p));
+        if (m) acs.add(`AC-${m[1]}`);
+      }
+      return acs;
+    };
+    const contractHolds = (s) => {
+      const holds = new Map();
+      const addHold = (obId, text) => {
+        let list = holds.get(obId);
+        if (!list) holds.set(obId, (list = []));
+        if (!list.includes(text)) list.push(text);
+      };
+      for (const sourceTask of s.tasks ?? []) {
+        const lane = (s.lanes ?? []).findLast((l) => l.task_id === sourceTask.id);
+        if (!lane) continue;
+        const fl = lane.facts?.integrity_flags;
+        if (!fl) continue;
+        const tiFlags = [
+          ...(fl.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", file: x.file })),
+          ...(fl.test_disabled ?? []).map((x) => ({ kind: "test_disabled", file: x.file })),
+        ].map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file }));
+        if (!tiFlags.length) continue;
+
+        const lastAttest = (lane.history ?? []).findLast((h) => h.attest !== undefined);
+        const coversLatest = Boolean(
+          lastAttest
+          && (Number.isInteger(lastAttest.reviewed_iter)
+            ? lastAttest.reviewed_iter === lane.facts?.iter
+            : lastAttest.snapshot === lane.last_head_sha),
+        );
+        const openFlags = tiFlags.filter((f) => {
+          if (!coversLatest) return true;
+          const answered = (lastAttest.flags ?? []).find((af) => af.id === f.id && af.file === f.file && af.kind === f.kind);
+          return answered?.answer !== "OK";
+        });
+        if (!openFlags.length) continue;
+
+        const flagRepo = taskRepo(s, sourceTask);
+        for (const flag of openFlags) {
+          const normFile = flag.file ? path.posix.normalize(flag.file) : null;
+          const affectedAcs = new Set();
+          for (const t of s.tasks ?? []) {
+            if (multi(s) && taskRepo(s, t) !== flagRepo) continue;
+            const matches = t.id === sourceTask.id
+              || (normFile && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
+              || (normFile && taskAcCommands(s, t).some((cmd) => commandNamesFile(cmd, normFile)));
+            if (matches) {
+              for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
+            }
+          }
+          if (!affectedAcs.size) continue;
+          const holdText = `${flag.id} ${flag.file}: ${flag.kind}`;
+          for (const def of s.contract_obligations ?? []) {
+            const obAcs = obligationAcs(def);
+            if ([...obAcs].some((ac) => affectedAcs.has(ac))) addHold(def.id, holdText);
+          }
+        }
+      }
+      return holds;
+    };
+    const checkRowsOf = (merge) => [...(merge.verification ?? []), ...(merge.merge_checks ?? []), ...(merge.local_checks ?? [])];
+    const newestRowsByKey = (attempts, rowsOf, keyOf) => {
+      const seen = new Set();
+      const out = [];
+      for (const attempt of [...attempts].reverse()) {
+        const rows = rowsOf(attempt);
+        out.unshift(...rows.filter((row) => !seen.has(keyOf(row))));
+        for (const row of rows) seen.add(keyOf(row));
+      }
+      return out;
+    };
+    // Where a head_sha enters the evidence ledger, what its changed_paths are diffed from, and whether
+    // evidence or a review judgment at that head may carry to a later head (obligations.mjs `carries`):
+    //
+    //   head_sha source                              changed_paths diffed from              carry origin
+    //   wave.merge (final wave merge)                previous final wave merge (changedSince) yes; scanned
+    //   wave.verification_attempts[].merge, same     same as wave.merge (rows join its entry)  yes (as wave.merge)
+    //     head as wave.merge
+    //   wave.verification_attempts[].merge, other    previous final wave merge, not the       no (final: false);
+    //     head, or no wave.merge yet (retry pending)   attempt before it                        not scanned
+    //   review landing head (landingHead)            the merge it names, one of the above     only if that merge is final
+    //   receipt revision                             none                                   no (receipts take the head rule)
+    //   lane head, attestation snapshot              none                                   no (judgment identity only)
+    const attemptsAtHead = (w) => {
+      const groups = [];
+      for (const merge of [...(w.verification_attempts ?? []).map((a) => a?.merge), w.merge]) {
+        if (!merge) continue;
+        const head = merge.head_sha ?? null;
+        if (groups.at(-1)?.head_sha === head) groups.at(-1).attempts.push(merge);
+        else groups.push({ head_sha: head, attempts: [merge] });
+      }
+      return groups;
+    };
+    const ledgerMerges = (s) => (s.waves ?? []).flatMap((w) => attemptsAtHead(w).map(({ head_sha, attempts }) => ({
+      wave: w.n,
+      head_sha,
+      final: Boolean(w.merge) && attempts.at(-1) === w.merge,
+      rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
+      changed_paths: attempts.at(-1).changed_paths,
+      assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
+    })));
+    const referencedAssumptionIds = (s) => Object.values(s.contract?.snapshot ?? {}).flatMap((c) => c?.assumes ?? []);
+    function contractAssumptionStatuses(s) {
+      if (!s.contract) return [];
+      const memo = scopeFor(s);
+      if (memo?.assumptionStatuses) return memo.assumptionStatuses;
+      const out = assumptionStatuses({
+        registry: contractAssumptions(s),
+        referenced: referencedAssumptionIds(s),
+        merges: ledgerMerges(s),
+        currentHead: currentIntegrationHead(s),
+        obligations: s.contract_obligations ?? [],
+      });
+      if (memo) memo.assumptionStatuses = out;
+      return out;
+    }
+    const lastIterationRow = (lane) => (lane?.history ?? []).findLast((h) => Number.isInteger(h.iter) && h.attest === undefined) ?? null;
+    const operatorRejudgedLane = (s, t) => {
+      if (t.resolution?.kind !== "accepted") return null;
+      const lane = (s.lanes ?? []).find((l) => l.id === t.resolution.lane) ?? null;
+      if (!lane || lastIterationRow(lane)?.empty_diff !== true) return null;
+      const stances = (lane.history ?? []).filter((h) => h.attest).map((h) => h.attest);
+      return stances.some((stance) => stance === "PARTIAL" || stance === "NOT-FIXED") ? null : lane;
+    };
+    const reviewJudgedLane = (s, t) => {
+      if (t.status !== "done") return null;
+      const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
+      const judgment = lane?.history?.findLast((h) => h.attest) ?? (lane?.attest?.stance ? { attest: lane.attest.stance, snapshot: lane.attest.snapshot } : null);
+      const finalHead = lane?.last_head_sha ?? lastIterationRow(lane)?.head_sha ?? null;
+      if (judgment?.attest === "FIXED" && finalHead && judgment.snapshot === finalHead) return lane;
+      return operatorRejudgedLane(s, t);
+    };
+    const landingHead = (s, laneIds) => {
+      let head = null;
+      for (const w of s.waves ?? []) {
+        for (const m of [...(w.verification_attempts ?? []).map((a) => a.merge), w.merge]) {
+          if (!m) continue;
+          if ([...(m.merged ?? []), ...(m.already ?? [])].some((id) => laneIds.has(id))) head = m.head_sha ?? head;
+        }
+      }
+      return head;
+    };
+    const reviewJudgments = (s) => {
+      const lanesByAc = new Map();
+      for (const t of s.tasks ?? []) {
+        const lane = reviewJudgedLane(s, t);
+        if (!lane) continue;
+        for (const ac of t.ac_refs ?? []) {
+          if (!lanesByAc.has(ac)) lanesByAc.set(ac, new Set());
+          lanesByAc.get(ac).add(lane.id);
+        }
+      }
+      const reviewHeads = {};
+      for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
+      return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
+    };
+    const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun"]);
+    const PLAIN_LITERAL_RE = /^[A-Za-z0-9_./+@,%:-]+$/;
+    const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
+    const normalizedPath = (p) => path.posix.normalize(p).replace(/(.)\/+$/, "$1");
+    const isTreePath = (word) =>
+      word.includes("/") && !word.startsWith("-") && PLAIN_LITERAL_RE.test(word) && !outsideRepoTree(normalizedPath(word));
+    const isAllowedOption = (word) => word === "--test" || word === "--";
+    const LITERAL_PATH_FORMS = ["", "/"];
+    const NODE_SCRIPT_FORMS = [
+      ...LITERAL_PATH_FORMS,
+      ".js", ".mjs", ".cjs", ".json", ".node",
+      "/index.js", "/index.mjs", "/index.cjs", "/package.json",
+    ];
+    const BUN_SCRIPT_FORMS = [
+      ...NODE_SCRIPT_FORMS,
+      ".ts", ".tsx", ".jsx", ".mts", ".cts",
+      "/index.ts", "/index.tsx", "/index.jsx", "/index.mts", "/index.cts",
+    ];
+    const RESOLVED_SCRIPT_FORMS = { node: NODE_SCRIPT_FORMS, bun: BUN_SCRIPT_FORMS };
+    const rootRelativeOperands = (cmd) => {
+      const [program, ...rest] = cmd.replace(SR_REPO_RE, "").split(/[ \t]+/).filter(Boolean);
+      if (!program) return null;
+      const programIsPath = isTreePath(program);
+      if (!programIsPath && !CHECKER_PROGRAMS.has(program)) return null;
+      const operands = programIsPath ? [{ word: program, forms: LITERAL_PATH_FORMS }] : [];
+      let scriptForms = programIsPath ? null : RESOLVED_SCRIPT_FORMS[program] ?? null;
+      for (const word of rest) {
+        if (word === "--test" && scriptForms && program === "node") scriptForms = null;
+        if (isAllowedOption(word)) continue;
+        if (!isTreePath(word)) return null;
+        operands.push({ word, forms: scriptForms ?? LITERAL_PATH_FORMS });
+        scriptForms = null;
+      }
+      return operands.length ? operands : null;
+    };
+    const workspaceRepoPath = (s, rootRel) => {
+      let best = null;
+      for (const id of repoIds(s)) {
+        const rel = normalizedPath(String(repoOf(s, id).rel ?? ""));
+        const inside = rel === "." || rootRel.startsWith(`${rel}/`);
+        if (inside && (!best || rel.length > best.rel.length)) best = { id, rel };
+      }
+      if (!best) return null;
+      return { repo: best.id, path: best.rel === "." ? rootRel : rootRel.slice(best.rel.length + 1) };
+    };
+    const repoResolver = (repo) => (word) => {
+      const norm = normalizedPath(word);
+      return outsideRepoTree(norm) ? null : { repo, path: norm };
+    };
+    const hostCommandResolver = (s, cmd) => {
+      if (!multi(s)) return repoResolver(null);
+      const alias = checkRepo(cmd);
+      if (alias === null) return (word) => {
+        const norm = normalizedPath(word);
+        return outsideRepoTree(norm) ? null : workspaceRepoPath(s, norm);
+      };
+      return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
+    };
+    const dependencySetOf = (s, def) => {
+      const ac = def.acceptance_criterion;
+      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
+      const entries = [];
+      const add = (repo, p) => {
+        const entry = repo ? `${repo}:${p}` : p;
+        if (!entries.includes(entry)) entries.push(entry);
+      };
+      const deps = def.dependencies ?? [];
+      if (multi(s)) {
+        const listed = new Set();
+        for (const t of acTasks) {
+          const repo = taskRepo(s, t);
+          if (!repo) continue;
+          for (const f of t.files_line ?? []) {
+            if (!deps.includes(f)) continue;
+            add(repo, f);
+            listed.add(f);
+          }
+        }
+        if (deps.some((f) => !listed.has(f))) return [];
+      } else for (const f of deps) add(null, f);
+      for (const entry of def.checker ?? []) {
+        if (typeof entry !== "string" || !entry || entry.startsWith("receipt:")) continue;
+        const operands = rootRelativeOperands(entry);
+        const resolve = hostCommandResolver(s, entry);
+        if (!operands || !resolve) return [];
+        for (const { word, forms } of operands) {
+          const mapped = resolve(word);
+          if (!mapped) return [];
+          for (const form of forms) add(mapped.repo, `${mapped.path}${form}`);
+        }
+      }
+      return entries;
+    };
+    function contractStatuses(s) {
+      if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
+      const memo = scopeFor(s);
+      if (memo?.contractStatuses) return memo.contractStatuses;
+      const merges = ledgerMerges(s);
+      const currentHead = currentIntegrationHead(s);
+      const { reviewAccepted, reviewHeads } = reviewJudgments(s);
+      const receiptClaims = [];
+      const effectiveDefs = s.contract_obligations.map((def) => {
+        const checker = [];
+        for (const entry of def.checker ?? []) {
+          if (typeof entry === "string" && entry.startsWith("receipt:")) {
+            const claim = entry.slice("receipt:".length);
+            if (!runtimeDeclaresStructured(s.runtime, claim)) continue;
+            if (!receiptClaims.includes(claim)) receiptClaims.push(claim);
+          }
+          checker.push(entry);
+        }
+        return { ...def, checker };
+      });
+      const receipts = contractReceipts(s, receiptClaims);
+      const holds = contractHolds(s);
+      const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
+      const computed = obligationStatuses({
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def) })),
+        merges,
+        currentHead,
+        reviewAccepted,
+        holds,
+        receipts,
+        reviewHeads,
+        assumptionStatus,
+      });
+      const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
+      if (memo) memo.contractStatuses = out;
+      return out;
+    }
+    const contractBlocker = (s) => {
+      const outstanding = contractStatuses(s).filter((o) => o.status !== "satisfied");
+      if (!outstanding.length) return null;
+      return `${CONTRACT_BLOCKER_PREFIX}${outstanding.map((o) => `${o.id} (${o.status})`).join(", ")}`;
+    };
+
+    const DISPOSITION_STATUS = {
+      block: "blocked",
+      pending_approval: "held",
+      needs_justification: "held",
+      permitted: "permitted",
+    };
+    const CONTRACT_CHANGE_DROPS = /(?<![a-z_])(?:route_wave|assign_wave_merge|close_impl_run)(?![a-z_])/;
+    const contractChangeTarget = (c) => (c.assumption ? c.assumption : c.ac && c.clause ? `${c.ac}.${c.clause}` : c.ac ? c.ac : String(c.after ?? "spec"));
+    const contractChangeRefusal = (s, c) =>
+      c.status === "blocked"
+        ? `contract change ${c.id} blocks the build: ${c.kind} ${contractChangeTarget(c)}; restore it in ${s.contract?.spec_path ?? "the spec"}`
+        : `contract change ${c.id} is held for an operator decision: approve_contract_change`;
+    const openContractChanges = (s) => (s.contract_changes ?? []).filter((c) => c.status === "blocked" || c.status === "held");
+    const openContractChangeError = (s) => {
+      const open = openContractChanges(s);
+      if (!open.length) return null;
+      const ordered = [...open.filter((c) => c.status === "blocked"), ...open.filter((c) => c.status === "held")];
+      return ordered.map((c) => contractChangeRefusal(s, c)).join("; ");
+    };
+    const requireNoOpenContractChanges = (s) => {
+      const err = openContractChangeError(s);
+      if (err) throw new ToolError(err);
+    };
+    const statePins = (s) => (s.acs ?? []).flatMap((a) => (a.pins ?? []).map((p) => ({ ...p, ac: a.ac })));
+    function syncObligationsWithSnapshot(s) {
+      if (!s.contract?.snapshot) return;
+      const existingById = new Map((s.contract_obligations ?? []).map((o) => [o.id, o]));
+      const rebuilt = buildContractObligations(s.contract.snapshot, {
+        tasks: s.tasks,
+        mergeChecks: s.merge_checks,
+        pins: statePins(s),
+        runtime: s.runtime,
+      });
+      s.contract_obligations = rebuilt.map((fresh) => {
+        const prev = existingById.get(fresh.id);
+        if (!prev) return fresh;
+        return {
+          ...prev,
+          predicate: fresh.predicate,
+          assumptions: fresh.assumptions,
+          verify: fresh.verify,
+        };
+      });
+      const memo = scopeFor(s);
+      if (memo) {
+        memo.contractStatuses = null;
+        memo.assumptionStatuses = null;
+        memo.blockers = null;
+      }
+    }
+    const isAssumptionChange = (c) => typeof c?.kind === "string" && c.kind.startsWith("assumption");
+    function applyAssumptionChange(s, change) {
+      const registry = (s.contract.assumptions ??= {});
+      const id = change.assumption;
+      switch (change.kind) {
+        case "assumption_added":
+          registry[id] = structuredClone(change.after);
+          break;
+        case "assumption_removed":
+          delete registry[id];
+          break;
+        case "assumption_claim_changed":
+          if (!Object.hasOwn(registry, id)) return;
+          registry[id] = { ...registry[id], claim: change.after };
+          break;
+        case "assumption_check_added":
+        case "assumption_check_changed":
+          if (!Object.hasOwn(registry, id)) return;
+          registry[id] = { ...registry[id], check: change.after };
+          break;
+        case "assumption_check_removed": {
+          if (!Object.hasOwn(registry, id)) return;
+          const withoutCheck = { ...registry[id] };
+          delete withoutCheck.check;
+          registry[id] = withoutCheck;
+          break;
+        }
+        default:
+          return;
+      }
+      s.contract.assumptions_sha256 = assumptionsSha256(registry);
+      syncObligationsWithSnapshot(s);
+    }
+    function applyContractChange(s, change) {
+      if (!s.contract) return;
+      if (isAssumptionChange(change)) {
+        applyAssumptionChange(s, change);
+        return;
+      }
+      if (!s.contract.snapshot) return;
+      const snap = s.contract.snapshot;
+      const ensureAc = (ac) => {
+        if (!snap[ac]) snap[ac] = { ac, requires: {}, ensures: {}, invariants: {}, assumes: [], verify: {} };
+        snap[ac].requires ??= {};
+        snap[ac].ensures ??= {};
+        snap[ac].invariants ??= {};
+        snap[ac].assumes ??= [];
+        snap[ac].verify ??= {};
+        return snap[ac];
+      };
+      switch (change.kind) {
+        case "contract_added":
+          snap[change.ac] = structuredClone(change.after);
+          break;
+        case "ensures_added":
+        case "ensures_changed":
+          ensureAc(change.ac).ensures[change.clause] = change.after;
+          break;
+        case "invariant_added":
+        case "invariant_changed":
+          ensureAc(change.ac).invariants[change.clause] = change.after;
+          break;
+        case "requires_added":
+        case "requires_changed":
+          ensureAc(change.ac).requires[change.clause] = change.after;
+          break;
+        case "requires_removed":
+          delete ensureAc(change.ac).requires[change.clause];
+          break;
+        case "assumes_added": {
+          const target = ensureAc(change.ac);
+          if (!target.assumes.includes(change.clause)) target.assumes.push(change.clause);
+          break;
+        }
+        case "assumes_removed": {
+          const target = ensureAc(change.ac);
+          target.assumes = target.assumes.filter((id) => id !== change.clause);
+          break;
+        }
+        case "verify_review_added":
+          ensureAc(change.ac).verify[change.clause] = "review";
+          break;
+        case "verify_review_removed":
+          delete ensureAc(change.ac).verify[change.clause];
+          break;
+        default:
+          return;
+      }
+      s.contract.sha256 = contractSha256(snap);
+      syncObligationsWithSnapshot(s);
+    }
+    function syncContractDrift(s) {
+      if (!s.contract || typeof s.contract !== "object" || !s.contract.spec_path) return false;
+      const changes = (s.contract_changes ??= []);
+      let mutated = false;
+      const nextChangeId = () => {
+        let max = 0;
+        for (const c of changes) {
+          const m = /^C-(\d+)$/.exec(c?.id ?? "");
+          if (m) max = Math.max(max, Number(m[1]));
+        }
+        return `C-${max + 1}`;
+      };
+      const sameChange = (a, b) =>
+        a.ac === b.ac &&
+        a.clause === b.clause &&
+        a.kind === b.kind &&
+        isDeepStrictEqual(a.before, b.before) &&
+        isDeepStrictEqual(a.after, b.after);
+
+      let specText;
+      let readProblem = null;
+      try {
+        specText = fs.readFileSync(s.contract.spec_path, "utf8");
+      } catch (err) {
+        readProblem = `spec not readable: ${s.contract.spec_path} (${err.code ?? err.message})`;
+      }
+      if (readProblem) {
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "spec_unreadable" && c.after === readProblem);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            ac: null,
+            clause: null,
+            kind: "spec_unreadable",
+            disposition: "block",
+            before: null,
+            after: readProblem,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
+
+      const parsed = parseSpecContracts(specText, { requireObligationClause: false });
+      if (parsed.problems.length) {
+        const problemText = parsed.problems.join("; ");
+        for (const c of changes) {
+          if (c.status === "blocked" && c.kind === "spec_unreadable") {
+            c.status = "restored";
+            mutated = true;
+          }
+        }
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "spec_parse_error" && c.after === problemText);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && c.kind === "spec_parse_error") {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            ac: null,
+            clause: null,
+            kind: "spec_parse_error",
+            disposition: "block",
+            before: null,
+            after: problemText,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
+
+      for (const c of changes) {
+        if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
+          c.status = "restored";
+          mutated = true;
+        }
+      }
+
+      const recordClassified = (classified, same) => {
+        for (const d of classified) {
+          const status = DISPOSITION_STATUS[d.disposition];
+          if (d.disposition === "permitted") {
+            const entry = { id: nextChangeId(), ...d, status };
+            changes.push(entry);
+            applyContractChange(s, entry);
+            mutated = true;
+          } else if (!changes.some((c) => c.status === status && same(c, d))) {
+            changes.push({ id: nextChangeId(), ...d, status });
+            mutated = true;
+          }
+        }
+      };
+
+      const afterSha = contractSha256(parsed.contracts);
+      const hasOpenBlockedContract = changes.some((c) => c.status === "blocked" && !isAssumptionChange(c));
+      if (afterSha !== s.contract.sha256 || hasOpenBlockedContract) {
+        const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
+        for (const c of changes) {
+          if (c.status === "blocked" && !isAssumptionChange(c) && !classified.some((d) => sameChange(c, d))) {
+            c.status = "restored";
+            mutated = true;
+          }
+        }
+        recordClassified(classified, sameChange);
+      }
+
+      const registry = parseSpecAssumptions(specText);
+      if (registry.problems.length) {
+        const problemText = registry.problems.join("; ");
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "assumptions_parse_error" && c.after === problemText);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            assumption: null,
+            kind: "assumptions_parse_error",
+            disposition: "block",
+            before: null,
+            after: problemText,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
+      for (const c of changes) {
+        if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
+          c.status = "restored";
+          mutated = true;
+        }
+      }
+
+      const storedAssumptionsSha = s.contract.assumptions_sha256 ?? assumptionsSha256({});
+      const hasOpenBlockedAssumption = changes.some((c) => c.status === "blocked" && isAssumptionChange(c));
+      if (assumptionsSha256(registry.assumptions) === storedAssumptionsSha && !hasOpenBlockedAssumption) return mutated;
+
+      const sameAssumptionChange = (a, b) =>
+        a.assumption === b.assumption && a.kind === b.kind && isDeepStrictEqual(a.before, b.before) && isDeepStrictEqual(a.after, b.after);
+      const assumptionChanges = classifyAssumptionChanges(s.contract.assumptions ?? {}, registry.assumptions, s.contract.snapshot);
+      for (const c of changes) {
+        if (c.status === "blocked" && isAssumptionChange(c) && !assumptionChanges.some((d) => sameAssumptionChange(c, d))) {
+          c.status = "restored";
+          mutated = true;
+        }
+      }
+      recordClassified(assumptionChanges, sameAssumptionChange);
+      return mutated;
+    }
+
   const attributionLine = (a) =>
     a.method === "single-change"
       ? `Introduced by the change in repo ${a.introduced_by[0]}, the only repo this wave changed.`
       : a.method === "bisect"
         ? `Introduced by the change in repo ${a.introduced_by.join(" and ")}: with ${a.introduced_by.length === 1 ? "that repo" : "either"} put back on its wave base the failure is gone (repos changed in this wave: ${a.changed.join(", ")}).`
         : `Not traced to one repo's change (${a.reason ?? "inconclusive"}; repos changed in this wave: ${a.changed.join(", ")}).`;
-  const headsSnapshot = (heads) => {
-    const full = Object.keys(heads)
-      .sort()
-      .map((id) => `${id}@${String(heads[id]).slice(0, 12)}`)
-      .join("+");
-    return full.length <= 300 ? full : `repos@${sha256(full)}`;
-  };
   // A plan's path globs ("## Protected paths", "## Test paths") for one repo. In a workspace run an entry tagged with
   // an alias ("api:src/golden/**") belongs to that repo; an untagged one to every repo.
   const pathsFor = (s, list, id = SOLO) => {
@@ -3663,11 +4556,18 @@ export function registerImplTools(tools, H) {
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     plan_adherence: s.plan_adherence === true,
+    hold_policy: holdPolicyOf(s),
     ...extra,
   });
 
   // A resume takes the two settings that may change on an open run when the caller passed them; the rest of the
   // arguments are compared with the run's (and refused when they differ) by the caller.
+  // A resume keeps the hold_policy the run has: a saved or passed value never changes a running build (set_hold_policy does).
+  const holdPolicyResumeNote = (s, params) =>
+    params.hold_policy !== undefined && params.hold_policy !== holdPolicyOf(s)
+      ? { hold_policy_note: `hold_policy ${params.hold_policy} was not applied: this run keeps ${holdPolicyOf(s)}; set_hold_policy changes it` }
+      : {};
+
   const resumeSettings = (s, params, replanAfter, unattended) => {
     if (params.replan_after !== undefined) s.replan_after = replanAfter;
     if (params.unattended !== undefined && s.unattended !== unattended) {
@@ -3894,6 +4794,16 @@ export function registerImplTools(tools, H) {
     }
     if (cfg.setupCmdsGiven) problems.push("setup_cmds is not accepted: setup commands come from the approved environment recipe");
     problems.push(...propertyPlanProblems(cfg.planText, parsed, cfg.runtime));
+    const spec = findSpec(cfg.planPath, cfg.planText);
+    if (spec) {
+      const parsedSpec = parseSpecContracts(spec.text);
+      for (const ac of parsedSpec.missing) problems.push(`${ac} has no contract block in ${spec.path}`);
+      for (const problem of parsedSpec.problems) problems.push(problem);
+      for (const problem of parseSpecAssumptions(spec.text).problems) problems.push(`assumptions block in ${spec.path}: ${problem}`);
+      const cov = contractCoverage(parsedSpec.contracts, contractPinLines(cfg.planText));
+      for (const u of cov.unmapped) problems.push(`contract obligation ${u.id} is not discharged by any pin (${u.disposition})`);
+      for (const u of cov.unknown) problems.push(`pin ${u.pin} cites unknown contract clause ${u.cite}`);
+    }
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
@@ -4147,6 +5057,57 @@ export function registerImplTools(tools, H) {
     return problems;
   }
 
+  function contractCreationFields(cfg, parsed, repos) {
+    const spec = findSpec(cfg.planPath, cfg.planText);
+    if (!spec) {
+      return {
+        contract: null,
+        contract_warning: NO_SPEC_WARNING,
+        contract_obligations: [],
+        protectedPaths: [...parsed.protectedPaths],
+        tasks: parsed.tasks,
+      };
+    }
+    const parsedSpec = parseSpecContracts(spec.text);
+    const hasValidContracts = parsedSpec.missing.length === 0 && parsedSpec.problems.length === 0;
+    if (H.legacyRules?.() && (!hasValidContracts || Object.keys(parsedSpec.contracts).length === 0)) {
+      return {
+        contract: null,
+        contract_obligations: [],
+        protectedPaths: [...parsed.protectedPaths],
+        tasks: parsed.tasks,
+      };
+    }
+    const { assumptions } = parseSpecAssumptions(spec.text);
+    const contract = {
+      spec_path: spec.path,
+      sha256: contractSha256(parsedSpec.contracts),
+      snapshot: parsedSpec.contracts,
+      assumptions,
+      assumptions_sha256: assumptionsSha256(assumptions),
+    };
+    const contract_obligations = buildContractObligations(parsedSpec.contracts, {
+      tasks: parsed.tasks,
+      mergeChecks: parsed.mergeChecks,
+      pins: parsed.pins,
+      runtime: cfg.runtime,
+    });
+    const protectedPaths = [...parsed.protectedPaths];
+    const isWs = Boolean(parsed.repos);
+    for (const [alias, repoDir] of Object.entries(repos)) {
+      const rel = repoRelativeFile(spec.path, repoDir);
+      if (!rel) continue;
+      const entry = isWs ? `${alias}:${rel}` : rel;
+      if (!protectedPaths.includes(entry)) protectedPaths.push(entry);
+    }
+    return {
+      contract,
+      contract_obligations,
+      protectedPaths,
+      tasks: parsed.tasks,
+    };
+  }
+
   function checkBuild(cfg, parsed, repos) {
     if (sha256(fs.readFileSync(cfg.planPath, "utf8")) !== cfg.planSha) throw new ToolError("plan changed during creation; rerun preflight");
     const problems = buildProblems(cfg, parsed, repos);
@@ -4177,6 +5138,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
+    ...(cfg.holdPolicy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4337,10 +5299,16 @@ export function registerImplTools(tools, H) {
         const s = loadImpl(ex.run_id);
         ensureIntegration(s);
         resumeSettings(s, params, cfg.replanAfter, cfg.unattended);
+        if (s.contract) syncContractDrift(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         syncWorkspace(s);
-        return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
+        return summary(s, {
+          resumed: true,
+          ...holdPolicyResumeNote(s, params),
+          ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
+          note: "call impl_status for the board, then continue from its next[] hints",
+        });
       }
     }
     cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester, cfg.visualProvider], cfg.executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
@@ -4405,6 +5373,7 @@ export function registerImplTools(tools, H) {
     }
     return H.withIndexLock(() => {
       const index = H.loadIndex();
+      const contractInit = contractCreationFields(cfg, parsed, repos);
       const s = runFields(cfg, {
         run_id: runId,
         layout: 3, // workspace run: repos{}, state under <workspace>/.spec-ralph/runs/<run8>/ (see sr())
@@ -4418,7 +5387,10 @@ export function registerImplTools(tools, H) {
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
-        protected_paths: parsed.protectedPaths,
+        contract: contractInit.contract,
+        ...(contractInit.contract_warning ? { contract_warning: contractInit.contract_warning } : {}),
+        contract_obligations: contractInit.contract_obligations,
+        protected_paths: contractInit.protectedPaths,
         test_paths: parsed.testPaths,
         task_seq: parsed.maxStep,
         acs: parsed.acs,
@@ -4427,7 +5399,7 @@ export function registerImplTools(tools, H) {
         verification_obligations: parsed.verificationObligations,
         manual_verification: parsed.manualVerification,
         warnings,
-        tasks: parsed.tasks,
+        tasks: contractInit.tasks,
       });
       H.pushEvent(s, `implementation run created over ${Object.keys(repos).length} repos (${Object.keys(repos).join(", ")}): ${parsed.tasks.length} tasks, ${parsed.mergeChecks.length} merge checks, ${parsed.verification.length} verification commands`);
       index[runId] = { name: s.name, mode: s.mode, base_dir: root, state_path: trackerFile, created_at: s.created_at, status: "open", kind: "implement" };
@@ -4471,6 +5443,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
@@ -4556,6 +5529,7 @@ export function registerImplTools(tools, H) {
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
+      if (params.hold_policy !== undefined && !HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -4637,7 +5611,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -4697,9 +5671,15 @@ export function registerImplTools(tools, H) {
         const s = loadImpl(existing.run_id);
         ensureIntegration(s);
         resumeSettings(s, params, replanAfter, unattended);
+        if (s.contract) syncContractDrift(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
-        return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
+        return summary(s, {
+          resumed: true,
+          ...holdPolicyResumeNote(s, params),
+          ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
+          note: "call impl_status for the board, then continue from its next[] hints",
+        });
       }
       cfg.routingIn.menu = routingMenu(params.routing_menu, [attester, visualProvider], executor, cfg.routingIn.ceiling, cfg.modelBindings); // no open run to resume: the menu is checked against this call's own vendors and models
       // a repo of a workspace that an open workspace run holds is that run's until it closes
@@ -4749,6 +5729,7 @@ export function registerImplTools(tools, H) {
         }
         const runId = `i-${crypto.randomUUID()}`;
         const run8 = runId.slice(2, 10);
+        const contractInit = contractCreationFields(cfg, parsed, repos);
         const s = {
           kind: "implement",
           run_id: runId,
@@ -4783,6 +5764,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
+          ...(params.hold_policy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4805,7 +5787,10 @@ export function registerImplTools(tools, H) {
           repro_container: reproContainer,
           repro_cite: reproCite,
           stakes: reproCite ? stakesLines(planText) : [],
-          protected_paths: parsed.protectedPaths,
+          contract: contractInit.contract,
+          ...(contractInit.contract_warning ? { contract_warning: contractInit.contract_warning } : {}),
+          contract_obligations: contractInit.contract_obligations,
+          protected_paths: contractInit.protectedPaths,
           test_paths: parsed.testPaths,
           gate_run_id: null,
           wave: 0,
@@ -4824,7 +5809,7 @@ export function registerImplTools(tools, H) {
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
           warnings,
-          tasks: parsed.tasks,
+          tasks: contractInit.tasks,
           waves: [],
           lanes: [],
           revision: 0,
@@ -5014,8 +5999,14 @@ export function registerImplTools(tools, H) {
     const memo = scopeFor(s);
     if (memo?.blockers) return [...memo.blockers];
     perfCounters.completeBlockers++;
+    const changeErr = openContractChangeError(s);
     const early = earlyCompleteBlocker(s);
-    const out = early ? [early, ...obligationBlockers(s)] : mainCompleteBlockers(s);
+    const contractLine = contractBlocker(s);
+    const out = changeErr
+      ? [changeErr, ...(early ? [early] : []), ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
+      : early
+        ? [early, ...obligationBlockers(s), ...(contractLine ? [contractLine] : [])]
+        : mainCompleteBlockers(s, contractLine);
     if (memo) memo.blockers = out;
     return [...out];
   };
@@ -5042,7 +6033,7 @@ export function registerImplTools(tools, H) {
     if (key !== null) memo.env.set(key, value);
     return value;
   };
-  const mainCompleteBlockers = (s) => {
+  const mainCompleteBlockers = (s, contractLine = contractBlocker(s)) => {
     const w = curWave(s);
     const open = openTasks(s);
     const out = [];
@@ -5054,6 +6045,7 @@ export function registerImplTools(tools, H) {
       if (env && environmentReceipt && env.fingerprint !== environmentReceiptOnce(s, c.cwd, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
     out.push(...obligationBlockers(s));
+    if (contractLine) out.push(contractLine);
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
         const obligationClaims = new Set((s.verification_obligations ?? []).map((o) => o.claim));
@@ -5262,6 +6254,8 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       noAbort(s);
       noPause(s);
+      if (syncContractDrift(s)) H.saveRun(s);
+      requireNoOpenContractChanges(s);
       const prev = curWave(s);
       if (prev && (!prev.merge || !prev.gate))
         throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
@@ -5508,8 +6502,12 @@ export function registerImplTools(tools, H) {
     out.push("");
     if (task.plan_guidance?.length) {
       out.push("## Return to the plan");
-      out.push("A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
-      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". The operator: "${g.reason}"`);
+      // an answer the run's hold_policy gave (decision_ref "hold_policy ...") is the policy's, not the operator's words
+      const byPolicy = (g) => String(g.decision_ref ?? "").startsWith("hold_policy ");
+      out.push(task.plan_guidance.every(byPolicy)
+        ? "A reviewer found that an earlier attempt at this task departs from the plan, and the run's hold policy sent it back to the plan."
+        : "A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
+      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". ${byPolicy(g) ? "The hold policy" : "The operator"}: "${g.reason}"`);
       out.push("Use the design this step names and restore each pin's expected values in the tests; do not keep the deviation.");
       out.push("");
     }
@@ -6981,7 +7979,8 @@ export function registerImplTools(tools, H) {
         changed_files: (effResult.changed_files ?? []).length,
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
-      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
+      const specRel = s.contract?.spec_path ? repoRelativeFile(s.contract.spec_path, repoPath(s, laneRepo(s, lane))) : null;
+      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : []);
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -7333,7 +8332,7 @@ export function registerImplTools(tools, H) {
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
         ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
-        ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest })] : []),
+        ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length || planAdherence
@@ -7483,6 +8482,10 @@ export function registerImplTools(tools, H) {
           if (m) planHit = m;
         }
       }
+      // hold_policy auto_policy: one fail-safe rule for the attester's spelling (autoPlanReading)
+      let planRated = null;
+      let unclear = null;
+      if (planAdherence && holdPolicyOf(s) === "auto_policy") ({ planHit, planRated, unclear } = autoPlanReading(text, planHit));
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
       if (flagReattest || planReattest) {
@@ -7516,7 +8519,9 @@ export function registerImplTools(tools, H) {
       const plan = !planAdherence
         ? null
         : planHit
-          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? { text: planHit[2].trim() || "no detail given" } : {}) }
+          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? (planRated
+            ? { text: (planRated[2] ?? "").trim() || "no detail given", severity: /CLOSED/i.test(planRated[1]) ? "FAILS-CLOSED" : "FAILS-OPEN" }
+            : { text: planHit[2].trim() || "no detail given" }) : {}) }
           : { verdict: "MISSING" };
       const holdReason = plan?.verdict === "DEVIATES" ? plan.text : plan?.verdict === "MISSING" ? `the attester gave no PLAN line twice on ${lane.attest.snapshot}` : null;
       let stance = hit[2].toUpperCase();
@@ -7647,6 +8652,9 @@ export function registerImplTools(tools, H) {
             stance: lane.attest.stance,
             would: closes ? "done" : lane.iterations >= s.lane_iter_cap ? "returned" : "checking",
             at: H.nowIso(),
+            ...(plan?.severity ? { severity: plan.severity } : {}),
+            // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
+            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction, unclear }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction, unclear }) } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
@@ -7667,10 +8675,15 @@ export function registerImplTools(tools, H) {
         if (unconfirmedPartial && !holdReason)
           closeOnUnconfirmed(s, lane, task, lane.history.length - 1, stored.filter((rep) => rep.status === "unresolved"), carriedRepros(), { fileNote, fileRepro });
         let next;
+        let autoAnswer = null;
         if (holdReason) {
           lane.status = "held";
-          note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
+          if (holdPolicyOf(s) === "ask") note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
           next = `answer_plan_hold ${lane.id} (operator decision)`;
+          if (holdPolicyOf(s) === "auto_policy") {
+            autoAnswer = answerHoldByPolicy(s, lane, task);
+            next = autoAnswer.next;
+          }
         } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
           lane.status = "done";
           task.status = "done";
@@ -7706,7 +8719,8 @@ export function registerImplTools(tools, H) {
           ...(notesOnly && !holdReason ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(unconfirmedPartial && !holdReason ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(plan ? { plan } : {}),
-          ...(holdReason ? { plan_hold: lane.plan_hold } : {}),
+          ...(holdReason && !autoAnswer ? { plan_hold: lane.plan_hold } : {}),
+          ...(autoAnswer ? { plan_hold_answer: autoAnswer.answered } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
           ...(prior.length ? { prior } : {}),
@@ -7758,6 +8772,8 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       noAbort(s);
       noPause(s);
+      if (syncContractDrift(s)) H.saveRun(s);
+      requireNoOpenContractChanges(s);
       const wave = needWave(s);
       if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
       const busy = s.lanes.filter((l) => wave.lanes.includes(l.id) && !LANE_TERMINAL.has(l.status));
@@ -7797,6 +8813,8 @@ export function registerImplTools(tools, H) {
       const obligations = splitVerificationObligations(s, lanes);
       // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
       const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
+      const since = changedSince(s);
+      const assumptionChecks = assumptionCheckRows(s);
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
@@ -7807,6 +8825,8 @@ export function registerImplTools(tools, H) {
           ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? knownSigs(s, b) : { ...withEnv(s, b), sigs: knownSigs(s, b) }])) }
           : {}),
         lanes,
+        ...(since ? { changed_since: since } : {}),
+        ...(assumptionChecks.length ? { assumption_checks: assumptionChecks } : {}),
         ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -7931,6 +8951,23 @@ export function registerImplTools(tools, H) {
     }
   };
 
+  function resultChangedPaths(result, manifest) {
+    if (result.changed_paths === undefined) {
+      if (manifest.changed_since !== undefined) throw new ToolError("result.json lacks changed_paths");
+      return null;
+    }
+    if (!Array.isArray(result.changed_paths) || !result.changed_paths.every((p) => typeof p === "string"))
+      throw new ToolError("malformed result.json (changed_paths must be an array of paths)");
+    return result.changed_paths;
+  }
+
+  function resultAssumptionRows(result) {
+    if (result.assumption_checks === undefined) return null;
+    if (!Array.isArray(result.assumption_checks) || !result.assumption_checks.every((row) => row && typeof row.assumption === "string" && typeof row.cmd === "string"))
+      throw new ToolError("malformed result.json (assumption_checks rows need a string assumption and cmd)");
+    return result.assumption_checks;
+  }
+
   function mergeRuntimeProof(s, wave, result) {
     if (!s.runtime || result.errors?.length || result.conflicts?.length) return { claims: [], passing: false };
     const manifest = readJson(wave.merge_assigned.manifest_file, "merge manifest");
@@ -8011,6 +9048,8 @@ export function registerImplTools(tools, H) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
       }
+      const changedPaths = resultChangedPaths(r, readJson(initialWave.merge_assigned.manifest_file, "merge manifest"));
+      const assumptionRows = resultAssumptionRows(r);
       const mergeAssignmentProblem = (state, waveObj) => {
         const seen = new Set();
         const candidates = [];
@@ -8272,6 +9311,8 @@ export function registerImplTools(tools, H) {
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
         activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute" })),
+        ...(changedPaths ? { changed_paths: changedPaths } : {}),
+        ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
@@ -9289,7 +10330,29 @@ export function registerImplTools(tools, H) {
   // What to call next. While the run is open every state names at least one call the server accepts as written
   // (the exact route_wave arguments included): close_impl_run and route_wave decide with the same functions
   // (completeBlockers, emptyWave, routeCall), so a hint cannot offer what they refuse.
-  function nextHints(s) { return withCallScope(() => nextHintsOf(s)); }
+  function nextHints(s) {
+    return withCallScope(() => {
+      let hints = nextHintsOf(s);
+      if (s.status !== "open") return hints;
+      const openChanges = openContractChanges(s);
+      if (openChanges.length) {
+        hints = hints.filter((h) => !CONTRACT_CHANGE_DROPS.test(h));
+        const blocked = openChanges.filter((c) => c.status === "blocked");
+        const held = openChanges.filter((c) => c.status === "held");
+        const changeHints = [
+          ...blocked.map((c) => contractChangeRefusal(s, c)),
+          ...held.map((c) => `approve_contract_change ${JSON.stringify({ run_id: s.run_id, change_id: c.id })} (${c.kind} ${contractChangeTarget(c)}: operator decision)`),
+        ];
+        hints = [...changeHints, ...hints];
+      }
+      const line = contractBlocker(s);
+      if (!line) return hints;
+      const rejudge = contractStatuses(s)
+        .filter((o) => o.verify === "review" && o.status === "stale")
+        .map((o) => `review obligation ${o.id} is stale: route a new task for ${o.acceptance_criterion} to re-judge it; a re-judge lane with no change is closed as accepted, not on base`);
+      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`, ...rejudge];
+    });
+  }
   function nextHintsOf(s) {
     const w = curWave(s);
     const out = [];
@@ -9661,6 +10724,9 @@ export function registerImplTools(tools, H) {
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
         ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
         plan_adherence: s.plan_adherence === true,
+        hold_policy: holdPolicyOf(s),
+        ...(s.hold_policy_note ? { hold_policy_note: s.hold_policy_note } : {}),
+        ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         visual_provider: s.visual_provider ?? null,
         visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
@@ -9691,6 +10757,11 @@ export function registerImplTools(tools, H) {
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
+        contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
+        ...(s.contract_warning ? { contract_warning: s.contract_warning } : {}),
+        contract_obligations: contractStatuses(s),
+        assumptions: contractAssumptionStatuses(s),
+        contract_changes: s.contract_changes ?? [],
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
         verification_obligations: verificationDispositions(s),
         ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
@@ -9785,13 +10856,20 @@ export function registerImplTools(tools, H) {
   tools.pause_impl_run = {
     description:
       "Pause an open run: no new work is handed out until unpause_impl_run. route_wave, assign_lane_iteration, assign_lane_attest, assign_wave_merge, retry_wave_verification and open_wave_gate refuse with one error; record_*, reset_lane, resolve_task, impl_status and close_impl_run keep working, so a worker already running can still be recorded. impl_status.next leads with the unpause call and states the pause (impl_status.pause {since, reason, by}). The time paused is reported as paused (ready_time.ready_minutes.paused), not as orchestrator idle time. Pausing a paused run changes nothing (the first reason and time stand).",
-    schema: { type: "object", required: ["run_id", "reason"], properties: { run_id: { type: "string" }, reason: { type: "string", maxLength: 2000, description: "why the run is paused (kept in impl_status.pause and the event log)" } } },
+    schema: { type: "object", required: ["run_id", "reason"], properties: { run_id: { type: "string" }, reason: { type: "string", maxLength: 2000, description: "why the run is paused (kept in impl_status.pause and the event log)" }, plan_hold_lane: { type: "string", description: "pause only while this lane is still held under hold_policy ask (the dispatcher's plan-hold pause); otherwise nothing changes and the answer has paused: false, skipped" } } },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.plan_hold_lane !== undefined) {
+        const held = s.lanes.find((l) => l.id === params.plan_hold_lane);
+        if (holdPolicyOf(s) !== "ask" || held?.status !== "held")
+          return { run_id: s.run_id, paused: Boolean(s.pause), skipped: `lane ${params.plan_hold_lane} is no longer held for the operator (hold_policy ${holdPolicyOf(s)}, lane ${held?.status ?? "unknown"})`, next: nextWithPause(s) };
+      }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
       RT.setPause(s, params.reason.trim(), "operator", H.nowIso());
+      // the lane a plan-hold pause waits on, so set_hold_policy can lift it whatever its reason says
+      if (params.plan_hold_lane !== undefined) s.pause.plan_hold_lane = params.plan_hold_lane;
       H.pushEvent(s, `run paused: ${params.reason.trim()}`);
       H.saveRun(s);
       return { run_id: s.run_id, paused: true, pause: s.pause, next: nextWithPause(s) };
@@ -9828,6 +10906,53 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `unattended authorization ${params.unattended ? "set" : "cleared"}${params.reason?.trim() ? `: ${params.reason.trim()}` : ""}`);
       H.saveRun(s);
       return { run_id: s.run_id, unattended: s.unattended, unattended_note: s.unattended_note };
+    },
+  };
+
+  tools.set_hold_policy = {
+    description:
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+    schema: {
+      type: "object",
+      required: ["run_id", "hold_policy", "by", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES },
+        by: { type: "string", maxLength: 200, description: "who set it (the operator's name or where they said it)" },
+        reason: { type: "string", maxLength: 2000, description: "the operator's words" },
+      },
+    },
+    run(params) {
+      if (!HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
+      H.requireString(params.by, "by", { max: 200 });
+      H.requireString(params.reason, "reason", { max: 2000 });
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const before = holdPolicyOf(s);
+      s.hold_policy = params.hold_policy;
+      s.hold_policy_note = { at: H.nowIso(), set: params.hold_policy, from: before, by: params.by.trim(), reason: params.reason.trim() };
+      H.pushEvent(s, `hold policy set to ${params.hold_policy} (was ${before}) by ${params.by.trim()}: ${params.reason.trim()}`);
+      const answered = [];
+      if (params.hold_policy === "auto_policy")
+        for (const lane of s.lanes.filter((l) => l.status === "held" && l.plan_hold)) answered.push(answerHoldByPolicy(s, lane, taskOf(s, lane.task_id)).answered);
+      // a pause taken for a plan hold (the dispatcher's or spec-ralph's "plan hold on <lane>: ...") ends once no lane is held under the
+      // new policy, whoever answered that hold; any other pause stays
+      let unpaused = false;
+      const holdPause = s.pause?.plan_hold_lane ?? /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "")?.[1] ?? null;
+      if (params.hold_policy === "auto_policy" && holdPause && !s.lanes.some((l) => l.status === "held")) {
+        const window = RT.clearPause(s, H.nowIso());
+        H.pushEvent(s, `run unpaused by set_hold_policy auto_policy: no lane is held (paused for: ${window.reason})`);
+        unpaused = true;
+      }
+      H.saveRun(s);
+      return {
+        run_id: s.run_id,
+        hold_policy: s.hold_policy,
+        hold_policy_note: s.hold_policy_note,
+        ...(answered.length ? { answered } : {}),
+        ...(unpaused ? { unpaused: true, ...(s.unattended === true ? { next: [`a dispatcher that paused for this hold has stopped: start it again (bin/dispatch.mjs --run ${s.run_id}) or drive the run from this session`] } : {}) } : {}),
+        ...(s.pause ? { paused: true, next: nextWithPause(s) } : {}),
+      };
     },
   };
 
@@ -10330,6 +11455,7 @@ export function registerImplTools(tools, H) {
   const PLAN_HOLD_ANSWERS = ["back_to_plan", "accept_deviation", "return_task"];
   const planHoldRows = (s) => s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.plan_hold_answer).map((h) => ({
     lane: l.id, task: l.task_id, head: h.head, deviates: h.deviates, answer: h.plan_hold_answer, reason: h.reason, decision_ref: h.decision_ref, at: h.at,
+    ...(h.rule ? { by: h.by, rule: h.rule, severity: h.severity, ...(h.known_issue ? { known_issue: h.known_issue } : {}) } : {}),
   })));
 
   tools.answer_plan_hold = {
@@ -10357,51 +11483,167 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
       const task = taskOf(s, lane.task_id);
-      const hold = lane.plan_hold;
-      const at = H.nowIso();
-      const decision = { reason: params.reason, decision_ref: params.decision_ref, at };
-      const toReturned = () => {
-        lane.status = "returned";
-        task.status = "returned";
-        task.last_branch = lane.branch;
-      };
-      let closed = null;
-      let noteText;
-      if (params.answer === "back_to_plan") {
-        (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
-        if (lane.iterations >= s.lane_iter_cap) toReturned();
-        else lane.status = "checking";
-        noteText = `${lane.id} sent back to the plan by the operator: ${params.reason} (${params.decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
-      } else if (params.answer === "accept_deviation") {
-        (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
-        if (hold.would === "done") {
-          closed = writeHeldClose(s, lane, task, hold);
-          lane.status = "done";
-          task.status = "done";
-          addRegressionChecks(s, task, s.wave);
-        } else if (hold.would === "returned") toReturned();
-        else lane.status = "checking";
-        noteText = `${lane.id} deviation accepted by the operator: ${params.reason} (${params.decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
-      } else {
-        toReturned();
-        noteText = `${lane.id} returned by the operator after a plan hold: ${params.reason} (${params.decision_ref})`;
-      }
-      lane.history.push({ plan_hold_answer: params.answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status });
-      note(task, s.wave, noteText);
-      delete lane.plan_hold;
-      H.pushEvent(s, `lane ${lane.id} plan hold answered ${params.answer} by the operator -> ${lane.status}`);
+      const out = applyPlanHoldAnswer(s, lane, task, params.answer, { reason: params.reason, decision_ref: params.decision_ref });
       H.saveRun(s);
-      const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
+      return { ...out, next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${out.next}` : out.next };
+    },
+  };
+
+  // One answer to a held lane, by the operator (answer_plan_hold) or by the run's hold_policy (auto: {rule, policy}).
+  // Changes the run in memory; the caller saves it.
+  function applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, auto = null) {
+    const hold = lane.plan_hold;
+    const at = H.nowIso();
+    const decision = { reason, decision_ref, at };
+    const who = auto ? `hold_policy ${auto.policy} (rule ${auto.rule})` : "the operator";
+    const toReturned = () => {
+      lane.status = "returned";
+      task.status = "returned";
+      task.last_branch = lane.branch;
+    };
+    let closed = null;
+    let noteText;
+    if (answer === "back_to_plan") {
+      (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+      if (lane.iterations >= s.lane_iter_cap) toReturned();
+      else lane.status = "checking";
+      noteText = `${lane.id} sent back to the plan by ${who}: ${reason} (${decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
+    } else if (answer === "accept_deviation") {
+      (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+      if (hold.would === "done") {
+        closed = writeHeldClose(s, lane, task, hold);
+        lane.status = "done";
+        task.status = "done";
+        addRegressionChecks(s, task, s.wave);
+      } else if (auto?.rule === 2) {
+        // hold_policy rule 2 closes the task whatever the verdict (PARTIAL, NOT-FIXED): the attester rated every remaining
+        // finding FAILS-CLOSED, so each is filed as a note (a known issue, never a check) and the task is done. No
+        // regression check is added: its finding may still reproduce, and a failing merge check would stop the build.
+        closed = closeHeldByRule(lane, task, hold, auto.known_issue);
+        lane.status = "done";
+        task.status = "done";
+      } else if (hold.would === "returned") toReturned();
+      else lane.status = "checking";
+      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}`;
+    } else {
+      toReturned();
+      noteText = `${lane.id} returned by ${who} after a plan hold: ${reason} (${decision_ref})`;
+    }
+    lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status,
+      ...(auto ? { by: `hold_policy ${auto.policy}`, rule: auto.rule, severity: hold.severity ?? null, ...(auto.known_issue ? { known_issue: auto.known_issue } : {}) } : {}) });
+    note(task, s.wave, noteText);
+    delete lane.plan_hold;
+    H.pushEvent(s, `lane ${lane.id} plan hold answered ${answer} by ${who} -> ${lane.status}`);
+    const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
+    return {
+      lane_id: lane.id,
+      task_id: task.id,
+      answer,
+      lane_status: lane.status,
+      task_status: task.status,
+      ...(closed ? { accepted_on_notes: closed } : {}),
+      ...(answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
+      ...(answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
+      next,
+    };
+  }
+
+  // Rule 2's close of a lane whose verdict would not close it: every reproduction of the task not yet filed (verified or
+  // unresolved) and the attester's remaining concern become notes, listed with the plan-hold known issue.
+  function closeHeldByRule(lane, task, hold, knownIssue) {
+    const { fileNote } = convergedNoteFiler(lane, task, H.nowIso());
+    const why = `hold_policy rule 2 (${knownIssue}): the attester rated every remaining finding FAILS-CLOSED`;
+    const filed = (task.repros ?? []).filter((rep) => !rep.converged_note_id && ["unresolved", "verified"].includes(rep.status)).map((rep) => {
+      const entry = fileNote({ from_repro: rep.id, behaviour: rep.behaviour, why, ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}) });
+      rep.converged_note_id = entry.id;
+      return entry.id;
+    });
+    filed.push(fileNote({ behaviour: `${hold.stance} closed by hold_policy rule 2`, why: `${why}: ${lane.attest?.evidence ?? "(no evidence given)"}`, evidence: lane.attest?.evidence ?? null }).id);
+    if (lane.attest) lane.attest.accepted_on_notes = filed;
+    const historyAt = lane.history.findLastIndex((h) => h.plan_hold && h.snapshot === hold.head);
+    if (historyAt >= 0) lane.history[historyAt].accepted_on_notes = filed;
+    return filed;
+  }
+
+  // hold_policy auto_policy: the rule that answers a held lane, read from what the tracker recorded, never a model judgment.
+  //   1. iterations left on the lane -> back_to_plan;
+  //   2. last iteration, the attester rated the deviation and its defects FAILS-CLOSED, and nothing the tracker measured
+  //      contradicts it -> accept_deviation, filed as a known issue;
+  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem) -> return_task, filed as a
+  //      known issue. What cannot be judged is rule 3, never a stop.
+  const HOLD_RULES = {
+    1: { answer: "back_to_plan", name: "iterations left" },
+    2: { answer: "accept_deviation", name: "last iteration, fails closed" },
+    3: { answer: "return_task", name: "last iteration, may fail open" },
+  };
+  function holdRuleFor(s, lane) {
+    const hold = lane.plan_hold;
+    if (lane.iterations < s.lane_iter_cap) return 1;
+    // a hold recorded before this policy existed carries no severity of its own: read the attestation's
+    const severity = hold.severity ?? lane.attest?.plan?.severity ?? null;
+    const unsafe = hold.unsafe ?? (hold.severity === undefined ? unsafeHold({ plan: lane.attest?.plan, problems: (lane.attest?.flags ?? []).filter((f) => f.answer === "PROBLEM"), unanswered: lane.attest?.unanswered_flags ?? [], contradiction: null }) : []);
+    return severity === "FAILS-CLOSED" && !unsafe.length ? 2 : 3;
+  }
+  function answerHoldByPolicy(s, lane, task) {
+    const hold = lane.plan_hold;
+    const rule = holdRuleFor(s, lane);
+    const { answer, name } = HOLD_RULES[rule];
+    const decision_ref = `hold_policy auto_policy, rule ${rule} (${name})`;
+    const reason = rule === 1
+      ? `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`
+      : rule === 2
+        ? `Last iteration: the attester rated the deviation and its defects FAILS-CLOSED (too strict, never a false pass, false score or data loss), so it is accepted, the task is closed done whatever the verdict and its remaining findings are filed as known issues: ${hold.reason}`
+        : `Last iteration: ${hold.severity === "FAILS-OPEN" ? "the attester rated it FAILS-OPEN" : "it cannot be shown to fail closed"}${(hold.unsafe ?? []).length ? ` (${hold.unsafe.join("; ")})` : ""}, so the task is returned to routing and filed as a known issue: ${hold.reason}`;
+    let known_issue = null;
+    if (rule !== 1) {
+      const list = s.plan_hold_known_issues ??= [];
+      known_issue = `PH-${list.length + 1}`;
+      list.push({ id: known_issue, lane: lane.id, task: task.id, head: hold.head, rule, answer, severity: hold.severity ?? null, ...(hold.unsafe ? { unsafe: hold.unsafe } : {}), deviates: hold.reason, stance: hold.stance, at: H.nowIso() });
+    }
+    const snapshot = { ...hold };
+    const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy: "auto_policy", rule, known_issue });
+    if (known_issue && answered.accepted_on_notes) s.plan_hold_known_issues.at(-1).filed = answered.accepted_on_notes;
+    return { answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}), hold: snapshot }, next: answered.next };
+  }
+
+  tools.approve_contract_change = {
+    description:
+      "Record the operator's approval of a held contract change (pending_approval or needs_justification). Refused under auto: true (operator only, never under --auto), for a change that is not held, for a missing or empty reason or decision_ref, or for a closed run. Marks that one change approved with reason, decision_ref and timestamp, applies it to the stored contract snapshot and obligations, and returns the full contract_changes list. Other held changes stay held.",
+    schema: {
+      type: "object",
+      required: ["run_id", "change_id", "reason", "decision_ref"],
+      properties: {
+        run_id: { type: "string" },
+        change_id: { type: "string" },
+        reason: { type: "string", description: "the operator's reason or justification" },
+        decision_ref: { type: "string", description: "where the operator approved the change" },
+        auto: { type: "boolean", description: "refused when true: a contract change is approved by the operator, never under --auto" },
+      },
+    },
+    run(params) {
+      if (params.auto === true) throw new ToolError("a contract change is approved by the operator, never under --auto");
+      H.requireString(params.change_id, "change_id", { max: 100 });
+      H.requireString(params.reason, "reason", { max: 2000 });
+      H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const change = (s.contract_changes ?? []).find((c) => c.id === params.change_id);
+      if (!change) throw new ToolError(`unknown contract change ${params.change_id}`);
+      if (change.status !== "held") throw new ToolError(`contract change ${change.id} is ${change.status}, not held`);
+      const at = H.nowIso();
+      change.status = "approved";
+      change.reason = params.reason.trim();
+      change.decision_ref = params.decision_ref.trim();
+      change.at = at;
+      applyContractChange(s, change);
+      H.pushEvent(s, `contract change ${change.id} (${change.kind} ${contractChangeTarget(change)}) approved by the operator (${change.decision_ref})`);
+      H.saveRun(s);
       return {
-        lane_id: lane.id,
-        task_id: task.id,
-        answer: params.answer,
-        lane_status: lane.status,
-        task_status: task.status,
-        ...(closed ? { accepted_on_notes: closed } : {}),
-        ...(params.answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
-        ...(params.answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
-        next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${next}` : next,
+        run_id: s.run_id,
+        change_id: change.id,
+        change: { ...change },
+        contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
+        contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })),
       };
     },
   };
@@ -10794,6 +12036,7 @@ export function registerImplTools(tools, H) {
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (s.auto !== undefined) md.push(`- auto: ${s.auto ? "true" : "false"}`);
     md.push(`- plan_adherence: ${s.plan_adherence === true ? "true" : "false"}`);
+    if (holdPolicyOf(s) !== "ask" || s.hold_policy_note) md.push(`- hold_policy: ${holdPolicyOf(s)}${s.hold_policy_note?.by ? ` (set by ${mdCell(s.hold_policy_note.by)})` : ""}`);
     if (s.visual_provider) md.push(`- visual verification: ${s.visual_provider}${s.visual_model ? ` (${s.visual_model})` : ""}`);
     if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
@@ -10935,6 +12178,10 @@ export function registerImplTools(tools, H) {
     const holds = planHoldRows(s);
     if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
       ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
+    if (s.plan_hold_known_issues?.length)
+      md.push("", "## Plan hold known issues", "", "Answered by hold_policy auto_policy on a lane's last iteration: write each into the known-issues file beside the spec.", "",
+        "| id | task | lane | head | rule | answer | severity | DEVIATES |", "|---|---|---|---|---|---|---|---|",
+        ...s.plan_hold_known_issues.map((k) => `| ${k.id} | ${k.task} | ${k.lane} | ${k.head} | ${k.rule} | ${k.answer} | ${k.severity ?? "unrated"}${k.unsafe ? ` (${mdCell(k.unsafe.join("; "))})` : ""} | ${mdCell(k.deviates)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
@@ -10942,9 +12189,49 @@ export function registerImplTools(tools, H) {
         md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
+    const ledger = withCallScope(() => ({
+      obligations: s.contract_warning ? [] : contractStatuses(s),
+      assumptions: contractAssumptionStatuses(s),
+      revision: currentIntegrationHead(s),
+    }));
+    if (s.contract || s.contract_warning) {
+      md.push("", "## Contract obligations", "");
+      if (s.contract_warning) {
+        md.push(`- warning: ${s.contract_warning}`);
+      } else {
+        const obs = ledger.obligations;
+        if (!obs.length) md.push("none");
+        else {
+          for (const o of obs) {
+            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"})${o.reason ? ` — ${o.reason}` : ""}`);
+          }
+        }
+      }
+    }
+    md.push("", ...evidenceByClass({
+      obligations: ledger.obligations,
+      assumptions: ledger.assumptions,
+      waivedChecks: s.waived_checks ?? [],
+      attestOnlyTasks: attestOnly.map((t) => t.id),
+      noTestAcs: (s.acs ?? []).filter((a) => a.no_test).map((a) => ({ ac: a.ac, reason: a.no_test.reason ?? null })),
+    }).lines);
+    const contractChanges = s.contract_changes ?? [];
+    if (contractChanges.length) {
+      md.push(
+        "",
+        "## Contract changes",
+        "",
+        "| id | target | kind | disposition | status | reason | decision ref |",
+        "|---|---|---|---|---|---|---|",
+        ...contractChanges.map((c) =>
+          `| ${c.id} | ${mdCell(contractChangeTarget(c))} | ${mdCell(c.kind)} | ${c.disposition} | ${c.status} | ${c.reason ? mdCell(c.reason) : "-"} | ${c.decision_ref ? mdCell(c.decision_ref) : "-"} |`,
+        ),
+      );
+    }
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
+    fs.writeFileSync(sr(s, "assumptions.json"), JSON.stringify(assumptionsExport({ revision: ledger.revision, assumptions: ledger.assumptions }), null, 2) + "\n");
     return file;
   }
 
@@ -10961,11 +12248,14 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s0);
       if (!OUTCOMES.includes(params.outcome)) throw new ToolError(`outcome must be one of ${OUTCOMES.join("|")}`);
       if (params.reason !== undefined) H.requireString(params.reason, "reason");
+      if (syncContractDrift(s0)) H.saveRun(s0);
       const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
       if (params.outcome === "complete") {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
         // the close whatever else is open, and so does an open task
-        const blockers = completeBlockers(s0);
+        const blockers = withCallScope(() => completeBlockers(s0));
+        const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
+        if (contractLine && blockers[0] !== contractLine) blockers[0] = `${blockers[0]}; ${contractLine}`;
         if (blockers.length) throw new ToolError(`complete refused: ${blockers[0]}`);
       } else if (params.outcome === "wave_cap") {
         if (s0.wave < s0.wave_cap) throw new ToolError(`wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
@@ -11012,6 +12302,8 @@ export function registerImplTools(tools, H) {
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
         plan_holds: planHoldRows(s),
+        hold_policy: holdPolicyOf(s),
+        ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
           const st = OR.reviewStatus(s, t, laneDirOf(s));

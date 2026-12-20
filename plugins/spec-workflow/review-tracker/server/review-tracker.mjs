@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.32.0";
+const SERVER_VERSION = "1.35.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -5577,12 +5577,15 @@ function runWasEmpty(state) {
 
 const SERVER_CAPABILITIES = Object.freeze([
   "json_model_catalog",
+  "hold_policy",
   "effort_only_routing",
   "visual_verification_routing",
   "auto_mode_audit",
   // structured Vitest runtime checks ({runner, files, pins?}) generate the strict per-file and per-pin predicate
   "strict_structured_checks",
   "plan_adherence",
+  "acceptance_contracts",
+  "evidence_ledger",
 ]);
 
 tools.list_runs = {

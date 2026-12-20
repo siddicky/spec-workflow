@@ -34,7 +34,7 @@ async function iterate(run, taskId, executor) {
 }
 
 const NEVER = "An exported multi-track file whose master box is wrong.";
-const EXTRA = `\n## Pins\n\n- P-1.1 src/one.txt reads exactly "one".\n\n## Stakes\n\n- Never acceptable:\n  - ${NEVER}\n- Routine scale and workflow:\n  - One operator runs one build at a time.\n`;
+const EXTRA = `\n## Pins\n\n- P-1.1 [AC-1.E1] src/one.txt reads exactly "one".\n\n## Stakes\n\n- Never acceptable:\n  - ${NEVER}\n- Routine scale and workflow:\n  - One operator runs one build at a time.\n`;
 const CITE_STAKES = 'STAKES — "an exported multi-track file whose master box is wrong"';
 const EDGE = "REALISM: EDGE — trigger: a multi-track export; signal: wrong box";
 const CLAIMS = ["AC-1", "P-1.1", "T-2"];
@@ -58,7 +58,7 @@ async function build(params = { plan_adherence: true }) {
   const repo = makeRepo(dir, "repo", { stateDir });
   const planFile = path.join(dir, "build.plan.md");
   write(planFile, planText({ steps: 2, extra: EXTRA }).replace(/^\| AC-2 \| 2 \|.*\n/m, ""));
-  write(path.join(dir, "build.md"), "# fixture spec\n\n## Acceptance criteria\n\n- AC-1 The file src/one.txt holds the word one after step 1.\n");
+  write(path.join(dir, "build.md"), "# fixture spec\n\n## Acceptance criteria\n\n- AC-1 The file src/one.txt holds the word one after step 1.\n\n```contract\nac: AC-1\nensures:\n  E1: src/one.txt holds the word one\n```\n");
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: PLAN_OPTS, unprovable: UNPROVABLE, params: { monotonic_gate: true, ...params } });
   const state = () => read(run.state_file);
   const b = { run, state, task: (id) => state().tasks.find((t) => t.id === id), lane: (id) => state().lanes.find((l) => l.id === id) };

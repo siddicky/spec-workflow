@@ -36,7 +36,7 @@ async function iterate(run, taskId, executor) {
 }
 
 const AC1_TEXT = "The file src/one.txt holds the word one after step 1.";
-const PIN_TEXT = 'src/one.txt reads exactly "one".';
+const PIN_TEXT = '[AC-1.E1] src/one.txt reads exactly "one".';
 const NEVER = "An exported multi-track file whose master box is wrong.";
 const EXTRA = `\n## Pins\n\n- P-1.1 ${PIN_TEXT}\n\n## Stakes\n\n- Never acceptable:\n  - ${NEVER}\n- Routine scale and workflow:\n  - One operator runs one build at a time.\n`;
 const STAKES_QUOTE = "an exported multi-track file whose master box is wrong";
@@ -68,7 +68,7 @@ async function build(params = {}) {
   const repo = makeRepo(dir, "repo", { stateDir });
   const planFile = path.join(dir, "build.plan.md");
   write(planFile, planText({ steps: 2, extra: EXTRA }).replace(/^\| AC-2 \| 2 \|.*\n/m, ""));
-  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n`);
+  write(path.join(dir, "build.md"), `# fixture spec\n\n## Acceptance criteria\n\n- AC-1 ${AC1_TEXT}\n\n\`\`\`contract\nac: AC-1\nensures:\n  E1: src/one.txt holds the word one\n\`\`\`\n`);
   const all = { monotonic_gate: true, ...params };
   const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, plan_opts: PLAN_OPTS, unprovable: UNPROVABLE, params: all });
   const again = { plan_path: planFile, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(claimsOf(PLAN_OPTS)), unprovable: UNPROVABLE, ...all };

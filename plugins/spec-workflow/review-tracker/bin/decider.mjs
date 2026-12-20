@@ -39,7 +39,7 @@ export function expandTemplate(template, vars) {
 //   --output-format stream-json --verbose
 //                         a log of everything the session did (print mode asks for --verbose with stream-json)
 export const ALLOWED_TOOLS = ["mcp__plugin_spec-workflow_review-tracker__*", "Read", "Grep", "Glob", "Bash", "Edit", "Write", "Skill", "ToolSearch", "Agent"];
-export const DENIED_TOOLS = ["AskUserQuestion", "Bash(git push *)", "Bash(gh pr *)", "Bash(gh repo *)", "Bash(git worktree remove *)", "mcp__plugin_spec-workflow_review-tracker__answer_plan_hold"];
+export const DENIED_TOOLS = ["AskUserQuestion", "Bash(git push *)", "Bash(gh pr *)", "Bash(gh repo *)", "Bash(git worktree remove *)", "mcp__plugin_spec-workflow_review-tracker__answer_plan_hold", "mcp__plugin_spec-workflow_review-tracker__approve_contract_change", "mcp__plugin_spec-workflow_review-tracker__set_hold_policy"];
 
 // The headless orchestrator defaults come from server/models.json (`stages.decider`, overridable in settings.json).
 const _decider = deciderConfig();

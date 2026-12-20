@@ -19,6 +19,10 @@
 // changes each bring it alone, or it was there before this wave), a rerun timed out, or a branch was left out of
 // the merge.
 //
+// result.json also carries assumption_checks (the manifest's top-level assumption_checks, run after the local checks and
+// left out of all_checks_passed) and, when the manifest names changed_since, changed_paths: every path changed from it to
+// the merged head, sorted (a workspace run: <alias>:<path> over each repo's changed_since[alias]..head).
+//
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/merge.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
 import { spawnSync } from "node:child_process";
@@ -128,6 +132,25 @@ function secretList(value, what) {
   return value;
 }
 
+function assumptionCheckList(list, where) {
+  const rows = checkList(list, where);
+  if (!rows.every((c) => typeof c.assumption === "string" && c.assumption)) throw new InfraError(`${where}: every row needs a non-empty "assumption"`);
+  return rows;
+}
+
+function changedSinceOf(m, file) {
+  const since = m.changed_since;
+  if (since === undefined) return null;
+  const isSha = (v) => typeof v === "string" && v.length > 0;
+  if (m.repos === undefined) {
+    if (!isSha(since)) throw new InfraError(`manifest ${file} changed_since: want a commit`);
+    return since;
+  }
+  if (!since || typeof since !== "object" || Array.isArray(since) || !m.repos.every((r) => isSha(since[r.alias])))
+    throw new InfraError(`manifest ${file} changed_since: want {"<alias>": commit} for every repo`);
+  return since;
+}
+
 function readManifest(file) {
   const m = readJson(file, "manifest");
   if (!m || !Array.isArray(m.lanes) || !m.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch))
@@ -151,6 +174,8 @@ function readManifest(file) {
     attributionBaseline: m.attribution_baseline && typeof m.attribution_baseline === "object" ? m.attribution_baseline : {},
     merge: checkList(checks.merge, `manifest ${file} checks.merge`),
     local: checkList(checks.local, `manifest ${file} checks.local`),
+    assumptionChecks: assumptionCheckList(m.assumption_checks, `manifest ${file} assumption_checks`),
+    changedSince: changedSinceOf(m, file),
     baseline: m.baseline === true,
     setup: m.setup ?? [],
     // the recipe's secret files (PD-10), repo-relative: top level for one repo, per entry of repos[] for a workspace
@@ -485,6 +510,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     });
   const merge_checks = await runMergeList(manifest.merge, (list) => runAll(list, "mcheck"));
   const local_checks = await runAll(manifest.local, "lcheck");
+  const assumption_checks = await runAll(manifest.assumptionChecks, "xcheck");
   const activated_verification = await runActivated(manifest.activated, {
     outcome, outDir, cwdOf,
     run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged(c.cmd).paths),
@@ -563,6 +589,10 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     merge_checks,
     local_checks,
     activated_verification,
+    assumption_checks,
+    ...(manifest.changedSince && {
+      changed_paths: repos.flatMap((r) => changedPathList(r.worktree, manifest.changedSince[r.alias], heads[r.alias]).map((p) => `${r.alias}:${p}`)).sort(),
+    }),
     all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
   };
 }
@@ -666,6 +696,7 @@ async function waveMerge(flags, outDir, partial) {
     });
   const merge_checks = await runMergeList(manifest.merge, (list) => runAll(list, "mcheck"));
   const local_checks = await runAll(manifest.local, "lcheck");
+  const assumption_checks = await runAll(manifest.assumptionChecks, "xcheck");
   const activated_verification = await runActivated(manifest.activated, {
     outcome, outDir, cwdOf: () => wt,
     run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged.paths),
@@ -684,6 +715,8 @@ async function waveMerge(flags, outDir, partial) {
     merge_checks,
     local_checks,
     activated_verification,
+    assumption_checks,
+    ...(manifest.changedSince && { changed_paths: changedPathList(wt, manifest.changedSince, head_sha) }),
     all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
   };
 }

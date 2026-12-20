@@ -409,6 +409,7 @@ test("--help prints the usage, no command is a usage error, and the skill names 
     "set ralph-visual",
     "set ralph-gate",
     "set stage-models",
+    "set hold-policy",
     "unset",
     "migrate",
     "key set",

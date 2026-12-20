@@ -357,7 +357,7 @@ export const IMPL_TOOLS = [
   "create_impl_run", "route_wave", "assign_lane_iteration", "record_lane_iteration", "assign_lane_attest", "record_lane_attest",
   "assign_wave_merge", "retry_wave_verification", "record_wave_merge", "open_wave_gate", "record_wave_gate", "reset_lane",
   "resolve_task", "resolve_remote_hold", "close_impl_run", "retry_experiment_capture", "pause_impl_run", "unpause_impl_run", "set_unattended", "set_run_executor",
-  "answer_plan_hold",
+  "answer_plan_hold", "approve_contract_change", "set_hold_policy",
 ];
 const IMPL_TOOL_RES = IMPL_TOOLS.map((name) => [name, new RegExp(`(?<![a-z_])${name}(?![a-z_])`)]);
 // Steps that need no judgement: the orchestrator only issues the call (and launches the command it returns).
@@ -455,9 +455,10 @@ export function nextActions(runId, hints, { replanTasks = new Set(), paused = fa
     const json = jsonAfter(hint, at + tool.length);
     if (json && /^\s*\{/.test(after)) Object.assign(args, json, { run_id: runId });
     else {
-      const id = after.match(/^\s+((?:T|L)-\d+)\b/)?.[1];
+      const id = after.match(/^\s+((?:T|L|C)-\d+)\b/)?.[1];
       if (id && /^T-/.test(id) && tool === "assign_lane_iteration") args.task_id = id;
       else if (id && /^L-/.test(id)) args.lane_id = id;
+      else if (id && /^C-/.test(id) && tool === "approve_contract_change") args.change_id = id;
       const outcome = after.match(/^\s+outcome=(\w+)/)?.[1];
       if (outcome) args.outcome = outcome;
     }

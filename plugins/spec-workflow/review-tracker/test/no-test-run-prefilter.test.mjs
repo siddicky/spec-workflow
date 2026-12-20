@@ -127,3 +127,65 @@ test("the hook command runs the prefilter first, then the Node script; the Node-
   assert.match(NO_TEST_RUN_HOOK, /no-test-run\.mjs/);
   assert.ok(!/no-test-run\.sh/.test(NO_TEST_RUN_HOOK_NODE));
 });
+
+// The whole suite however it is spelled: run-all.sh, or node --test naming the files one by one.
+const big = path.join(root, "big");
+const half = path.join(root, "half");
+for (let i = 0; i < 40; i++) write(path.join(big, `t${i}.test.mjs`), "");
+for (let i = 0; i < 6; i++) write(path.join(half, `h${i}.test.mjs`), "");
+const named = (d, n) => Array.from({ length: n }, (_, i) => `${path.basename(d)}/${d === big ? "t" : "h"}${i}.test.mjs`).join(" ");
+const refusedWith = (command, why) => {
+  const r = hook(NO_TEST_RUN_HOOK, event(command));
+  assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+  assert.match(r.stderr, why);
+  assert.match(r.stderr, /Run only the test files your change touches/);
+};
+
+test("run-all.sh is refused, however it is called", () => {
+  for (const c of ["run-all.sh", "bash test/run-all.sh 2>&1 | tail", "cd x && ./r\"un-all.sh\"", "./run\\-all.sh", "env CI=1 zsh -x test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
+});
+
+test("ordinary spellings of a whole-suite run are refused", () => {
+  for (const c of ["node --test>/tmp/x.log", "bash -lc 'node --test'", "npx -c 'node --test'", "npm exec --call 'node --test'","(node --test)", "nodejs --test", "npx node@22 --test", "nvm exec 22 node --test", "nvm exec 22 node --experimental-test-coverage --test", "nvm exec 22 node --test-reporter spec --test","bash -O globstar -c 'node --test'","find test -name '*.test.mjs' -print0 | xargs -0 node --test"]) refusedWith(c, /no test file/);
+  for (const c of ["true & ./run-all.sh", "timeout 600 ./test/run-all.sh", "arch -arm64 zsh test/run-all.sh", "zsh -euo pipefail test/run-all.sh", "/usr/bin/time -o timings.log zsh test/run-all.sh", "/usr/bin/time -f %E zsh test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
+  refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
+  refusedWith("RT_S01_HEAVY=1 node --test a.test.mjs", /RT_S01_HEAVY=1/);
+  refusedWith("export RT_S01_HEAVY=1; node --test a.test.mjs", /RT_S01_HEAVY=1/);
+  refusedWith("RT_S01_HEAVY=1 node test/clean-controls.test.mjs", /RT_S01_HEAVY=1/);
+});
+
+test("fail-safe: a command the hook cannot read cleanly that mentions a test runner is refused", () => {
+  for (const c of ["cat <<EOF > x.txt\nnotes\nEOF\nnode --test", "node --test a.test.mjs $(find . -name '*.test.mjs')", "node --test a.test.mjs `ls test`",
+    "bash -c $'node --test'", "diff <(node --test) baseline.tap","echo 'unbalanced; run-all.sh", "eval ./run-all.sh"]) refusedWith(c, /cannot read cleanly/);
+});
+
+test("2>&1 before a named file does not swallow the file", () => {
+  assert.equal(hook(NO_TEST_RUN_HOOK, event("node --test 2>&1 a.test.mjs")).status, 0);
+});
+
+test("node --test naming more than 15 test files is refused", () => {
+  refusedWith(`node --test --test-concurrency=6 ${named(big, 16)}`, /names 16 test files, more than 15/);
+});
+
+test("node --test naming more than half of a directory's test files is refused", () => {
+  refusedWith(`node --test ${named(half, 4)}`, /names 4 of the 6 test files in .*half, more than half/);
+});
+
+test("node --test with a few named test files is allowed", () => {
+  for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
+    "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "node --test --experimental-test-coverage a.test.mjs",
+    "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "node --test a.test.mjs # focused check", "grep -E 'node-tests.sh|run-all.sh' README.md",
+    "git commit -m 'Document the workflow; run-all.sh is for CI'", "command -v run-all.sh", "git grep -F -e bash -e -c -e run-all.sh",
+    "git status # check the tree; run-all.sh runs in CI", "grep -rn \"node --test\\|npm test\" .", "node --test --inspect-port 9230 a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
+    const r = hook(NO_TEST_RUN_HOOK, event(c));
+    assert.equal(r.status, 0, `${c}: ${r.stderr}`);
+  }
+});
+
+test("cd ~/... is read as the home directory, so named files there are not taken for missing paths", () => {
+  const home = path.join(root, "home");
+  write(path.join(home, "proj", "x.test.mjs"), "");
+  const cmd = ["cd ~/proj", "&&", "node", "--test", "x.test.mjs"].join(" ");
+  const r = spawnSync("/bin/sh", ["-c", NO_TEST_RUN_HOOK], { input: event(cmd), encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.equal(r.status, 0, r.stderr);
+});

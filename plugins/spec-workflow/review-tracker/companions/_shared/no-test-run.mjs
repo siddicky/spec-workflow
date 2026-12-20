@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// PreToolUse hook of every Claude lane: a lane does not run the whole suite without the operator's permission (operator
-// rule, 2026-12-03, narrowed the same day: "You only need permission to run --all, ok to run categories without
-// approval"). Refuses `node-tests.sh --all`, and `node --test` with no test file, a directory, a glob or a missing path
-// (each runs everything it discovers). Tier runs (`node-tests.sh`, `--default`, `--regression`, `--property`) and
-// `node --test <existing test files>` are not refused. Shell redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
+// PreToolUse hook of every Claude lane, and of every clauth session (it reads no lane environment): the whole test suite is
+// never run (operator rule, 2026-12-20: run only the test files the change touches). Refuses `run-all.sh`,
+// `node-tests.sh --all`, `node --test` with no test file, a directory, a glob or a missing path (each runs everything it
+// discovers), and `node --test` naming more than MAX_FILES test files, or at least MIN_SHARE_FILES files that are more than
+// half of the test files in the directory they come from (the suite spelled out file by file). Tier runs (`node-tests.sh`,
+// `--default`, `--regression`, `--property`) and `node --test` with a few named test files are not refused. Shell
+// redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,42 +21,248 @@ export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
 export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
-const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-reporter-destination", "--test-shard", "--experimental-test-coverage"]);
+const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--env-file-if-exists", "--inspect-port", "--max-old-space-size", "--conditions", "-C", "--input-type", "--loader", "--experimental-loader", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"]);
+// what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
+const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
+const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout|arch)$/;
+// wrapper options that take the next word as their value (`env -u NAME`, `nice -n 5`, `caffeinate -w PID`, `timeout -s KILL`)
+const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c|o|f)$|^--(?:signal|kill-after|unset|chdir|split-string|adjustment|user|group|format|output)$/;
+// the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
+// shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
+const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
+// shell options that take the next word as their value (`bash -o pipefail x`)
+const SHELL_VALUE_OPTS = /^[-+][a-zA-Z]*[oO]$|^--(?:rcfile|init-file)$/;
+function program(w) {
+  const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
+  let k = 0;
+  let inShell = false;
+  for (; k < w.length; k++) {
+    const x = w[k];
+    if (/^\w+=/.test(x) || KEYWORDS.test(x)) continue;
+    if (base(x) === "command" && /^-[vV]$/.test(w[k + 1] ?? "")) return null; // `command -v x` looks x up, runs nothing
+    if (WRAPPERS.test(base(x))) {
+      for (; k + 1 < w.length && w[k + 1].startsWith("-"); k++) if (!inShell && WRAPPER_VALUE_OPTS.test(w[k + 1])) k++;
+      // timeout's duration comes before the command
+      if (/timeout$/.test(base(x)) && /^\d/.test(w[k + 1] ?? "")) k++;
+      continue;
+    }
+    if (SHELLS.test(base(x))) { inShell = true; continue; }
+    if (x.startsWith("-") || (inShell && x.startsWith("+"))) { if (inShell && SHELL_VALUE_OPTS.test(x)) k++; continue; }
+    break;
+  }
+  return k < w.length ? w[k].replace(/^\(+|\)+$/g, "") : null;
+}
+// the index of the word a segment executes, past assignments, keywords and wrappers with their options (w.length: none)
+function launcher(w) {
+  const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
+  let k = 0;
+  for (; k < w.length; k++) {
+    const x = w[k];
+    if (/^\w+=/.test(x) || KEYWORDS.test(x)) continue;
+    if (base(x) === "command" && /^-[vV]$/.test(w[k + 1] ?? "")) return w.length;
+    if (WRAPPERS.test(base(x))) {
+      for (; k + 1 < w.length && w[k + 1].startsWith("-"); k++) if (WRAPPER_VALUE_OPTS.test(w[k + 1])) k++;
+      if (/timeout$/.test(base(x)) && /^\d/.test(w[k + 1] ?? "")) k++;
+      continue;
+    }
+    break;
+  }
+  return k;
+}
+const NODE = /(^|\/)node(?:js)?(?:@\S*)?$/;
+// the index of the Node executable a segment runs (`node`, `env X=1 node`, `npx node@22`, `npm exec node`), or -1
+function nodeAt(w) {
+  const k = launcher(w);
+  const x = (w[k] ?? "").replace(/^\(+/, "");
+  if (NODE.test(x)) return k;
+  if (/^(?:npx|pnpx|bunx)$/.test(path.basename(x)) || (path.basename(x) === "npm" && w[k + 1] === "exec")) {
+    let j = k + (path.basename(x) === "npm" ? 2 : 1);
+    while (j < w.length && w[j].startsWith("-")) j++;
+    if (NODE.test(w[j] ?? "")) return j;
+  }
+  return -1;
+}
+// `bash [options] -c '<command>'`, with the shell in executable position: the command string, or null
+function shellString(w) {
+  {
+    const i = launcher(w);
+    if (!SHELLS.test(path.basename((w[i] ?? "").replace(/^\(+/, "")))) return null;
+    let c = false;
+    for (let k = i + 1; k < w.length; k++) {
+      const x = w[k];
+      if (SHELL_VALUE_OPTS.test(x)) { k++; continue; }
+      if (x === "--" || x === "-") continue;
+      if (/^--[a-z][a-z-]*$/i.test(x)) continue; // --noprofile, --norc, --login
+      if (/^[-+][a-z]+$/i.test(x)) { if (/^-[a-z]*c/i.test(x)) c = true; continue; }
+      return c ? x : null;
+    }
+  }
+  return null;
+}
 const TEST_FILE = /\.(test|spec)\.(m|c)?jsx?$|^.+\/test-.+\.mjs$/;
+export const MAX_FILES = 15;
+// the share rule needs this many files from one directory, so a small directory's two or three files stay allowed
+export const MIN_SHARE_FILES = 3;
+
+// the test files in a directory (null when it cannot be read)
+function testFilesIn(d) {
+  try { return fs.readdirSync(d).filter((name) => TEST_FILE.test(path.join(d, name))).length; } catch { return null; }
+}
 
 // shell-like words: a quoted span stays one word (so a quoted --test-name-pattern value is not read as test files)
 function words(segment) {
   const out = [];
-  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3].replaceAll(/["'`]/g, ""));
+  // an unquoted redirection that touches the word before it starts a word of its own (`"x">out`, `--test>"$log"`); a
+  // digit or `&` before it is the redirection's own (`2>&1`, `&>log`)
+  segment = segment.replace(/"[^"]*"|'[^']*'|(?<=[^\s\d&<>])(?=[<>])/g, (q) => q || " ");
+  // an unquoted backslash only escapes the next character (`run\-all.sh` is run-all.sh), so it is dropped like a quote
+  // a word is its quoted and unquoted fragments together (`--test-name-pattern="a b"` is one word); a lone quote is dropped
+  for (const m of segment.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"']+|["'])+/g)) {
+    if (/"[^"]*"|'[^']*'/.test(m[0])) {
+      out.push(m[0].replace(/"([^"]*)"|'([^']*)'|([^"']+)|["']/g, (_, a, b, c) => a ?? b ?? (c ?? "").replaceAll("`", "").replace(/\\(.)/g, "$1")).replace(/^\(+|\)+$/g, ""));
+      continue;
+    }
+    m[3] = m[0];
+    // a redirection that touches its word (`--test>log`, `run-all.sh>out`) is split off, so the hook sees both
+    // a subshell's parentheses are not part of the word: `(node --test)` runs node
+    // (a backslash with nothing after it is kept: `grep "a\|b"` split at the `|` leaves `a\`, not a word of its own)
+    const bare = m[3].replaceAll(/["'`]/g, "").replace(/\\(.)/g, "$1").replace(/^\(+|\)+$/g, "");
+    const split = /^(.*?[^\d<>&])((?:\d*|&)[<>].*)$/.exec(bare);
+    out.push(...(split ? [split[1], split[2]] : [bare]));
+  }
   return out.filter((w) => w !== "");
+}
+
+// The commands of a command line: split at unquoted, unescaped `||`, `&&`, `;`, a newline, `|`, `$(`, a backtick and a lone
+// `&` (`true & x`, `sleep 1& x`; not the `&` of `2>&1`, `<&3` or `&>log`). Each segment keeps the separator after it, so it
+// knows whether a command substitution follows. A separator inside quotes (`grep 'a|b'`, `-m 'x; y'`) splits nothing.
+function splitCommands(command) {
+  const out = [];
+  let cur = "";
+  let q = null;
+  let docs = []; // delimiters of the heredocs started on this line, in order
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (q) {
+      cur += ch;
+      if (ch === "\\" && q === '"' && i + 1 < command.length) cur += command[++i];
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) { cur += ch + command[++i]; continue; }
+    if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    // an unquoted `#` that starts a word is a comment up to the end of the line: nothing in it is a command
+    if (ch === "#" && /^$|\s$/.test(cur.slice(-1))) {
+      const end = command.indexOf("\n", i);
+      i = (end < 0 ? command.length : end) - 1;
+      continue;
+    }
+    // a heredoc (`<<EOF`, `<<-'EOF'`; not `<<<`): its body is data, never commands, so it is skipped up to its delimiter
+    const doc = /^<<(-?)\s*(["']?)([\w.-]+)\2/.exec(command.slice(i));
+    if (doc && command[i + 2] !== "<") {
+      docs.push(doc[3]);
+      cur += doc[0];
+      i += doc[0].length - 1;
+      continue;
+    }
+    if (ch === "\n" && docs.length) {
+      out.push({ segment: cur, sep: "\n" });
+      cur = "";
+      let at = i + 1;
+      for (const delim of docs) {
+        for (;;) {
+          const end = command.indexOf("\n", at);
+          const line = command.slice(at, end < 0 ? command.length : end);
+          at = end < 0 ? command.length : end + 1;
+          if (line.trim() === delim || end < 0) break;
+        }
+      }
+      docs = [];
+      i = at - 1;
+      continue;
+    }
+    const two = command.slice(i, i + 2);
+    let sep = null;
+    if (two === "||" || two === "&&" || two === "$(") sep = two;
+    else if (ch === ";" || ch === "\n" || ch === "|" || ch === "`") sep = ch;
+    else if (ch === "&" && !/[<>&]/.test(command[i - 1] ?? "") && !/[>&]/.test(command[i + 1] ?? "")) sep = ch;
+    if (sep) { out.push({ segment: cur, sep }); cur = ""; i += sep.length - 1; continue; }
+    cur += ch;
+  }
+  out.push({ segment: cur, sep: null });
+  out.unbalanced = q !== null;
+  return out;
+}
+
+// The one fail-safe rule, instead of a case per spelling: a command the hook cannot read cleanly (a heredoc, a command
+// substitution, a backtick, ANSI-C `$'...'` quoting, eval, an unbalanced quote) that mentions a test runner is refused.
+// "Mentions" is a subset of what the sh prefilter sends to Node, so the prefilter never skips such a command.
+const UNCLEAR = /<<|\$\(|`|\$'|[<>]\(|\beval\b/;
+function mentionsRunner(command) {
+  const t = command.replace(/["'`\\]/g, "");
+  return /\bnode(?:js)?\b.*--test\b/.test(t) || (/node-tests\.sh/.test(t) && /--all/.test(t)) || /run-all\.sh|ordinary-suite\.sh/.test(t);
 }
 
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
-  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`/)) {
-    const segment = raw.trim();
+  // a backslash before a newline continues the line: the two lines are one command
+  command = command.replaceAll("\\\n", " ");
+  const parts = splitCommands(command);
+  // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite, however that file is then run
+  if (/RT_S01_HEAVY\s*=\s*["']?1/.test(command)) return "RT_S01_HEAVY=1 makes a test run launch the whole suite";
+  if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
+    return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
+  for (const part of parts) {
+    const segment = part.segment.trim();
+    // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
+    // messages and heredocs, which the hook also reads
+    // (the redirection's target may start before the substitution: `> /tmp/test-$(date +%s).log`)
+    const substitutes = part.sep === "$(" && !/[<>]\s*[^\s<>]*$/.test(part.segment);
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
-      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, ""));
+      // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
+      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, os.homedir()));
       continue;
     }
     const w = [];
     const all = words(segment);
     for (let i = 0; i < all.length; i++) {
       const x = all[i];
-      if (/^\d*(?:>>?|<)&?\d*$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
+      if (x.startsWith("#")) break; // a shell comment runs to the end of the line
+      if (/^\d*(?:>>?|<)$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
       if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
       w.push(x);
     }
-    if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the full suite (operator permission needed)";
+    const prog = program(w) ?? "";
+    if (/(^|\/)run-all\.sh$/.test(prog)) return "run-all.sh runs the whole suite";
+    if (/(^|\/)ordinary-suite\.sh$/.test(prog)) return "ordinary-suite.sh runs the whole suite";
+    // `bash -lc '<command>'`: the command string is checked by the same rules
+    // `npx -c '<command>'`, `npm exec --call '<command>'`: the command string is checked like a shell's
+    const k = launcher(w);
+    const pm = /^(?:npx|pnpx|bunx|npm|pnpm)$/.test(path.basename(w[k] ?? "")) ? w.findIndex((x, i) => i > k && /^(?:-c|--call)$/.test(x)) : -1;
+    const inner = pm >= 0 && w[pm + 1] !== undefined ? w[pm + 1] : shellString(w);
+    if (inner !== null) {
+      const why = blockedReason(inner, dir);
+      if (why) return why;
+    }
+    if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");
     if (at < 0) continue;
-    if (!w.slice(0, at).some((x) => /(^|\/)node$/.test(x))) continue;
+    // `npx node@22 --test` runs a chosen Node version: the same runner
+    // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
+    // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
+    let nodeIdx = nodeAt(w);
+    // behind any launcher the hook does not know (`xargs node --test`, `nvm exec 22 node --test-reporter spec --test`),
+    // a standalone node word anywhere before the test flag is a run
+    if (nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
+    if (nodeIdx < 0 || nodeIdx >= at) continue;
+    // a command substitution among the runner's arguments can supply any list of files: it is never a named file
+    if (substitutes) return "node --test takes its file list from a command substitution";
     const files = [];
     for (let i = at + 1; i < w.length; i++) {
       const x = w[i];
-      if (x === "--") break;
+      if (x === "--") { files.push(...w.slice(i + 1).map((f) => f.replace(/\)+$/, ""))); break; }
       if (NODE_VALUE_FLAGS.has(x)) { i++; continue; }
       if (!x.startsWith("-")) files.push(x.replace(/\)+$/, ""));
     }
@@ -63,6 +272,14 @@ export function blockedReason(command, cwd = process.cwd()) {
       try { stat = fs.statSync(path.resolve(dir, f)); } catch { stat = null; }
       if (!stat?.isFile()) return `node --test names a directory, a glob or a missing path (${f})`;
       if (!TEST_FILE.test(f)) return `node --test names a file that is not a test file (${f})`;
+    }
+    const named = new Set(files.map((f) => path.resolve(dir, f)));
+    if (named.size > MAX_FILES) return `node --test names ${named.size} test files, more than ${MAX_FILES}`;
+    const byDir = new Map();
+    for (const f of named) byDir.set(path.dirname(f), (byDir.get(path.dirname(f)) ?? 0) + 1);
+    for (const [d, n] of byDir) {
+      const total = testFilesIn(d);
+      if (n >= MIN_SHARE_FILES && total !== null && n * 2 > total) return `node --test names ${n} of the ${total} test files in ${d}, more than half`;
     }
   }
   return null;
@@ -74,7 +291,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (event.tool_name === "Bash") {
     const why = blockedReason(String(event.tool_input?.command ?? ""), event.cwd || process.cwd());
     if (why) {
-      process.stderr.write(`Blocked by the operator's rule: a lane does not run the whole test suite (${why}). Run a tier (node-tests.sh --default, --regression or --property) or name the test files. Do not work around this.\n`);
+      process.stderr.write(`Blocked by the operator's rule: never run the whole test suite (${why}). Run only the test files your change touches. Do not work around this.\n`);
       process.exit(2);
     }
   }

@@ -19,12 +19,13 @@ The script is `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.m
 |---|---|---|
 | **TypeSafe API key** | see "The key" below | `key set -`, then `key status` (or `key clear` to remove) |
 | **Auto mode (`--auto`)** | `on` or `off` (auto-selects `(Recommended)` options between stages and inside `spec-ralplan`, `spec-environment`, and `spec-ralph` after `spec-interview` approves the spec) | `set auto <on\|off\|true\|false>` |
+| **Plan holds (`hold_policy`)** | `ask` (the operator answers each spec-ralph plan hold) or `auto_policy` (the tracker answers it by rule and the build never stops for it). New builds only: a running build changes with `set_hold_policy` | `set hold-policy <ask\|auto_policy>` |
 | **Routing mode** | `off`, `shadow` (decide and record each effort tier, run fixed settings) or `live` (dynamically adjust effort per turn while keeping configured providers and model families fixed) | `set routing <off\|shadow\|live>` |
 | **Effort ladders & menu** | per provider or normalized model family and tier (`quick`, `standard`, `high`): the effort level | `set effort-tier <cli-or-model>:<tier>=<effort>[,...]`, or `set routing-menu <file.json\|->` for a whole effort-only menu |
 | **Routing ceiling** | the highest tier effort routing may choose on its own: `quick`, `standard` or `high` | `set routing-ceiling <quick\|standard\|high>` |
 | **Stage & role models** | RALPLAN per-provider models, RALPH executor / attester / visual (`gpt-6.1-terra`) / wave-gate lanes, or a full `stage_models` JSON file | `set ralplan-model <provider>=<model>[,...]`, `set ralph-executor <provider>[:<model>]`, `set ralph-attester <provider>[:<model>]`, `set ralph-visual <provider>[:<model>]`, `set ralph-gate <lane>:<role>=<model>[,...]`, or `set stage-models <file.json\|->` |
 | **Migrate legacy settings** | rewrite an older `settings.json` that still holds `executor_vendor` or per-tier `model` entries | `migrate` |
-| **Reset to defaults** | confirm first: removes saved settings and leaves the TypeSafe key intact | `unset <auto\|routing\|routing-ceiling\|routing-menu\|stage-models>`, once for each |
+| **Reset to defaults** | confirm first: removes saved settings and leaves the TypeSafe key intact | `unset <auto\|routing\|routing-ceiling\|routing-menu\|stage-models\|hold-policy>`, once for each |
 | **Done** | | |
 
 3. When the script exits non-zero, show its stderr verbatim, change nothing else, and ask again.
