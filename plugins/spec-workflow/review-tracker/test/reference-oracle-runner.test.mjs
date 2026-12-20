@@ -350,6 +350,22 @@ test("the masked-failure rule refuses an oracle row whatever its tag", (t) => {
   }
 });
 
+test("an oracle refuses a reported failure with or without a check tag in a git checkout", async (t) => {
+  const { repo } = makeRepo(t);
+  const output = "REFERENCE AC-4: cases=200 seed=42 corpus=2\nREFERENCE AC-4: holds\n1 failed\n";
+  for (const kind of ["behavioral_test", "regression_check", undefined]) {
+    await t.test(kind ?? "untagged", () => {
+      const check = { cmd: CMD, ...(kind ? { check_kind: kind } : {}), oracle: { ac: "AC-4", files: [REF, HARNESS], corpus: CORPUS, min_cases: 200 } };
+      const start = oracleSnapshot(check, repo);
+      assert.equal(start.problem, null);
+      check.oracle.frozen_files = start.files;
+      const row = checkResult(check, { exit: 0 }, { cwd: repo, output, oracle_start: start });
+      assert.equal(checkPassed(row), false);
+      assert.equal(row.acceptance_reason, "runner reported a test failure despite the command exiting zero");
+    });
+  }
+});
+
 test("the merge freeze hashes the checked-out file at the path the snapshot reads", (t) => {
   for (const [file, attributes] of [[`./${REF}`, `${REF} text eol=lf\n`], [REF, `${REF} text eol=crlf\n`]]) {
     const { repo } = makeRepo(t);
