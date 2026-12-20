@@ -109,6 +109,15 @@ test("auto_policy rule 2: last iteration and FAILS-CLOSED accepts the deviation,
   assert.match(report, /- hold_policy: auto_policy/);
 });
 
+test("auto_policy rule 2 on a PARTIAL verdict accepts the deviation but the task still returns to routing (the verdict's own outcome)", async () => {
+  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`, "PARTIAL");
+  assert.equal(rec.plan_hold_answer.rule, 2, JSON.stringify(rec));
+  assert.equal(rec.plan_hold_answer.answer, "accept_deviation");
+  assert.equal(rec.task_status, "returned");
+  assert.equal(b.task().accepted_deviations.length, 1);
+});
+
 test("auto_policy rule 3: last iteration and FAILS-OPEN returns the task and files a known issue", async () => {
   const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
   const { rec } = await attest(b, `PLAN: DEVIATES FAILS-OPEN — ${WHAT}`);
