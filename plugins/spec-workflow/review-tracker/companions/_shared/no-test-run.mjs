@@ -197,7 +197,7 @@ function splitCommands(command) {
 // The one fail-safe rule, instead of a case per spelling: a command the hook cannot read cleanly (a heredoc, a command
 // substitution, a backtick, ANSI-C `$'...'` quoting, eval, an unbalanced quote) that mentions a test runner is refused.
 // "Mentions" is a subset of what the sh prefilter sends to Node, so the prefilter never skips such a command.
-const UNCLEAR = /<<|\$\(|`|\$'|\beval\b/;
+const UNCLEAR = /<<|\$\(|`|\$'|[<>]\(|\beval\b/;
 function mentionsRunner(command) {
   const t = command.replace(/["'`\\]/g, "");
   return /\bnode(?:js)?\b.*--test\b/.test(t) || (/node-tests\.sh/.test(t) && /--all/.test(t)) || /run-all\.sh|ordinary-suite\.sh/.test(t);
@@ -248,12 +248,9 @@ export function blockedReason(command, cwd = process.cwd()) {
     // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
     // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
     let nodeIdx = nodeAt(w);
-    if (nodeIdx < 0) {
-      // `node`, then only long options, then `--test` (`nvm exec 22 node --experimental-test-coverage --test`)
-      let j = at - 1;
-      while (j >= 0 && w[j].startsWith("--")) j--;
-      if (j >= 0 && NODE.test(w[j])) nodeIdx = j;
-    }
+    // behind any launcher the hook does not know (`xargs node --test`, `nvm exec 22 node --test-reporter spec --test`),
+    // a standalone node word anywhere before the test flag is a run
+    if (nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
     if (nodeIdx < 0 || nodeIdx >= at) continue;
     // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite from one named file
     if (w.some((x) => /^RT_S01_HEAVY=(?!0?$)/.test(x)) || process.env.RT_S01_HEAVY === "1") return "RT_S01_HEAVY=1 makes a node test run launch the whole suite";

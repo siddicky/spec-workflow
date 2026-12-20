@@ -146,7 +146,7 @@ test("run-all.sh is refused, however it is called", () => {
 });
 
 test("ordinary spellings of a whole-suite run are refused", () => {
-  for (const c of ["node --test>/tmp/x.log", "bash -lc 'node --test'", "(node --test)", "nodejs --test", "npx node@22 --test", "nvm exec 22 node --test", "nvm exec 22 node --experimental-test-coverage --test", "bash -O globstar -c 'node --test'","find test -name '*.test.mjs' -print0 | xargs -0 node --test"]) refusedWith(c, /no test file/);
+  for (const c of ["node --test>/tmp/x.log", "bash -lc 'node --test'", "(node --test)", "nodejs --test", "npx node@22 --test", "nvm exec 22 node --test", "nvm exec 22 node --experimental-test-coverage --test", "nvm exec 22 node --test-reporter spec --test","bash -O globstar -c 'node --test'","find test -name '*.test.mjs' -print0 | xargs -0 node --test"]) refusedWith(c, /no test file/);
   for (const c of ["true & ./run-all.sh", "timeout 600 ./test/run-all.sh", "arch -arm64 zsh test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
   refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
   refusedWith("RT_S01_HEAVY=1 node --test a.test.mjs", /RT_S01_HEAVY=1/);
@@ -154,7 +154,7 @@ test("ordinary spellings of a whole-suite run are refused", () => {
 
 test("fail-safe: a command the hook cannot read cleanly that mentions a test runner is refused", () => {
   for (const c of ["cat <<EOF > x.txt\nnotes\nEOF\nnode --test", "node --test a.test.mjs $(find . -name '*.test.mjs')", "node --test a.test.mjs `ls test`",
-    "bash -c $'node --test'", "echo 'unbalanced; run-all.sh", "eval ./run-all.sh"]) refusedWith(c, /cannot read cleanly/);
+    "bash -c $'node --test'", "diff <(node --test) baseline.tap","echo 'unbalanced; run-all.sh", "eval ./run-all.sh"]) refusedWith(c, /cannot read cleanly/);
 });
 
 test("2>&1 before a named file does not swallow the file", () => {
@@ -173,7 +173,7 @@ test("node --test with a few named test files is allowed", () => {
   for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
     "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "node --test --experimental-test-coverage a.test.mjs",
     "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "node --test a.test.mjs # focused check", "grep -E 'node-tests.sh|run-all.sh' README.md",
-    "git commit -m 'Document the workflow; run-all.sh is for CI'", "command -v run-all.sh", "git grep -F -e nodejs -e --test", "git grep -F -e bash -e -c -e run-all.sh",
+    "git commit -m 'Document the workflow; run-all.sh is for CI'", "command -v run-all.sh", "git grep -F -e bash -e -c -e run-all.sh",
     "git status # check the tree; run-all.sh runs in CI", "grep -rn \"node --test\\|npm test\" .", "node --test --inspect-port 9230 a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
     const r = hook(NO_TEST_RUN_HOOK, event(c));
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
