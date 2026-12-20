@@ -101,18 +101,45 @@ function words(segment) {
   return out.filter((w) => w !== "");
 }
 
+// The commands of a command line: split at unquoted, unescaped `||`, `&&`, `;`, a newline, `|`, `$(`, a backtick and a lone
+// `&` (`true & x`, `sleep 1& x`; not the `&` of `2>&1`, `<&3` or `&>log`). Each segment keeps the separator after it, so it
+// knows whether a command substitution follows. A separator inside quotes (`grep 'a|b'`, `-m 'x; y'`) splits nothing.
+function splitCommands(command) {
+  const out = [];
+  let cur = "";
+  let q = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (q) {
+      cur += ch;
+      if (ch === "\\" && q === '"' && i + 1 < command.length) cur += command[++i];
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) { cur += ch + command[++i]; continue; }
+    if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    const two = command.slice(i, i + 2);
+    let sep = null;
+    if (two === "||" || two === "&&" || two === "$(") sep = two;
+    else if (ch === ";" || ch === "\n" || ch === "|" || ch === "`") sep = ch;
+    else if (ch === "&" && !/[<>&]/.test(command[i - 1] ?? "") && !/[>&]/.test(command[i + 1] ?? "")) sep = ch;
+    if (sep) { out.push({ segment: cur, sep }); cur = ""; i += sep.length - 1; continue; }
+    cur += ch;
+  }
+  out.push({ segment: cur, sep: null });
+  return out;
+}
+
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
-  // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not.
-  // The separators are kept (odd entries) so a segment knows whether a command substitution follows it.
-  const parts = command.split(/(\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&]))/);
-  for (let p = 0; p < parts.length; p += 2) {
-    const segment = parts[p].trim();
-    // only `$(`: backticks are everywhere in the prose of commit messages and heredocs, which the hook also reads
-    const substitutes = parts[p + 1] === "$(";
+  for (const part of splitCommands(command)) {
+    const segment = part.segment.trim();
+    // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
+    // messages and heredocs, which the hook also reads
+    const substitutes = part.sep === "$(" && !/[<>]\s*$/.test(segment);
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
       // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)

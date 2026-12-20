@@ -183,7 +183,8 @@ test("node --test naming more than half of a directory's test files is refused",
 test("node --test with a few named test files is allowed", () => {
   for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
     "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "node --test --experimental-test-coverage a.test.mjs",
-    "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "node --test a.test.mjs # focused check", "grep -rn \"node --test\\|npm test\" .", "node --test --inspect-port 9230 a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
+    "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "node --test a.test.mjs # focused check", "grep -E 'node-tests.sh|run-all.sh' README.md",
+    "git commit -m 'Document the workflow; run-all.sh is for CI'", "node --test a.test.mjs > \"$(mktemp)\"", "node --test a.test.mjs > $(mktemp)", "grep -rn \"node --test\\|npm test\" .", "node --test --inspect-port 9230 a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
     const r = hook(NO_TEST_RUN_HOOK, event(c));
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
   }
