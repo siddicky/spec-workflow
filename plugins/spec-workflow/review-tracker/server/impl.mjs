@@ -6193,8 +6193,12 @@ export function registerImplTools(tools, H) {
     out.push("");
     if (task.plan_guidance?.length) {
       out.push("## Return to the plan");
-      out.push("A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
-      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". The operator: "${g.reason}"`);
+      // an answer the run's hold_policy gave (decision_ref "hold_policy ...") is the policy's, not the operator's words
+      const byPolicy = (g) => String(g.decision_ref ?? "").startsWith("hold_policy ");
+      out.push(task.plan_guidance.every(byPolicy)
+        ? "A reviewer found that an earlier attempt at this task departs from the plan, and the run's hold policy sent it back to the plan."
+        : "A reviewer found that an earlier attempt at this task departs from the plan, and the operator sent it back to the plan.");
+      for (const g of task.plan_guidance) out.push(`- ${g.from_lane} at ${String(g.head).slice(0, 12)}: the reviewer's DEVIATES line: "${g.deviates}". ${byPolicy(g) ? "The hold policy" : "The operator"}: "${g.reason}"`);
       out.push("Use the design this step names and restore each pin's expected values in the tests; do not keep the deviation.");
       out.push("");
     }
