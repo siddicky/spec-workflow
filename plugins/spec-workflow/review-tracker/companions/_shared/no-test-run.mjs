@@ -52,10 +52,41 @@ function program(w) {
   }
   return k < w.length ? w[k].replace(/^\(+|\)+$/g, "") : null;
 }
-// `bash [options] -c '<command>'`: the command string, or null
+// the index of the word a segment executes, past assignments, keywords and wrappers with their options (w.length: none)
+function launcher(w) {
+  const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
+  let k = 0;
+  for (; k < w.length; k++) {
+    const x = w[k];
+    if (/^\w+=/.test(x) || KEYWORDS.test(x)) continue;
+    if (base(x) === "command" && /^-[vV]$/.test(w[k + 1] ?? "")) return w.length;
+    if (WRAPPERS.test(base(x))) {
+      for (; k + 1 < w.length && w[k + 1].startsWith("-"); k++) if (WRAPPER_VALUE_OPTS.test(w[k + 1])) k++;
+      if (/timeout$/.test(base(x)) && /^\d/.test(w[k + 1] ?? "")) k++;
+      continue;
+    }
+    break;
+  }
+  return k;
+}
+const NODE = /(^|\/)node(?:js)?(?:@\S*)?$/;
+// the index of the Node executable a segment runs (`node`, `env X=1 node`, `npx node@22`, `npm exec node`), or -1
+function nodeAt(w) {
+  const k = launcher(w);
+  const x = (w[k] ?? "").replace(/^\(+/, "");
+  if (NODE.test(x)) return k;
+  if (/^(?:npx|pnpx|bunx)$/.test(path.basename(x)) || (path.basename(x) === "npm" && w[k + 1] === "exec")) {
+    let j = k + (path.basename(x) === "npm" ? 2 : 1);
+    while (j < w.length && w[j].startsWith("-")) j++;
+    if (NODE.test(w[j] ?? "")) return j;
+  }
+  return -1;
+}
+// `bash [options] -c '<command>'`, with the shell in executable position: the command string, or null
 function shellString(w) {
-  for (let i = 0; i < w.length; i++) {
-    if (!SHELLS.test(path.basename(w[i]))) continue;
+  {
+    const i = launcher(w);
+    if (!SHELLS.test(path.basename((w[i] ?? "").replace(/^\(+/, "")))) return null;
     let c = false;
     for (let k = i + 1; k < w.length; k++) {
       const x = w[k];
@@ -120,6 +151,12 @@ function splitCommands(command) {
     }
     if (ch === "\\" && i + 1 < command.length) { cur += ch + command[++i]; continue; }
     if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    // an unquoted `#` that starts a word is a comment up to the end of the line: nothing in it is a command
+    if (ch === "#" && /^$|\s$/.test(cur.slice(-1))) {
+      const end = command.indexOf("\n", i);
+      i = (end < 0 ? command.length : end) - 1;
+      continue;
+    }
     // a heredoc (`<<EOF`, `<<-'EOF'`; not `<<<`): its body is data, never commands, so it is skipped up to its delimiter
     const doc = /^<<(-?)\s*(["']?)([\w.-]+)\2/.exec(command.slice(i));
     if (doc && command[i + 2] !== "<") {
@@ -194,7 +231,8 @@ export function blockedReason(command, cwd = process.cwd()) {
     const at = w.indexOf("--test");
     if (at < 0) continue;
     // `npx node@22 --test` runs a chosen Node version: the same runner
-    if (!w.slice(0, at).some((x) => /(^|\/)node(?:js)?(?:@\S*)?$/.test(x))) continue;
+    const nodeIdx = nodeAt(w);
+    if (nodeIdx < 0 || nodeIdx >= at) continue;
     // a command substitution among the runner's arguments can supply any list of files: it is never a named file
     if (substitutes) return "node --test takes its file list from a command substitution";
     const files = [];
