@@ -8375,7 +8375,7 @@ export function registerImplTools(tools, H) {
         let autoAnswer = null;
         if (holdReason) {
           lane.status = "held";
-          note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
+          if (holdPolicyOf(s) === "ask") note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
           next = `answer_plan_hold ${lane.id} (operator decision)`;
           if (holdPolicyOf(s) === "auto_policy") {
             autoAnswer = answerHoldByPolicy(s, lane, task);
