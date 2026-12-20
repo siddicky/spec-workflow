@@ -123,7 +123,7 @@ Test-edit review: <stage 3 only: "TypeSafe on" | "heuristic only (TypeSafe not c
 Repro handoff: <stage 3 only: "on" | "off">
 Replan after: <stage 3 only: "N reviews in a row that found defects" | "off">
 Plan holds: <stage 3 only: "ask: the operator answers each plan hold" | "auto_policy: answered by rule, never a stop"; on a resume, the run's hold_policy>
-Unattended: <stage 3 only: "asked with Go" (default no); a yes means "the build continues to its end without a session: a dispatcher runs the lanes and headless paid sessions take the gate and replan decisions; it stops for a pause, a remote hold, a plan hold, the wave cap or two tries that made no progress"; on a resume, the saved setting>
+Unattended: <stage 3 only: "asked with Go" (default no); a yes means "the build continues to its end without a session: a dispatcher runs the lanes and headless paid sessions take the gate and replan decisions; it stops for a pause, a remote hold, a plan hold (under hold_policy ask), the wave cap or two tries that made no progress"; on a resume, the saved setting>
 Cost:   <what gets paid for: lanes × cycles, or "no paid lanes">
 Blocks: <failed preconditions; "none">
 ```

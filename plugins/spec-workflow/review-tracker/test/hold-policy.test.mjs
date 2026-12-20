@@ -133,16 +133,16 @@ test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSE
   assert.deepEqual(unsafeHold({ plan: { verdict: "MISSING" } }), ["no PLAN line"]);
 });
 
-test("set_hold_policy mid-run records who set it, answers the lane held now, and leaves a paused run paused", async () => {
+test("set_hold_policy mid-run records who set it, answers the lane held now, and ends the pause taken for that hold", async () => {
   const b = await build();
   assert.equal((await attest(b, `PLAN: DEVIATES — ${WHAT}`)).rec.lane_status, "held");
-  await call("pause_impl_run", { run_id: b.run_id, reason: `plan hold on ${b.laneId}` });
+  await call("pause_impl_run", { run_id: b.run_id, reason: `plan hold on ${b.laneId}: ${WHAT}` });
   const res = await call("set_hold_policy", { run_id: b.run_id, hold_policy: "auto_policy", by: "Sid", reason: "no stops on holds" });
   assert.equal(res.answered.length, 1);
   assert.equal(res.answered[0].rule, 1);
   assert.equal(b.lane().status, "checking");
-  assert.ok(b.state().pause, "still paused");
-  assert.match(res.next.join("\n"), /unpause_impl_run/);
+  assert.equal(res.unpaused, true);
+  assert.equal(b.state().pause ?? null, null);
   assert.ok(b.state().events.some((e) => /hold policy set to auto_policy \(was ask\) by Sid: no stops on holds/.test(e.what ?? e)));
   const st = await call("impl_status", { run_id: b.run_id });
   assert.equal(st.hold_policy, "auto_policy");

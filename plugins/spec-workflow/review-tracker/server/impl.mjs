@@ -8159,15 +8159,19 @@ export function registerImplTools(tools, H) {
       const planAdherence = s.plan_adherence === true;
       let planHit = null;
       let planRated = null;
+      let planLines = 0;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
           const m = raw.trim().match(PLAN_RE);
           if (m) {
             planHit = m;
+            planLines++;
             planRated = holdPolicyOf(s) === "auto_policy" ? raw.trim().match(PLAN_RATED_RE) : null;
           }
         }
       }
+      // a rating counts only from the one PLAN line of the attestation: two or more make it unrated (rule 3 on the last iteration)
+      if (planLines > 1) planRated = null;
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
       if (flagReattest || planReattest) {
@@ -8336,7 +8340,7 @@ export function registerImplTools(tools, H) {
             at: H.nowIso(),
             ...(plan?.severity ? { severity: plan.severity } : {}),
             // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
-            ...(unsafeHold({ plan, problems, unanswered, contradiction }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction }) } : {}),
+            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction }) } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
@@ -10562,7 +10566,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules. Recorded in impl_status.hold_policy_note and the event log with who set it. It never unpauses a run: next names unpause_impl_run when the run is paused.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules, and ends a pause taken for one of those holds (reason 'plan hold on <lane>: ...') once no lane is held; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -10586,12 +10590,21 @@ export function registerImplTools(tools, H) {
       const answered = [];
       if (params.hold_policy === "auto_policy")
         for (const lane of s.lanes.filter((l) => l.status === "held" && l.plan_hold)) answered.push(answerHoldByPolicy(s, lane, taskOf(s, lane.task_id)).answered);
+      // a pause taken for a plan hold (the dispatcher's or spec-ralph's "plan hold on <lane>: ...") ends with the hold; any other pause stays
+      let unpaused = false;
+      const holdPause = /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "");
+      if (holdPause && answered.some((a) => a.lane_id === holdPause[1]) && !s.lanes.some((l) => l.status === "held")) {
+        const window = RT.clearPause(s, H.nowIso());
+        H.pushEvent(s, `run unpaused: the plan hold it was paused for (${window.reason}) was answered by hold_policy auto_policy`);
+        unpaused = true;
+      }
       H.saveRun(s);
       return {
         run_id: s.run_id,
         hold_policy: s.hold_policy,
         hold_policy_note: s.hold_policy_note,
         ...(answered.length ? { answered } : {}),
+        ...(unpaused ? { unpaused: true } : {}),
         ...(s.pause ? { paused: true, next: nextWithPause(s) } : {}),
       };
     },
