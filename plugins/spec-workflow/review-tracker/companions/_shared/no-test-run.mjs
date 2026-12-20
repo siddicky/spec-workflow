@@ -21,7 +21,7 @@ export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
 export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
-const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"]);
+const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--env-file-if-exists", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"]);
 // what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
 const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout)$/;
@@ -103,6 +103,8 @@ function words(segment) {
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
+  // a command substitution among the test runner's arguments can supply any list of files: it is never a named file
+  if (/(?:^|[\s(/])node(?:js)?\s[^;&|\n]*--test\b[^;&|\n]*(?:\$\(|`)/.test(command)) return "node --test takes its file list from a command substitution";
   // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not
   // a backslash before a newline continues the line: the two lines are one command
   for (const raw of command.replaceAll("\\\n", " ").split(/\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&])/)) {
@@ -131,7 +133,7 @@ export function blockedReason(command, cwd = process.cwd()) {
     if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");
     if (at < 0) continue;
-    if (!w.slice(0, at).some((x) => /(^|\/)node$/.test(x))) continue;
+    if (!w.slice(0, at).some((x) => /(^|\/)node(?:js)?$/.test(x))) continue;
     const files = [];
     for (let i = at + 1; i < w.length; i++) {
       const x = w[i];
