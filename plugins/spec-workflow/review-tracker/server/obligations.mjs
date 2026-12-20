@@ -1,5 +1,6 @@
 const RECEIPT_PREFIX = "receipt:";
 const RECEIPT_HEAD_RULE = { ok: false, fallback: "receipt evidence counts only at the head it was taken at" };
+const ORACLE_HEAD_RULE = "reference oracle evidence counts only at the head it was taken at";
 
 const checkOk = (row) => row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
 
@@ -264,6 +265,58 @@ function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
   return { evidence, results, missing, entryCount: seen.size };
 }
 
+function oracleRowProblem(ac, oracle, row, headSha) {
+  const facts = row.oracle;
+  if (!facts || typeof facts !== "object") return `reference oracle ${ac}: check row has no oracle facts`;
+  if (facts.ac !== ac || facts.pass !== true || !oracle.digest || facts.oracle_digest !== oracle.digest) {
+    return `reference oracle ${ac}: no row of this oracle at the frozen digest`;
+  }
+  if (facts.head !== headSha) return `reference oracle ${ac}: row ran at ${facts.head}, not at ${headSha}`;
+  return null;
+}
+
+function oracleCredit(def, oracle, { results, evidence, mergeList, head }) {
+  const ac = def.oracle;
+  const uncredited = { ...def, evidence_class: null, revision: null, evidence };
+  if (!head || results.some((r) => r.revision !== head)) {
+    const oldest = oldestRevision(results);
+    return {
+      ...def,
+      status: "stale",
+      evidence_class: "machine",
+      revision: oldest,
+      evidence,
+      reason: head ? `last verified at ${oldest ?? "unknown"}, current head is ${head}` : `last verified at ${oldest ?? "unknown"}`,
+      head_rule: ORACLE_HEAD_RULE,
+    };
+  }
+  const found = oracle.cmd ? latestRowsForCmd(mergeList, oracle.cmd) : null;
+  if (!found || found.merge.head_sha !== head) {
+    return { ...uncredited, status: "pending", reason: `no tracker-run result yet (for ${oracle.cmd ?? `the check of ${ac}`})` };
+  }
+  const failed = found.rows.find((row) => classifyRow(row) !== "pass");
+  if (failed) {
+    return { ...def, status: "violated", evidence_class: "machine", revision: head, evidence, reason: rowFailureReason(oracle.cmd, failed) };
+  }
+  for (const row of found.rows) {
+    const problem = oracleRowProblem(ac, oracle, row, found.merge.head_sha);
+    if (problem) return { ...uncredited, status: "blocked", reason: problem };
+  }
+  const newest = found.rows.at(-1).oracle;
+  return {
+    ...def,
+    status: "satisfied",
+    evidence_class: "machine",
+    revision: head,
+    evidence,
+    reason: null,
+    evidence_method: "property_tested",
+    cases: newest.cases,
+    seed: newest.seed,
+    oracle_digest: newest.oracle_digest,
+  };
+}
+
 export function obligationStatuses({
   obligations = [],
   merges = [],
@@ -273,6 +326,7 @@ export function obligationStatuses({
   receipts = null,
   reviewHeads = null,
   assumptionStatus = null,
+  oracles = null,
 } = {}) {
   const mergeList = Array.isArray(merges) ? merges : [];
   const head = currentHead ?? null;
@@ -305,6 +359,18 @@ export function obligationStatuses({
 
     if ((def.verify ?? "machine") === "review") {
       return reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence });
+    }
+
+    const oracle = def.oracle ? mapGet(oracles, def.oracle) ?? null : null;
+    if (def.oracle && !oracle?.frozen) {
+      return {
+        ...def,
+        status: "pending",
+        evidence_class: null,
+        revision: null,
+        evidence,
+        reason: `reference oracle ${def.oracle} not landed`,
+      };
     }
 
     if (entryCount === 0) {
@@ -352,6 +418,8 @@ export function obligationStatuses({
         reason: `no tracker-run result yet (for ${missing.join(", ")})`,
       };
     }
+
+    if (def.oracle) return oracleCredit(def, oracle, { results, evidence, mergeList, head });
 
     if (head && results.every((r) => r.revision === head)) {
       return {
