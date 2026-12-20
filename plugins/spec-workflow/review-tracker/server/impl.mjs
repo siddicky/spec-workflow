@@ -8163,10 +8163,10 @@ export function registerImplTools(tools, H) {
       const flagAnswers = new Map(); // every answer given per id: two different ones make the flag conflicting (auto_policy)
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(FLAG_RE);
-        if (m) {
-          said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
-          (flagAnswers.get(m[1].toUpperCase()) ?? flagAnswers.set(m[1].toUpperCase(), new Set()).get(m[1].toUpperCase())).add(m[2].toUpperCase());
-        }
+        if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
+        // every answer, however the line is listed (`1. FLAG J-1: PROBLEM`), counts toward a conflict on auto runs
+        const any = m ?? raw.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").match(FLAG_RE);
+        if (any) (flagAnswers.get(any[1].toUpperCase()) ?? flagAnswers.set(any[1].toUpperCase(), new Set()).get(any[1].toUpperCase())).add(any[2].toUpperCase());
       }
       const conflictingFlags = [...flagAnswers].filter(([, set]) => set.size > 1).map(([id]) => id);
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
