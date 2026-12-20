@@ -26,12 +26,36 @@ const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pa
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
 const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo)$/;
 // the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
+// shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
+const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
+// shell options that take the next word as their value (`bash -o pipefail x`)
+const SHELL_VALUE_OPTS = /^[-+]o$|^--(?:rcfile|init-file)$/;
 function program(w) {
   const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
   let k = 0;
-  while (k < w.length && (/^\w+=/.test(w[k]) || WRAPPERS.test(base(w[k])))) k++;
-  if (k < w.length && SHELLS.test(base(w[k]))) for (k++; k < w.length && w[k].startsWith("-"); k++);
+  let inShell = false;
+  for (; k < w.length; k++) {
+    const x = w[k];
+    if (/^\w+=/.test(x) || KEYWORDS.test(x) || WRAPPERS.test(base(x))) continue;
+    if (SHELLS.test(base(x))) { inShell = true; continue; }
+    if (x.startsWith("-") || (inShell && x.startsWith("+"))) { if (inShell && SHELL_VALUE_OPTS.test(x)) k++; continue; }
+    break;
+  }
   return k < w.length ? w[k].replace(/^\(+|\)+$/g, "") : null;
+}
+// `bash [options] -c '<command>'`: the command string, or null
+function shellString(w) {
+  for (let i = 0; i < w.length; i++) {
+    if (!SHELLS.test(path.basename(w[i]))) continue;
+    let c = false;
+    for (let k = i + 1; k < w.length; k++) {
+      const x = w[k];
+      if (SHELL_VALUE_OPTS.test(x)) { k++; continue; }
+      if (/^[-+][a-z]+$/i.test(x)) { if (/^-[a-z]*c/i.test(x)) c = true; continue; }
+      return c ? x : null;
+    }
+  }
+  return null;
 }
 const TEST_FILE = /\.(test|spec)\.(m|c)?jsx?$|^.+\/test-.+\.mjs$/;
 export const MAX_FILES = 15;
@@ -80,10 +104,10 @@ export function blockedReason(command, cwd = process.cwd()) {
     }
     if (/(^|\/)run-all\.sh$/.test(program(w) ?? "")) return "run-all.sh runs the whole suite";
     // `bash -lc '<command>'`: the command string is checked by the same rules
-    const sh = w.findIndex((x, i) => SHELLS.test(path.basename(x)) && /^-[a-z]*c[a-z]*$/i.test(w[i + 1] ?? ""));
-    if (sh >= 0 && w[sh + 2] !== undefined) {
-      const inner = blockedReason(w[sh + 2], dir);
-      if (inner) return inner;
+    const inner = shellString(w);
+    if (inner !== null) {
+      const why = blockedReason(inner, dir);
+      if (why) return why;
     }
     if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");

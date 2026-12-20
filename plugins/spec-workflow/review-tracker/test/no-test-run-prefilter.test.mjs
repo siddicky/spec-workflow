@@ -151,6 +151,8 @@ test("a redirection touching its word, or a shell -c string, does not hide a sui
   refusedWith("bash -lc 'node --test'", /no test file/);
   refusedWith("(node --test)", /no test file/);
   refusedWith("true & ./run-all.sh", /run-all\.sh runs the whole suite/);
+  for (const c of ["bash -o pipefail test/run-all.sh", "env -i bash test/run-all.sh", "if true; then ./test/run-all.sh; fi"]) refusedWith(c, /run-all\.sh runs the whole suite/);
+  refusedWith("bash -e -c 'node --test'", /no test file/);
 });
 
 test("2>&1 before a named file does not swallow the file", () => {
