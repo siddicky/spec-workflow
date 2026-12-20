@@ -50,7 +50,8 @@ function words(segment) {
   for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
     if (m[3] === undefined) { out.push(m[1] ?? m[2]); continue; }
     // a redirection that touches its word (`--test>log`, `run-all.sh>out`) is split off, so the hook sees both
-    const bare = m[3].replaceAll(/["'`\\]/g, "");
+    // a subshell's parentheses are not part of the word: `(node --test)` runs node
+    const bare = m[3].replaceAll(/["'`\\]/g, "").replace(/^\(+|\)+$/g, "");
     const split = /^(.*?[^\d<>&])((?:\d*|&)[<>].*)$/.exec(bare);
     out.push(...(split ? [split[1], split[2]] : [bare]));
   }
@@ -60,7 +61,8 @@ function words(segment) {
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
-  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`/)) {
+  // a lone `&` ends a command too (`true & run-all.sh`); the `&` of `2>&1` and `&>log` does not
+  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`|(?<![>&\d])&(?![>&])/)) {
     const segment = raw.trim();
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
@@ -72,7 +74,7 @@ export function blockedReason(command, cwd = process.cwd()) {
     const all = words(segment);
     for (let i = 0; i < all.length; i++) {
       const x = all[i];
-      if (/^\d*(?:>>?|<)&?\d*$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
+      if (/^\d*(?:>>?|<)$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
       if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
       w.push(x);
     }

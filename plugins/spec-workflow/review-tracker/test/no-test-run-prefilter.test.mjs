@@ -149,6 +149,12 @@ test("a redirection touching its word, or a shell -c string, does not hide a sui
   refusedWith("node --test>/tmp/x.log", /no test file/);
   refusedWith("./test/run-all.sh>/tmp/x.log", /run-all\.sh runs the whole suite/);
   refusedWith("bash -lc 'node --test'", /no test file/);
+  refusedWith("(node --test)", /no test file/);
+  refusedWith("true & ./run-all.sh", /run-all\.sh runs the whole suite/);
+});
+
+test("2>&1 before a named file does not swallow the file", () => {
+  assert.equal(hook(NO_TEST_RUN_HOOK, event("node --test 2>&1 a.test.mjs")).status, 0);
 });
 
 test("node --test naming more than 15 test files is refused", () => {
