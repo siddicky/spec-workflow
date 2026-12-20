@@ -36,7 +36,7 @@ Plan review r-03356cb7 cycle 1 amended the approved spec under Sid's standing in
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/rattle-lessons` (local integration branch of this work; S1 merged; 0 behind its base) | `147d09a1` |
+| repo | `feat/rattle-lessons` (local integration branch of this work; S1 merged; 0 behind its base) | `147d09a1acc58a3619df3b4d2b21fc785b3ee8d7` |
 
 ## Build precondition
 
@@ -237,3 +237,4 @@ Steps 2 and 3 are pure modules with their own test files; the ACs they serve are
 - Spec amendments: written into the spec at approval (status line notes it).
 - Known issues: `.claude/specs/evidence-ledger.known-issues.md`, 5 open (KI-26..KI-30) and KI-25 dropped (fixed before ship by F-024).
 - Post-approval edit (unreviewed, 2026-12-19): P-5.8's `./fixtures` variant now says the script reads `data.json` inside a directory argument (a script reading the directory itself would fail with EISDIR before the carry rule is reached).
+- Post-approval edit (unreviewed, 2026-12-19): the Research bases commit is written as the full SHA (the build preflight needs it).
