@@ -87,16 +87,22 @@ Write `.claude/specs/<slug>.md` under the project root (create the directory; if
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
 ## Unconfirmed assumptions
+## Assumptions
+```assumptions
+A-1:
+  claim: "<an environmental fact the ACs rely on>"
+  check: "<optional command that exits 0 while the claim holds>"
+```
 ## Acceptance criteria
 AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor)
 ```contract
 ac: AC-1
 requires:
-  R1: <precondition>
+  R1: "<precondition>"
 ensures:
-  E1: <observable postcondition>
+  E1: "<observable postcondition>"
 invariants:
-  I1: <invariant that stays true>
+  I1: "<invariant that stays true>"
 assumes:
   - A-1
 verify: {E1: review} # optional; omit for machine-checked clauses
@@ -114,7 +120,7 @@ Score X%, threshold Y% (source: flag | default). Weight changes: ...
 ## Challenge mode
 ````
 
-Write "None" for an empty section; never invent content to fill one. Every Locked decision traces to a round or a `verified:` line. Every AC gets a fenced `contract` block directly beneath it (`ac`, `requires`, `ensures`, `invariants`, `assumes`, and optional `verify: {E1: review}` when a clause is settled by reviewer judgment instead of a machine check); clause ids are `R<n>` for `requires`, `E<n>` for `ensures`, and `I<n>` for `invariants`.
+Write "None" for an empty section; never invent content to fill one. Every Locked decision traces to a round or a `verified:` line. Every AC gets a fenced `contract` block directly beneath it (`ac`, `requires`, `ensures`, `invariants`, `assumes`, and optional `verify: {E1: review}` when a clause is settled by reviewer judgment instead of a machine check); clause ids are `R<n>` for `requires`, `E<n>` for `ensures`, and `I<n>` for `invariants`. Each `A-<n>` id a contract lists in `assumes` should have an entry in the `## Assumptions` section's one fenced `assumptions` block: `claim` (required) states the fact, and `check` (optional) is a command the build runs at every wave merge on the merged head; its result alone makes the assumption `validated` or `violated`, and a violated assumption blocks the obligations that assume it. An id with no entry is reported `undefined` and only warned about. Write clause and claim texts double-quoted (`E1: "no duplicates"`, `claim: "..."`), so a colon or `#` in the text does not break the YAML. With no assumptions, write "None" under the heading and leave the block out.
 
 ## 5. Approval gate
 
