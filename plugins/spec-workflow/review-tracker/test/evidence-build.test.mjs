@@ -408,6 +408,27 @@ test("P-5.9 a receipt from an older merge takes the head rule even when no later
   assert.equal(ob.head_rule, "receipt evidence counts only at the head it was taken at");
 });
 
+test("P-5.9 a checker with a receipt stays stale under the head rule through impl_status, and complete is refused naming it", async () => {
+  const { run, m1, ob: built } = await receiptBuild("p59-receipt-command", "mkdir -p docs && echo x > docs/x.md");
+  const [command] = built.checker.filter((entry) => !entry.startsWith("receipt:"));
+  assert.deepEqual(built.checker, [command, "receipt:AC-2"]);
+  const st2 = editState(run, (st) => withoutRowsFor(st.waves[1].merge, command));
+  assert.ok(
+    !st2.waves[1].merge.changed_paths.some((p) => built.dependency_set.includes(p)),
+    JSON.stringify([st2.waves[1].merge.changed_paths, built.dependency_set]),
+  );
+
+  const ob = obligation(await status(run), "AC-2.E1");
+  assert.equal(ob.status, "stale");
+  assert.equal(ob.revision, m1.head_sha);
+  assert.notEqual(ob.carried, true);
+  assert.equal(ob.head_rule, "receipt evidence counts only at the head it was taken at");
+
+  const err = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
+  assert.match(err, /contract obligations outstanding: /);
+  assert.match(err, /AC-2\.E1 \(stale\)/);
+});
+
 function reviewBuild(label, { step2Files = ["src/a.mjs"], ac2Cmd = "grep -q two src/a.mjs" } = {}) {
   return newBuild(label, {
     steps: [
