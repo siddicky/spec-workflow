@@ -190,7 +190,17 @@ function splitCommands(command) {
     cur += ch;
   }
   out.push({ segment: cur, sep: null });
+  out.unbalanced = q !== null;
   return out;
+}
+
+// The one fail-safe rule, instead of a case per spelling: a command the hook cannot read cleanly (a heredoc, a command
+// substitution, a backtick, ANSI-C `$'...'` quoting, eval, an unbalanced quote) that mentions a test runner is refused.
+// "Mentions" is a subset of what the sh prefilter sends to Node, so the prefilter never skips such a command.
+const UNCLEAR = /<<|\$\(|`|\$'|\beval\b/;
+function mentionsRunner(command) {
+  const t = command.replace(/["'`\\]/g, "");
+  return /\bnode(?:js)?\b.*--test\b/.test(t) || (/node-tests\.sh/.test(t) && /--all/.test(t)) || /run-all\.sh|ordinary-suite\.sh/.test(t);
 }
 
 // why `command` is refused, or null
@@ -198,7 +208,10 @@ export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
-  for (const part of splitCommands(command)) {
+  const parts = splitCommands(command);
+  if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
+    return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
+  for (const part of parts) {
     const segment = part.segment.trim();
     // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
     // messages and heredocs, which the hook also reads
