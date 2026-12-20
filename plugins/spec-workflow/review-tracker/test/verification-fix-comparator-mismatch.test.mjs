@@ -92,6 +92,7 @@ test("P-6.1 a fix check gets no delta credit from a comparator-mismatched baseli
     already: [],
     conflicts: [],
     errors: [],
+    changed_paths: [],
     check_contract_version: 1,
     baseline: [{
       ...baseline,

@@ -113,7 +113,7 @@ async function judgeBoth(c) {
     // a baseline row as the runner writes it now (the comparator and the log's digest), or as an older runner wrote it
     const baselineExtra = shape.shape === "older" ? () => ({})
       : (file) => ({ comparator: shape.comparator ?? 1, digest: crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex") });
-    realign.write(a.result_path, { wave: 1, base_sha: sha, head_sha: sha, merged: [], already: [], conflicts: [], errors: [],
+    realign.write(a.result_path, { wave: 1, base_sha: sha, head_sha: sha, merged: [], already: [], conflicts: [], errors: [], changed_paths: [],
       baseline: [hostRow("baseline-1.log", base, baseEnvironment, baselineExtra)], verification: [hostRow("candidate-1.log", cand, candidateEnvironment)], merge_checks: [], local_checks: [] });
     const recorded = await call("record_wave_merge", { run_id: build.run_id });
     const state = realign.read(build.state_file);
