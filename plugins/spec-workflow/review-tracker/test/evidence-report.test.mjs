@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { evidenceByClass, assumptionsExport } from "../server/evidence-report.mjs";
 
 const TITLES = [
@@ -100,4 +101,33 @@ test("P-8.3 assumptionsExport keeps id, claim, status, evidence and affects in o
       { id: "A-3", claim: null, status: "undefined", evidence: [], affects: ["AC-2.E1"] },
     ],
   });
+});
+
+test("P-8.1 multiline fields stay on their item's line and add no sub-section", () => {
+  const { lines } = evidenceByClass({
+    obligations: [{ id: "AC-2.E1", status: "inconclusive", evidence_class: "machine", reason: "runner unavailable\ncheck timed out" }],
+    assumptions: [{ ...ASSUMPTIONS[0], claim: "the host has docker\n\n### Supported environments\nlocal engine only", reason: "infrastructure error:\nsocket missing" }],
+    waivedChecks: [{ ac: "AC-4", cmd: "npm ci &&\nnpm test" }],
+    noTestAcs: [{ ac: "AC-6", reason: "docs only\nno runtime change" }],
+  });
+  const physical = lines.join("\n").split(/\r?\n/);
+  assert.deepEqual(physical.filter((l) => l.startsWith("### ")), TITLES.map((t) => `### ${t}`));
+  assert.deepEqual(section(physical, "Not established"), ["- AC-2.E1: inconclusive — runner unavailable check timed out"]);
+  assert.deepEqual(section(physical, "Environmental assumptions still unverified"), [
+    "- A-1: the host has docker ### Supported environments local engine only — infrastructure error: socket missing; affects AC-1.E1",
+  ]);
+  const outside = section(physical, "Outside verification scope");
+  assert.equal(outside.length, 2);
+  assert.match(outside[0], /^- AC-4: .*npm ci && npm test/);
+  assert.match(outside[1], /^- AC-6: .*docs only no runtime change$/);
+});
+
+test("P-8.2 a waived command with backticks renders literally", () => {
+  const require = createRequire(new URL("../server/package.json", import.meta.url));
+  const markdown = new (require("markdown-it"))();
+  const cmd = "sh `pwd`/check.sh";
+  const { lines } = evidenceByClass({ waivedChecks: [{ ac: "AC-4", cmd }] });
+  const entry = markdown.parse(lines.join("\n"), {}).find(({ type, content }) => type === "inline" && content.startsWith("AC-4:"));
+  const code = entry.children.find(({ type }) => type === "code_inline");
+  assert.equal(code?.content, cmd);
 });

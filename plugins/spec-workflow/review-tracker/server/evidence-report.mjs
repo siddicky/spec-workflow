@@ -16,18 +16,29 @@ function bucketOf(obligation) {
   return "not_established";
 }
 
-const withReason = (head, reason) => (reason ? `${head} — ${reason}` : head);
-const affectsText = (affects) => `affects ${affects?.length ? affects.join(", ") : "none"}`;
+const oneLine = (text) => String(text).replace(/\s*[\r\n]\s*/g, " ");
+
+function codeSpan(text) {
+  const flat = oneLine(text);
+  const longestTickRun = Math.max(0, ...(flat.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longestTickRun + 1);
+  const needsPadding = flat.startsWith("`") || flat.endsWith("`") || (flat.startsWith(" ") && flat.endsWith(" ") && flat.trim() !== "");
+  const body = needsPadding ? ` ${flat} ` : flat;
+  return `${fence}${body}${fence}`;
+}
+
+const withReason = (head, reason) => (reason ? `${head} — ${oneLine(reason)}` : head);
+const affectsText = (affects) => `affects ${affects?.length ? affects.map(oneLine).join(", ") : "none"}`;
 
 function establishedLine(o) {
-  return `- ${o.id} (revision ${o.revision ?? "none"}${o.carried ? ", carried" : ""})`;
+  return `- ${oneLine(o.id)} (revision ${oneLine(o.revision ?? "none")}${o.carried ? ", carried" : ""})`;
 }
 
 function outsideScopeLine(item) {
-  if (item.kind === "waived_check") return `- ${item.ac ?? "check"}: waived check \`${item.cmd}\``;
-  if (item.kind === "attest_only") return `- ${item.task}: attest-only task`;
-  if (item.kind === "no_test") return withReason(`- ${item.ac}: no test`, item.reason);
-  return `- ${item.id}: undefined in the assumption registry; ${affectsText(item.affects)}`;
+  if (item.kind === "waived_check") return `- ${oneLine(item.ac ?? "check")}: waived check ${codeSpan(item.cmd)}`;
+  if (item.kind === "attest_only") return `- ${oneLine(item.task)}: attest-only task`;
+  if (item.kind === "no_test") return withReason(`- ${oneLine(item.ac)}: no test`, item.reason);
+  return `- ${oneLine(item.id)}: undefined in the assumption registry; ${affectsText(item.affects)}`;
 }
 
 /**
@@ -52,9 +63,9 @@ export function evidenceByClass({ obligations = [], assumptions = [], waivedChec
   const render = {
     machine: establishedLine,
     reviewer_judgment: establishedLine,
-    unverified_assumptions: (a) => `- ${withReason(`${a.id}: ${a.claim ?? "(no claim)"}`, a.reason)}; ${affectsText(a.affects)}`,
+    unverified_assumptions: (a) => `- ${withReason(`${oneLine(a.id)}: ${oneLine(a.claim ?? "(no claim)")}`, a.reason)}; ${affectsText(a.affects)}`,
     outside_scope: outsideScopeLine,
-    not_established: (o) => withReason(`- ${o.id}: ${o.status}`, o.reason),
+    not_established: (o) => withReason(`- ${oneLine(o.id)}: ${oneLine(o.status)}`, o.reason),
   };
   const lines = ["## Evidence by class"];
   for (const key of Object.keys(buckets)) {
