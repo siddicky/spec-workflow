@@ -133,39 +133,39 @@ export function validateReferenceOracles(entries, { steps = [], acRows = [] } = 
       if (!entryProblems.includes(problem)) entryProblems.push(problem);
     };
     const rows = rowsForAc.get(e.ac) ?? [];
-    const deliveringSteps = [...new Set(rows.flatMap((r) => r.steps ?? []))];
     const refStep = stepByNumber.get(e.step);
+    const countProblem = (delivering) => `${e.ac} has ${delivering.length} delivering steps (${delivering.join(", ")}); an oracle AC must have exactly one`;
 
     if (!rows.length) say(`${e.ac} is not in the AC trace table`);
     if (!refStep) say(`step ${e.step} does not exist`);
     else for (const file of e.files) if (!(refStep.files ?? []).includes(file)) say(`step ${e.step} does not list ${file} in Files:`);
 
-    if (deliveringSteps.includes(e.step)) say(`step ${e.step} delivers ${e.ac}; the reference step must not deliver it`);
     for (const other of acRows) {
       if (other.ac !== e.ac && other.steps?.includes(e.step)) say(`reference step ${e.step} delivers ${other.ac}; a reference step delivers no AC`);
     }
 
-    if (rows.length) {
-      const delivering = deliveringSteps.filter((m) => m !== e.step);
+    for (const row of rows) {
+      const rowSteps = [...new Set(row.steps ?? [])];
+      if (rowSteps.includes(e.step)) say(`step ${e.step} delivers ${e.ac}; the reference step must not deliver it`);
+      const delivering = rowSteps.filter((m) => m !== e.step);
       for (const m of delivering) {
         const step = stepByNumber.get(m);
         if (!step) continue;
         for (const file of e.files) if ((step.files ?? []).includes(file)) say(`step ${m} delivers ${e.ac} and lists reference file ${file}`);
         if (refStep && !(step.depends ?? []).includes(e.step)) say(`step ${m} delivers ${e.ac} and does not depend on step ${e.step}`);
       }
-      if (delivering.length !== 1) {
-        say(`${e.ac} has ${delivering.length} delivering steps (${delivering.join(", ")}); an oracle AC must have exactly one`);
-      }
-    }
-
-    for (const file of e.files) if (underCorpus(e.corpus, file)) say(`corpus ${e.corpus} overlaps reference file ${file}`);
-
-    for (const row of rows) {
+      if (delivering.length !== 1) say(countProblem(delivering));
       if (!harnessCommandOk(row.cmd, e.files)) {
         say(`check command must be exactly "node <harness>" or "python3 <harness>" with a reference file as the harness`);
       }
       if ((row.spans ?? []).some((span) => span !== row.cmd)) say("check cell must hold only the check command");
     }
+
+    const deliveringAcrossRows = [...new Set(rows.flatMap((r) => r.steps ?? []))].filter((m) => m !== e.step);
+    if (deliveringAcrossRows.length > 1) say(countProblem(deliveringAcrossRows));
+
+    for (const file of e.files) if (underCorpus(e.corpus, file)) say(`corpus ${e.corpus} overlaps reference file ${file}`);
+
     const commands = [...new Set(rows.map((r) => r.cmd).filter((cmd) => typeof cmd === "string"))];
     for (const cmd of commands) {
       const shared = oracleCommands.find((o) => o.cmd === cmd && o.ac !== e.ac);

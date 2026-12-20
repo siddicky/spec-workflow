@@ -273,6 +273,31 @@ test("a later trace row for an oracle AC does not hide problems in an earlier ro
   assert.deepEqual(validateReferenceOracles([ENTRY], { steps: STEPS, acRows: [{ ...ROWS[0], cmd: "npm test" }, ROWS[0]] }), [CMD_ERROR]);
 });
 
+test("every trace row of an oracle AC needs exactly one delivering step, whatever the row order", () => {
+  const steps = [...STEPS, { n: 4, files: ["src/other.mjs"], depends: [2] }];
+  const mergeOnly = { ...ROWS[0], steps: [] };
+  const twoSteps = { ...ROWS[0], steps: [3, 4] };
+  for (const acRows of [[mergeOnly, ROWS[0]], [ROWS[0], mergeOnly]]) {
+    assert.deepEqual(validateReferenceOracles([ENTRY], { steps, acRows }), [
+      "reference oracle AC-4: AC-4 has 0 delivering steps (); an oracle AC must have exactly one",
+    ]);
+  }
+  for (const acRows of [[twoSteps, ROWS[0]], [ROWS[0], twoSteps]]) {
+    assert.deepEqual(validateReferenceOracles([ENTRY], { steps, acRows }), [
+      "reference oracle AC-4: AC-4 has 2 delivering steps (3, 4); an oracle AC must have exactly one",
+    ]);
+  }
+});
+
+test("each trace row's delivering step is checked for its dependency and reference files", () => {
+  const steps = [...STEPS, { n: 5, files: [REF], depends: [] }];
+  for (const acRows of [[{ ...ROWS[0], steps: [5] }, ROWS[0]], [ROWS[0], { ...ROWS[0], steps: [5] }]]) {
+    const problems = validateReferenceOracles([ENTRY], { steps, acRows });
+    assert.ok(problems.includes(`reference oracle AC-4: step 5 delivers AC-4 and lists reference file ${REF}`), JSON.stringify(problems));
+    assert.ok(problems.includes("reference oracle AC-4: step 5 delivers AC-4 and does not depend on step 2"), JSON.stringify(problems));
+  }
+});
+
 test("corpus overlap compares normalized directory spellings", () => {
   for (const corpus of ["src/ref/", "./src/ref/", "src/./ref/", "src//ref/"]) {
     assert.deepEqual(validateReferenceOracles([{ ...ENTRY, corpus }], { steps: STEPS, acRows: ROWS }), [
