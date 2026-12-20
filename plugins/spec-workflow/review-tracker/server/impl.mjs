@@ -10600,9 +10600,9 @@ export function registerImplTools(tools, H) {
       // new policy, whoever answered that hold; any other pause stays
       let unpaused = false;
       const holdPause = /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "");
-      if (holdPause && !s.lanes.some((l) => l.status === "held")) {
+      if (params.hold_policy === "auto_policy" && holdPause && !s.lanes.some((l) => l.status === "held")) {
         const window = RT.clearPause(s, H.nowIso());
-        H.pushEvent(s, `run unpaused: the plan hold it was paused for (${window.reason}) was answered by hold_policy auto_policy`);
+        H.pushEvent(s, `run unpaused by set_hold_policy auto_policy: no lane is held (paused for: ${window.reason})`);
         unpaused = true;
       }
       H.saveRun(s);
