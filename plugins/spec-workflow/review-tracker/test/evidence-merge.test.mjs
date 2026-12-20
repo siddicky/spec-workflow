@@ -140,7 +140,7 @@ test("P-4.2 a failing assumption check is recorded as its own row, leaves the ru
   assert.equal(merge.assumption_checks.length, 1);
   assert.equal(merge.assumption_checks[0].assumption, "A-1");
   assert.equal(merge.assumption_checks[0].cmd, check);
-  assert.notEqual(merge.assumption_checks[0].exit, 0);
+  assert.equal(merge.assumption_checks[0].exit, 1);
   assert.equal(st.tasks.filter((t) => t.source === "verification").length, 0);
 
   const manifest = read(st.waves[0].merge_assigned.manifest_file);

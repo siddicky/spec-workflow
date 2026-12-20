@@ -847,7 +847,8 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
     }
     const out = new Set([...conflicts, ...errors].map((x) => s.lanes.find((l) => l.branch === x.branch)?.task_id));
     const head = merged.length ? `h${++headN}` : w.base_sha;
-    if (merged.length) B.setDiff(head, r.chance(0.2) ? "400\t20\tsrc/big.py" : "12\t3\tsrc/x.py");
+    const diff = merged.length ? (r.chance(0.2) ? "400\t20\tsrc/big.py" : "12\t3\tsrc/x.py") : null;
+    if (diff) B.setDiff(head, diff);
     // a check of a task whose branch stayed out fails (its code is not there); otherwise a check fails now and then
     const row = (c) => ({ ...c, exit: out.has(c.held_by ?? c.task_id) || r.chance(trouble * 0.08) ? 1 : 0, log: "/dev/null" });
     const verification = man.checks.verification.map((c) => ({ cmd: c.cmd, exit: 0, log: "/dev/null" }));
@@ -860,6 +861,7 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
         base_sha: w.base_sha,
         head_sha: head,
         merged,
+        changed_paths: diff ? [diff.split("\t")[2]] : [],
         already: [],
         conflicts,
         errors,
