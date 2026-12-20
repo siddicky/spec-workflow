@@ -79,7 +79,7 @@ for l in $LID $LID2; do
 done
 git -C $R checkout -q -b w1side; mkdir -p $R/src; print 'def a(): return 1' > $R/src/a.py; print 'def b(): return 2' > $R/src/b.py; git -C $R add -A; git -C $R commit -qm w1; H1=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H1 '{wave:1,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H1 '{wave:1,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}"); GATE_ID=$(print -r -- "$G" | jq -r .gate_run_id)
 check "2 changed lines: light gate" '"scope": "light"' "$G"
@@ -98,7 +98,7 @@ jq -n --arg h $H2 '{iter:1,executor_exit:0,committed:true,base_sha:"b",head_sha:
 rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}" >/dev/null
 at=$(rt assign_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}"); print "ATTEST T-3: FIXED — evidence" > $(print -r -- "$at" | jq -r .output_file); rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}" >/dev/null
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H2 '{wave:2,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H2 '{wave:2,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "200 changed lines: full gate" '"scope": "full"' "$G"
@@ -126,7 +126,7 @@ rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}" >/dev/nul
 at=$(rt assign_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}"); print "ATTEST $FT: FIXED — evidence" > $(print -r -- "$at" | jq -r .output_file)
 check "the gate-finding task is done" '"task_status": "done"' "$(rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}")"
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H3 '{wave:3,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H3 '{wave:3,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "a done gate-finding task and a small diff: light gate" '"scope": "light"' "$G"
