@@ -238,7 +238,10 @@ export function blockedReason(command, cwd = process.cwd()) {
     if (/(^|\/)run-all\.sh$/.test(prog)) return "run-all.sh runs the whole suite";
     if (/(^|\/)ordinary-suite\.sh$/.test(prog)) return "ordinary-suite.sh runs the whole suite";
     // `bash -lc '<command>'`: the command string is checked by the same rules
-    const inner = shellString(w);
+    // `npx -c '<command>'`, `npm exec --call '<command>'`: the command string is checked like a shell's
+    const k = launcher(w);
+    const pm = /^(?:npx|pnpx|bunx|npm|pnpm)$/.test(path.basename(w[k] ?? "")) ? w.findIndex((x, i) => i > k && /^(?:-c|--call)$/.test(x)) : -1;
+    const inner = pm >= 0 && w[pm + 1] !== undefined ? w[pm + 1] : shellString(w);
     if (inner !== null) {
       const why = blockedReason(inner, dir);
       if (why) return why;

@@ -150,11 +150,12 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN ADHERENCE — the pin was bypassed`,
     `PLAN: FOLLOWS\n1. PLAN ADHERENCE: DEVIATES FAILS-OPEN — the required check was bypassed`,
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. plan adherence — the pin was bypassed`,
+    { text: `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`, stance: "FIXED-ish" },
     `ATTEST T1: NOT-FIXED\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {
     const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-    const { rec } = await attest(b, text);
+    const { rec } = typeof text === "string" ? await attest(b, text) : await attest(b, text.text, text.stance);
     assert.equal(rec.plan_hold_answer?.rule, 3, `${JSON.stringify(text)}: ${JSON.stringify(rec)}`);
     assert.equal(rec.task_status, "returned");
   }
