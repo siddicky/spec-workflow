@@ -435,8 +435,9 @@ const matchRated = (line) => {
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
-export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null }) {
+export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, conflicting = [] }) {
   return [
+    ...conflicting.map((id) => `FLAG ${id} answered both OK and PROBLEM`),
     ...(plan?.verdict === "MISSING" ? ["no PLAN line"] : []),
     ...(plan?.verdict === "DEVIATES" && !plan.severity ? ["no FAILS-CLOSED rating"] : []),
     ...problems.map((f) => `FLAG ${f.id} answered PROBLEM`),
@@ -8159,10 +8160,15 @@ export function registerImplTools(tools, H) {
       if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
       // one answer per test-integrity flag; the last line for an id wins
       const said = new Map();
+      const flagAnswers = new Map(); // every answer given per id: two different ones make the flag conflicting (auto_policy)
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(FLAG_RE);
-        if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
+        if (m) {
+          said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
+          (flagAnswers.get(m[1].toUpperCase()) ?? flagAnswers.set(m[1].toUpperCase(), new Set()).get(m[1].toUpperCase())).add(m[2].toUpperCase());
+        }
       }
+      const conflictingFlags = [...flagAnswers].filter(([, set]) => set.size > 1).map(([id]) => id);
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
       const planAdherence = s.plan_adherence === true;
@@ -8172,7 +8178,8 @@ export function registerImplTools(tools, H) {
       let lastDeviates = null;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
-          if (/^PLAN:/i.test(raw.trim())) planLines++;
+          // every PLAN line, bare or wrapped in list or quote marks, counts toward ambiguity; only a bare one is read
+          if (/^[-*>`\s]*PLAN:/i.test(raw.trim())) planLines++;
           const m = raw.trim().match(PLAN_RE);
           if (m) {
             planHit = m;
@@ -8355,7 +8362,7 @@ export function registerImplTools(tools, H) {
             at: H.nowIso(),
             ...(plan?.severity ? { severity: plan.severity } : {}),
             // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
-            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction }) } : {}),
+            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction, conflicting: conflictingFlags }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction, conflicting: conflictingFlags }) } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
