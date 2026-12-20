@@ -1,0 +1,12 @@
+# Known issues: evidence-ledger
+
+Edge cases the plan review rated EDGE and shipped with. Each fires only in a case the spec does not call routine. If one shows up, say what you saw and it becomes a small fix spec.
+
+| KI | From | Trigger | Signal in production | Fix if it happens | Status |
+|---|---|---|---|---|---|
+| KI-25 | plan F-003 (r-03356cb7) | A stale review obligation whose code needs no change. | n/a | Superseded in review by F-024: an operator `resolve_task accepted` on the re-judge task counts as a review revision once its branch is in a recorded merge. | dropped 2026-12-19: fixed before ship (F-024) |
+| KI-26 | plan F-026 (r-03356cb7) | Preflight baseline of a combined AC check that names a test file a later step creates. | A `vacuous_on_base` plan-defect entry naming `evidence-build.test.mjs` in the report. | None needed in code: the harness already fails the check until the file exists. Ignore the entry, or split the AC check. | open |
+| KI-27 | plan F-030 (r-03356cb7) | An assumption check fails at the final wave's merge and the operator fixes the environment. | `complete` refused with `assumption A-n violated` and `impl_status.next` offers no rerun. | Add a hint naming `retry_wave_verification`, or allow a merge-only wave while an assumption is violated. | open |
+| KI-28 | plan F-035 (r-03356cb7) | An assumption check `c1` fails at a merge, an approved change to `c2` runs at the next merge, then the operator approves restoring `c1` before another merge. | `assumption A-n violated` at a head where `c1` never ran (its evidence row names an older `head_sha`). | Test the row's head before reading pass/fail: an older head gives `unverified`, `last checked at <head>`. | open |
+| KI-29 | plan F-037 (r-03356cb7) | A receipt procedure declared as a shell string (`["sh","-c","node scripts/probe.mjs fixtures/r.json"]`) or with absolute paths, whose named file changes in a later merge. | A receipt-backed obligation shows `carried: true` after a merge whose `changed_paths` lists a file named inside its argv string. | Empty the dependency set (head rule) when an argv word contains whitespace or starts with `/`. | open |
+| KI-30 | plan F-038 (r-03356cb7) | Re-judging a stale review clause on a runtime build: the no-change re-judge task has no verified receipt for its claim. | `resolve_task accepted` answers `holds no verified container receipt for T-n`. | Give the re-judge task the AC's runtime check, or exempt an empty-diff re-judge row; pin it on a runtime build. | open |
