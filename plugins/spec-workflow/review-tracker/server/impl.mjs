@@ -11802,12 +11802,17 @@ export function registerImplTools(tools, H) {
         md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
+    const ledger = withCallScope(() => ({
+      obligations: s.contract_warning ? [] : contractStatuses(s),
+      assumptions: contractAssumptionStatuses(s),
+      revision: currentIntegrationHead(s),
+    }));
     if (s.contract || s.contract_warning) {
       md.push("", "## Contract obligations", "");
       if (s.contract_warning) {
         md.push(`- warning: ${s.contract_warning}`);
       } else {
-        const obs = withCallScope(() => contractStatuses(s));
+        const obs = ledger.obligations;
         if (!obs.length) md.push("none");
         else {
           for (const o of obs) {
@@ -11816,16 +11821,11 @@ export function registerImplTools(tools, H) {
         }
       }
     }
-    const ledger = withCallScope(() => ({
-      obligations: s.contract_warning ? [] : contractStatuses(s),
-      assumptions: contractAssumptionStatuses(s),
-      revision: currentIntegrationHead(s),
-    }));
     md.push("", ...evidenceByClass({
       obligations: ledger.obligations,
       assumptions: ledger.assumptions,
       waivedChecks: s.waived_checks ?? [],
-      attestOnlyTasks: s.tasks.filter((t) => t.attest_only && t.status === "done").map((t) => t.id),
+      attestOnlyTasks: attestOnly.map((t) => t.id),
       noTestAcs: (s.acs ?? []).filter((a) => a.no_test).map((a) => ({ ac: a.ac, reason: a.no_test.reason ?? null })),
     }).lines);
     const contractChanges = s.contract_changes ?? [];
