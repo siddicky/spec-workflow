@@ -2265,7 +2265,8 @@ function runtimeDeclaresStructured(runtime, claim) {
   return Boolean(manual && typeof manual === "object" && !Array.isArray(manual) && Array.isArray(manual.argv));
 }
 
-function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null } = {}) {
+function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null, referenceOracles = [] } = {}) {
+  const oracleAcs = new Set((referenceOracles ?? []).map((o) => o?.ac).filter(Boolean));
   const pinsByClause = new Map();
   const citingAcsByClause = new Map();
   for (const p of pins ?? []) {
@@ -2319,6 +2320,7 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
         if (!checker.includes(entry)) checker.push(entry);
       }
     }
+    const verify = c.verify?.[clause] === "review" ? "review" : "machine";
     return {
       id,
       acceptance_criterion: ac,
@@ -2326,8 +2328,9 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
       dependencies,
       checker,
       assumptions: [...(c.assumes ?? [])],
-      verify: c.verify?.[clause] === "review" ? "review" : "machine",
+      verify,
       pins: [...(pinsByClause.get(id) ?? [])],
+      ...(verify === "machine" && oracleAcs.has(ac) ? { oracle: ac } : {}),
     };
   });
 }
@@ -3476,6 +3479,15 @@ export function registerImplTools(tools, H) {
       }
       return entries;
     };
+    const contractOracles = (s) => {
+      if (!s.reference_oracles?.length) return null;
+      return Object.fromEntries(s.reference_oracles.map((o) => [o.ac, {
+        frozen: Boolean(s.reference_freeze?.[o.ac]),
+        digest: s.reference_freeze?.[o.ac]?.digest ?? null,
+        cmd: oracleCommand(s, o.ac),
+        cmds: oracleCommands(s, o.ac),
+      }]));
+    };
     function contractStatuses(s) {
       if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
       const memo = scopeFor(s);
@@ -3508,6 +3520,7 @@ export function registerImplTools(tools, H) {
         receipts,
         reviewHeads,
         assumptionStatus,
+        oracles: contractOracles(s),
       });
       const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
       if (memo) memo.contractStatuses = out;
@@ -3551,15 +3564,19 @@ export function registerImplTools(tools, H) {
         mergeChecks: s.merge_checks,
         pins: statePins(s),
         runtime: s.runtime,
+        referenceOracles: s.reference_oracles,
       });
       s.contract_obligations = rebuilt.map((fresh) => {
         const prev = existingById.get(fresh.id);
         if (!prev) return fresh;
+        const kept = { ...prev };
+        delete kept.oracle;
         return {
-          ...prev,
+          ...kept,
           predicate: fresh.predicate,
           assumptions: fresh.assumptions,
           verify: fresh.verify,
+          ...(fresh.oracle ? { oracle: fresh.oracle } : {}),
         };
       });
       const memo = scopeFor(s);
@@ -4155,6 +4172,17 @@ export function registerImplTools(tools, H) {
     RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
+  const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
+  const oracleCommands = (s, ac) => (s.acs ?? []).filter((a) => a.ac === ac && a.check?.cmd).map((a) => a.check.cmd);
+  const withOracle = (s, c, approvedEdits = []) => {
+    const o = c.repro ? null : (s.reference_oracles ?? []).find((entry) => entry.ac === c.ac);
+    if (!o) return c;
+    const freeze = s.reference_freeze?.[o.ac] ?? null;
+    const approved = new Set(approvedEdits.map(canonicalRepoPath));
+    const approvedPaths = (freeze?.files ?? []).map((f) => f.path).filter((file) => approved.has(canonicalRepoPath(file)));
+    return { ...c, oracle: { ac: o.ac, files: o.files, corpus: o.corpus, min_cases: o.min_cases, frozen_files: freeze?.files ?? null, frozen_digest: freeze?.digest ?? null, approved_paths: approvedPaths } };
+  };
+  const approvedEditsAt = (task, base) => (task?.protected_edits ?? []).filter((edit) => edit.base_sha === base).map((edit) => edit.path);
   const withProperty = (s, c) => {
     // a run stamped rules 2 applies no property rule: its check rows are ordinary rows
     const property = c.repro || s.rules === 2 ? null : checkProperty(s, c.ac);
@@ -5129,6 +5157,7 @@ export function registerImplTools(tools, H) {
       mergeChecks: parsed.mergeChecks,
       pins: parsed.pins,
       runtime: cfg.runtime,
+      referenceOracles: parsed.referenceOracles,
     });
     const protectedPaths = [...parsed.protectedPaths];
     const isWs = Boolean(parsed.repos);
@@ -7680,7 +7709,8 @@ export function registerImplTools(tools, H) {
       fs.rmSync(path.join(outDir, "result.json"), { force: true });
       const checksFile = path.join(laneDir, "checks.json");
       const checks = task.local_checks;
-      fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks), null, 2) + "\n");
+      const laneApproved = approvedEditsAt(task, waveBase(s, wave, laneRepo(s, lane)));
+      fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks).map((c) => withOracle(s, c, laneApproved)), null, 2) + "\n");
       const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
       if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
       const promptFile = path.join(outDir, "prompt.md");
@@ -8870,7 +8900,8 @@ export function registerImplTools(tools, H) {
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
       const obligations = splitVerificationObligations(s, lanes);
       // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-      const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
+      const landingApproved = lanes.flatMap((l) => approvedEditsAt(taskOf(s, l.task_id), waveBase(s, wave, taskRepo(s, taskOf(s, l.task_id)))));
+      const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withOracle(s, withProperty(s, c), landingApproved) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
       const since = changedSince(s);
       const assumptionChecks = assumptionCheckRows(s);
       const manifest = {
@@ -8900,8 +8931,8 @@ export function registerImplTools(tools, H) {
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
           // from (held_by: who holds it now, when that is another task or the run); the order is that of those tasks.
           local: [
-            ...s.tasks.filter((t) => t.status === "done").flatMap((t) => withBaseline(s, t.local_checks ?? []).map((c) => ({ task_id: c.from ?? t.id, ...(c.from ? { held_by: t.id } : {}), c }))),
-            ...withBaseline(s, s.run_checks ?? []).map((c) => ({ task_id: c.from ?? null, held_by: RUN, c })),
+            ...s.tasks.filter((t) => t.status === "done").flatMap((t) => withBaseline(s, t.local_checks ?? []).map((c) => ({ task_id: c.from ?? t.id, ...(c.from ? { held_by: t.id } : {}), c: withOracle(s, c, landingApproved) }))),
+            ...withBaseline(s, s.run_checks ?? []).map((c) => ({ task_id: c.from ?? null, held_by: RUN, c: withOracle(s, c, landingApproved) })),
           ]
             .sort((a, b) => taskNum({ id: a.task_id }) - taskNum({ id: b.task_id }))
             .map(({ c, ...row }) => ({ ...row, ...c, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) })),

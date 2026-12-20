@@ -61,7 +61,7 @@ async function build(label, planOpts, params = {}) {
 
 const laneOf = (run, laneId) => read(run.state_file).lanes.find((l) => l.id === laneId);
 
-const HARNESS = 'console.log("ok 1 - price\\n1..1\\n# tests 1\\n# pass 1\\n# fail 0");';
+const HARNESS = 'console.log("REFERENCE AC-4: cases=200 seed=42 corpus=0\\nREFERENCE AC-4: holds");';
 const REFERENCE_FILES = `mkdir -p src/ref test/oracle && echo 'export const price = (o) => o.n;' > src/ref/price.mjs && cat > test/oracle/price.oracle.mjs <<'EOF'\n${HARNESS}\nEOF`;
 
 test("P-2.1 the reference step's lane runs on the attester vendor and is attested by the executor vendor", async () => {
