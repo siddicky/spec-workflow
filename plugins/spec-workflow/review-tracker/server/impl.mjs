@@ -11233,25 +11233,32 @@ export function registerImplTools(tools, H) {
         }
       }
       const from = executorSettingsOf(s);
-      const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== executor && !l.visual)
+      const laneTarget = (l) => (l.reference_oracle ? { executor: s.attester, executor_model: s.attester_model ?? null } : { executor });
+      const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== laneTarget(l).executor && !l.visual)
         .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
       // repin_lanes: a lane with nothing in flight ('interrupted': reset_lane stopped it; 'checking': between iterations)
-      // that is on another executor, or pinned to older settings, moves to the run's executor. What it ran on is kept in
-      // lane.executor_repins, so its earlier iterations stay attributed to the executor that ran them.
+      // that is on another executor, or pinned to older settings, moves to the run's executor; a reference lane moves to
+      // the run's attester and its model instead. What it ran on is kept in lane.executor_repins, so its earlier
+      // iterations stay attributed to the executor that ran them.
       const REPINNABLE = new Set(["interrupted", "checking"]);
       const repin = (at) => {
         if (params.repin_lanes !== true) return [];
         const moved = [];
         for (const l of s.lanes) {
           if (l.visual || !REPINNABLE.has(l.status)) continue;
-          if (l.executor === executor && !l.executor_pinned) continue;
-          const was = l.executor_pinned && l.executor === l.executor_pinned.executor
-            ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
-            : { executor: l.executor };
+          const target = laneTarget(l);
+          if (l.reference_oracle) {
+            if (l.executor === target.executor && (l.executor_model ?? null) === target.executor_model) continue;
+          } else if (l.executor === executor && !l.executor_pinned) continue;
+          const was = l.reference_oracle
+            ? { executor: l.executor, executor_model: l.executor_model ?? null }
+            : l.executor_pinned && l.executor === l.executor_pinned.executor
+              ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
+              : { executor: l.executor };
           // kept on the lane, not as a history row: record_lane_iteration reads the previous row (empty_diff) and the
           // attest records amend the last one
-          (l.executor_repins ??= []).push({ at, from: was, to: executor, after_iterations: l.iterations ?? 0, status: l.status });
-          l.executor = executor;
+          (l.executor_repins ??= []).push({ at, from: was, to: target.executor, after_iterations: l.iterations ?? 0, status: l.status });
+          Object.assign(l, target);
           delete l.executor_pinned;
           moved.push({ lane_id: l.id, task_id: l.task_id, status: l.status, from: was });
         }
@@ -11274,7 +11281,7 @@ export function registerImplTools(tools, H) {
       const pinned = [];
       if (executorMoved) {
         for (const l of s.lanes) {
-          if (l.visual || l.executor_pinned || l.executor !== from.executor) continue;
+          if (l.visual || l.reference_oracle || l.executor_pinned || l.executor !== from.executor) continue;
           l.executor_pinned = { executor: from.executor, executor_model: from.executor_model, executor_effort: from.executor_effort, executor_advisor_model: from.executor_advisor_model, at };
           pinned.push(l.id);
         }
