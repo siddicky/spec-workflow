@@ -72,6 +72,24 @@ A-1:
   assert.equal(assumptionsSha256(reparsed.assumptions), expectedSha);
 });
 
+test("P-1.1 claim and check keep their decoded YAML text as written", () => {
+  const body = `A-1:
+  claim: |
+    db has snapshot isolation
+  check: "  node scripts/iso.mjs  "
+A-2:
+  claim: |-
+    api keeps order
+`;
+  assert.deepEqual(parseSpecAssumptions(specWithRegistry(body)), {
+    assumptions: {
+      "A-1": { claim: "db has snapshot isolation\n", check: "  node scripts/iso.mjs  " },
+      "A-2": { claim: "api keeps order" },
+    },
+    problems: [],
+  });
+});
+
 test("P-1.1 only assumptions fences inside the Assumptions section are read", () => {
   const spec = `# Spec
 
@@ -138,6 +156,25 @@ test("P-1.2 refuses a missing claim, a non-string check, a non-mapping block and
   assert.deepEqual(partly, { assumptions: {}, problems: ["A-2: claim must be a non-empty string"] });
 });
 
+const OUTSIDE_THE_REGISTRY_MAPPING = [
+  ["a YAML set", "!!set {A-1: null}\n", "assumptions block"],
+  ["a YAML ordered map", "%YAML 1.1\n---\n!!omap [{A-1: {claim: x}}]\n", "assumptions block"],
+  ["an alias key repeating an id", "&id A-1: {claim: x}\n*id : {claim: y}\n", "A-1"],
+  ["an alias key repeating an entry key", "A-1:\n  &field claim: x\n  *field : y\n", "A-1: duplicate key claim"],
+  ["a merge key inside an entry", "%YAML 1.1\n---\nA-1: &d {claim: b}\nA-2: {<<: *d, claim: o}\n", "A-2: unknown key <<"],
+  ["a merge key at the top level", "%YAML 1.1\n---\n<<: {A-1: {claim: b}}\n", "bad assumption id <<"],
+  ["a YAML set as an entry", "A-1: !!set {claim: null}\n", "A-1"],
+];
+
+for (const [name, body, expected] of OUTSIDE_THE_REGISTRY_MAPPING) {
+  test(`P-1.2 refuses ${name} instead of reading it as registry entries`, () => {
+    const parsed = parseSpecAssumptions(specWithRegistry(body));
+    assert.deepEqual(parsed.assumptions, {});
+    assert.equal(parsed.problems.length, 1, JSON.stringify(parsed.problems));
+    assert.ok(parsed.problems[0].includes(expected), `${JSON.stringify(parsed.problems[0])} lacks ${expected}`);
+  });
+}
+
 test("P-1.3 undefinedAssumptionIds lists sorted, de-duplicated assumes ids missing from the registry", () => {
   const contracts = {
     "AC-1": { ac: "AC-1", assumes: ["A-10", "A-1", "A-3"] },
@@ -198,7 +235,19 @@ test("P-1.3 contract-check warns on undefined assumption ids and fails on an inv
   assert.equal(ok.status, 0);
   assert.equal(ok.json.ok, true);
   assert.deepEqual(ok.json.warnings, ["undefined assumption id A-3"]);
-  assert.deepEqual(ok.json.assumption_problems ?? [], []);
+  assert.deepEqual(ok.json.assumption_problems, []);
+
+  const covered = runCheck(t, contractSpec('A-1: {claim: "db has snapshot isolation"}\nA-3: {claim: "api keeps order"}\n'), FULL_PLAN);
+  assert.equal(covered.status, 0);
+  assert.deepEqual(covered.json, {
+    ok: true,
+    missing: [],
+    problems: [],
+    unmapped: [],
+    unknown: [],
+    assumption_problems: [],
+    warnings: [],
+  });
 
   const bad = runCheck(t, contractSpec('A-1: {claim: ""}\n'), FULL_PLAN);
   assert.equal(bad.status, 1);

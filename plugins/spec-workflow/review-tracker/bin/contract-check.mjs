@@ -29,8 +29,7 @@ const warnings = undefinedAssumptionIds(contracts, assumptions).map((id) => `und
 const ok =
   missing.length === 0 && problems.length === 0 && unmapped.length === 0 && unknown.length === 0 && assumptionProblems.length === 0;
 
-const report = { ok, missing, problems, unmapped, unknown };
-if (assumptionProblems.length) report.assumption_problems = assumptionProblems;
-if (warnings.length) report.warnings = warnings;
-process.stdout.write(`${JSON.stringify(report)}\n`);
+process.stdout.write(
+  `${JSON.stringify({ ok, missing, problems, unmapped, unknown, assumption_problems: assumptionProblems, warnings })}\n`,
+);
 process.exitCode = ok ? 0 : 1;

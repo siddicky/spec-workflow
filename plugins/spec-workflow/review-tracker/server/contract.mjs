@@ -273,52 +273,103 @@ export function parseSpecContracts(specText, { requireObligationClause = true } 
 const ASSUMPTION_ENTRY_KEYS = new Set(["claim", "check"]);
 const ASSUMPTIONS_LABEL = "assumptions block";
 
-function nonEmptyText(value) {
-  return typeof value === "string" && value.trim() !== "";
+function isNonEmptyString(value) {
+  return typeof value === "string" && value !== "";
 }
 
-function duplicateTopLevelKeys(text) {
-  const doc = YAML.parseDocument(text, { uniqueKeys: false });
+function resolveAlias(node, doc) {
+  return YAML.isAlias(node) ? node.resolve(doc) : node;
+}
+
+function isRegistryMapping(node) {
+  return YAML.isMap(node) && node.constructor === YAML.YAMLMap;
+}
+
+function keyText(key, doc) {
+  const node = resolveAlias(key, doc);
+  if (!YAML.isNode(node)) return String(node);
+  if (YAML.isScalar(node)) return typeof node.value === "symbol" ? node.source : String(node.value);
+  return JSON.stringify(node.toJS(doc));
+}
+
+function duplicateKeys(map, doc) {
   const seen = new Set();
   const dups = new Set();
-  for (const item of doc.contents?.items ?? []) {
-    const key = String(item?.key?.value ?? item?.key ?? "");
+  for (const pair of map.items) {
+    const key = keyText(pair.key, doc);
     if (seen.has(key)) dups.add(key);
     seen.add(key);
   }
   return [...dups];
 }
 
-function assumptionYamlProblem(err, text) {
-  const message = formatYamlError(err);
-  const dups = err?.code === "DUPLICATE_KEY" ? duplicateTopLevelKeys(text) : [];
-  const label = dups.length ? dups.join(", ") : ASSUMPTIONS_LABEL;
-  return `${label}: invalid YAML: ${message}`;
+function duplicateKeyOwners(text) {
+  const doc = YAML.parseDocument(text, { uniqueKeys: false });
+  const top = doc.contents;
+  if (!YAML.isMap(top)) return [];
+  const topDups = duplicateKeys(top, doc);
+  if (topDups.length) return topDups;
+  return top.items
+    .filter((pair) => {
+      const entry = resolveAlias(pair.value, doc);
+      return YAML.isMap(entry) && duplicateKeys(entry, doc).length > 0;
+    })
+    .map((pair) => keyText(pair.key, doc));
 }
 
-function validateAssumptions(raw) {
-  if (!isPlainObject(raw)) return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: must be a YAML mapping of A-<n> ids`] };
+function assumptionYamlProblem(err, text) {
+  const owners = err?.code === "DUPLICATE_KEY" ? duplicateKeyOwners(text) : [];
+  const label = owners.length ? owners.join(", ") : ASSUMPTIONS_LABEL;
+  return `${label}: invalid YAML: ${formatYamlError(err)}`;
+}
+
+function readAssumptionEntry(id, node, doc, problems) {
+  const entry = resolveAlias(node, doc);
+  if (entry == null || (YAML.isScalar(entry) && entry.value === null)) {
+    problems.push(`${id}: claim must be a non-empty string`);
+    return null;
+  }
+  if (!isRegistryMapping(entry)) {
+    problems.push(`${id}: entry must be a mapping with claim and optional check`);
+    return null;
+  }
+  const fields = {};
+  for (const pair of entry.items) {
+    const key = keyText(pair.key, doc);
+    if (!ASSUMPTION_ENTRY_KEYS.has(key)) {
+      problems.push(`${id}: unknown key ${key}`);
+      continue;
+    }
+    if (Object.hasOwn(fields, key)) {
+      problems.push(`${id}: duplicate key ${key}`);
+      continue;
+    }
+    fields[key] = YAML.isNode(pair.value) ? pair.value.toJS(doc) : null;
+  }
+  const claimOk = isNonEmptyString(fields.claim);
+  const checkOk = !Object.hasOwn(fields, "check") || isNonEmptyString(fields.check);
+  if (!claimOk) problems.push(`${id}: claim must be a non-empty string`);
+  if (!checkOk) problems.push(`${id}: check must be a non-empty string`);
+  if (!claimOk || !checkOk) return null;
+  return Object.hasOwn(fields, "check") ? { claim: fields.claim, check: fields.check } : { claim: fields.claim };
+}
+
+function readAssumptionRegistry(doc) {
+  const top = doc.contents;
+  if (!isRegistryMapping(top)) return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: must be a YAML mapping of A-<n> ids`] };
   const assumptions = {};
   const problems = [];
-  for (const [id, entry] of Object.entries(raw)) {
+  for (const pair of top.items) {
+    const id = keyText(pair.key, doc);
     if (!ASSUME_ID_RE.test(id)) {
       problems.push(`bad assumption id ${id}`);
       continue;
     }
-    if (entry !== null && !isPlainObject(entry)) {
-      problems.push(`${id}: entry must be a mapping with claim and optional check`);
+    if (Object.hasOwn(assumptions, id)) {
+      problems.push(`duplicate assumption id ${id}`);
       continue;
     }
-    const fields = entry ?? {};
-    for (const key of Object.keys(fields)) {
-      if (!ASSUMPTION_ENTRY_KEYS.has(key)) problems.push(`${id}: unknown key ${key}`);
-    }
-    if (!nonEmptyText(fields.claim)) problems.push(`${id}: claim must be a non-empty string`);
-    if (Object.hasOwn(fields, "check") && !nonEmptyText(fields.check)) problems.push(`${id}: check must be a non-empty string`);
-    if (nonEmptyText(fields.claim)) {
-      assumptions[id] = { claim: fields.claim.trim() };
-      if (nonEmptyText(fields.check)) assumptions[id].check = fields.check.trim();
-    }
+    assumptions[id] = readAssumptionEntry(id, pair.value, doc, problems);
   }
   return problems.length ? { assumptions: {}, problems } : { assumptions, problems };
 }
@@ -333,13 +384,9 @@ export function parseSpecAssumptions(specText) {
   if (blocks.length === 0) return { assumptions: {}, problems: [] };
   if (blocks.length > 1) return { assumptions: {}, problems: ["more than one assumptions block"] };
   const text = blocks[0].content.replaceAll(LONE_CR, "\r");
-  let raw;
-  try {
-    raw = YAML.parse(text, { uniqueKeys: true });
-  } catch (err) {
-    return { assumptions: {}, problems: [assumptionYamlProblem(err, text)] };
-  }
-  return validateAssumptions(raw);
+  const doc = YAML.parseDocument(text, { uniqueKeys: true });
+  if (doc.errors.length) return { assumptions: {}, problems: [assumptionYamlProblem(doc.errors[0], text)] };
+  return readAssumptionRegistry(doc);
 }
 
 function canonicalJson(value) {
