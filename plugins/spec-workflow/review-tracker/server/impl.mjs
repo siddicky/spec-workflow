@@ -426,7 +426,7 @@ const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+
 const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 // The rated DEVIATES line a hold_policy auto_policy run asks for, read only on such a run: exactly one token, then a dash or
 // colon (or the end of the line). Anything else (no token, two tokens, a token run into the text) is unrated.
-const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS?-(?:CLOSED|OPEN))\s*(?:(?:[—–:]|-+)\s*(.*))?$/i;
+const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS-(?:CLOSED|OPEN))\s*(?:(?:[—–:]|-+)\s*(.*))?$/i;
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
@@ -8163,10 +8163,10 @@ export function registerImplTools(tools, H) {
       let lastDeviates = null;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
+          if (/^PLAN:/i.test(raw.trim())) planLines++;
           const m = raw.trim().match(PLAN_RE);
           if (m) {
             planHit = m;
-            planLines++;
             if (m[1].toUpperCase() === "DEVIATES") lastDeviates = m;
             planRated = holdPolicyOf(s) === "auto_policy" ? raw.trim().match(PLAN_RATED_RE) : null;
           }
@@ -8176,7 +8176,7 @@ export function registerImplTools(tools, H) {
         // nothing the attester says after a DEVIATES line takes the hold away on an auto run, and a rating counts only from the
         // attestation's one PLAN line with no second rating in its text: anything else is unrated (rule 3 on the last iteration)
         if (lastDeviates) planHit = lastDeviates;
-        if (planLines > 1 || /\bFAILS?-(?:CLOSED|OPEN)\b/i.test(planRated?.[2] ?? "")) planRated = null;
+        if (planLines > 1 || /\bFAILS?-?(?:CLOSED|OPEN)\b/i.test(planRated?.[2] ?? "")) planRated = null;
       }
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
@@ -10610,7 +10610,7 @@ export function registerImplTools(tools, H) {
         hold_policy: s.hold_policy,
         hold_policy_note: s.hold_policy_note,
         ...(answered.length ? { answered } : {}),
-        ...(unpaused ? { unpaused: true } : {}),
+        ...(unpaused ? { unpaused: true, ...(s.unattended === true ? { next: [`a dispatcher that paused for this hold has stopped: start it again (bin/dispatch.mjs --run ${s.run_id}) or drive the run from this session`] } : {}) } : {}),
         ...(s.pause ? { paused: true, next: nextWithPause(s) } : {}),
       };
     },
