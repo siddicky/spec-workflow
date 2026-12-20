@@ -33,7 +33,7 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleStart, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
@@ -498,11 +498,11 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => withOracleStart(withCommandOracle(manifest, c), cwdOf(c.cmd), () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log })),
+        launch: (c, log) => withOracleSnapshots(withCommandOracle(manifest, c), cwdOf(c.cmd), () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log })),
         settle: (c, r) => {
           const cwd = cwdOf(c.cmd);
           const { ev, integrity } = baseMeta(r.log);
-          return { ...c, ...checkResult(c, r, { revision: baseRevs, cwd, environment: baseEnvOf(cwd, aliasOf(c.cmd)), oracle_start: r.oracle_start }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+          return { ...c, ...checkResult(c, r, { revision: baseRevs, cwd, environment: baseEnvOf(cwd, aliasOf(c.cmd)), oracle_start: r.oracle_start, oracle_end: r.oracle_end }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
         },
         keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, baseEncoreCache),
       });
@@ -533,7 +533,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     settle: (c, row) => {
       const cwd = cwdOf(c.cmd);
       const alias = aliasOf(c.cmd);
-      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias), oracle_start: row.oracle_start })), repo: alias };
+      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias), oracle_start: row.oracle_start, oracle_end: row.oracle_end })), repo: alias };
     },
     keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, postEncoreCache),
   });
@@ -688,10 +688,10 @@ async function waveMerge(flags, outDir, partial) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => withOracleStart(withCommandOracle(manifest, c), wt, () => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log })),
+        launch: (c, log) => withOracleSnapshots(withCommandOracle(manifest, c), wt, () => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log })),
         settle: (c, r) => {
           const { ev, integrity } = baseMeta(r.log);
-          return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt), oracle_start: r.oracle_start }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+          return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt), oracle_start: r.oracle_start, oracle_end: r.oracle_end }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
         },
         keyOf: (c) => encoreAppKey(wt, c.cmd, baseEncoreCache),
       });
@@ -720,7 +720,7 @@ async function waveMerge(flags, outDir, partial) {
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
-    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt), oracle_start: row.oracle_start })),
+    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt), oracle_start: row.oracle_start, oracle_end: row.oracle_end })),
     keyOf: (c) => encoreAppKey(wt, c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))

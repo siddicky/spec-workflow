@@ -1058,7 +1058,7 @@ export function vitestSummary(text) {
   return { executed, selected };
 }
 
-export function checkResult(check, row, { revision = null, cwd = null, environment = null, output, oracle_start } = {}) {
+export function checkResult(check, row, { revision = null, cwd = null, environment = null, output, oracle_start, oracle_end } = {}) {
   let text = "";
   try { text = stripAnsi(String(output ?? fs.readFileSync(row.log, "utf8"))); } catch {}
   const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
@@ -1165,7 +1165,8 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   if (check.property?.pins?.length) propertyResult(check, row, text, result);
   else delete result.property_binding;
   delete result.oracle_start;
-  if (check.oracle) oracleResult(check, row, oracleFacts, oracle_start, cwd, result);
+  delete result.oracle_end;
+  if (check.oracle) oracleResult(check, row, oracleFacts, oracle_start, oracle_end, cwd, result);
   return result;
 }
 
@@ -1277,14 +1278,11 @@ export function checkoutFile(cwd, rev, file) {
   return { name, oid, sha256: sha256Hex(bytes) };
 }
 
-/** The blob id git stores for the working file `file` in `cwd` when cleaned as the file `name` under `rev`'s attributes. */
-const workingBlobId = (cwd, rev, file, name) =>
-  oracleGit(cwd, ["hash-object", `--path=${name}`, "--", file], { env: { ...process.env, GIT_ATTR_SOURCE: rev } }).trim();
-
 /**
- * Hashes an oracle check's reference files in `cwd` and counts its git-tracked corpus files, at the checked-out head.
- * A reference file whose content is the head's counts as the bytes a clean checkout of the head writes there (git's
- * checkout conversion applied), the same bytes the merge freezes; any other file counts as its bytes on disk.
+ * Hashes the bytes on disk of an oracle check's reference files in `cwd` and counts its git-tracked corpus files, at the
+ * checked-out head. A reference file whose bytes are not the ones a clean checkout of the head writes there (git's
+ * checkout conversion applied, the bytes the merge freezes) is a problem, even when git's clean filter maps them to the
+ * committed blob.
  * Returns `{ files: [{ path, sha256 }], corpus_files, head, problem, unreadable }`; `problem` (or null) names the first
  * reason the inputs are not the committed ones of `head`, and `unreadable` is true when that reason is a reference file
  * that could not be hashed or a git failure, as opposed to inputs that differ from the head.
@@ -1312,14 +1310,13 @@ export function oracleSnapshot(check, cwd) {
   }
   try {
     snapshot.head = oracleGit(cwd, ["rev-parse", "HEAD"]).trim();
-    for (const hashed of snapshot.files) {
-      const committed = checkoutFile(cwd, snapshot.head, hashed.path);
-      if (committed && committed.oid === workingBlobId(cwd, snapshot.head, hashed.path, committed.name)) hashed.sha256 = committed.sha256;
-    }
     snapshot.corpus_files = corpus ? oracleGit(cwd, ["ls-files", "-z", "--", corpus]).split("\0").filter(Boolean).length : 0;
     if (oracleGit(cwd, ["status", "--porcelain", "--untracked-files=no"]).trim()) snapshot.problem ??= say("tracked files differ from the checked-out head");
+    const differs = say("reference or corpus file differs from the checked-out head");
     if (oracleGit(cwd, ["status", "--porcelain", "--ignored=matching", "--untracked-files=all", "--", ...files, ...corpusPathspec]).trim())
-      snapshot.problem ??= say("reference or corpus file differs from the checked-out head");
+      snapshot.problem ??= differs;
+    for (const hashed of snapshot.files)
+      if (checkoutFile(cwd, snapshot.head, hashed.path)?.sha256 !== hashed.sha256) snapshot.problem ??= differs;
   } catch (e) {
     if (!(e instanceof OracleGitError)) throw e;
     unreadable(`git failed: ${e.message}`);
@@ -1353,9 +1350,9 @@ function oracleFileProblem(ac, start, end) {
   return end.problem;
 }
 
-function oracleResult(check, row, facts, start, cwd, result) {
+function oracleResult(check, row, facts, start, launchEnd, cwd, result) {
   const o = check.oracle;
-  const end = cwd ? oracleSnapshot(check, cwd) : { files: [], corpus_files: null, head: null, problem: `reference oracle ${o.ac}: no working directory` };
+  const end = launchEnd ?? (cwd ? oracleSnapshot(check, cwd) : { files: [], corpus_files: null, head: null, problem: `reference oracle ${o.ac}: no working directory` });
   const verdict = judgeOracleRow({
     ac: o.ac, exit: row.exit, facts, minCases: o.min_cases, frozenFiles: o.frozen_files ?? null,
     startFiles: start?.files ?? [], endFiles: end.files, approvedPaths: o.approved_paths ?? [], corpusFiles: start?.corpus_files ?? null,
@@ -1381,11 +1378,15 @@ function oracleResult(check, row, facts, start, cwd, result) {
   }
 }
 
-/** Runs `launch()` with an oracle snapshot taken immediately before it when `check` carries `oracle`; the row gets it as `oracle_start`. */
-export async function withOracleStart(check, cwd, launch) {
+/**
+ * Runs `launch()` between two oracle snapshots when `check` carries `oracle`: one immediately before it and one as soon as
+ * it returns, before anything else runs. The row gets them as `oracle_start` and `oracle_end`, for `checkResult`.
+ */
+export async function withOracleSnapshots(check, cwd, launch) {
   if (!check?.oracle) return launch();
   const oracle_start = oracleSnapshot(check, cwd);
-  return { ...(await launch()), oracle_start };
+  const row = await launch();
+  return { ...row, oracle_start, oracle_end: oracleSnapshot(check, cwd) };
 }
 
 function oracleUnpassed(row) {

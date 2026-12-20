@@ -23,7 +23,8 @@ for (const { name, file, attributes } of [
     fs.writeFileSync(path.join(cwd, "ref.mjs"), "export const value = 42;\n");
     git("add", "-A");
     git("commit", "-qm", "reference");
-    git("checkout-index", "--force", "--all");
+    fs.rmSync(path.join(cwd, "ref.mjs"));
+    git("checkout-index", "--force", "--all", "-u");
 
     const files = [file];
     const check = {
