@@ -5577,6 +5577,7 @@ function runWasEmpty(state) {
 
 const SERVER_CAPABILITIES = Object.freeze([
   "json_model_catalog",
+  "hold_policy",
   "effort_only_routing",
   "visual_verification_routing",
   "auto_mode_audit",

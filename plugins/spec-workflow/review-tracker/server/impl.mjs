@@ -423,7 +423,20 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
-const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
+// group 2: the severity token a hold_policy auto_policy run asks for (FAILS-CLOSED | FAILS-OPEN; FAIL- is read the same)
+const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b(?:\s+(FAILS?-CLOSED|FAILS?-OPEN)\b)?\s*(?:[—–:-]+\s*)?(.*)$/i;
+export const HOLD_POLICIES = ["ask", "auto_policy"];
+export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
+// What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
+export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null }) {
+  return [
+    ...(plan?.verdict === "MISSING" ? ["no PLAN line"] : []),
+    ...(plan?.verdict === "DEVIATES" && !plan.severity ? ["no FAILS-CLOSED rating"] : []),
+    ...problems.map((f) => `FLAG ${f.id} answered PROBLEM`),
+    ...unanswered.map((id) => `FLAG ${id} unanswered`),
+    ...(contradiction ? [`verdict contradicted: ${String(contradiction).slice(0, 200)}`] : []),
+  ];
+}
 const heldRefusal = (lane) => `lane ${lane.id} is held for an operator decision: answer_plan_hold`;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
@@ -1955,7 +1968,8 @@ export const REALISM_RULE_NO_CITES = "- REALISM: put one REALISM line in each RE
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
 // The attester's PLAN line on a plan_adherence run (D3): one line before the ATTEST line, read by record_lane_attest.
-export function planAdherencePrompt({ reattest = false } = {}) {
+export function planAdherencePrompt({ reattest = false, holdPolicy = "ask" } = {}) {
+  if (holdPolicy === "auto_policy") return planAdherenceAutoPrompt({ reattest });
   return [
     "## Plan adherence",
     "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
@@ -1963,6 +1977,25 @@ export function planAdherencePrompt({ reattest = false } = {}) {
     "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
     "- `PLAN: DEVIATES — <the named design or pin value, and what the diff does instead>` otherwise.",
     "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict. A DEVIATES line stops the lane until the operator decides.",
+    ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
+    "",
+  ];
+}
+
+// The PLAN line on a hold_policy auto_policy run: a DEVIATES line also rates, for the deviation and every defect this
+// attestation reports, whether it fails closed. The tracker answers the hold by that rating, never by a model judgment of its own.
+function planAdherenceAutoPrompt({ reattest = false } = {}) {
+  return [
+    "## Plan adherence",
+    "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
+    "Write one line before the ATTEST line, on its own with no list marker or backticks:",
+    "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
+    "- `PLAN: DEVIATES FAILS-CLOSED — <the named design or pin value, and what the diff does instead>` or `PLAN: DEVIATES FAILS-OPEN — <the same>` otherwise.",
+    "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict.",
+    "Rate the deviation together with every defect this attestation reports:",
+    "- FAILS-CLOSED: each of them can only make the code too strict: it refuses, stops or warns where it should not, gives a missing or wrong reason, or differs from the plan only in test scope or in a pin detail. None can let a false pass, a false score or data loss through.",
+    "- FAILS-OPEN: any of them can let a false pass, a false score or data loss through, or you cannot tell.",
+    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue; a FAILS-OPEN one returns the task.",
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
@@ -4211,11 +4244,18 @@ export function registerImplTools(tools, H) {
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     plan_adherence: s.plan_adherence === true,
+    hold_policy: holdPolicyOf(s),
     ...extra,
   });
 
   // A resume takes the two settings that may change on an open run when the caller passed them; the rest of the
   // arguments are compared with the run's (and refused when they differ) by the caller.
+  // A resume keeps the hold_policy the run has: a saved or passed value never changes a running build (set_hold_policy does).
+  const holdPolicyResumeNote = (s, params) =>
+    params.hold_policy !== undefined && params.hold_policy !== holdPolicyOf(s)
+      ? { hold_policy_note: `hold_policy ${params.hold_policy} was not applied: this run keeps ${holdPolicyOf(s)}; set_hold_policy changes it` }
+      : {};
+
   const resumeSettings = (s, params, replanAfter, unattended) => {
     if (params.replan_after !== undefined) s.replan_after = replanAfter;
     if (params.unattended !== undefined && s.unattended !== unattended) {
@@ -4782,6 +4822,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
+    ...(cfg.holdPolicy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -4948,6 +4989,7 @@ export function registerImplTools(tools, H) {
         syncWorkspace(s);
         return summary(s, {
           resumed: true,
+          ...holdPolicyResumeNote(s, params),
           ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
           note: "call impl_status for the board, then continue from its next[] hints",
         });
@@ -5085,6 +5127,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
@@ -5170,6 +5213,7 @@ export function registerImplTools(tools, H) {
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
+      if (params.hold_policy !== undefined && !HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -5251,7 +5295,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -5316,6 +5360,7 @@ export function registerImplTools(tools, H) {
         H.saveRun(s);
         return summary(s, {
           resumed: true,
+          ...holdPolicyResumeNote(s, params),
           ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
           note: "call impl_status for the board, then continue from its next[] hints",
         });
@@ -5403,6 +5448,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
+          ...(params.hold_policy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -7966,7 +8012,7 @@ export function registerImplTools(tools, H) {
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
         ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
-        ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest })] : []),
+        ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length || planAdherence
@@ -8149,7 +8195,7 @@ export function registerImplTools(tools, H) {
       const plan = !planAdherence
         ? null
         : planHit
-          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? { text: planHit[2].trim() || "no detail given" } : {}) }
+          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? { text: planHit[3].trim() || "no detail given", ...(planHit[2] ? { severity: /CLOSED/i.test(planHit[2]) ? "FAILS-CLOSED" : "FAILS-OPEN" } : {}) } : {}) }
           : { verdict: "MISSING" };
       const holdReason = plan?.verdict === "DEVIATES" ? plan.text : plan?.verdict === "MISSING" ? `the attester gave no PLAN line twice on ${lane.attest.snapshot}` : null;
       let stance = hit[2].toUpperCase();
@@ -8280,6 +8326,9 @@ export function registerImplTools(tools, H) {
             stance: lane.attest.stance,
             would: closes ? "done" : lane.iterations >= s.lane_iter_cap ? "returned" : "checking",
             at: H.nowIso(),
+            ...(plan?.severity ? { severity: plan.severity } : {}),
+            // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
+            ...(unsafeHold({ plan, problems, unanswered, contradiction }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction }) } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
@@ -8300,10 +8349,15 @@ export function registerImplTools(tools, H) {
         if (unconfirmedPartial && !holdReason)
           closeOnUnconfirmed(s, lane, task, lane.history.length - 1, stored.filter((rep) => rep.status === "unresolved"), carriedRepros(), { fileNote, fileRepro });
         let next;
+        let autoAnswer = null;
         if (holdReason) {
           lane.status = "held";
           note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
           next = `answer_plan_hold ${lane.id} (operator decision)`;
+          if (holdPolicyOf(s) === "auto_policy") {
+            autoAnswer = answerHoldByPolicy(s, lane, task);
+            next = autoAnswer.next;
+          }
         } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
           lane.status = "done";
           task.status = "done";
@@ -8339,7 +8393,8 @@ export function registerImplTools(tools, H) {
           ...(notesOnly && !holdReason ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(unconfirmedPartial && !holdReason ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(plan ? { plan } : {}),
-          ...(holdReason ? { plan_hold: lane.plan_hold } : {}),
+          ...(holdReason ? { plan_hold: lane.plan_hold ?? autoAnswer?.hold } : {}),
+          ...(autoAnswer ? { plan_hold_answer: autoAnswer.answered } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
           ...(prior.length ? { prior } : {}),
@@ -10315,6 +10370,9 @@ export function registerImplTools(tools, H) {
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
         ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
         plan_adherence: s.plan_adherence === true,
+        hold_policy: holdPolicyOf(s),
+        ...(s.hold_policy_note ? { hold_policy_note: s.hold_policy_note } : {}),
+        ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         visual_provider: s.visual_provider ?? null,
         visual_model: s.visual_model ?? null,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
@@ -10486,6 +10544,43 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `unattended authorization ${params.unattended ? "set" : "cleared"}${params.reason?.trim() ? `: ${params.reason.trim()}` : ""}`);
       H.saveRun(s);
       return { run_id: s.run_id, unattended: s.unattended, unattended_note: s.unattended_note };
+    },
+  };
+
+  tools.set_hold_policy = {
+    description:
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules. Recorded in impl_status.hold_policy_note and the event log with who set it. It never unpauses a run: next names unpause_impl_run when the run is paused.",
+    schema: {
+      type: "object",
+      required: ["run_id", "hold_policy", "by", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES },
+        by: { type: "string", maxLength: 200, description: "who set it (the operator's name or where they said it)" },
+        reason: { type: "string", maxLength: 2000, description: "the operator's words" },
+      },
+    },
+    run(params) {
+      if (!HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
+      H.requireString(params.by, "by", { max: 200 });
+      H.requireString(params.reason, "reason", { max: 2000 });
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const before = holdPolicyOf(s);
+      s.hold_policy = params.hold_policy;
+      s.hold_policy_note = { at: H.nowIso(), set: params.hold_policy, from: before, by: params.by.trim(), reason: params.reason.trim() };
+      H.pushEvent(s, `hold policy set to ${params.hold_policy} (was ${before}) by ${params.by.trim()}: ${params.reason.trim()}`);
+      const answered = [];
+      if (params.hold_policy === "auto_policy")
+        for (const lane of s.lanes.filter((l) => l.status === "held" && l.plan_hold)) answered.push(answerHoldByPolicy(s, lane, taskOf(s, lane.task_id)).answered);
+      H.saveRun(s);
+      return {
+        run_id: s.run_id,
+        hold_policy: s.hold_policy,
+        hold_policy_note: s.hold_policy_note,
+        ...(answered.length ? { answered } : {}),
+        ...(s.pause ? { paused: true, next: nextWithPause(s) } : {}),
+      };
     },
   };
 
@@ -10988,6 +11083,7 @@ export function registerImplTools(tools, H) {
   const PLAN_HOLD_ANSWERS = ["back_to_plan", "accept_deviation", "return_task"];
   const planHoldRows = (s) => s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.plan_hold_answer).map((h) => ({
     lane: l.id, task: l.task_id, head: h.head, deviates: h.deviates, answer: h.plan_hold_answer, reason: h.reason, decision_ref: h.decision_ref, at: h.at,
+    ...(h.rule ? { by: h.by, rule: h.rule, severity: h.severity, ...(h.known_issue ? { known_issue: h.known_issue } : {}) } : {}),
   })));
 
   tools.answer_plan_hold = {
@@ -11015,54 +11111,103 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
       const task = taskOf(s, lane.task_id);
-      const hold = lane.plan_hold;
-      const at = H.nowIso();
-      const decision = { reason: params.reason, decision_ref: params.decision_ref, at };
-      const toReturned = () => {
-        lane.status = "returned";
-        task.status = "returned";
-        task.last_branch = lane.branch;
-      };
-      let closed = null;
-      let noteText;
-      if (params.answer === "back_to_plan") {
-        (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
-        if (lane.iterations >= s.lane_iter_cap) toReturned();
-        else lane.status = "checking";
-        noteText = `${lane.id} sent back to the plan by the operator: ${params.reason} (${params.decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
-      } else if (params.answer === "accept_deviation") {
-        (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
-        if (hold.would === "done") {
-          closed = writeHeldClose(s, lane, task, hold);
-          lane.status = "done";
-          task.status = "done";
-          addRegressionChecks(s, task, s.wave);
-        } else if (hold.would === "returned") toReturned();
-        else lane.status = "checking";
-        noteText = `${lane.id} deviation accepted by the operator: ${params.reason} (${params.decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
-      } else {
-        toReturned();
-        noteText = `${lane.id} returned by the operator after a plan hold: ${params.reason} (${params.decision_ref})`;
-      }
-      lane.history.push({ plan_hold_answer: params.answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status });
-      note(task, s.wave, noteText);
-      delete lane.plan_hold;
-      H.pushEvent(s, `lane ${lane.id} plan hold answered ${params.answer} by the operator -> ${lane.status}`);
+      const out = applyPlanHoldAnswer(s, lane, task, params.answer, { reason: params.reason, decision_ref: params.decision_ref });
       H.saveRun(s);
-      const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
-      return {
-        lane_id: lane.id,
-        task_id: task.id,
-        answer: params.answer,
-        lane_status: lane.status,
-        task_status: task.status,
-        ...(closed ? { accepted_on_notes: closed } : {}),
-        ...(params.answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
-        ...(params.answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
-        next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${next}` : next,
-      };
+      return { ...out, next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${out.next}` : out.next };
     },
   };
+
+  // One answer to a held lane, by the operator (answer_plan_hold) or by the run's hold_policy (auto: {rule, policy}).
+  // Changes the run in memory; the caller saves it.
+  function applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, auto = null) {
+    const hold = lane.plan_hold;
+    const at = H.nowIso();
+    const decision = { reason, decision_ref, at };
+    const who = auto ? `hold_policy ${auto.policy} (rule ${auto.rule})` : "the operator";
+    const toReturned = () => {
+      lane.status = "returned";
+      task.status = "returned";
+      task.last_branch = lane.branch;
+    };
+    let closed = null;
+    let noteText;
+    if (answer === "back_to_plan") {
+      (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+      if (lane.iterations >= s.lane_iter_cap) toReturned();
+      else lane.status = "checking";
+      noteText = `${lane.id} sent back to the plan by ${who}: ${reason} (${decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
+    } else if (answer === "accept_deviation") {
+      (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
+      if (hold.would === "done") {
+        closed = writeHeldClose(s, lane, task, hold);
+        lane.status = "done";
+        task.status = "done";
+        addRegressionChecks(s, task, s.wave);
+      } else if (hold.would === "returned") toReturned();
+      else lane.status = "checking";
+      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
+    } else {
+      toReturned();
+      noteText = `${lane.id} returned by ${who} after a plan hold: ${reason} (${decision_ref})`;
+    }
+    lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status,
+      ...(auto ? { by: `hold_policy ${auto.policy}`, rule: auto.rule, severity: hold.severity ?? null, ...(auto.known_issue ? { known_issue: auto.known_issue } : {}) } : {}) });
+    note(task, s.wave, noteText);
+    delete lane.plan_hold;
+    H.pushEvent(s, `lane ${lane.id} plan hold answered ${answer} by ${who} -> ${lane.status}`);
+    const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
+    return {
+      lane_id: lane.id,
+      task_id: task.id,
+      answer,
+      lane_status: lane.status,
+      task_status: task.status,
+      ...(closed ? { accepted_on_notes: closed } : {}),
+      ...(answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
+      ...(answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
+      next,
+    };
+  }
+
+  // hold_policy auto_policy: the rule that answers a held lane, read from what the tracker recorded, never a model judgment.
+  //   1. iterations left on the lane -> back_to_plan;
+  //   2. last iteration, the attester rated the deviation and its defects FAILS-CLOSED, and nothing the tracker measured
+  //      contradicts it -> accept_deviation, filed as a known issue;
+  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem) -> return_task, filed as a
+  //      known issue. What cannot be judged is rule 3, never a stop.
+  const HOLD_RULES = {
+    1: { answer: "back_to_plan", name: "iterations left" },
+    2: { answer: "accept_deviation", name: "last iteration, fails closed" },
+    3: { answer: "return_task", name: "last iteration, may fail open" },
+  };
+  function holdRuleFor(s, lane) {
+    const hold = lane.plan_hold;
+    if (lane.iterations < s.lane_iter_cap) return 1;
+    // a hold recorded before this policy existed carries no severity of its own: read the attestation's
+    const severity = hold.severity ?? lane.attest?.plan?.severity ?? null;
+    const unsafe = hold.unsafe ?? (hold.severity === undefined ? unsafeHold({ plan: lane.attest?.plan, problems: (lane.attest?.flags ?? []).filter((f) => f.answer === "PROBLEM"), unanswered: lane.attest?.unanswered_flags ?? [], contradiction: null }) : []);
+    return severity === "FAILS-CLOSED" && !unsafe.length ? 2 : 3;
+  }
+  function answerHoldByPolicy(s, lane, task) {
+    const hold = lane.plan_hold;
+    const rule = holdRuleFor(s, lane);
+    const { answer, name } = HOLD_RULES[rule];
+    const decision_ref = `hold_policy auto_policy, rule ${rule} (${name})`;
+    const reason = rule === 1
+      ? `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`
+      : rule === 2
+        ? `Last iteration: the attester rated the deviation and its defects FAILS-CLOSED (too strict, never a false pass, false score or data loss), so it is accepted and filed as a known issue: ${hold.reason}`
+        : `Last iteration: ${hold.severity === "FAILS-OPEN" ? "the attester rated it FAILS-OPEN" : "it cannot be shown to fail closed"}${(hold.unsafe ?? []).length ? ` (${hold.unsafe.join("; ")})` : ""}, so the task is returned to routing and filed as a known issue: ${hold.reason}`;
+    let known_issue = null;
+    if (rule !== 1) {
+      const list = s.plan_hold_known_issues ??= [];
+      known_issue = `PH-${list.length + 1}`;
+      list.push({ id: known_issue, lane: lane.id, task: task.id, head: hold.head, rule, answer, severity: hold.severity ?? null, ...(hold.unsafe ? { unsafe: hold.unsafe } : {}), deviates: hold.reason, stance: hold.stance, at: H.nowIso() });
+    }
+    const snapshot = { ...hold };
+    const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy: "auto_policy", rule, known_issue });
+    return { hold: snapshot, answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}) }, next: answered.next };
+  }
 
   tools.approve_contract_change = {
     description:
@@ -11494,6 +11639,7 @@ export function registerImplTools(tools, H) {
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (s.auto !== undefined) md.push(`- auto: ${s.auto ? "true" : "false"}`);
     md.push(`- plan_adherence: ${s.plan_adherence === true ? "true" : "false"}`);
+    if (holdPolicyOf(s) !== "ask" || s.hold_policy_note) md.push(`- hold_policy: ${holdPolicyOf(s)}${s.hold_policy_note?.by ? ` (set by ${mdCell(s.hold_policy_note.by)})` : ""}`);
     if (s.visual_provider) md.push(`- visual verification: ${s.visual_provider}${s.visual_model ? ` (${s.visual_model})` : ""}`);
     if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
@@ -11635,6 +11781,10 @@ export function registerImplTools(tools, H) {
     const holds = planHoldRows(s);
     if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
       ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
+    if (s.plan_hold_known_issues?.length)
+      md.push("", "## Plan hold known issues", "", "Answered by hold_policy auto_policy on a lane's last iteration: write each into the known-issues file beside the spec.", "",
+        "| id | task | lane | head | rule | answer | severity | DEVIATES |", "|---|---|---|---|---|---|---|---|",
+        ...s.plan_hold_known_issues.map((k) => `| ${k.id} | ${k.task} | ${k.lane} | ${k.head} | ${k.rule} | ${k.answer} | ${k.severity ?? "unrated"}${k.unsafe ? ` (${mdCell(k.unsafe.join("; "))})` : ""} | ${mdCell(k.deviates)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
@@ -11742,6 +11892,8 @@ export function registerImplTools(tools, H) {
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
         plan_holds: planHoldRows(s),
+        hold_policy: holdPolicyOf(s),
+        ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
           const st = OR.reviewStatus(s, t, laneDirOf(s));
