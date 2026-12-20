@@ -8179,10 +8179,12 @@ export function registerImplTools(tools, H) {
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
           // every PLAN line, bare or wrapped in list or quote marks, counts toward ambiguity; only a bare one is read
-          if (/^[-*>`\s]*PLAN:/i.test(raw.trim())) planLines++;
+          // list, numbered-list and quote marks around a PLAN line: counted and (on auto runs) read the same as a bare line
+          const unwrapped = raw.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").replace(/`+$/, "");
+          if (/^PLAN:/i.test(unwrapped)) planLines++;
           // on an auto run a DEVIATES line holds the lane however it is wrapped (`- PLAN: DEVIATES ...`)
           if (holdPolicyOf(s) === "auto_policy") {
-            const wrapped = raw.trim().replace(/^[-*>`\s]+/, "").replace(/`+$/, "").match(PLAN_RE);
+            const wrapped = unwrapped.match(PLAN_RE);
             if (wrapped && wrapped[1].toUpperCase() === "DEVIATES") lastDeviates = wrapped;
           }
           const m = raw.trim().match(PLAN_RE);

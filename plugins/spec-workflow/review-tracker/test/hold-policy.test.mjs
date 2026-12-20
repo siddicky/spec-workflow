@@ -146,6 +146,8 @@ test("auto_policy: a list-wrapped second PLAN line also makes the rating ambiguo
   const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
   const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n- PLAN: DEVIATES FAILS-OPEN — ${WHAT}`);
   assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
+  const b2 = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+  assert.equal((await attest(b2, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN: DEVIATES FAILS-OPEN — ${WHAT}`)).rec.plan_hold_answer?.rule, 3);
 });
 
 test("auto_policy: a list-wrapped DEVIATES before a bare FOLLOWS still holds and is answered unrated (rule 3)", async () => {
