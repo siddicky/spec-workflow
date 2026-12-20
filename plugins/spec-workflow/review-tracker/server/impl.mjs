@@ -38,7 +38,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
@@ -3418,7 +3418,7 @@ export function registerImplTools(tools, H) {
       permitted: "permitted",
     };
     const CONTRACT_CHANGE_DROPS = /(?<![a-z_])(?:route_wave|assign_wave_merge|close_impl_run)(?![a-z_])/;
-    const contractChangeTarget = (c) => (c.ac && c.clause ? `${c.ac}.${c.clause}` : c.ac ? c.ac : String(c.after ?? "spec"));
+    const contractChangeTarget = (c) => (c.assumption ? c.assumption : c.ac && c.clause ? `${c.ac}.${c.clause}` : c.ac ? c.ac : String(c.after ?? "spec"));
     const contractChangeRefusal = (s, c) =>
       c.status === "blocked"
         ? `contract change ${c.id} blocks the build: ${c.kind} ${contractChangeTarget(c)}; restore it in ${s.contract?.spec_path ?? "the spec"}`
@@ -3461,8 +3461,46 @@ export function registerImplTools(tools, H) {
         memo.blockers = null;
       }
     }
+    const isAssumptionChange = (c) => typeof c?.kind === "string" && c.kind.startsWith("assumption");
+    function applyAssumptionChange(s, change) {
+      const registry = (s.contract.assumptions ??= {});
+      const id = change.assumption;
+      switch (change.kind) {
+        case "assumption_added":
+          registry[id] = structuredClone(change.after);
+          break;
+        case "assumption_removed":
+          delete registry[id];
+          break;
+        case "assumption_claim_changed":
+          if (!Object.hasOwn(registry, id)) return;
+          registry[id] = { ...registry[id], claim: change.after };
+          break;
+        case "assumption_check_added":
+        case "assumption_check_changed":
+          if (!Object.hasOwn(registry, id)) return;
+          registry[id] = { ...registry[id], check: change.after };
+          break;
+        case "assumption_check_removed": {
+          if (!Object.hasOwn(registry, id)) return;
+          const withoutCheck = { ...registry[id] };
+          delete withoutCheck.check;
+          registry[id] = withoutCheck;
+          break;
+        }
+        default:
+          return;
+      }
+      s.contract.assumptions_sha256 = assumptionsSha256(registry);
+      syncObligationsWithSnapshot(s);
+    }
     function applyContractChange(s, change) {
-      if (!s.contract?.snapshot) return;
+      if (!s.contract) return;
+      if (isAssumptionChange(change)) {
+        applyAssumptionChange(s, change);
+        return;
+      }
+      if (!s.contract.snapshot) return;
       const snap = s.contract.snapshot;
       const ensureAc = (ac) => {
         if (!snap[ac]) snap[ac] = { ac, requires: {}, ensures: {}, invariants: {}, assumes: [], verify: {} };
@@ -3603,30 +3641,79 @@ export function registerImplTools(tools, H) {
         }
       }
 
-      const afterSha = contractSha256(parsed.contracts);
-      const hasOpenBlocked = changes.some((c) => c.status === "blocked");
-      if (afterSha === s.contract.sha256 && !hasOpenBlocked) return mutated;
+      const recordClassified = (classified, same) => {
+        for (const d of classified) {
+          const status = DISPOSITION_STATUS[d.disposition];
+          if (d.disposition === "permitted") {
+            const entry = { id: nextChangeId(), ...d, status };
+            changes.push(entry);
+            applyContractChange(s, entry);
+            mutated = true;
+          } else if (!changes.some((c) => c.status === status && same(c, d))) {
+            changes.push({ id: nextChangeId(), ...d, status });
+            mutated = true;
+          }
+        }
+      };
 
-      const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
+      const afterSha = contractSha256(parsed.contracts);
+      const hasOpenBlockedContract = changes.some((c) => c.status === "blocked" && !isAssumptionChange(c));
+      if (afterSha !== s.contract.sha256 || hasOpenBlockedContract) {
+        const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
+        for (const c of changes) {
+          if (c.status === "blocked" && !isAssumptionChange(c) && !classified.some((d) => sameChange(c, d))) {
+            c.status = "restored";
+            mutated = true;
+          }
+        }
+        recordClassified(classified, sameChange);
+      }
+
+      const registry = parseSpecAssumptions(specText);
+      if (registry.problems.length) {
+        const problemText = registry.problems.join("; ");
+        const repeat = changes.some((c) => c.status === "blocked" && c.kind === "assumptions_parse_error" && c.after === problemText);
+        if (!repeat) {
+          for (const c of changes) {
+            if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
+              c.status = "restored";
+              mutated = true;
+            }
+          }
+          changes.push({
+            id: nextChangeId(),
+            assumption: null,
+            kind: "assumptions_parse_error",
+            disposition: "block",
+            before: null,
+            after: problemText,
+            status: "blocked",
+          });
+          mutated = true;
+        }
+        return mutated;
+      }
       for (const c of changes) {
-        if (c.status === "blocked" && !classified.some((d) => sameChange(c, d))) {
+        if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
           c.status = "restored";
           mutated = true;
         }
       }
 
-      for (const d of classified) {
-        const status = DISPOSITION_STATUS[d.disposition];
-        if (d.disposition === "permitted") {
-          const entry = { id: nextChangeId(), ...d, status };
-          changes.push(entry);
-          applyContractChange(s, entry);
-          mutated = true;
-        } else if (!changes.some((c) => c.status === status && sameChange(c, d))) {
-          changes.push({ id: nextChangeId(), ...d, status });
+      const storedAssumptionsSha = s.contract.assumptions_sha256 ?? assumptionsSha256({});
+      const hasOpenBlockedAssumption = changes.some((c) => c.status === "blocked" && isAssumptionChange(c));
+      if (assumptionsSha256(registry.assumptions) === storedAssumptionsSha && !hasOpenBlockedAssumption) return mutated;
+
+      const sameAssumptionChange = (a, b) =>
+        a.assumption === b.assumption && a.kind === b.kind && isDeepStrictEqual(a.before, b.before) && isDeepStrictEqual(a.after, b.after);
+      const assumptionChanges = classifyAssumptionChanges(s.contract.assumptions ?? {}, registry.assumptions, s.contract.snapshot);
+      for (const c of changes) {
+        if (c.status === "blocked" && isAssumptionChange(c) && !assumptionChanges.some((d) => sameAssumptionChange(c, d))) {
+          c.status = "restored";
           mutated = true;
         }
       }
+      recordClassified(assumptionChanges, sameAssumptionChange);
       return mutated;
     }
 
