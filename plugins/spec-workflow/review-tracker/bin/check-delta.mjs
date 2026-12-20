@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { harnessFacts, judgeOracleRow, oracleDigest } from "../server/reference-oracle.mjs";
 
 // Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
 // with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, and sorted. The list is
@@ -178,7 +179,7 @@ function applyDeltaCore(check, row, obsBox = null) {
     obs,
   );
   if (judged.refused) return { ...base, delta_incomplete: true };
-  return { ...base, delta_ok: judged.ok, new_sigs: judged.new_sigs };
+  return { ...base, delta_ok: judged.ok && !oracleUnpassed(row), new_sigs: judged.new_sigs };
 }
 
 // ---- the comparator: one observation format, one classification, one delta rule, a policy per stage
@@ -1057,7 +1058,7 @@ export function vitestSummary(text) {
   return { executed, selected };
 }
 
-export function checkResult(check, row, { revision = null, cwd = null, environment = null, output } = {}) {
+export function checkResult(check, row, { revision = null, cwd = null, environment = null, output, oracle_start, oracle_end } = {}) {
   let text = "";
   try { text = stripAnsi(String(output ?? fs.readFileSync(row.log, "utf8"))); } catch {}
   const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
@@ -1132,6 +1133,9 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
       if (matches.length) { adapter = name; executed = Math.max(0, matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0) - (notRun[name]?.() ?? 0)); break; }
     }
   }
+  const oracleFacts = check.oracle ? harnessFacts(text, check.oracle.ac) : null;
+  const oracleReported = Boolean(oracleFacts?.holds && Number.isInteger(oracleFacts.cases));
+  if (oracleReported) { adapter = "reference-oracle"; selected = executed = oracleFacts.cases; }
   if (selected !== null && (!Number.isInteger(selected) || selected < 0)) selected = null;
   if (executed !== null && (!Number.isInteger(executed) || executed < 0)) executed = null;
   // Node's own report with no executed test, once file entries are subtracted, is a non-run (PD-7). The report text alone decides
@@ -1139,12 +1143,12 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   // around `node --test`, a relayed or printed report (`cat node.tap`, `printf`, `| cat`) or a direct run all give the one
   // reason below, and nothing read from the command can change it.
   const nodeZero = executed === 0 && isNodeReport(text);
-  const nonRun = nodeZero ? "zero executed tests"
+  const nonRun = oracleReported ? null : nodeZero ? "zero executed tests"
     : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
-  const maskedFailure = testKind && row.exit === 0 && reportedTestFailure(text);
+  const maskedFailure = (testKind || Boolean(check.oracle)) && row.exit === 0 && reportedTestFailure(text);
   const noGit = gitAbsent({ exit: row.exit, text, argv: [String(check.cmd ?? "")] });
-  const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
+  const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind || oracleReported ? "ran" : "unknown";
   const result = { ...row, ...(noGit ? { git_absent: true } : {}), check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
   result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
@@ -1160,6 +1164,9 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
       : `a behavioral test check whose output no runner adapter recognised, so the number of executed tests is unknown: emit a runner summary (pytest, jest/vitest, go test, cargo, dotnet, node --test, ...) or tag the check [static_assertion] in the plan if it does not run tests`;
   if (check.property?.pins?.length) propertyResult(check, row, text, result);
   else delete result.property_binding;
+  delete result.oracle_start;
+  delete result.oracle_end;
+  if (check.oracle) oracleResult(check, row, oracleFacts, oracle_start, oracle_end, cwd, result);
   return result;
 }
 
@@ -1235,6 +1242,170 @@ function propertyResult(check, row, text, result) {
   }
 }
 
+const COUNTEREXAMPLE_MAX_BYTES = 1048576;
+const sha256Hex = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+
+class OracleGitError extends Error {}
+
+function oracleGit(cwd, args, { encoding = "utf8", env = process.env } = {}) {
+  const r = spawnSync("git", ["--no-optional-locks", "--literal-pathspecs", ...args], { cwd, encoding, env, maxBuffer: 256 * 1024 * 1024 });
+  if (r.error || r.status !== 0) {
+    const firstLine = String(r.stderr ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? r.error?.message ?? `exit ${r.status}`;
+    throw new OracleGitError(firstLine);
+  }
+  return r.stdout;
+}
+
+const isPlainFileAt = (cwd, rel) => {
+  const abs = path.join(cwd, rel);
+  return !fs.lstatSync(abs).isSymbolicLink() && fs.realpathSync(abs) === path.join(fs.realpathSync(cwd), rel);
+};
+
+const symlinkedAncestor = (cwd, rel) => {
+  const parts = rel.split("/").filter(Boolean);
+  for (let i = 1; i < parts.length; i++) {
+    try {
+      if (fs.lstatSync(path.join(cwd, ...parts.slice(0, i))).isSymbolicLink()) return parts.slice(0, i).join("/");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+const REGULAR_FILE_MODES = new Set(["100644", "100755"]);
+
+/**
+ * The file a clean checkout of `rev` writes at `file` (relative to `cwd`, the worktree root): `{ name, oid, sha256 }`
+ * with `sha256` over its bytes after git's checkout conversion under `rev`'s own attributes, or null when `rev` has no
+ * regular file there. Throws `OracleGitError` when git fails.
+ */
+export function checkoutFile(cwd, rev, file) {
+  if (file.endsWith("/")) return null;
+  const entries = oracleGit(cwd, ["ls-tree", "-z", "--full-name", rev, "--", file]).split("\0").filter(Boolean);
+  const entry = entries.length === 1 ? entries[0].match(/^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s) : null;
+  if (!entry || entry[2] !== "blob" || !REGULAR_FILE_MODES.has(entry[1])) return null;
+  const [, , , oid, name] = entry;
+  const bytes = oracleGit(cwd, ["cat-file", "--filters", `--path=${name}`, oid], { encoding: "buffer", env: { ...process.env, GIT_ATTR_SOURCE: rev } });
+  return { name, oid, sha256: sha256Hex(bytes) };
+}
+
+/**
+ * Hashes the bytes on disk of an oracle check's reference files in `cwd` and counts its git-tracked corpus files, at the
+ * checked-out head. A reference file whose bytes are not the ones a clean checkout of the head writes there (git's
+ * checkout conversion applied, the bytes the merge freezes) is a problem, even when git's clean filter maps them to the
+ * committed blob.
+ * Returns `{ files: [{ path, sha256 }], corpus_files, head, problem, unreadable }`; `problem` (or null) names the first
+ * reason the inputs are not the committed ones of `head`, and `unreadable` is true when that reason is a reference file
+ * that could not be hashed or a git failure, as opposed to inputs that differ from the head.
+ */
+export function oracleSnapshot(check, cwd) {
+  const { ac, files = [], corpus } = check.oracle;
+  const say = (text) => `reference oracle ${ac}: ${text}`;
+  const snapshot = { files: [], corpus_files: null, head: null, problem: null, unreadable: false };
+  const unreadable = (text) => {
+    if (snapshot.problem !== null) return;
+    snapshot.problem = say(text);
+    snapshot.unreadable = true;
+  };
+  const corpusPathspec = corpus ? [corpus] : [];
+  for (const file of files) {
+    try {
+      if (!isPlainFileAt(cwd, file)) {
+        unreadable(`reference file ${file} is a symlink`);
+        continue;
+      }
+      snapshot.files.push({ path: file, sha256: sha256Hex(fs.readFileSync(path.join(cwd, file))) });
+    } catch {
+      const link = symlinkedAncestor(cwd, file);
+      unreadable(link === null ? `reference file ${file} is missing` : `reference file ${link} is a symlink`);
+    }
+  }
+  try {
+    snapshot.head = oracleGit(cwd, ["rev-parse", "HEAD"]).trim();
+    snapshot.corpus_files = corpus ? oracleGit(cwd, ["ls-files", "-z", "--", corpus]).split("\0").filter(Boolean).length : 0;
+    if (oracleGit(cwd, ["status", "--porcelain", "--untracked-files=no"]).trim()) snapshot.problem ??= say("tracked files differ from the checked-out head");
+    const differs = say("reference or corpus file differs from the checked-out head");
+    if (oracleGit(cwd, ["status", "--porcelain", "--ignored=matching", "--untracked-files=all", "--", ...files, ...corpusPathspec]).trim())
+      snapshot.problem ??= differs;
+    for (const hashed of snapshot.files)
+      if (checkoutFile(cwd, snapshot.head, hashed.path)?.sha256 !== hashed.sha256) snapshot.problem ??= differs;
+  } catch (e) {
+    if (!(e instanceof OracleGitError)) throw e;
+    unreadable(`git failed: ${e.message}`);
+  }
+  return snapshot;
+}
+
+function counterexampleFiles(cwd, corpus, paths) {
+  const corpusDir = path.posix.normalize(corpus).replace(/\/?$/, "/");
+  return paths.map((p) => {
+    const none = { path: p, sha256: null, text: null };
+    const rel = path.posix.normalize(p);
+    if (!cwd || path.posix.isAbsolute(rel) || !rel.startsWith(corpusDir)) return none;
+    try {
+      if (!isPlainFileAt(cwd, rel)) return none;
+      const stat = fs.statSync(path.join(cwd, rel));
+      if (!stat.isFile() || stat.size > COUNTEREXAMPLE_MAX_BYTES) return none;
+      const buf = fs.readFileSync(path.join(cwd, rel));
+      return { path: p, sha256: sha256Hex(buf), text: new TextDecoder("utf-8", { fatal: true }).decode(buf) };
+    } catch {
+      return none;
+    }
+  });
+}
+
+function oracleFileProblem(ac, start, end) {
+  if (!start) return `reference oracle ${ac}: no pre-run snapshot`;
+  if (start.problem) return start.problem;
+  if (end.head && end.head !== start.head) return `reference oracle ${ac}: head moved during the check`;
+  if (oracleDigest(start.files) !== oracleDigest(end.files)) return end.unreadable ? end.problem : null;
+  return end.problem;
+}
+
+function oracleResult(check, row, facts, start, launchEnd, cwd, result) {
+  const o = check.oracle;
+  const end = launchEnd ?? (cwd ? oracleSnapshot(check, cwd) : { files: [], corpus_files: null, head: null, problem: `reference oracle ${o.ac}: no working directory` });
+  const verdict = judgeOracleRow({
+    ac: o.ac, exit: row.exit, facts, minCases: o.min_cases, frozenFiles: o.frozen_files ?? null,
+    startFiles: start?.files ?? [], endFiles: end.files, approvedPaths: o.approved_paths ?? [], corpusFiles: start?.corpus_files ?? null,
+    fileProblem: oracleFileProblem(o.ac, start, end),
+  });
+  result.oracle = {
+    ac: o.ac,
+    cases: facts.cases,
+    seed: facts.seed,
+    corpus_replayed: facts.corpus,
+    corpus_files: start?.corpus_files ?? null,
+    oracle_digest: start && start.files.length === (o.files ?? []).length ? oracleDigest(start.files) : null,
+    frozen_digest: o.frozen_digest ?? null,
+    approved_paths: o.approved_paths ?? [],
+    counterexamples: facts.counterexamples,
+    counterexample_files: counterexampleFiles(cwd, o.corpus, facts.counterexamples),
+    head: start?.head ?? null,
+    pass: verdict.pass,
+  };
+  if (!verdict.pass && verdict.reason !== null) {
+    result.acceptance_valid = false;
+    result.acceptance_reason = verdict.reason;
+  }
+}
+
+/**
+ * Runs `launch()` between two oracle snapshots when `check` carries `oracle`: one immediately before it and one as soon as
+ * it returns, before anything else runs. The row gets them as `oracle_start` and `oracle_end`, for `checkResult`.
+ */
+export async function withOracleSnapshots(check, cwd, launch) {
+  if (!check?.oracle) return launch();
+  const oracle_start = oracleSnapshot(check, cwd);
+  const row = await launch();
+  return { ...row, oracle_start, oracle_end: oracleSnapshot(check, cwd) };
+}
+
+function oracleUnpassed(row) {
+  return Boolean(row.oracle) && row.oracle.pass !== true;
+}
+
 export function checkPassed(row) {
-  return row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
+  return row.acceptance_valid !== false && !row.non_run && !oracleUnpassed(row) && (row.exit === 0 || row.delta_ok === true);
 }

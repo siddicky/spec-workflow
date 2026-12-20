@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
 export const EXIT_BUSY = 75;
@@ -1060,9 +1060,9 @@ export async function runCheckRow(c, { cwd, log, ...opts }) {
   if (c.property?.files?.length) {
     const binding = propertyBinding(cwd, c.property);
     if (!binding.ok) return propertyBindingRow(log, binding);
-    return { ...(await runCheck(c.cmd, { cwd, log, ...opts, pipefail })), property_binding: binding };
+    return { ...(await withOracleSnapshots(c, cwd, () => runCheck(c.cmd, { cwd, log, ...opts, pipefail }))), property_binding: binding };
   }
-  return runCheck(c.cmd, { cwd, log, ...opts, pipefail });
+  return withOracleSnapshots(c, cwd, () => runCheck(c.cmd, { cwd, log, ...opts, pipefail }));
 }
 
 // After the executor and the commit: each kept reproduction runs as a check, and its file is compared with the start.
@@ -1487,7 +1487,8 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `check-${k + 1}.log`);
-      const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log }), { revision: base_sha, cwd: wt, environment }));
+      const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+      const row = applyDelta(c, checkResult(c, checkRun, { revision: base_sha, cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
       const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
       if (missing.length) {
         const reason = `named test file(s) missing after the iteration: ${missing.join(", ")}`;
@@ -1559,8 +1560,8 @@ async function laneIter(flags, outDir, partial) {
     const check = checks.find((entry) => entry.cmd === reviewRule.command);
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
     const log = path.join(outDir, "agreed-baseline.log");
-    const row = checkResult(check, await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log }),
-      { revision: headSha(wt), cwd: wt, environment });
+    const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+    const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
     partial.review_baseline = row;
     if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
       throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
@@ -1574,7 +1575,7 @@ async function laneIter(flags, outDir, partial) {
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
-      const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true };
+      const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment, oracle_start: r.oracle_start, oracle_end: r.oracle_end })), failure_evidence: failureEvidence(log), setup_succeeded: true };
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
       const missing = newCheckMissingTests(wt, c, row, testGlobs);
       if (missing.length) {
@@ -1691,7 +1692,8 @@ async function laneIter(flags, outDir, partial) {
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+    const row = applyDelta(c, checkResult(c, checkRun, { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup), oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
     const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
