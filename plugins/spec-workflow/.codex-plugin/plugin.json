@@ -1,6 +1,6 @@
 {
   "name": "spec-workflow",
-  "version": "0.34.1",
+  "version": "0.35.0",
   "description": "Interview, plan, review and build in gated worktree waves with the bundled review tracker.",
   "author": {
     "name": "siddicky"

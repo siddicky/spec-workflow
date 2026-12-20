@@ -45,7 +45,7 @@ test("a passing required reproduction counts with the container off when the lan
   assert.deepEqual(manifest.checks.merge.map((row) => row.repros.map((repro) => repro.id)), [["T-1/R-1"]]);
   files.set(assignment.result_path, JSON.stringify({
     wave: 1, base_sha: "base0", head_sha: "merged1",
-    merged: [], already: [], conflicts: [], errors: [],
+    merged: [], changed_paths: [], already: [], conflicts: [], errors: [],
     merge_checks: manifest.checks.merge.map((row) => ({
       ...row, exit: 0, acceptance_valid: true, executed_count: 1,
     })),
