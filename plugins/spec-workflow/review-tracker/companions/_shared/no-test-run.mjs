@@ -202,7 +202,8 @@ export function blockedReason(command, cwd = process.cwd()) {
     const segment = part.segment.trim();
     // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
     // messages and heredocs, which the hook also reads
-    const substitutes = part.sep === "$(" && !/[<>]\s*$/.test(segment);
+    // (the redirection's target may start before the substitution: `> /tmp/test-$(date +%s).log`)
+    const substitutes = part.sep === "$(" && !/[<>]\s*[^\s<>]*$/.test(part.segment);
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
       // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
