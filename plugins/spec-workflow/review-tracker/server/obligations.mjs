@@ -81,6 +81,129 @@ function oldestRevision(items) {
   return oldest?.revision ?? null;
 }
 
+function idNumber(id) {
+  const match = /^A-(\d+)$/.exec(id);
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+function compareAssumptionIds(a, b) {
+  return idNumber(a) - idNumber(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+function stringEntries(list) {
+  return Array.isArray(list) ? list.filter((x) => typeof x === "string" && x) : [];
+}
+
+function coversPath(depSet, path) {
+  return depSet.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+}
+
+/**
+ * Whether passing evidence taken at `fromHead` still counts at `currentHead`.
+ * Returns `{ ok: true }`, `{ ok: false, invalidated_by: [{ wave, paths }] }` when a later merge
+ * changed a path covered by `depSet` (an entry ending in `/` covers every path under it), or
+ * `{ ok: false, fallback: <reason> }` when the dependency rule cannot decide.
+ */
+export function carries(fromHead, depSet, merges, currentHead) {
+  const mergeList = Array.isArray(merges) ? merges : [];
+  const deps = stringEntries(depSet);
+  let fromIndex = -1;
+  for (let i = mergeList.length - 1; i >= 0; i--) {
+    if (fromHead && mergeList[i]?.head_sha === fromHead) {
+      fromIndex = i;
+      break;
+    }
+  }
+  if (fromIndex === -1) return { ok: false, fallback: `revision ${fromHead} is not a recorded merge head` };
+
+  const invalidatedBy = [];
+  let unrecordedWave;
+  for (let i = fromIndex + 1; i < mergeList.length; i++) {
+    const merge = mergeList[i];
+    if (!Array.isArray(merge?.changed_paths)) {
+      if (unrecordedWave === undefined) unrecordedWave = merge?.wave;
+      continue;
+    }
+    const touched = [...new Set(stringEntries(merge.changed_paths).filter((path) => coversPath(deps, path)))].sort();
+    if (touched.length) invalidatedBy.push({ wave: merge.wave, paths: touched });
+  }
+  if (invalidatedBy.length) return { ok: false, invalidated_by: invalidatedBy };
+  if (!deps.length) return { ok: false, fallback: "no dependency set" };
+  if (unrecordedWave !== undefined) {
+    return { ok: false, fallback: `merge at wave ${unrecordedWave} recorded no changed paths` };
+  }
+  if (mergeList.at(-1)?.head_sha !== currentHead) {
+    return { ok: false, fallback: "current head is not the last merge head" };
+  }
+  return { ok: true };
+}
+
+function unionInvalidations(lists) {
+  const byWave = new Map();
+  for (const list of lists) {
+    for (const { wave, paths } of list) {
+      const key = String(wave);
+      if (!byWave.has(key)) byWave.set(key, { wave, paths: new Set() });
+      for (const path of paths) byWave.get(key).paths.add(path);
+    }
+  }
+  return [...byWave.values()]
+    .sort((a, b) => Number(a.wave) - Number(b.wave))
+    .map(({ wave, paths }) => ({ wave, paths: [...paths].sort() }));
+}
+
+function invalidationText(invalidatedBy) {
+  return `invalidated by changes to ${invalidatedBy.map(({ wave, paths }) => `${paths.join(", ")} at wave ${wave}`).join(", ")}`;
+}
+
+function dependencySetOf(def) {
+  return Array.isArray(def.dependency_set) ? def.dependency_set : stringEntries(def.dependencies);
+}
+
+function violatedAssumptions(def, assumptionStatus) {
+  const ids = [...new Set(stringEntries(def.assumptions))];
+  return ids.filter((id) => mapGet(assumptionStatus, id) === "violated").sort(compareAssumptionIds);
+}
+
+function reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence }) {
+  const ac = def.acceptance_criterion;
+  const base = { ...def, evidence };
+  if (!accepted.has(ac)) {
+    return { ...base, status: "pending", evidence_class: null, revision: null, reason: "awaiting an accepted attestation" };
+  }
+  if (!reviewHeads) {
+    return { ...base, status: "satisfied", evidence_class: "reviewer_judgment", revision: head, reason: null };
+  }
+  const landed = mapGet(reviewHeads, ac) ?? null;
+  if (landed === null) {
+    return {
+      ...base,
+      status: "pending",
+      evidence_class: null,
+      revision: null,
+      reason: "awaiting the merge that lands the attested lane",
+    };
+  }
+  const judged = { ...base, evidence_class: "reviewer_judgment", revision: landed };
+  if (head && landed === head) return { ...judged, status: "satisfied", reason: null };
+  const carry = carries(landed, dependencySetOf(def), mergeList, head);
+  if (carry.ok) return { ...judged, status: "satisfied", reason: null, carried: true };
+  if (carry.invalidated_by) {
+    return {
+      ...judged,
+      status: "stale",
+      reason: `${invalidationText(carry.invalidated_by)}; route a new task for ${ac} to re-judge it`,
+      invalidated_by: carry.invalidated_by,
+    };
+  }
+  return {
+    ...judged,
+    status: "stale",
+    reason: head ? `judged at ${landed}, current head is ${head}` : `judged at ${landed}`,
+    head_rule: carry.fallback,
+  };
+}
+
 function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
   const evidence = [];
   const results = [];
@@ -143,6 +266,8 @@ export function obligationStatuses({
   reviewAccepted = null,
   holds = null,
   receipts = null,
+  reviewHeads = null,
+  assumptionStatus = null,
 } = {}) {
   const mergeList = Array.isArray(merges) ? merges : [];
   const head = currentHead ?? null;
@@ -169,25 +294,20 @@ export function obligationStatuses({
       };
     }
 
-    if ((def.verify ?? "machine") === "review") {
-      if (accepted.has(def.acceptance_criterion)) {
-        return {
-          ...def,
-          status: "satisfied",
-          evidence_class: "reviewer_judgment",
-          revision: head,
-          evidence,
-          reason: null,
-        };
-      }
+    const violated = violatedAssumptions(def, assumptionStatus);
+    if (violated.length) {
       return {
         ...def,
-        status: "pending",
+        status: "blocked",
         evidence_class: null,
         revision: null,
         evidence,
-        reason: "awaiting an accepted attestation",
+        reason: violated.map((id) => `assumption ${id} violated`).join(", "),
       };
+    }
+
+    if ((def.verify ?? "machine") === "review") {
+      return reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence });
     }
 
     if (entryCount === 0) {
@@ -248,6 +368,39 @@ export function obligationStatuses({
     }
 
     const oldest = oldestRevision(results);
+    const depSet = dependencySetOf(def);
+    const carryByRevision = new Map();
+    for (const result of results) {
+      if (head && result.revision === head) continue;
+      if (!carryByRevision.has(result.revision)) {
+        carryByRevision.set(result.revision, carries(result.revision, depSet, mergeList, head));
+      }
+    }
+    const uncarried = [...carryByRevision.values()].filter((carry) => !carry.ok);
+    if (!uncarried.length) {
+      return {
+        ...def,
+        status: "satisfied",
+        evidence_class: "machine",
+        revision: oldest,
+        evidence,
+        reason: null,
+        carried: true,
+      };
+    }
+    const invalidations = uncarried.filter((carry) => carry.invalidated_by);
+    if (invalidations.length) {
+      const invalidatedBy = unionInvalidations(invalidations.map((carry) => carry.invalidated_by));
+      return {
+        ...def,
+        status: "stale",
+        evidence_class: "machine",
+        revision: oldest,
+        evidence,
+        reason: invalidationText(invalidatedBy),
+        invalidated_by: invalidatedBy,
+      };
+    }
     return {
       ...def,
       status: "stale",
@@ -257,6 +410,80 @@ export function obligationStatuses({
       reason: head
         ? `last verified at ${oldest ?? "unknown"}, current head is ${head}`
         : `last verified at ${oldest ?? "unknown"}`,
+      head_rule: uncarried[0].fallback,
     };
+  });
+}
+
+function registryIds(registry) {
+  if (!registry) return [];
+  return registry instanceof Map ? [...registry.keys()] : Object.keys(registry);
+}
+
+function latestAssumptionRow(merges, id, cmd) {
+  for (let i = merges.length - 1; i >= 0; i--) {
+    const merge = merges[i];
+    const rows = Array.isArray(merge?.assumption_checks) ? merge.assumption_checks : [];
+    const row = rows.findLast((r) => r && r.assumption === id && r.cmd === cmd);
+    if (row) return { merge, row };
+  }
+  return null;
+}
+
+function assumptionResult(entry, id, mergeList, head) {
+  const check = typeof entry.check === "string" && entry.check ? entry.check : null;
+  if (!check) return { check: null, status: "unverified", reason: "no check", evidence: [] };
+  const found = latestAssumptionRow(mergeList, id, check);
+  if (!found) return { check, status: "unverified", reason: "no tracker-run result yet", evidence: [] };
+  const { merge, row } = found;
+  const evidence = [{ wave: merge.wave, head_sha: merge.head_sha ?? null, cmd: row.cmd, exit: row.exit }];
+  const outcome = classifyRow(row);
+  if (outcome === "infrastructure") {
+    return {
+      check,
+      status: "unverified",
+      reason: `infrastructure error: ${row.acceptance_reason || `exit ${row.exit}`}`,
+      evidence,
+    };
+  }
+  if (outcome === "fail") return { check, status: "violated", reason: rowFailureReason(row.cmd, row), evidence };
+  if (head && merge.head_sha === head) return { check, status: "validated", reason: null, evidence };
+  return { check, status: "unverified", reason: `last validated at ${merge.head_sha ?? "unknown"}`, evidence };
+}
+
+/**
+ * One status per assumption id in `registry` and per `referenced` id missing from it, sorted by
+ * number: `{ id, claim, check, status, reason, evidence, affects }`. A result counts only when its
+ * `assumption_checks` row ran the entry's current `check` command.
+ */
+export function assumptionStatuses({
+  registry = null,
+  referenced = [],
+  merges = [],
+  currentHead = null,
+  obligations = [],
+} = {}) {
+  const mergeList = Array.isArray(merges) ? merges : [];
+  const head = currentHead ?? null;
+  const defined = new Set(registryIds(registry));
+  const ids = [...new Set([...defined, ...stringEntries(referenced)])].sort(compareAssumptionIds);
+  const definitions = Array.isArray(obligations) ? obligations : [];
+
+  return ids.map((id) => {
+    const affects = definitions.filter((def) => stringEntries(def?.assumptions).includes(id)).map((def) => def.id);
+    if (!defined.has(id)) {
+      return {
+        id,
+        claim: null,
+        check: null,
+        status: "undefined",
+        reason: "not in the assumptions registry",
+        evidence: [],
+        affects,
+      };
+    }
+    const entry = mapGet(registry, id) ?? {};
+    const { check, status, reason, evidence } = assumptionResult(entry, id, mergeList, head);
+    return { id, claim: entry.claim ?? null, check, status, reason, evidence, affects };
   });
 }
