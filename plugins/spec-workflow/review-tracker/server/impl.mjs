@@ -2002,7 +2002,7 @@ function planAdherenceAutoPrompt({ reattest = false } = {}) {
     "Rate the deviation together with every defect this attestation reports:",
     "- FAILS-CLOSED: each of them can only make the code too strict: it refuses, stops or warns where it should not, gives a missing or wrong reason, or differs from the plan only in test scope or in a pin detail. None can let a false pass, a false score or data loss through.",
     "- FAILS-OPEN: any of them can let a false pass, a false score or data loss through, or you cannot tell.",
-    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue; a FAILS-OPEN one returns the task.",
+    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue, unless a FLAG is answered PROBLEM or left unanswered or the verdict is contradicted; anything else returns the task.",
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
