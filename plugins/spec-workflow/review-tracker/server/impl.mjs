@@ -41,6 +41,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
+import { parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -1277,6 +1278,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (digests.length > 1) problems.push(`"## Property files": \`${file}\` is listed with different digests (${digests.map((d) => d.slice(0, 12)).join(", ")})`);
   }
   const acPolarities = new Map();
+  const oracleAcRows = [];
   for (const r of rows) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
@@ -1303,6 +1305,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       for (const tag of polarities) entry.tags.add(tag);
     }
     const witnessPolarity = polarities.length === 1 ? polarities[0] : polarities.length > 1 ? polarities : undefined;
+    oracleAcRows.push({ ac: r.ac, steps: refs, cmd: check ? withRepo(aliases && home, check) : null, spans: spansOf(r.verified) });
     acs.push({
       ac: r.ac,
       steps: refs,
@@ -1433,8 +1436,18 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
+  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
+  const referenceOracles = [];
+  if (oracleSection) {
+    const parsedOracles = parseReferenceOracleSection(oracleSection.join("\n"));
+    referenceOracles.push(...parsedOracles.entries);
+    problems.push(...parsedOracles.problems);
+    const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
+    problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
+  }
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
+    const referenceFor = referenceOracles.find((o) => o.step === s.n)?.ac;
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
     return {
       id: `T-${s.n}`,
@@ -1451,6 +1464,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
+      ...(referenceFor ? { reference_for: referenceFor } : {}),
       ...(aliases ? { repo: s.repo ?? null } : {}),
       status: "pending",
       source: "plan",
@@ -1485,7 +1499,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, referenceOracles, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -5392,6 +5406,8 @@ export function registerImplTools(tools, H) {
         contract_obligations: contractInit.contract_obligations,
         protected_paths: contractInit.protectedPaths,
         test_paths: parsed.testPaths,
+        reference_oracles: parsed.referenceOracles,
+        reference_freeze: {},
         task_seq: parsed.maxStep,
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
@@ -5792,6 +5808,8 @@ export function registerImplTools(tools, H) {
           contract_obligations: contractInit.contract_obligations,
           protected_paths: contractInit.protectedPaths,
           test_paths: parsed.testPaths,
+          reference_oracles: parsed.referenceOracles,
+          reference_freeze: {},
           gate_run_id: null,
           wave: 0,
           cycle: 0,
