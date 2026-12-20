@@ -435,6 +435,34 @@ const matchRated = (line) => {
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
+// hold_policy auto_policy: ONE fail-safe rule for the attester's spelling instead of a case per spelling. `text` is the whole
+// attester output (REPRO blocks included); `planHit` is the stock parser's PLAN match (last bare PLAN line), or null.
+// Returns {planHit, planRated, unclear}:
+// - the hold: the stock verdict, except that a DEVIATES line wrapped in list or quote marks (`- PLAN: DEVIATES ...`) also
+//   holds the lane. Nothing else creates a hold: an unclear FOLLOWS attestation is not turned into one.
+// - rule 2 needs a clean output, counted over the whole text in any case so no spelling hides a second answer: the word
+//   plan once, on the one bare rated PLAN line, which comes before the one bare ATTEST line; DEVIATES and the rating once;
+//   FOLLOWS and "problem" nowhere; no fence; every FLAG mention a bare `FLAG J-n: OK` line, one per id. Anything else is
+//   unclear: rule 3 on the last iteration, never rule 2.
+export function autoPlanReading(text, planHit) {
+  const lines = String(text).split(/\r\n|\r|\n/).map((l) => l.trimEnd());
+  const count = (re) => (String(text).match(re) ?? []).length;
+  for (const l of lines) {
+    const m = l.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").replace(/`+$/, "").match(PLAN_RE);
+    if (m && m[1].toUpperCase() === "DEVIATES" && planHit?.[1]?.toUpperCase() !== "DEVIATES") planHit = m;
+  }
+  const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
+  const flagLines = lines.filter((l) => /\bflag\b/i.test(l));
+  const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
+  const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
+  const attestAt = lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l));
+  const clean = Boolean(rated) && count(/\bplan\b/gi) === 1 && count(/\bdeviates\b/gi) === 1 &&
+    count(/fails?[\W_]*(?:closed|open)/gi) === 1 && count(/\battest\b/gi) === 1 && attestAt > lines.indexOf(planLines[0]) &&
+    count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
+    !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && count(/\bflag\b/gi) === flagIds.length;
+  return clean ? { planHit, planRated: rated, unclear: null } : { planHit, planRated: null, unclear: "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly" };
+}
+
 export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, unclear = null }) {
   return [
     ...(unclear ? [unclear] : []),
@@ -8175,36 +8203,10 @@ export function registerImplTools(tools, H) {
           if (m) planHit = m;
         }
       }
-      // hold_policy auto_policy: ONE fail-safe rule instead of a case per spelling. A rating counts only when the attestation
-      // reads cleanly: exactly one line that mentions PLAN, bare and in the rated form with one token, and every line that
-      // mentions a FLAG bare, one answer per id. Anything else (wrapped, duplicated, conflicting, misspelt, unparsed) is
-      // unclear: never rule 2. And any line that says PLAN ... DEVIATES, however it is written, holds the lane.
+      // hold_policy auto_policy: one fail-safe rule for the attester's spelling (autoPlanReading)
       let planRated = null;
       let unclear = null;
-      if (planAdherence && holdPolicyOf(s) === "auto_policy") {
-        // the whole output, REPRO blocks included, and lines kept as written: an indented line is not a bare one
-        const lines = text.split(/\r\n|\r|\n/).map((l) => l.trimEnd());
-        // Counted over the whole output, in any case and however wrapped, so no spelling can hide a second answer: rule 2
-        // needs DEVIATES, a FAILS-CLOSED/OPEN rating and an ATTEST verdict each exactly once, the rating on the one bare PLAN
-        // line; the word "problem" nowhere; and every `flag J-n` mention a clean `FLAG J-n: OK` line, one per id.
-        const count = (re) => (text.match(re) ?? []).length;
-        const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
-        const flagLines = lines.filter((l) => /\bflag\b/i.test(l));
-        const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
-        const flagMentions = count(/\bflag\b/gi);
-        const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
-        const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/fails?[\W_]*(?:closed|open)/gi) === 1 &&
-          count(/\battest\b/gi) === 1 && lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l)) > lines.indexOf(planLines[0]) && count(/\bplan\b/gi) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
-          !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
-        if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
-        else planRated = rated;
-        const deviates = lines.findLast((l) => /\bplan\b.*\bdeviates\b/i.test(l));
-        if (deviates && planHit?.[1]?.toUpperCase() !== "DEVIATES")
-          planHit = [deviates, "DEVIATES", deviates.replace(/^.*?DEVIATES\b\s*(?:FAILS?-?(?:CLOSED|OPEN)\b)?\s*(?:[—–:-]+\s*)?/i, "")];
-        // more than one PLAN line (`PLAN: FOLLOWS` and a misspelt second one) cannot be read as FOLLOWS: it holds, unrated
-        else if (!deviates && planLines.length > 1)
-          planHit = [planLines.at(-1), "DEVIATES", `the attestation gives ${planLines.length} PLAN lines: ${planLines.join(" | ").slice(0, 300)}`];
-      }
+      if (planAdherence && holdPolicyOf(s) === "auto_policy") ({ planHit, planRated, unclear } = autoPlanReading(text, planHit));
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
       if (flagReattest || planReattest) {

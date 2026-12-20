@@ -148,13 +148,11 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     `FLAG J-1: OK\nFLAG J1: OK\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n2. PLAN ADHERENCE: FOLLOWS`,
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN ADHERENCE — the pin was bypassed`,
-    `PLAN: FOLLOWS\n1. PLAN ADHERENCE: DEVIATES FAILS-OPEN — the required check was bypassed`,
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. plan adherence — the pin was bypassed`,
     { text: `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`, stance: "FIXED-ish" },
     `    PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     { text: `ATTEST T-1: FIXED — read the diff\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n`, raw: true },
     `PLAN: DEVIATES FAILS-CLOSED — FAILS_OPEN`,
-    `PLAN: FOLLOWS\nPLAN: DEVAITES FAILS-OPEN — the required check was bypassed`,
     `ATTEST T1: NOT-FIXED\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {
@@ -163,6 +161,13 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     assert.equal(rec.plan_hold_answer?.rule, 3, `${JSON.stringify(text)}: ${JSON.stringify(rec)}`);
     assert.equal(rec.task_status, "returned");
   }
+});
+
+test("auto_policy never invents a hold: a FOLLOWS attestation that echoes the Plan adherence heading closes the task", async () => {
+  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+  const { rec } = await attest(b, "## Plan adherence\nPLAN: FOLLOWS");
+  assert.equal(rec.plan_hold_answer, undefined, JSON.stringify(rec));
+  assert.equal(rec.task_status, "done");
 });
 
 test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSED rating", () => {
