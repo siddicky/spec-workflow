@@ -22,7 +22,7 @@ const procedure = {
 };
 
 for (const key of ["checks", "manual_checks"]) {
-  test("receipt dependencies follow the service repo for " + key, async () => {
+  test("a workspace receipt takes the head rule after a merge changes its service repo, for " + key, async () => {
     assert.equal(environment.approved, true);
     assert.equal(environment.service_repos[procedure.service], "web");
     const state = {
