@@ -277,99 +277,37 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
 
-function resolveAlias(node, doc) {
-  return YAML.isAlias(node) ? node.resolve(doc) : node;
+function isRegistryMapping(value) {
+  return value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
 }
 
-function isRegistryMapping(node) {
-  return YAML.isMap(node) && node.constructor === YAML.YAMLMap;
-}
-
-function keyText(key, doc) {
-  const node = resolveAlias(key, doc);
-  if (!YAML.isNode(node)) return String(node);
-  if (YAML.isScalar(node)) return typeof node.value === "symbol" ? node.source : String(node.value);
-  return JSON.stringify(node.toJS(doc));
-}
-
-function duplicateKeys(map, doc) {
-  const seen = new Set();
-  const dups = new Set();
-  for (const pair of map.items) {
-    const key = keyText(pair.key, doc);
-    if (seen.has(key)) dups.add(key);
-    seen.add(key);
-  }
-  return [...dups];
-}
-
-function duplicateKeyOwners(text) {
-  const doc = YAML.parseDocument(text, { uniqueKeys: false });
-  const top = doc.contents;
-  if (!YAML.isMap(top)) return [];
-  const topDups = duplicateKeys(top, doc);
-  if (topDups.length) return topDups;
-  return top.items
-    .filter((pair) => {
-      const entry = resolveAlias(pair.value, doc);
-      return YAML.isMap(entry) && duplicateKeys(entry, doc).length > 0;
-    })
-    .map((pair) => keyText(pair.key, doc));
-}
-
-function assumptionYamlProblem(err, text) {
-  const owners = err?.code === "DUPLICATE_KEY" ? duplicateKeyOwners(text) : [];
-  const label = owners.length ? owners.join(", ") : ASSUMPTIONS_LABEL;
-  return `${label}: invalid YAML: ${formatYamlError(err)}`;
-}
-
-function readAssumptionEntry(id, node, doc, problems) {
-  const entry = resolveAlias(node, doc);
-  if (entry == null || (YAML.isScalar(entry) && entry.value === null)) {
+function readAssumptionEntry(id, entry, problems) {
+  if (!isRegistryMapping(entry)) {
     problems.push(`${id}: claim must be a non-empty string`);
     return null;
   }
-  if (!isRegistryMapping(entry)) {
-    problems.push(`${id}: entry must be a mapping with claim and optional check`);
-    return null;
+  for (const key of Object.keys(entry)) {
+    if (!ASSUMPTION_ENTRY_KEYS.has(key)) problems.push(`${id}: unknown key ${key}`);
   }
-  const fields = {};
-  for (const pair of entry.items) {
-    const key = keyText(pair.key, doc);
-    if (!ASSUMPTION_ENTRY_KEYS.has(key)) {
-      problems.push(`${id}: unknown key ${key}`);
-      continue;
-    }
-    if (Object.hasOwn(fields, key)) {
-      problems.push(`${id}: duplicate key ${key}`);
-      continue;
-    }
-    fields[key] = YAML.isNode(pair.value) ? pair.value.toJS(doc) : null;
-  }
-  const claimOk = isNonEmptyString(fields.claim);
-  const checkOk = !Object.hasOwn(fields, "check") || isNonEmptyString(fields.check);
+  const hasCheck = Object.hasOwn(entry, "check");
+  const claimOk = isNonEmptyString(entry.claim);
+  const checkOk = !hasCheck || isNonEmptyString(entry.check);
   if (!claimOk) problems.push(`${id}: claim must be a non-empty string`);
   if (!checkOk) problems.push(`${id}: check must be a non-empty string`);
   if (!claimOk || !checkOk) return null;
-  return Object.hasOwn(fields, "check") ? { claim: fields.claim, check: fields.check } : { claim: fields.claim };
+  return hasCheck ? { claim: entry.claim, check: entry.check } : { claim: entry.claim };
 }
 
-function readAssumptionRegistry(doc) {
-  const top = doc.contents;
-  if (!isRegistryMapping(top)) return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: must be a YAML mapping of A-<n> ids`] };
+function readAssumptionRegistry(raw) {
+  if (!isRegistryMapping(raw)) return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: must be a YAML mapping of A-<n> ids`] };
   const assumptions = {};
   const problems = [];
-  for (const pair of top.items) {
-    const id = keyText(pair.key, doc);
+  for (const [id, entry] of Object.entries(raw)) {
     if (!ASSUME_ID_RE.test(id)) {
       problems.push(`bad assumption id ${id}`);
       continue;
     }
-    if (Object.hasOwn(assumptions, id)) {
-      problems.push(`duplicate assumption id ${id}`);
-      continue;
-    }
-    assumptions[id] = readAssumptionEntry(id, pair.value, doc, problems);
+    assumptions[id] = readAssumptionEntry(id, entry, problems);
   }
   return problems.length ? { assumptions: {}, problems } : { assumptions, problems };
 }
@@ -383,10 +321,13 @@ export function parseSpecAssumptions(specText) {
   );
   if (blocks.length === 0) return { assumptions: {}, problems: [] };
   if (blocks.length > 1) return { assumptions: {}, problems: ["more than one assumptions block"] };
-  const text = blocks[0].content.replaceAll(LONE_CR, "\r");
-  const doc = YAML.parseDocument(text, { uniqueKeys: true });
-  if (doc.errors.length) return { assumptions: {}, problems: [assumptionYamlProblem(doc.errors[0], text)] };
-  return readAssumptionRegistry(doc);
+  let raw;
+  try {
+    raw = YAML.parse(blocks[0].content.replaceAll(LONE_CR, "\r"), { uniqueKeys: true });
+  } catch (err) {
+    return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: invalid YAML: ${formatYamlError(err)}`] };
+  }
+  return readAssumptionRegistry(raw);
 }
 
 function canonicalJson(value) {

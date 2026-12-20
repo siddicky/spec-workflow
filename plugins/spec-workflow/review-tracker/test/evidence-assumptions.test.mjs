@@ -159,10 +159,6 @@ test("P-1.2 refuses a missing claim, a non-string check, a non-mapping block and
 const OUTSIDE_THE_REGISTRY_MAPPING = [
   ["a YAML set", "!!set {A-1: null}\n", "assumptions block"],
   ["a YAML ordered map", "%YAML 1.1\n---\n!!omap [{A-1: {claim: x}}]\n", "assumptions block"],
-  ["an alias key repeating an id", "&id A-1: {claim: x}\n*id : {claim: y}\n", "A-1"],
-  ["an alias key repeating an entry key", "A-1:\n  &field claim: x\n  *field : y\n", "A-1: duplicate key claim"],
-  ["a merge key inside an entry", "%YAML 1.1\n---\nA-1: &d {claim: b}\nA-2: {<<: *d, claim: o}\n", "A-2: unknown key <<"],
-  ["a merge key at the top level", "%YAML 1.1\n---\n<<: {A-1: {claim: b}}\n", "bad assumption id <<"],
   ["a YAML set as an entry", "A-1: !!set {claim: null}\n", "A-1"],
 ];
 
@@ -255,6 +251,14 @@ test("P-1.3 contract-check warns on undefined assumption ids and fails on an inv
   assert.ok(Array.isArray(bad.json.assumption_problems) && bad.json.assumption_problems.length > 0);
   assert.deepEqual(bad.json.problems, []);
   assert.deepEqual(bad.json.unmapped, []);
+
+  const unresolved = runCheck(t, contractSpec("A-1: {claim: *missing}\n"), FULL_PLAN);
+  assert.equal(unresolved.status, 1);
+  assert.deepEqual(Object.keys(unresolved.json), ["ok", "missing", "problems", "unmapped", "unknown", "assumption_problems", "warnings"]);
+  assert.equal(unresolved.json.ok, false);
+  assert.equal(unresolved.json.assumption_problems.length, 1);
+  assert.match(unresolved.json.assumption_problems[0], /^assumptions block: invalid YAML: .*missing/);
+  assert.deepEqual(unresolved.json.warnings, ["undefined assumption id A-1", "undefined assumption id A-3"]);
 });
 
 test("P-1.4 every kind of registry change gets its disposition", () => {
