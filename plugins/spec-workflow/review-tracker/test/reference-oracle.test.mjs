@@ -255,11 +255,31 @@ test("P-4.2 the case count must reach min cases, not just be positive", () => {
   assert.deepEqual(judge({ minCases: 100 }, { cases: 5 }), reason("reference oracle AC-4: ran 5 cases, needs 100"));
 });
 
-test("a missing or invalid min cases falls back to the default of 100", () => {
-  assert.deepEqual(judge({ minCases: undefined }, { cases: 99 }), reason("reference oracle AC-4: ran 99 cases, needs 100"));
-  assert.deepEqual(judge({ minCases: null }, { cases: 5 }), reason("reference oracle AC-4: ran 5 cases, needs 100"));
-  assert.deepEqual(judge({ minCases: 0 }, { cases: 5 }), reason("reference oracle AC-4: ran 5 cases, needs 100"));
-  assert.deepEqual(judge({ minCases: undefined }, { cases: 100 }), { pass: true, reason: null });
+test("the judge compares cases against the supplied min cases with no substitute default", () => {
+  const huge = 2 ** 53;
+  assert.deepEqual(judge({ minCases: huge }, { cases: 100 }), reason(`reference oracle AC-4: ran 100 cases, needs ${huge}`));
+  assert.deepEqual(judge({ minCases: 1 }, { cases: 1 }), { pass: true, reason: null });
+  assert.deepEqual(judge({ minCases: 101 }, { cases: 100 }), reason("reference oracle AC-4: ran 100 cases, needs 101"));
+});
+
+test("a later trace row for an oracle AC does not hide problems in an earlier row", () => {
+  const steps = [...STEPS, { n: 4, files: ["src/other.mjs"], depends: [2] }];
+  assert.deepEqual(validateReferenceOracles([ENTRY], { steps, acRows: [{ ...ROWS[0], steps: [4] }, ROWS[0]] }), [
+    "reference oracle AC-4: AC-4 has 2 delivering steps (4, 3); an oracle AC must have exactly one",
+  ]);
+  assert.deepEqual(validateReferenceOracles([ENTRY], { steps: STEPS, acRows: [{ ...ROWS[0], steps: [2, 3] }, ROWS[0]] }), [
+    "reference oracle AC-4: step 2 delivers AC-4; the reference step must not deliver it",
+  ]);
+  assert.deepEqual(validateReferenceOracles([ENTRY], { steps: STEPS, acRows: [{ ...ROWS[0], cmd: "npm test" }, ROWS[0]] }), [CMD_ERROR]);
+});
+
+test("corpus overlap compares normalized directory spellings", () => {
+  for (const corpus of ["src/ref/", "./src/ref/", "src/./ref/", "src//ref/"]) {
+    assert.deepEqual(validateReferenceOracles([{ ...ENTRY, corpus }], { steps: STEPS, acRows: ROWS }), [
+      `reference oracle AC-4: corpus ${corpus} overlaps reference file ${REF}`,
+    ]);
+  }
+  assert.deepEqual(validateReferenceOracles([{ ...ENTRY, corpus: "src/refs/" }], { steps: STEPS, acRows: ROWS }), []);
 });
 
 test("P-4.2 an approved path is the only file allowed to differ from the freeze", () => {

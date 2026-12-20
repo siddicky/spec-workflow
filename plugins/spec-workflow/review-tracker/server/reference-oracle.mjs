@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 
 const DEFAULT_MIN_CASES = 100;
 const FIELD = /^(reference step|files|corpus|min cases|interface)(?:\s+([\s\S]*))?$/;
@@ -96,7 +97,23 @@ function harnessCommandOk(cmd, files) {
   return Boolean(m) && !m[2].startsWith("-") && files.includes(m[2]);
 }
 
-const underCorpus = (corpus, file) => file.startsWith(corpus) || corpus.startsWith(`${file}/`);
+const pathSegments = (p) => path.posix.normalize(p).split("/").filter((segment) => segment && segment !== ".");
+const isPrefix = (prefix, whole) => prefix.length <= whole.length && prefix.every((segment, i) => segment === whole[i]);
+
+function underCorpus(corpus, file) {
+  const corpusSegments = pathSegments(corpus);
+  const fileSegments = pathSegments(file);
+  return isPrefix(corpusSegments, fileSegments) || isPrefix(fileSegments, corpusSegments);
+}
+
+function rowsByAc(acRows) {
+  const byAc = new Map();
+  for (const row of acRows) {
+    if (!byAc.has(row.ac)) byAc.set(row.ac, []);
+    byAc.get(row.ac).push(row);
+  }
+  return byAc;
+}
 
 /**
  * Checks parsed oracle entries against the plan. `steps` is `[{ n, files, depends }]`; `acRows` is
@@ -106,25 +123,30 @@ const underCorpus = (corpus, file) => file.startsWith(corpus) || corpus.startsWi
 export function validateReferenceOracles(entries, { steps = [], acRows = [] } = {}) {
   const problems = [];
   const stepByNumber = new Map(steps.map((s) => [s.n, s]));
-  const rowByAc = new Map(acRows.map((r) => [r.ac, r]));
+  const rowsForAc = rowsByAc(acRows);
   const oracleCommands = [];
 
   for (const e of entries) {
-    const say = (text) => problems.push(problemFor(e.ac, text));
-    const row = rowByAc.get(e.ac);
+    const entryProblems = [];
+    const say = (text) => {
+      const problem = problemFor(e.ac, text);
+      if (!entryProblems.includes(problem)) entryProblems.push(problem);
+    };
+    const rows = rowsForAc.get(e.ac) ?? [];
+    const deliveringSteps = [...new Set(rows.flatMap((r) => r.steps ?? []))];
     const refStep = stepByNumber.get(e.step);
 
-    if (!row) say(`${e.ac} is not in the AC trace table`);
+    if (!rows.length) say(`${e.ac} is not in the AC trace table`);
     if (!refStep) say(`step ${e.step} does not exist`);
     else for (const file of e.files) if (!(refStep.files ?? []).includes(file)) say(`step ${e.step} does not list ${file} in Files:`);
 
-    if (row?.steps?.includes(e.step)) say(`step ${e.step} delivers ${e.ac}; the reference step must not deliver it`);
+    if (deliveringSteps.includes(e.step)) say(`step ${e.step} delivers ${e.ac}; the reference step must not deliver it`);
     for (const other of acRows) {
       if (other.ac !== e.ac && other.steps?.includes(e.step)) say(`reference step ${e.step} delivers ${other.ac}; a reference step delivers no AC`);
     }
 
-    if (row) {
-      const delivering = (row.steps ?? []).filter((m) => m !== e.step);
+    if (rows.length) {
+      const delivering = deliveringSteps.filter((m) => m !== e.step);
       for (const m of delivering) {
         const step = stepByNumber.get(m);
         if (!step) continue;
@@ -138,17 +160,19 @@ export function validateReferenceOracles(entries, { steps = [], acRows = [] } = 
 
     for (const file of e.files) if (underCorpus(e.corpus, file)) say(`corpus ${e.corpus} overlaps reference file ${file}`);
 
-    if (row) {
+    for (const row of rows) {
       if (!harnessCommandOk(row.cmd, e.files)) {
         say(`check command must be exactly "node <harness>" or "python3 <harness>" with a reference file as the harness`);
       }
       if ((row.spans ?? []).some((span) => span !== row.cmd)) say("check cell must hold only the check command");
-      if (typeof row.cmd === "string") {
-        const shared = oracleCommands.find((o) => o.cmd === row.cmd && o.ac !== e.ac);
-        if (shared) say(`check command is shared with oracle ${shared.ac}`);
-        oracleCommands.push({ ac: e.ac, cmd: row.cmd });
-      }
     }
+    const commands = [...new Set(rows.map((r) => r.cmd).filter((cmd) => typeof cmd === "string"))];
+    for (const cmd of commands) {
+      const shared = oracleCommands.find((o) => o.cmd === cmd && o.ac !== e.ac);
+      if (shared) say(`check command is shared with oracle ${shared.ac}`);
+    }
+    for (const cmd of commands) oracleCommands.push({ ac: e.ac, cmd });
+    problems.push(...entryProblems);
   }
   return problems;
 }
@@ -207,9 +231,8 @@ export function judgeOracleRow({ ac, exit, facts, minCases, frozenFiles, startFi
   if (compared(frozenFiles) !== compared(startFiles)) return fail(problemFor(ac, "reference digest differs from the frozen one"));
   if (!f.holds) return fail(problemFor(ac, "no holds line"));
   if (typeof f.seed !== "string" || !f.seed.trim()) return fail(problemFor(ac, "no seed"));
-  const needed = Number.isSafeInteger(minCases) && minCases > 0 ? minCases : DEFAULT_MIN_CASES;
   const cases = Number.isInteger(f.cases) ? f.cases : 0;
-  if (cases < needed) return fail(problemFor(ac, `ran ${cases} cases, needs ${needed}`));
+  if (cases < minCases) return fail(problemFor(ac, `ran ${cases} cases, needs ${minCases}`));
   if (f.corpus !== corpusFiles) return fail(problemFor(ac, `corpus ${f.corpus ?? 0} of ${corpusFiles} cases replayed`));
   return { pass: true, reason: null };
 }
