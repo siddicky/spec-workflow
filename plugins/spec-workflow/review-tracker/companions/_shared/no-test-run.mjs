@@ -26,7 +26,7 @@ const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pa
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
 const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout)$/;
 // wrapper options that take the next word as their value (`env -u NAME`, `nice -n 5`, `caffeinate -w PID`, `timeout -s KILL`)
-const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$/;
+const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$|^--(?:signal|kill-after|unset|chdir|split-string|adjustment|user|group)$/;
 // the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
 // shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
 const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
@@ -60,6 +60,7 @@ function shellString(w) {
       const x = w[k];
       if (SHELL_VALUE_OPTS.test(x)) { k++; continue; }
       if (x === "--" || x === "-") continue;
+      if (/^--[a-z][a-z-]*$/i.test(x)) continue; // --noprofile, --norc, --login
       if (/^[-+][a-z]+$/i.test(x)) { if (/^-[a-z]*c/i.test(x)) c = true; continue; }
       return c ? x : null;
     }
