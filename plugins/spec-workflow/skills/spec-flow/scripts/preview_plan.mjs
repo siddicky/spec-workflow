@@ -82,6 +82,7 @@ const pathEnv = await loginPath;
     // the commit each repo's "Builds on:" paths were checked in, and why that one
     builds_on_checked_in: checked,
     protected_paths: r.protectedPaths,
+    reference_oracles: r.referenceOracles,
     warnings: r.warnings,
     // how a build would review test edits from this shell (create_impl_run reports the server's own view): TypeSafe, or only the heuristic
     test_edit_review: { typesafe: jevAvailability(), fallback: "heuristic" },
