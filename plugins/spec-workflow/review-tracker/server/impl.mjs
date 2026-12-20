@@ -4174,7 +4174,7 @@ export function registerImplTools(tools, H) {
   const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
   const withOracle = (s, c, approvedEdits = []) => {
     const o = c.repro ? null : (s.reference_oracles ?? []).find((entry) => entry.ac === c.ac);
-    if (!o || c.cmd !== oracleCommand(s, o.ac)) return c;
+    if (!o) return c;
     const freeze = s.reference_freeze?.[o.ac] ?? null;
     const approved = new Set(approvedEdits.map(canonicalRepoPath));
     const approvedPaths = (freeze?.files ?? []).map((f) => f.path).filter((file) => approved.has(canonicalRepoPath(file)));

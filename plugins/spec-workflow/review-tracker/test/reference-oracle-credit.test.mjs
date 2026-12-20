@@ -87,21 +87,24 @@ const referenceStep = (numRuns) => [
 const PRODUCTION = writeFile(PROD, "export const price = (o) => o.qty * o.n;");
 const BUGGY_PRODUCTION = writeFile(PROD, "export const price = (o) => o.qty * o.n + (o.n > 60 ? 1 : 0);");
 
-function oraclePlan() {
+function oraclePlan({ secondCheck = null } = {}) {
   return contractPlanText({
     steps: [
-      { n: 2, files: [REF, HARNESS_PATH] },
+      { n: 2, files: secondCheck ? [REF, HARNESS_PATH, secondCheck.file] : [REF, HARNESS_PATH] },
       { n: 3, files: [PROD], depends: [2] },
       { n: 4, files: ["src/other.mjs"], depends: [2] },
     ],
-    acs: [{ ac: "AC-4", step: 3, tag: "[behavioral_test] [new]", cmd: CMD }],
+    acs: [
+      { ac: "AC-4", step: 3, tag: "[behavioral_test] [new]", cmd: CMD },
+      ...(secondCheck ? [{ ac: "AC-4", step: 3, tag: "[static_assertion] [new]", cmd: secondCheck.cmd }] : []),
+    ],
     pins: ["P-4.1 [AC-4.E1] price agrees with the reference on every generated order"],
-    extra: ["## Reference oracles", "", ORACLE_BULLET, ""].join("\n"),
+    extra: ["## Reference oracles", "", secondCheck ? ORACLE_BULLET.replace(`\`${HARNESS_PATH}\`;`, `\`${HARNESS_PATH}\`, \`${secondCheck.file}\`;`) : ORACLE_BULLET, ""].join("\n"),
   });
 }
 
 let seq = 0;
-async function build(label, { cap = 10 } = {}) {
+async function build(label, { cap = 10, secondCheck = null } = {}) {
   const dir = path.join(root, `${label}-${++seq}`);
   fs.mkdirSync(dir, { recursive: true });
   installFakeDocker(dir, { exec: execRules(CLAIMS) });
@@ -110,7 +113,7 @@ async function build(label, { cap = 10 } = {}) {
     files: { [`${CORPUS}c1.json`]: '{"n": 3, "qty": 2}\n', [`${CORPUS}c2.json`]: '{"n": 30, "qty": 1}\n' },
   });
   const planFile = path.join(dir, "oracle.plan.md");
-  write(planFile, oraclePlan());
+  write(planFile, oraclePlan({ secondCheck }));
   write(path.join(dir, "oracle.md"), specText([{ ac: "AC-4", contract: { ensures: { E1: "price agrees with the reference implementation" } } }]));
   const run = await createNewRulesBuild(tools, dir, {
     repo,
@@ -130,9 +133,9 @@ const lastRow = (run, laneId) => {
   return read(path.join(lane.out_dir, "result.json")).checks.find((c) => c.cmd === CMD);
 };
 
-async function landReferenceStep(run, numRuns = 200) {
+async function landReferenceStep(run, numRuns = 200, extra = null) {
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-2" }] });
-  const it = await iterate(run, "T-2", referenceStep(numRuns));
+  const it = await iterate(run, "T-2", extra ? `${referenceStep(numRuns)} && ${extra}` : referenceStep(numRuns));
   await D.attest(run, it.lane.lane_id, "T-2", "FIXED");
   await outsideRunner(() => D.merge(run));
   D.gateOpen(run);
@@ -281,6 +284,32 @@ test("P-4.4 a production price that differs from the reference fails the iterati
 
 const DIGEST = "d1";
 const HEAD = "h2";
+test("every accepted check of an oracle AC carries the oracle and is judged by it: a second check exiting 0 with no holds line fails the lane", async () => {
+  const second = { file: "test/oracle/boundary.oracle.mjs", cmd: "node test/oracle/boundary.oracle.mjs" };
+  const run = await build("second-check", { secondCheck: second });
+  await landReferenceStep(run, 200, writeFile(second.file, 'console.log("boundary ok");'));
+  const frozen = state(run).reference_freeze["AC-4"];
+
+  await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-3" }] });
+  const it = await iterate(run, "T-3", PRODUCTION);
+  const lane = state(run).lanes.find((l) => l.id === it.lane.lane_id);
+  const checks = read(path.join(path.dirname(lane.out_dir), "checks.json")).filter((c) => c.ac === "AC-4");
+  assert.deepEqual(checks.map((c) => c.cmd).sort(), [CMD, second.cmd].sort());
+  for (const check of checks) {
+    assert.equal(check.oracle?.ac, "AC-4", check.cmd);
+    assert.equal(check.oracle.min_cases, 200, check.cmd);
+    assert.equal(check.oracle.frozen_digest, frozen.digest, check.cmd);
+  }
+
+  const rows = read(path.join(lane.out_dir, "result.json")).checks;
+  const secondRow = rows.find((c) => c.cmd === second.cmd);
+  assert.equal(secondRow.exit, 0);
+  assert.equal(secondRow.oracle.pass, false);
+  assert.equal(secondRow.acceptance_reason, "reference oracle AC-4: no holds line");
+  assert.equal(rows.find((c) => c.cmd === CMD).oracle.pass, true);
+  assert.notEqual(it.rec.lane_status, "attesting", JSON.stringify(it.rec));
+});
+
 const oracleDef = (overrides = {}) => ({
   id: "AC-4.E1",
   acceptance_criterion: "AC-4",
@@ -373,6 +402,51 @@ test("oracle evidence never carries: a later merge that did not run the check le
   const plain = statusOf(oracleDef({ oracle: undefined, dependency_set: [PROD] }), merges);
   assert.equal(plain.status, "satisfied");
   assert.equal(plain.carried, true);
+});
+
+test("a row of another check of the oracle AC is judged by the oracle rules: no oracle facts blocks, qualifying facts satisfy", () => {
+  const second = "node test/boundary.check.mjs";
+  const def = oracleDef({ checker: [CMD, second] });
+  const bare = statusOf(def, [mergeAt(HEAD, [
+    { ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() },
+    { ac: "AC-4", cmd: second, exit: 0 },
+  ])]);
+  assert.equal(bare.status, "blocked");
+  assert.equal(bare.reason, "reference oracle AC-4: check row has no oracle facts");
+  assert.equal(Object.hasOwn(bare, "evidence_method"), false);
+
+  const judged = statusOf(def, [mergeAt(HEAD, [
+    { ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() },
+    { ac: "AC-4", cmd: second, exit: 0, oracle: facts({ seed: "7" }) },
+  ])]);
+  assert.equal(judged.status, "satisfied", judged.reason);
+  assert.equal(judged.evidence_method, "property_tested");
+  assert.equal(judged.seed, "42");
+
+  const earlier = statusOf(def, [
+    mergeAt("h1", [{ ac: "AC-4", cmd: second, exit: 0, oracle: facts({ head: "h1" }) }], 1),
+    { wave: 2, head_sha: HEAD, final: true, changed_paths: ["README.md"], rows: [{ ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() }] },
+  ]);
+  assert.equal(earlier.status, "stale");
+  assert.equal(earlier.head_rule, HEAD_RULE);
+});
+
+test("a pin cited from another AC keeps the dependency carry rule beside fresh oracle evidence", () => {
+  const pin = "node --test test/pin.test.mjs";
+  const def = oracleDef({ checker: [CMD, pin], dependency_set: [PROD] });
+  const oracleAtHead = { wave: 2, head_sha: HEAD, final: true, rows: [{ ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() }] };
+  const pinAtH1 = { wave: 1, head_sha: "h1", final: true, changed_paths: [], rows: [{ ac: "AC-1", cmd: pin, exit: 0 }] };
+
+  const carried = statusOf(def, [pinAtH1, { ...oracleAtHead, changed_paths: ["README.md"] }]);
+  assert.equal(carried.status, "satisfied", carried.reason);
+  assert.equal(carried.revision, HEAD);
+  assert.equal(carried.evidence_method, "property_tested");
+
+  const invalidated = statusOf(def, [pinAtH1, { ...oracleAtHead, changed_paths: [PROD] }]);
+  assert.equal(invalidated.status, "stale");
+  assert.deepEqual(invalidated.invalidated_by, [{ wave: 2, paths: [PROD] }]);
+  assert.equal(Object.hasOwn(invalidated, "head_rule"), false);
+  assert.equal(Object.hasOwn(invalidated, "evidence_method"), false);
 });
 
 test("P-4.7 a definition without oracle is computed as before and carries no oracle fields", () => {
