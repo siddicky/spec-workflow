@@ -5164,7 +5164,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
@@ -10603,7 +10603,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -11207,9 +11207,16 @@ export function registerImplTools(tools, H) {
         lane.status = "done";
         task.status = "done";
         addRegressionChecks(s, task, s.wave);
+      } else if (auto?.rule === 2) {
+        // hold_policy rule 2 closes the task whatever the verdict (PARTIAL, NOT-FIXED): the attester rated every remaining
+        // finding FAILS-CLOSED, so each is filed as a note (a known issue, never a check) and the task is done. No
+        // regression check is added: its finding may still reproduce, and a failing merge check would stop the build.
+        closed = closeHeldByRule(lane, task, hold, auto.known_issue);
+        lane.status = "done";
+        task.status = "done";
       } else if (hold.would === "returned") toReturned();
       else lane.status = "checking";
-      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})` : ""}`;
+      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}`;
     } else {
       toReturned();
       noteText = `${lane.id} returned by ${who} after a plan hold: ${reason} (${decision_ref})`;
@@ -11231,6 +11238,23 @@ export function registerImplTools(tools, H) {
       ...(answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
       next,
     };
+  }
+
+  // Rule 2's close of a lane whose verdict would not close it: every reproduction of the task not yet filed (verified or
+  // unresolved) and the attester's remaining concern become notes, listed with the plan-hold known issue.
+  function closeHeldByRule(lane, task, hold, knownIssue) {
+    const { fileNote } = convergedNoteFiler(lane, task, H.nowIso());
+    const why = `hold_policy rule 2 (${knownIssue}): the attester rated every remaining finding FAILS-CLOSED`;
+    const filed = (task.repros ?? []).filter((rep) => !rep.converged_note_id && ["unresolved", "verified"].includes(rep.status)).map((rep) => {
+      const entry = fileNote({ from_repro: rep.id, behaviour: rep.behaviour, why, ...(rep.file ? { file: rep.file } : {}), ...(rep.cmd ? { cmd: rep.cmd } : {}) });
+      rep.converged_note_id = entry.id;
+      return entry.id;
+    });
+    filed.push(fileNote({ behaviour: `${hold.stance} closed by hold_policy rule 2`, why: `${why}: ${lane.attest?.evidence ?? "(no evidence given)"}`, evidence: lane.attest?.evidence ?? null }).id);
+    if (lane.attest) lane.attest.accepted_on_notes = filed;
+    const historyAt = lane.history.findLastIndex((h) => h.plan_hold && h.snapshot === hold.head);
+    if (historyAt >= 0) lane.history[historyAt].accepted_on_notes = filed;
+    return filed;
   }
 
   // hold_policy auto_policy: the rule that answers a held lane, read from what the tracker recorded, never a model judgment.
@@ -11260,7 +11284,7 @@ export function registerImplTools(tools, H) {
     const reason = rule === 1
       ? `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`
       : rule === 2
-        ? `Last iteration: the attester rated the deviation and its defects FAILS-CLOSED (too strict, never a false pass, false score or data loss), so it is accepted and filed as a known issue: ${hold.reason}`
+        ? `Last iteration: the attester rated the deviation and its defects FAILS-CLOSED (too strict, never a false pass, false score or data loss), so it is accepted, the task is closed done whatever the verdict and its remaining findings are filed as known issues: ${hold.reason}`
         : `Last iteration: ${hold.severity === "FAILS-OPEN" ? "the attester rated it FAILS-OPEN" : "it cannot be shown to fail closed"}${(hold.unsafe ?? []).length ? ` (${hold.unsafe.join("; ")})` : ""}, so the task is returned to routing and filed as a known issue: ${hold.reason}`;
     let known_issue = null;
     if (rule !== 1) {
@@ -11270,6 +11294,7 @@ export function registerImplTools(tools, H) {
     }
     const snapshot = { ...hold };
     const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy: "auto_policy", rule, known_issue });
+    if (known_issue && answered.accepted_on_notes) s.plan_hold_known_issues.at(-1).filed = answered.accepted_on_notes;
     return { answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}), hold: snapshot }, next: answered.next };
   }
 
