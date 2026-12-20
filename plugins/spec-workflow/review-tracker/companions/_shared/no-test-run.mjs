@@ -31,7 +31,7 @@ const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$|^--(?:signal|kill-after|uns
 // shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
 const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
 // shell options that take the next word as their value (`bash -o pipefail x`)
-const SHELL_VALUE_OPTS = /^[-+]o$|^--(?:rcfile|init-file)$/;
+const SHELL_VALUE_OPTS = /^[-+][oO]$|^--(?:rcfile|init-file)$/;
 function program(w) {
   const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
   let k = 0;
@@ -248,7 +248,12 @@ export function blockedReason(command, cwd = process.cwd()) {
     // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
     // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
     let nodeIdx = nodeAt(w);
-    if (nodeIdx < 0 && NODE.test(w[at - 1] ?? "")) nodeIdx = at - 1;
+    if (nodeIdx < 0) {
+      // `node`, then only long options, then `--test` (`nvm exec 22 node --experimental-test-coverage --test`)
+      let j = at - 1;
+      while (j >= 0 && w[j].startsWith("--")) j--;
+      if (j >= 0 && NODE.test(w[j])) nodeIdx = j;
+    }
     if (nodeIdx < 0 || nodeIdx >= at) continue;
     // a command substitution among the runner's arguments can supply any list of files: it is never a named file
     if (substitutes) return "node --test takes its file list from a command substitution";
