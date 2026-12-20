@@ -137,6 +137,8 @@ test("auto_policy: a misspelt token (FAIL-CLOSED) is unrated (rule 3)", async ()
   const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
   const { rec } = await attest(b, `PLAN: DEVIATES FAIL-CLOSED — ${WHAT}`);
   assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
+  const b2 = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+  assert.equal((await attest(b2, `PLAN: DEVIATES FAILS-CLOSED-ish ${WHAT}`)).rec.plan_hold_answer?.rule, 3);
 });
 
 test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSED rating", () => {

@@ -426,7 +426,12 @@ const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+
 const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 // The rated DEVIATES line a hold_policy auto_policy run asks for, read only on such a run: exactly one token, then a dash or
 // colon (or the end of the line). Anything else (no token, two tokens, a token run into the text) is unrated.
-const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS-(?:CLOSED|OPEN))\s*(?:(?:[—–:]|-+)\s*(.*))?$/i;
+// (a hyphen separator needs a space before it, so `FAILS-CLOSED-ish` is not a rating)
+const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS-(?:CLOSED|OPEN))(?:\s*[—–:]\s*(.*)|\s+-+\s*(.*)|\s*)$/i;
+const matchRated = (line) => {
+  const m = line.match(PLAN_RATED_RE);
+  return m ? [m[0], m[1], m[2] ?? m[3]] : null;
+};
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
@@ -8168,7 +8173,7 @@ export function registerImplTools(tools, H) {
           if (m) {
             planHit = m;
             if (m[1].toUpperCase() === "DEVIATES") lastDeviates = m;
-            planRated = holdPolicyOf(s) === "auto_policy" ? raw.trim().match(PLAN_RATED_RE) : null;
+            planRated = holdPolicyOf(s) === "auto_policy" ? matchRated(raw.trim()) : null;
           }
         }
       }

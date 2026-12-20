@@ -7,7 +7,7 @@
       "name": "spec-workflow",
       "source": "./plugins/spec-workflow",
       "version": "0.34.0",
-      "description": "Spec-first pipeline: /spec-interview, /spec-ralplan, /spec-ralph, /spec-flow, /spec-deep-dive, /spec-pr-review and /spec-environment, property pins (a model-checked rule can settle an acceptance criterion), with the bundled review-tracker MCP server (tracker 1.33.0).",
+      "description": "Spec-first pipeline: /spec-interview, /spec-ralplan, /spec-ralph, /spec-flow, /spec-deep-dive, /spec-pr-review and /spec-environment, property pins (a model-checked rule can settle an acceptance criterion), with the bundled review-tracker MCP server (tracker 1.34.0).",
       "author": { "name": "siddicky" }
     }
   ]
