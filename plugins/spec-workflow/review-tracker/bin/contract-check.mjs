@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import { contractCoverage, parseSpecContracts, pinLines } from "../server/contract.mjs";
+import { contractCoverage, parseSpecAssumptions, parseSpecContracts, pinLines, undefinedAssumptionIds } from "../server/contract.mjs";
 
 const args = process.argv.slice(2);
 if (args.length !== 2) {
@@ -24,7 +24,13 @@ const planText = readUtf8(planPath);
 
 const { contracts, missing, problems } = parseSpecContracts(specText);
 const { unmapped, unknown } = contractCoverage(contracts, pinLines(planText));
-const ok = missing.length === 0 && problems.length === 0 && unmapped.length === 0 && unknown.length === 0;
+const { assumptions, problems: assumptionProblems } = parseSpecAssumptions(specText);
+const warnings = undefinedAssumptionIds(contracts, assumptions).map((id) => `undefined assumption id ${id}`);
+const ok =
+  missing.length === 0 && problems.length === 0 && unmapped.length === 0 && unknown.length === 0 && assumptionProblems.length === 0;
 
-process.stdout.write(`${JSON.stringify({ ok, missing, problems, unmapped, unknown })}\n`);
+const report = { ok, missing, problems, unmapped, unknown };
+if (assumptionProblems.length) report.assumption_problems = assumptionProblems;
+if (warnings.length) report.warnings = warnings;
+process.stdout.write(`${JSON.stringify(report)}\n`);
 process.exitCode = ok ? 0 : 1;

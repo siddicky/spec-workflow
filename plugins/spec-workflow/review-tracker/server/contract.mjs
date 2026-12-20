@@ -96,20 +96,26 @@ function parseMarkdown(lines) {
   return { tokens, visible };
 }
 
-function extractAcs(tokens, visible) {
+function h2SectionRanges(tokens, lineCount, title) {
   const heads = [];
   tokens.forEach((t, i) => {
     if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i);
   });
-  const acs = [];
-  const seen = new Set();
+  const ranges = [];
   for (let k = 0; k < heads.length; k++) {
     const i = heads[k];
     const heading = tokens[i + 1]?.content.replaceAll(LONE_CR, "\r").trim().toLowerCase();
-    if (heading !== "acceptance criteria") continue;
+    if (heading !== title) continue;
     const next = heads[k + 1];
-    const from = tokens[i].map[1];
-    const to = next === undefined ? visible.length : tokens[next].map[0];
+    ranges.push([tokens[i].map[1], next === undefined ? lineCount : tokens[next].map[0]]);
+  }
+  return ranges;
+}
+
+function extractAcs(tokens, visible) {
+  const acs = [];
+  const seen = new Set();
+  for (const [from, to] of h2SectionRanges(tokens, visible.length, "acceptance criteria")) {
     for (const line of visible.slice(from, to)) {
       const m = stripListMarker(line).match(AC_LINE_RE);
       if (!m) continue;
@@ -264,6 +270,78 @@ export function parseSpecContracts(specText, { requireObligationClause = true } 
   return { acs, contracts, missing, problems };
 }
 
+const ASSUMPTION_ENTRY_KEYS = new Set(["claim", "check"]);
+const ASSUMPTIONS_LABEL = "assumptions block";
+
+function nonEmptyText(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function duplicateTopLevelKeys(text) {
+  const doc = YAML.parseDocument(text, { uniqueKeys: false });
+  const seen = new Set();
+  const dups = new Set();
+  for (const item of doc.contents?.items ?? []) {
+    const key = String(item?.key?.value ?? item?.key ?? "");
+    if (seen.has(key)) dups.add(key);
+    seen.add(key);
+  }
+  return [...dups];
+}
+
+function assumptionYamlProblem(err, text) {
+  const message = formatYamlError(err);
+  const dups = err?.code === "DUPLICATE_KEY" ? duplicateTopLevelKeys(text) : [];
+  const label = dups.length ? dups.join(", ") : ASSUMPTIONS_LABEL;
+  return `${label}: invalid YAML: ${message}`;
+}
+
+function validateAssumptions(raw) {
+  if (!isPlainObject(raw)) return { assumptions: {}, problems: [`${ASSUMPTIONS_LABEL}: must be a YAML mapping of A-<n> ids`] };
+  const assumptions = {};
+  const problems = [];
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!ASSUME_ID_RE.test(id)) {
+      problems.push(`bad assumption id ${id}`);
+      continue;
+    }
+    if (entry !== null && !isPlainObject(entry)) {
+      problems.push(`${id}: entry must be a mapping with claim and optional check`);
+      continue;
+    }
+    const fields = entry ?? {};
+    for (const key of Object.keys(fields)) {
+      if (!ASSUMPTION_ENTRY_KEYS.has(key)) problems.push(`${id}: unknown key ${key}`);
+    }
+    if (!nonEmptyText(fields.claim)) problems.push(`${id}: claim must be a non-empty string`);
+    if (Object.hasOwn(fields, "check") && !nonEmptyText(fields.check)) problems.push(`${id}: check must be a non-empty string`);
+    if (nonEmptyText(fields.claim)) {
+      assumptions[id] = { claim: fields.claim.trim() };
+      if (nonEmptyText(fields.check)) assumptions[id].check = fields.check.trim();
+    }
+  }
+  return problems.length ? { assumptions: {}, problems } : { assumptions, problems };
+}
+
+export function parseSpecAssumptions(specText) {
+  const lines = String(specText ?? "").split(LINE_END_RE);
+  const { tokens } = parseMarkdown(lines);
+  const ranges = h2SectionRanges(tokens, lines.length, "assumptions");
+  const blocks = tokens.filter(
+    (t) => t.type === "fence" && t.info.trim() === "assumptions" && t.map && ranges.some(([from, to]) => t.map[0] >= from && t.map[0] < to),
+  );
+  if (blocks.length === 0) return { assumptions: {}, problems: [] };
+  if (blocks.length > 1) return { assumptions: {}, problems: ["more than one assumptions block"] };
+  const text = blocks[0].content.replaceAll(LONE_CR, "\r");
+  let raw;
+  try {
+    raw = YAML.parse(text, { uniqueKeys: true });
+  } catch (err) {
+    return { assumptions: {}, problems: [assumptionYamlProblem(err, text)] };
+  }
+  return validateAssumptions(raw);
+}
+
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
@@ -275,6 +353,10 @@ function canonicalJson(value) {
 
 export function contractSha256(contracts) {
   return crypto.createHash("sha256").update(canonicalJson(contracts ?? {})).digest("hex");
+}
+
+export function assumptionsSha256(assumptions) {
+  return crypto.createHash("sha256").update(canonicalJson(assumptions ?? {})).digest("hex");
 }
 
 function numericSuffixOrder(prefixRe) {
@@ -620,4 +702,58 @@ export function classifyContractChanges(before, after) {
   });
 
   return changes.map(({ _section, ...rest }) => rest);
+}
+
+export function undefinedAssumptionIds(contracts, assumptions) {
+  const defined = assumptions ?? {};
+  const ids = new Set();
+  for (const contract of Object.values(contracts ?? {})) {
+    for (const id of contract?.assumes ?? []) {
+      if (!Object.hasOwn(defined, id)) ids.add(id);
+    }
+  }
+  return [...ids].sort(assumeOrder);
+}
+
+function checkChangeKind(was, is) {
+  if (was === null) return "assumption_check_added";
+  if (is === null) return "assumption_check_removed";
+  return "assumption_check_changed";
+}
+
+export function classifyAssumptionChanges(before, after, contracts) {
+  const prev = before ?? {};
+  const next = after ?? {};
+  const assumed = new Set(Object.values(contracts ?? {}).flatMap((c) => c?.assumes ?? []));
+  const ids = [...new Set([...Object.keys(prev), ...Object.keys(next)])].sort(assumeOrder);
+  const changes = [];
+  for (const id of ids) {
+    const b = Object.hasOwn(prev, id) ? prev[id] : undefined;
+    const a = Object.hasOwn(next, id) ? next[id] : undefined;
+    if (b && !a) {
+      changes.push({
+        assumption: id,
+        kind: "assumption_removed",
+        disposition: assumed.has(id) ? "block" : "permitted",
+        before: b,
+        after: null,
+      });
+      continue;
+    }
+    if (!b && a) {
+      changes.push({ assumption: id, kind: "assumption_added", disposition: "permitted", before: null, after: a });
+      continue;
+    }
+    const claimWas = b.claim ?? null;
+    const claimIs = a.claim ?? null;
+    if (claimWas !== claimIs) {
+      changes.push({ assumption: id, kind: "assumption_claim_changed", disposition: "pending_approval", before: claimWas, after: claimIs });
+    }
+    const checkWas = b.check ?? null;
+    const checkIs = a.check ?? null;
+    if (checkWas !== checkIs) {
+      changes.push({ assumption: id, kind: checkChangeKind(checkWas, checkIs), disposition: "pending_approval", before: checkWas, after: checkIs });
+    }
+  }
+  return changes;
 }
