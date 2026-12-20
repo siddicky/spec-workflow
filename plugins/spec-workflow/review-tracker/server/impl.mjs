@@ -3208,16 +3208,11 @@ export function registerImplTools(tools, H) {
       }
       return groups;
     };
-    const groupChangedPaths = (attempts) => {
-      if (attempts.length === 1) return attempts[0].changed_paths;
-      if (!attempts.every((m) => Array.isArray(m.changed_paths))) return undefined;
-      return [...new Set(attempts.flatMap((m) => m.changed_paths))];
-    };
     const ledgerMerges = (s) => (s.waves ?? []).flatMap((w) => attemptsAtHead(w).map(({ head_sha, attempts }) => ({
       wave: w.n,
       head_sha,
       rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
-      changed_paths: groupChangedPaths(attempts),
+      changed_paths: attempts.at(-1).changed_paths,
       assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
     })));
     const referencedAssumptionIds = (s) => Object.values(s.contract?.snapshot ?? {}).flatMap((c) => c?.assumes ?? []);
@@ -3275,34 +3270,103 @@ export function registerImplTools(tools, H) {
       return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
     };
     const PLAIN_WORD_RE = /^[A-Za-z0-9_\-./:=+@,%]+$/;
+    const PATH_WORD_RE = /^[A-Za-z0-9_\-./+@,%]+$/;
     const HIDDEN_INPUT_PROGRAMS = new Set(["sh", "bash", "zsh", "env", "xargs", "cd", "npx", "npm", "make"]);
     const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
-    const plainOperands = (words) => {
+    const normalizedPath = (p) => path.posix.normalize(p).replace(/(.)\/+$/, "$1");
+    const pathWords = (words) => {
       const [program] = words;
       if (!program || program.includes("=") || !words.every((w) => PLAIN_WORD_RE.test(w))) return null;
       if (HIDDEN_INPUT_PROGRAMS.has(path.posix.basename(program))) return null;
-      const operands = [];
-      for (const [i, word] of words.entries()) {
-        if (i > 0 && word.startsWith("-")) continue;
-        if (i === 0 && !word.includes("/")) continue;
-        const norm = path.posix.normalize(word).replace(/(.)\/+$/, "$1");
-        if (outsideRepoTree(norm)) return null;
-        if (word.includes("/")) operands.push(norm, `${norm}/`);
+      const out = [];
+      for (const word of words) {
+        if (!word.includes("/")) {
+          if (word === "." || word === "..") return null;
+          continue;
+        }
+        if (word.startsWith("-") || !PATH_WORD_RE.test(word)) return null;
+        out.push(word);
       }
-      return operands;
+      return out;
     };
-    const commandWords = (cmd) => String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean);
-    const receiptCommandRepo = (s, procedure, serviceRepos) => {
-      const argv = procedure.argv.map(String);
-      const prefixed = (argv[0] ?? "").match(/^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)$/)?.[1];
-      if (prefixed) return { repo: prefixed, argv: argv.slice(1) };
-      return { repo: multi(s) ? serviceRepos?.[procedure.service] ?? null : null, argv };
+    const workspaceRepoPath = (s, rootRel) => {
+      let best = null;
+      for (const id of repoIds(s)) {
+        const rel = normalizedPath(String(repoOf(s, id).rel ?? ""));
+        const inside = rel === "." || rootRel.startsWith(`${rel}/`);
+        if (inside && (!best || rel.length > best.rel.length)) best = { id, rel };
+      }
+      if (!best) return null;
+      return { repo: best.id, path: best.rel === "." ? rootRel : rootRel.slice(best.rel.length + 1) };
     };
-    const dependencySetOf = (s, def, procedures, serviceRepos) => {
+    const projectRepoPath = (s, projectRel) => {
+      const norm = normalizedPath(projectRel);
+      if (outsideRepoTree(norm)) return null;
+      return multi(s) ? workspaceRepoPath(s, norm) : { repo: null, path: norm };
+    };
+    const hostCommandResolver = (s, cmd) => {
+      if (!multi(s)) return (word) => projectRepoPath(s, word);
+      const alias = checkRepo(cmd);
+      if (alias === null) return (word) => projectRepoPath(s, word);
+      if (!Object.hasOwn(s.repos ?? {}, alias)) return null;
+      return (word) => {
+        const norm = normalizedPath(word);
+        return outsideRepoTree(norm) ? null : { repo: alias, path: norm };
+      };
+    };
+    const hostPathSource = (src) => (typeof src === "string" && src.length > 0 && !path.posix.isAbsolute(src) && !path.win32.isAbsolute(src) && !src.startsWith("~") ? src : null);
+    const serviceMounts = (svc) => {
+      const mounts = [];
+      const tmpfs = svc.tmpfs === undefined ? [] : [svc.tmpfs].flat();
+      for (const entry of tmpfs) mounts.push({ target: typeof entry === "string" ? entry.split(":")[0] : entry, source: null });
+      if (svc.volumes !== undefined && !Array.isArray(svc.volumes)) return null;
+      for (const v of svc.volumes ?? []) {
+        if (typeof v === "string") {
+          const parts = v.split(":");
+          if (parts.length === 1) mounts.push({ target: parts[0], source: null });
+          else mounts.push({ target: parts[1], source: parts[0].startsWith(".") ? parts[0] : null });
+        } else if (isObject(v)) mounts.push({ target: v.target, source: v.type === "bind" ? hostPathSource(v.source) : null });
+        else return null;
+      }
+      if (!mounts.every((m) => typeof m.target === "string" && path.posix.isAbsolute(m.target))) return null;
+      return mounts.map((m) => ({ ...m, target: normalizedPath(m.target) }));
+    };
+    const buildContextOf = (svc) => {
+      if (svc.build === undefined) return null;
+      const context = typeof svc.build === "string" ? svc.build : isObject(svc.build) ? svc.build.context ?? "." : null;
+      if (hostPathSource(context) === null || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(context)) return null;
+      return context;
+    };
+    const serviceResolver = (s, environment, service) => {
+      const svc = environment?.compose?.services?.[service];
+      if (!isObject(svc)) return null;
+      const mounts = serviceMounts(svc);
+      if (!mounts) return null;
+      if (svc.working_dir === undefined) {
+        const context = buildContextOf(svc);
+        if (context === null) return null;
+        return (word) => (path.posix.isAbsolute(word) ? null : projectRepoPath(s, path.posix.join(context, word)));
+      }
+      const workingDir = svc.working_dir;
+      if (typeof workingDir !== "string" || !path.posix.isAbsolute(workingDir)) return null;
+      return (word) => {
+        const target = path.posix.resolve(workingDir, word);
+        const mount = mounts
+          .filter((m) => target === m.target || target.startsWith(m.target === "/" ? "/" : `${m.target}/`))
+          .reduce((deepest, m) => (!deepest || m.target.length > deepest.target.length ? m : deepest), null);
+        if (!mount || mount.source === null) return null;
+        return projectRepoPath(s, path.posix.join(mount.source, path.posix.relative(mount.target, target)));
+      };
+    };
+    const receiptEnvironment = (s) => {
+      const now = buildEnvironmentNow(s);
+      if (!now.approved) return null;
+      if (s.environment && now.environment_sha256 !== Orb.environmentHash(s.environment, multi(s))) return null;
+      return now;
+    };
+    const dependencySetOf = (s, def, procedures, environment) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
-      const acRepos = multi(s) ? uniq(acTasks.map((t) => taskRepo(s, t)).filter(Boolean)) : [];
-      const soleAcRepo = acRepos.length === 1 ? acRepos[0] : null;
       const entries = [];
       const add = (repo, p) => {
         const entry = repo ? `${repo}:${p}` : p;
@@ -3310,29 +3374,39 @@ export function registerImplTools(tools, H) {
       };
       const deps = def.dependencies ?? [];
       if (multi(s)) {
+        const listed = new Set();
         for (const t of acTasks) {
           const repo = taskRepo(s, t);
-          if (repo) for (const f of t.files_line ?? []) if (deps.includes(f)) add(repo, f);
+          if (!repo) continue;
+          for (const f of t.files_line ?? []) {
+            if (!deps.includes(f)) continue;
+            add(repo, f);
+            listed.add(f);
+          }
         }
+        if (deps.some((f) => !listed.has(f))) return [];
       } else for (const f of deps) add(null, f);
       for (const entry of def.checker ?? []) {
         if (typeof entry !== "string" || !entry) continue;
-        let operands;
-        let repo;
+        let words;
+        let resolve;
         if (entry.startsWith("receipt:")) {
           const procedure = procedures.get(entry.slice("receipt:".length));
           const declared = procedure?.checkDef ?? procedure?.manualProc;
           if (!Array.isArray(declared?.argv)) return [];
-          const runsIn = receiptCommandRepo(s, declared, serviceRepos);
-          operands = plainOperands(runsIn.argv);
-          repo = runsIn.repo;
+          words = pathWords(declared.argv.map(String));
+          resolve = serviceResolver(s, environment, declared.service);
         } else {
-          operands = plainOperands(commandWords(entry));
-          repo = checkRepo(entry) ?? soleAcRepo;
+          words = pathWords(String(entry).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean));
+          resolve = hostCommandResolver(s, entry);
         }
-        if (!operands) return [];
-        if (multi(s) && operands.length && !repo) return [];
-        for (const p of operands) add(multi(s) ? repo : null, p);
+        if (!words || !resolve) return [];
+        for (const word of words) {
+          const mapped = resolve(word);
+          if (!mapped) return [];
+          add(mapped.repo, mapped.path);
+          add(mapped.repo, `${mapped.path}/`);
+        }
       }
       return entries;
     };
@@ -3357,9 +3431,9 @@ export function registerImplTools(tools, H) {
       const receipts = contractReceipts(s, receiptClaims, procedures);
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
-      const serviceRepos = multi(s) && receiptClaims.length ? requiredEnvironment(s).environment?.service_repos ?? null : null;
+      const environment = procedures.size ? receiptEnvironment(s) : null;
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, serviceRepos) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, environment) })),
         merges,
         currentHead,
         reviewAccepted,

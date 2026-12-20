@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -19,7 +20,9 @@ import {
   outsideRunner,
   runShellOutsideRunner,
 } from "./helpers/contract-fixture.mjs";
-import { registerImplTools } from "../server/impl.mjs";
+import { headsSnapshot, registerImplTools } from "../server/impl.mjs";
+import { approvalFile, recipePath } from "../server/environment.mjs";
+import { approvedEnvironment } from "../server/orbstack.mjs";
 
 const { root, stateDir } = initContractEnv("rt-evidence-build-");
 
@@ -581,6 +584,29 @@ async function storedStatus(state, { receipts = [] } = {}) {
   return stored.impl_status.run({ run_id: state.run_id });
 }
 
+function approveStoredRecipe(t, compose) {
+  const repo = process.cwd();
+  const priorStateDir = process.env.REVIEW_TRACKER_STATE_DIR;
+  process.env.REVIEW_TRACKER_STATE_DIR = repo;
+  t.after(() => {
+    if (priorStateDir === undefined) delete process.env.REVIEW_TRACKER_STATE_DIR;
+    else process.env.REVIEW_TRACKER_STATE_DIR = priorStateDir;
+  });
+  const recipe = { version: 1, base_branch: "main", setup_cmds: [], services: Object.keys(compose.services), tools: [], secret_files: [], compose };
+  const bytes = Buffer.from(JSON.stringify(recipe));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const recipeFile = recipePath(repo);
+  const approval = approvalFile(repo, repo);
+  const readFileSync = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === recipeFile) return bytes;
+    if (file === approval) return JSON.stringify({ sha256 });
+    return readFileSync(file, ...args);
+  });
+  const environment = approvedEnvironment(repo, [{ alias: "repo", repo, rel: "." }]);
+  assert.equal(environment.approved, true, JSON.stringify(environment));
+}
+
 const twoWaves = (cmd, changed) => [
   { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], local_checks: [{ cmd, exit: 0 }] } },
   { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: changed } },
@@ -628,7 +654,8 @@ test("P-5.8 a receipt argv word that holds a path inside a shell script falls ba
   assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
 });
 
-test("P-5.8 a cited replay's receipt slot keeps its procedure operands in the dependency set", async () => {
+test("P-5.8 a cited replay's receipt slot keeps its procedure operands in the dependency set", async (t) => {
+  approveStoredRecipe(t, { services: { web: { build: { context: "." } } } });
   const cmd = "test -f src/a.mjs";
   const receipt = {
     claim: "AC-1", evidence_id: "E-replay", target: "merge:1:-", source: { heads: { ".": OLD_HEAD } },
@@ -676,4 +703,109 @@ test("P-6.3 a same-head verification retry's own rows replace the archived attem
   );
   const [ob] = st.contract_obligations;
   assert.deepEqual([ob.status, ob.revision, ob.evidence], ["satisfied", NEW_HEAD, [{ wave: 2, head_sha: NEW_HEAD, cmd, exit: 0 }]]);
+});
+
+const storedReceipt = (procedure) => ({
+  ...procedure, claim: "AC-1", evidence_id: "E-stored", target: "merge:1:-",
+  source: { heads: { ".": OLD_HEAD } }, outcome: "verified", finished_at: "2026-12-20T00:00:00Z",
+});
+const receiptRun = (procedure, changed) => storedRun({
+  runtime: { checks: { "AC-1": procedure } },
+  obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: ["receipt:AC-1"] }],
+  waves: [
+    { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [] } },
+    { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: changed } },
+  ],
+});
+
+test("P-5.8 a receipt's operands resolve through its service's working directory to the repo paths the checker reads", async (t) => {
+  approveStoredRecipe(t, { services: { web: { image: "node:22", working_dir: "/source/packages/web", volumes: [".:/source:ro"] } } });
+  const [untouched] = (await storedStatus(receiptRun(PROBE, ["fixtures/r.json"]), { receipts: [storedReceipt(PROBE)] })).contract_obligations;
+  assert.ok(untouched.dependency_set.includes("packages/web/scripts/probe.mjs"), JSON.stringify(untouched.dependency_set));
+  assert.ok(untouched.dependency_set.includes("packages/web/fixtures/r.json"), JSON.stringify(untouched.dependency_set));
+  assert.equal(untouched.dependency_set.includes("fixtures/r.json"), false);
+  assert.deepEqual([untouched.status, untouched.carried, untouched.revision], ["satisfied", true, OLD_HEAD]);
+
+  const [touched] = (await storedStatus(receiptRun(PROBE, ["packages/web/fixtures/r.json"]), { receipts: [storedReceipt(PROBE)] })).contract_obligations;
+  assert.deepEqual(
+    [touched.status, touched.revision, touched.invalidated_by],
+    ["stale", OLD_HEAD, [{ wave: 2, paths: ["packages/web/fixtures/r.json"] }]],
+  );
+});
+
+for (const [label, service] of [
+  ["no working directory and no build", { image: "node:22", volumes: [".:/source:ro"] }],
+  ["a working directory the repo is not mounted at", { build: { context: "." }, working_dir: "/app" }],
+  ["an operand under a mount that is not the repo", { image: "node:22", working_dir: "/source", volumes: [".:/source:ro", { type: "tmpfs", target: "/source/fixtures" }] }],
+]) {
+  test(`P-5.8 a receipt whose service has ${label} falls back to the head rule`, async (t) => {
+    approveStoredRecipe(t, { services: { web: service } });
+    const [ob] = (await storedStatus(receiptRun(PROBE, ["docs/guide.md"]), { receipts: [storedReceipt(PROBE)] })).contract_obligations;
+    assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
+  });
+}
+
+test("P-5.8 a receipt with no approved recipe to resolve its service falls back to the head rule", async () => {
+  const [ob] = (await storedStatus(receiptRun(PROBE, ["docs/guide.md"]), { receipts: [storedReceipt(PROBE)] })).contract_obligations;
+  assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
+});
+
+test("P-5.8 a flag word that carries a path falls back to the head rule", async () => {
+  for (const cmd of ["node test/check-data.mjs --data=fixtures/data.json", "node test/check-data.mjs -Ifixtures/"]) {
+    const state = storedRun({
+      obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
+      waves: twoWaves(cmd, ["docs/guide.md"]),
+    });
+    const [ob] = (await storedStatus(state)).contract_obligations;
+    assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []], cmd);
+  }
+});
+
+test("P-5.8 a workspace check with no SR_REPO prefix resolves its operands from the workspace root", async () => {
+  const oldHeads = { api: OLD_HEAD, web: OLD_HEAD };
+  const heads = { api: OLD_HEAD, web: NEW_HEAD };
+  const cmd = "node web/scripts/check.mjs web/fixtures/r.json";
+  const state = {
+    run_id: "i-stored", kind: "implement", layout: 3, status: "closed", wave: 2,
+    workspace: "/nonexistent/ws", state_root: "/nonexistent/ws/.spec-ralph",
+    repos: {
+      api: { path: "/nonexistent/ws/api", rel: "api", integration_branch: "stored" },
+      web: { path: "/nonexistent/ws/web", rel: "web", integration_branch: "stored" },
+    },
+    tasks: [{ id: "T-1", status: "done", repo: "api", ac_refs: ["AC-1"], files_line: ["src/a.mjs"], local_checks: [] }],
+    lanes: [], acs: [], verification: [], merge_checks: [],
+    contract: { snapshot: {}, assumptions: {} },
+    contract_obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: headsSnapshot(oldHeads), conflicts: [], local_checks: [{ cmd, exit: 0 }] } },
+      { n: 2, task_ids: [], lanes: [], merge: { head_sha: headsSnapshot(heads), conflicts: [], changed_paths: ["web:fixtures/r.json"] } },
+    ],
+  };
+  const stored = {};
+  registerImplTools(stored, {
+    loadRun: () => state, git: (repo) => (repo.endsWith("/web") ? NEW_HEAD : OLD_HEAD), nowIso: () => "2026-12-20T00:00:00Z",
+    runtimeStore: { receipts: () => [] },
+  });
+  const [ob] = (await stored.impl_status.run({ run_id: state.run_id })).contract_obligations;
+  assert.ok(ob.dependency_set.includes("web:fixtures/r.json"), JSON.stringify(ob.dependency_set));
+  assert.ok(ob.dependency_set.includes("web:scripts/check.mjs"), JSON.stringify(ob.dependency_set));
+  assert.deepEqual(
+    [ob.status, ob.revision, ob.invalidated_by],
+    ["stale", headsSnapshot(oldHeads), [{ wave: 2, paths: ["web:fixtures/r.json"] }]],
+  );
+});
+
+test("P-6.3 a same-head verification retry's changed_paths are the retry record's own, as stored", async () => {
+  const cmd = "test -f src/a.mjs";
+  const archived = { head_sha: NEW_HEAD, conflicts: [] };
+  const retried = { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["docs/guide.md"] };
+  const state = storedRun({
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], local_checks: [{ cmd, exit: 0 }] } },
+      { n: 2, task_ids: [], lanes: [], verification_attempts: [{ merge: archived }], merge: retried },
+    ],
+  });
+  const [ob] = (await storedStatus(state)).contract_obligations;
+  assert.deepEqual([ob.status, ob.carried, ob.revision], ["satisfied", true, OLD_HEAD]);
 });
