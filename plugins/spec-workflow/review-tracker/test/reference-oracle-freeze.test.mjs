@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -336,4 +336,42 @@ test("P-3.4 every diff status but A of a corpus file fails; a frozen file fails 
   assert.deepEqual(harness.map(({ exit, path: p }) => ({ exit, path: p })), [{ exit: "frozen-reference", path: HARNESS_PATH }]);
   assert.deepEqual(tamperFailures({ changed_files: [{ status: "M", path: REF }] }, { names_text: "" }, [], [REF], [], rules), []);
   assert.deepEqual(tamperFailures({ changed_files: [{ status: "M", path: REF }] }, { names_text: "" }, [], [], [], {}), []);
+});
+
+const WAVE_MERGE = new URL("../bin/wave-merge.mjs", import.meta.url).pathname;
+
+function mergeFixture(label) {
+  const dir = path.join(root, `${label}-${++seq}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const repo = makeRepo(dir, "repo", { stateDir, recipe: "none", files: { [REF]: "export const price = (o) => o.n;\n" } });
+  git(repo, "branch", "integ");
+  git(repo, "checkout", "-q", "-b", "lane1");
+  write(path.join(repo, "src/price.mjs"), "export const price = (o) => o.n;\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "lane");
+  git(repo, "checkout", "-q", "main");
+  return { dir, repo };
+}
+
+function waveMerge({ dir, repo }, extra) {
+  const manifest = path.join(dir, "manifest.json");
+  const out = path.join(dir, "out");
+  write(manifest, JSON.stringify({ wave: 1, lanes: [{ id: "L-1", task_id: "T-1", branch: "lane1" }], ...extra }));
+  const args = [WAVE_MERGE, "--repo", repo, "--worktree", path.join(dir, "wt"), "--branch", "integ", "--manifest", manifest, "--out-dir", out, "--path-env", process.env.PATH];
+  const r = spawnSync(process.execPath, args, { encoding: "utf8" });
+  const result = read(path.join(out, "result.json"));
+  assert.equal(result.error, undefined, r.stderr);
+  return result;
+}
+
+test("P-3.5 the merge digests the manifest's reference files at the merged head; a manifest without them writes no digests", () => {
+  const fixture = mergeFixture("p35");
+  const result = waveMerge(fixture, { reference_files: [{ ac: "AC-4", files: [REF, "missing.mjs"] }] });
+  assert.deepEqual(result.reference_digests["AC-4"], {
+    files: [{ path: REF, sha256: fileAt(fixture.repo, result.head_sha, REF) }, { path: "missing.mjs", sha256: null }],
+    digest: null,
+  });
+
+  const plain = waveMerge(mergeFixture("p35-plain"), {});
+  assert.equal(Object.hasOwn(plain, "reference_digests"), false);
 });
