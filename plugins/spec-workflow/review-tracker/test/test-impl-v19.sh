@@ -11,8 +11,8 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl19
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/*.mjs $SERVER/routing-menu.json $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules || exit 2
-mkdir -p $T/bin && cp $SERVER/../bin/check-delta.mjs $T/bin/ || exit 2
+cp $SERVER/*.mjs $SERVER/routing-menu.json $SERVER/models.json $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules && ln -s $TD/../companions $T/companions || exit 2
+ln -s $SERVER/../bin $T/bin || exit 2
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -21,6 +21,7 @@ rt_start $T/srv/review-tracker.mjs $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
 fresh() { perl -e '$t = time + 5; utime $t, $t, @ARGV' "$@"; }   # record_result wants output newer than its assignment: date the file ahead instead of sleeping
+changed() { git -C $R diff --name-only --no-renames -z $1 $2 | jq -Rsc 'split("\u0000")|map(select(length>0))|sort'; }
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:700}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:700}"; fi }
 
@@ -79,7 +80,7 @@ for l in $LID $LID2; do
 done
 git -C $R checkout -q -b w1side; mkdir -p $R/src; print 'def a(): return 1' > $R/src/a.py; print 'def b(): return 2' > $R/src/b.py; git -C $R add -A; git -C $R commit -qm w1; H1=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H1 '{wave:1,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H1 --argjson cp "$(changed $BASE $H1)" '{wave:1,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:$cp,verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}"); GATE_ID=$(print -r -- "$G" | jq -r .gate_run_id)
 check "2 changed lines: light gate" '"scope": "light"' "$G"
@@ -98,7 +99,7 @@ jq -n --arg h $H2 '{iter:1,executor_exit:0,committed:true,base_sha:"b",head_sha:
 rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}" >/dev/null
 at=$(rt assign_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}"); print "ATTEST T-3: FIXED — evidence" > $(print -r -- "$at" | jq -r .output_file); rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID3\"}" >/dev/null
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H2 '{wave:2,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H2 --argjson cp "$(changed $H1 $H2)" '{wave:2,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:$cp,verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "200 changed lines: full gate" '"scope": "full"' "$G"
@@ -126,7 +127,7 @@ rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}" >/dev/nul
 at=$(rt assign_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}"); print "ATTEST $FT: FIXED — evidence" > $(print -r -- "$at" | jq -r .output_file)
 check "the gate-finding task is done" '"task_status": "done"' "$(rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$LID4\"}")"
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
-jq -n --arg h $H3 '{wave:3,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+jq -n --arg h $H3 --argjson cp "$(changed $H2 $H3)" '{wave:3,base_sha:"b",head_sha:$h,merged:[],already:[],conflicts:[],errors:[],changed_paths:$cp,verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "a done gate-finding task and a small diff: light gate" '"scope": "light"' "$G"
