@@ -8182,11 +8182,12 @@ export function registerImplTools(tools, H) {
       let planRated = null;
       let unclear = null;
       if (planAdherence && holdPolicyOf(s) === "auto_policy") {
-        const lines = scan.split("\n").map((l) => l.trim());
+        // the whole output, REPRO blocks included, and lines kept as written: an indented line is not a bare one
+        const lines = text.split(/\r\n|\r|\n/).map((l) => l.trimEnd());
         // Counted over the whole output, in any case and however wrapped, so no spelling can hide a second answer: rule 2
         // needs DEVIATES, a FAILS-CLOSED/OPEN rating and an ATTEST verdict each exactly once, the rating on the one bare PLAN
         // line; the word "problem" nowhere; and every `flag J-n` mention a clean `FLAG J-n: OK` line, one per id.
-        const count = (re) => (scan.match(re) ?? []).length;
+        const count = (re) => (text.match(re) ?? []).length;
         const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
         const flagLines = lines.filter((l) => /\bflag\b/i.test(l));
         const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
