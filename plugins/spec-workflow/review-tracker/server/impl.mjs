@@ -1616,13 +1616,30 @@ export function selectWave(candidates, {
   return { rows, picked, clashes, reasons };
 }
 
-// Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
-// protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = []) {
+// Edits that fail the iteration: a frozen reference file changed (only an approved protected edit lets it through), a
+// file under a reference oracle's corpus directory changed in any way but added, a check's own program script modified
+// or deleted, or a file under a protected path changed, unless the step names it (the literal stepNames match: no model
+// judges intent). `oracles` holds the run's frozen paths ({path: AC}) and corpus directories ([{ac, dir}]).
+export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = [], oracles = {}) {
   const approved = new Set(approvedPaths);
   const strict = new Set(strictPaths);
+  const frozen = new Map(Object.entries(oracles.frozen ?? {}));
+  const corpora = oracles.corpus ?? [];
   const out = [];
   const seen = new Set();
+  for (const f of result.changed_files ?? []) {
+    if (seen.has(f.path)) continue;
+    if (frozen.has(f.path) && !approved.has(f.path)) {
+      seen.add(f.path);
+      out.push({ ac: null, cmd: `reference oracle ${frozen.get(f.path)}`, exit: "frozen-reference", path: f.path, reason: `frozen reference ${f.path}` });
+      continue;
+    }
+    const corpus = f.status !== "A" && corpora.find(({ dir }) => f.path.startsWith(dir));
+    if (corpus) {
+      seen.add(f.path);
+      out.push({ ac: null, cmd: `reference oracle ${corpus.ac} corpus ${corpus.dir}`, exit: "corpus-append-only", path: f.path, reason: `corpus file ${f.path} is append-only` });
+    }
+  }
   for (const m of result.check_inputs_modified ?? []) {
     if (!m.is_program || seen.has(m.path) || taskNames(task, m.path) || approved.has(m.path)) continue;
     seen.add(m.path);
@@ -6495,6 +6512,11 @@ export function registerImplTools(tools, H) {
 
   // the plan's protected and test path globs that apply to a lane (its repo's, in a workspace run)
   const laneProtected = (s, lane) => pathsFor(s, s.protected_paths ?? [], laneRepo(s, lane));
+  const frozenReferencePaths = (s) => new Map(Object.entries(s.reference_freeze ?? {}).flatMap(([ac, freeze]) => freeze.files.map((f) => [f.path, ac])));
+  const oracleTamperRules = (s) => ({
+    frozen: Object.fromEntries(frozenReferencePaths(s)),
+    corpus: (s.reference_oracles ?? []).map((o) => ({ ac: o.ac, dir: o.corpus })),
+  });
   const laneTestPaths = (s, lane) => pathsFor(s, s.test_paths ?? [], laneRepo(s, lane));
   const toolingLines = (s, lane) => {
     const out = [];
@@ -8007,7 +8029,7 @@ export function registerImplTools(tools, H) {
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
       const specRel = s.contract?.spec_path ? repoRelativeFile(s.contract.spec_path, repoPath(s, laneRepo(s, lane))) : null;
-      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : []);
+      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : [], oracleTamperRules(s));
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -8856,6 +8878,7 @@ export function registerImplTools(tools, H) {
         lanes,
         ...(since ? { changed_since: since } : {}),
         ...(assumptionChecks.length ? { assumption_checks: assumptionChecks } : {}),
+        ...(s.reference_oracles?.length ? { reference_files: s.reference_oracles.map((o) => ({ ac: o.ac, files: o.files })) } : {}),
         ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -9020,6 +9043,27 @@ export function registerImplTools(tools, H) {
     return { claims, passing };
   }
 
+  function freezeLandedReferences(s, wave, r) {
+    const landed = new Set([...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean).map((l) => l.task_id));
+    const landedTasks = s.tasks.filter((t) => landed.has(t.id));
+    const notes = [];
+    for (const oracle of s.reference_oracles ?? []) {
+      const frozenPaths = new Set((s.reference_freeze?.[oracle.ac]?.files ?? []).map((f) => f.path));
+      const lands = landedTasks.some((t) => t.reference_for === oracle.ac ||
+        (t.protected_edits ?? []).some((edit) => frozenPaths.has(edit.path)));
+      if (!lands) continue;
+      const digests = r.reference_digests?.[oracle.ac];
+      if (!digests?.digest) {
+        notes.push(`reference oracle ${oracle.ac}: reference file missing at ${r.head_sha}`);
+        continue;
+      }
+      (s.reference_freeze ??= {})[oracle.ac] = { files: digests.files, digest: digests.digest, wave: wave.n, head_sha: r.head_sha };
+      H.pushEvent(s, `reference oracle ${oracle.ac} frozen at ${String(r.head_sha).slice(0, 12)} (wave ${wave.n})`);
+    }
+    for (const n of notes) H.pushEvent(s, n);
+    return notes;
+  }
+
   tools.record_wave_merge = {
     description:
       "Record the wave merge from wave-merge's result.json. The tracker runs configured runtime checks automatically. For a manual claim due at this merge, run_claim_check on the merged target before recording. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. In a run that judges reproductions in the container, a reproduction-only merge row is not run on the host (container_only): its merge receipt from the approved service alone decides it. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
@@ -9162,6 +9206,7 @@ export function registerImplTools(tools, H) {
           l.superseded_by = "conflict lane";
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
+      const referenceNotes = freezeLandedReferences(s, wave, r);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
       r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
       // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
@@ -9343,6 +9388,7 @@ export function registerImplTools(tools, H) {
         ...(changedPaths ? { changed_paths: changedPaths } : {}),
         ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
+        ...(referenceNotes.length ? { notes: referenceNotes } : {}),
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
           const checks = [];
@@ -9382,6 +9428,7 @@ export function registerImplTools(tools, H) {
         deferred_merge_checks: wave.merge.deferred_merge_checks,
         new_tasks: newTasks,
         ...(mergeWarnings.length ? { warnings: mergeWarnings } : {}),
+        ...(referenceNotes.length ? { notes: referenceNotes } : {}),
         remote_holds: openRemoteHolds(s),
         abort: Boolean(s.abort_reason),
         capture: s.capture_status ?? null,
@@ -11476,7 +11523,7 @@ export function registerImplTools(tools, H) {
       const repo = taskRepo(s, task);
       if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
       if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
-      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file))) {
+      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file)) && !frozenReferencePaths(s).has(file)) {
         throw new ToolError("path is outside the run's protected paths");
       }
       const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
