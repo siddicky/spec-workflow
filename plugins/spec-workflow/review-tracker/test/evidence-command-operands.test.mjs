@@ -31,13 +31,11 @@ for (const [label, cmd, changed] of cases) {
     const tools = {};
     registerImplTools(tools, { loadRun: () => state, git: () => head, nowIso: () => "2026-12-20T00:00:00Z" });
     const { contract_obligations: [obligation] } = await tools.impl_status.run({ run_id: state.run_id });
-    if (label === "glob after a quoted path segment") {
-      assert.deepEqual([obligation.status, obligation.head_rule], ["stale", "no dependency set"]);
-      return;
-    }
     assert.deepEqual(
-      [obligation.status, obligation.revision, obligation.invalidated_by],
-      ["stale", oldHead, [{ wave: 2, paths: [changed] }]],
+      [obligation.status, obligation.revision, obligation.head_rule],
+      ["stale", oldHead, "no dependency set"],
     );
+    assert.equal(Object.hasOwn(obligation, "carried"), false);
+    assert.equal(Object.hasOwn(obligation, "invalidated_by"), false);
   });
 }
