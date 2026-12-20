@@ -21,10 +21,12 @@ export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
 export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
-const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file"]);
+const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"]);
 // what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
-const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo)$/;
+const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout)$/;
+// wrapper options that take the next word as their value (`env -u NAME`, `nice -n 5`, `caffeinate -w PID`, `timeout -s KILL`)
+const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$/;
 // the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
 // shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
 const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
@@ -36,7 +38,13 @@ function program(w) {
   let inShell = false;
   for (; k < w.length; k++) {
     const x = w[k];
-    if (/^\w+=/.test(x) || KEYWORDS.test(x) || WRAPPERS.test(base(x))) continue;
+    if (/^\w+=/.test(x) || KEYWORDS.test(x)) continue;
+    if (WRAPPERS.test(base(x))) {
+      for (; k + 1 < w.length && w[k + 1].startsWith("-"); k++) if (!inShell && WRAPPER_VALUE_OPTS.test(w[k + 1])) k++;
+      // timeout's duration comes before the command
+      if (/timeout$/.test(base(x)) && /^\d/.test(w[k + 1] ?? "")) k++;
+      continue;
+    }
     if (SHELLS.test(base(x))) { inShell = true; continue; }
     if (x.startsWith("-") || (inShell && x.startsWith("+"))) { if (inShell && SHELL_VALUE_OPTS.test(x)) k++; continue; }
     break;
@@ -51,6 +59,7 @@ function shellString(w) {
     for (let k = i + 1; k < w.length; k++) {
       const x = w[k];
       if (SHELL_VALUE_OPTS.test(x)) { k++; continue; }
+      if (x === "--" || x === "-") continue;
       if (/^[-+][a-z]+$/i.test(x)) { if (/^-[a-z]*c/i.test(x)) c = true; continue; }
       return c ? x : null;
     }
@@ -71,8 +80,13 @@ function testFilesIn(d) {
 function words(segment) {
   const out = [];
   // an unquoted backslash only escapes the next character (`run\-all.sh` is run-all.sh), so it is dropped like a quote
-  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
-    if (m[3] === undefined) { out.push(m[1] ?? m[2]); continue; }
+  // a word is its quoted and unquoted fragments together (`--test-name-pattern="a b"` is one word); a lone quote is dropped
+  for (const m of segment.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"']+|["'])+/g)) {
+    if (/"[^"]*"|'[^']*'/.test(m[0])) {
+      out.push(m[0].replace(/"([^"]*)"|'([^']*)'|([^"']+)|["']/g, (_, a, b, c) => a ?? b ?? (c ?? "").replaceAll(/[`\\]/g, "")).replace(/^\(+|\)+$/g, ""));
+      continue;
+    }
+    m[3] = m[0];
     // a redirection that touches its word (`--test>log`, `run-all.sh>out`) is split off, so the hook sees both
     // a subshell's parentheses are not part of the word: `(node --test)` runs node
     const bare = m[3].replaceAll(/["'`\\]/g, "").replace(/^\(+|\)+$/g, "");
@@ -86,7 +100,8 @@ function words(segment) {
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
   // a lone `&` ends a command too (`true & run-all.sh`); the `&` of `2>&1` and `&>log` does not
-  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`|(?<![>&\d])&(?![>&])/)) {
+  // a backslash before a newline continues the line: the two lines are one command
+  for (const raw of command.replaceAll("\\\n", " ").split(/\|\||&&|;|\n|\||\$\(|`|(?<![>&\d])&(?![>&])/)) {
     const segment = raw.trim();
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
