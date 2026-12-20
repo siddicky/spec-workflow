@@ -120,11 +120,14 @@ export function blockedReason(command, cwd = process.cwd()) {
     const all = words(segment);
     for (let i = 0; i < all.length; i++) {
       const x = all[i];
+      if (x.startsWith("#")) break; // a shell comment runs to the end of the line
       if (/^\d*(?:>>?|<)$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
       if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
       w.push(x);
     }
-    if (/(^|\/)run-all\.sh$/.test(program(w) ?? "")) return "run-all.sh runs the whole suite";
+    const prog = program(w) ?? "";
+    if (/(^|\/)run-all\.sh$/.test(prog)) return "run-all.sh runs the whole suite";
+    if (/(^|\/)ordinary-suite\.sh$/.test(prog)) return "ordinary-suite.sh runs the whole suite";
     // `bash -lc '<command>'`: the command string is checked by the same rules
     const inner = shellString(w);
     if (inner !== null) {

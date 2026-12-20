@@ -158,6 +158,7 @@ test("a redirection touching its word, or a shell -c string, does not hide a sui
   refusedWith("sleep 1& ./run-all.sh", /run-all\.sh runs the whole suite/);
   refusedWith("timeout --signal TERM 60 ./test/run-all.sh", /run-all\.sh runs the whole suite/);
   refusedWith("nodejs --test", /no test file/);
+  refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
   refusedWith("node --test a.test.mjs $(find . -name '*.test.mjs')", /command substitution/);
   refusedWith("node --test a.test.mjs \\\n $(find . -name '*.test.mjs')", /command substitution/);
   refusedWith("bash --noprofile --norc -c 'node --test'", /no test file/);
@@ -181,7 +182,7 @@ test("node --test naming more than half of a directory's test files is refused",
 test("node --test with a few named test files is allowed", () => {
   for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
     "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "node --test --experimental-test-coverage a.test.mjs",
-    "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
+    "node --test --experimental-test-coverage --test-coverage-lines 90 a.test.mjs", "node --test --test-name-pattern=\"hold policy\" a.test.mjs", "node --test --env-file-if-exists .env a.test.mjs", "node --test a.test.mjs # focused check", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
     const r = hook(NO_TEST_RUN_HOOK, event(c));
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
   }
