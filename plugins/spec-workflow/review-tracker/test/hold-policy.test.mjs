@@ -23,6 +23,7 @@ delete process.env.REVIEW_TRACKER_JEV_FAKE;
 delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 const { tools } = await import("../server/review-tracker.mjs");
 const { unsafeHold } = await import("../server/impl.mjs");
+const { DENIED_TOOLS } = await import("../bin/decider.mjs");
 const driver = drivers(tools);
 const call = driver.call;
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -66,12 +67,14 @@ async function attest(b, plan, stance = "FIXED") {
   return { assigned, rec: await call("record_lane_attest", { run_id: b.run_id, lane_id: b.laneId }) };
 }
 
-test("default ask: the run echoes hold_policy ask, the attester prompt has no severity, and DEVIATES holds the lane", async () => {
+test("default ask: the run echoes hold_policy ask, the prompt has no rating, the PLAN text is read as before, and DEVIATES holds", async () => {
   const b = await build();
   assert.equal(b.run.hold_policy, "ask");
-  const { assigned, rec } = await attest(b, `PLAN: DEVIATES — ${WHAT}`);
+  const { assigned, rec } = await attest(b, `PLAN: DEVIATES — FAILS-CLOSED checks are missing`);
   assert.ok(!fs.readFileSync(assigned.prompt_file, "utf8").includes("FAILS-CLOSED"));
   assert.equal(rec.lane_status, "held");
+  assert.equal(rec.plan_hold.reason, "FAILS-CLOSED checks are missing");
+  assert.equal(rec.plan_hold.severity, undefined);
   assert.match(rec.next, /answer_plan_hold/);
 });
 
@@ -115,9 +118,9 @@ test("auto_policy rule 3: last iteration and FAILS-OPEN returns the task and fil
   assert.equal(b.state().plan_hold_known_issues[0].answer, "return_task");
 });
 
-test("auto_policy fails safe: a DEVIATES line with no rating on the last iteration is rule 3, never a stop", async () => {
+test("auto_policy fails safe: an ambiguous rating on the last iteration is unrated, rule 3, never a stop", async () => {
   const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `PLAN: DEVIATES — ${WHAT}`);
+  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED / FAILS-OPEN — ${WHAT}`);
   assert.equal(rec.lane_status, "returned", JSON.stringify(rec));
   assert.equal(rec.plan_hold_answer.rule, 3);
   assert.deepEqual(b.state().plan_hold_known_issues[0].unsafe, ["no FAILS-CLOSED rating"]);
@@ -144,6 +147,17 @@ test("set_hold_policy mid-run records who set it, answers the lane held now, and
   const st = await call("impl_status", { run_id: b.run_id });
   assert.equal(st.hold_policy, "auto_policy");
   assert.equal(st.hold_policy_note.by, "Sid");
+  assert.ok(DENIED_TOOLS.includes("mcp__plugin_spec-workflow_review-tracker__set_hold_policy"), "a decider cannot set it");
+});
+
+test("the dispatcher's plan-hold pause is skipped once the lane is no longer held", async () => {
+  const b = await build();
+  await attest(b, `PLAN: DEVIATES — ${WHAT}`);
+  await call("set_hold_policy", { run_id: b.run_id, hold_policy: "auto_policy", by: "Sid", reason: "no stops" });
+  const res = await call("pause_impl_run", { run_id: b.run_id, reason: `plan hold on ${b.laneId}`, plan_hold_lane: b.laneId });
+  assert.equal(res.paused, false);
+  assert.match(res.skipped, /no longer held/);
+  assert.equal(b.state().pause ?? null, null);
 });
 
 test("a resume keeps the stored hold_policy whatever it is passed", async () => {

@@ -423,8 +423,10 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
-// group 2: the severity token a hold_policy auto_policy run asks for (FAILS-CLOSED | FAILS-OPEN; FAIL- is read the same)
-const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b(?:\s+(FAILS?-CLOSED|FAILS?-OPEN)\b)?\s*(?:[—–:-]+\s*)?(.*)$/i;
+const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
+// The rated DEVIATES line a hold_policy auto_policy run asks for, read only on such a run: exactly one token, then a dash or
+// colon (or the end of the line). Anything else (no token, two tokens, a token run into the text) is unrated.
+const PLAN_RATED_RE = /^PLAN:\s*DEVIATES\s+(FAILS?-(?:CLOSED|OPEN))\s*(?:(?:[—–:]|-+)\s*(.*))?$/i;
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
@@ -8156,10 +8158,14 @@ export function registerImplTools(tools, H) {
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
       const planAdherence = s.plan_adherence === true;
       let planHit = null;
+      let planRated = null;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
           const m = raw.trim().match(PLAN_RE);
-          if (m) planHit = m;
+          if (m) {
+            planHit = m;
+            planRated = holdPolicyOf(s) === "auto_policy" ? raw.trim().match(PLAN_RATED_RE) : null;
+          }
         }
       }
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
@@ -8195,7 +8201,9 @@ export function registerImplTools(tools, H) {
       const plan = !planAdherence
         ? null
         : planHit
-          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? { text: planHit[3].trim() || "no detail given", ...(planHit[2] ? { severity: /CLOSED/i.test(planHit[2]) ? "FAILS-CLOSED" : "FAILS-OPEN" } : {}) } : {}) }
+          ? { verdict: planHit[1].toUpperCase(), ...(planHit[1].toUpperCase() === "DEVIATES" ? (planRated
+            ? { text: (planRated[2] ?? "").trim() || "no detail given", severity: /CLOSED/i.test(planRated[1]) ? "FAILS-CLOSED" : "FAILS-OPEN" }
+            : { text: planHit[2].trim() || "no detail given" }) : {}) }
           : { verdict: "MISSING" };
       const holdReason = plan?.verdict === "DEVIATES" ? plan.text : plan?.verdict === "MISSING" ? `the attester gave no PLAN line twice on ${lane.attest.snapshot}` : null;
       let stance = hit[2].toUpperCase();
@@ -8393,7 +8401,7 @@ export function registerImplTools(tools, H) {
           ...(notesOnly && !holdReason ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(unconfirmedPartial && !holdReason ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(plan ? { plan } : {}),
-          ...(holdReason ? { plan_hold: lane.plan_hold ?? autoAnswer?.hold } : {}),
+          ...(holdReason && !autoAnswer ? { plan_hold: lane.plan_hold } : {}),
           ...(autoAnswer ? { plan_hold_answer: autoAnswer.answered } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
@@ -10501,11 +10509,16 @@ export function registerImplTools(tools, H) {
   tools.pause_impl_run = {
     description:
       "Pause an open run: no new work is handed out until unpause_impl_run. route_wave, assign_lane_iteration, assign_lane_attest, assign_wave_merge, retry_wave_verification and open_wave_gate refuse with one error; record_*, reset_lane, resolve_task, impl_status and close_impl_run keep working, so a worker already running can still be recorded. impl_status.next leads with the unpause call and states the pause (impl_status.pause {since, reason, by}). The time paused is reported as paused (ready_time.ready_minutes.paused), not as orchestrator idle time. Pausing a paused run changes nothing (the first reason and time stand).",
-    schema: { type: "object", required: ["run_id", "reason"], properties: { run_id: { type: "string" }, reason: { type: "string", maxLength: 2000, description: "why the run is paused (kept in impl_status.pause and the event log)" } } },
+    schema: { type: "object", required: ["run_id", "reason"], properties: { run_id: { type: "string" }, reason: { type: "string", maxLength: 2000, description: "why the run is paused (kept in impl_status.pause and the event log)" }, plan_hold_lane: { type: "string", description: "pause only while this lane is still held under hold_policy ask (the dispatcher's plan-hold pause); otherwise nothing changes and the answer has paused: false, skipped" } } },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       H.requireString(params.reason, "reason", { max: 2000 });
+      if (params.plan_hold_lane !== undefined) {
+        const held = s.lanes.find((l) => l.id === params.plan_hold_lane);
+        if (holdPolicyOf(s) !== "ask" || held?.status !== "held")
+          return { run_id: s.run_id, paused: Boolean(s.pause), skipped: `lane ${params.plan_hold_lane} is no longer held for the operator (hold_policy ${holdPolicyOf(s)}, lane ${held?.status ?? "unknown"})`, next: nextWithPause(s) };
+      }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
       RT.setPause(s, params.reason.trim(), "operator", H.nowIso());
       H.pushEvent(s, `run paused: ${params.reason.trim()}`);
@@ -11206,7 +11219,7 @@ export function registerImplTools(tools, H) {
     }
     const snapshot = { ...hold };
     const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy: "auto_policy", rule, known_issue });
-    return { hold: snapshot, answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}) }, next: answered.next };
+    return { answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}), hold: snapshot }, next: answered.next };
   }
 
   tools.approve_contract_change = {

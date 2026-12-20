@@ -590,7 +590,12 @@ async function main() {
       const a = stop.action;
       const reason = `plan hold on ${a.args?.lane_id ?? "a lane"}: ${trim(a.why, 300)}`;
       try {
-        await tracker.call("pause_impl_run", { run_id: opts.run, reason });
+        const res = await tracker.call("pause_impl_run", { run_id: opts.run, reason, ...(a.args?.lane_id ? { plan_hold_lane: a.args.lane_id } : {}) });
+        // the hold was answered (set_hold_policy auto_policy, or the operator) after the status was read: go on
+        if (res?.skipped) {
+          log({ tool: "pause_impl_run", args: { reason: trim(reason, 200) }, outcome: `skipped: ${trim(res.skipped, 200)}` });
+          return undefined;
+        }
         ctx.lastAction = { tool: "pause_impl_run", args: { reason: trim(reason, 120) }, outcome: "ok", at: nowIso() };
         log({ tool: "pause_impl_run", args: { reason: trim(reason, 200) }, outcome: "ok" });
       } catch (e) {
