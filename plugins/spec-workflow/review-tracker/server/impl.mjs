@@ -3063,31 +3063,24 @@ export function registerImplTools(tools, H) {
       }
       return Object.values(heads)[0] ?? s.final_head ?? s.integration_head ?? null;
     };
-    const receiptProcedures = (s, claims) => {
-      const out = new Map();
-      if (!claims.length || !s.runtime) return out;
-      const replays = replayDefinitions(s, claims, Orb.claimCheckCeiling(s));
+    const contractReceipts = (s, claims) => {
+      if (!claims.length || !s.runtime) return {};
+      let envHash = null;
+      if (s.rules === 2) {
+        const required = requiredEnvironment(s);
+        if (required.problem) return {};
+        envHash = required.hash;
+      }
+      const all = allRunReceipts(s);
+      const ceiling = Orb.claimCheckCeiling(s);
+      const replays = replayDefinitions(s, claims, ceiling);
+      const out = {};
       for (const claim of claims) {
         const checkDef = replays.get(claim) ?? (Object.hasOwn(s.runtime.checks ?? {}, claim) ? s.runtime.checks[claim] : null);
         const manualProc = !checkDef && isObject(s.runtime.manual_checks?.[claim]) && Array.isArray(s.runtime.manual_checks[claim].argv)
           ? s.runtime.manual_checks[claim]
           : null;
-        if (checkDef || manualProc) out.set(claim, { checkDef, manualProc });
-      }
-      return out;
-    };
-    const contractReceipts = (s, claims, procedures, required) => {
-      if (!claims.length || !s.runtime) return {};
-      let envHash = null;
-      if (s.rules === 2) {
-        if (required.problem) return {};
-        envHash = required.hash;
-      }
-      const all = allRunReceipts(s);
-      const out = {};
-      for (const claim of claims) {
-        if (!procedures.has(claim)) continue;
-        const { checkDef, manualProc } = procedures.get(claim);
+        if (!checkDef && !manualProc) continue;
         const matching = all
           .filter((r) => {
             if (r.claim !== claim) return false;
@@ -3311,15 +3304,7 @@ export function registerImplTools(tools, H) {
       };
       return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
     };
-    const receiptCommand = (s, procedure, serviceRepos) => {
-      const argv = procedure.argv.map(String);
-      const prefixed = (argv[0] ?? "").match(/^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)$/)?.[1];
-      const words = prefixed ? argv.slice(1) : argv;
-      if (!multi(s)) return { words, resolve: repoResolver(null) };
-      const repo = prefixed ?? serviceRepos?.[procedure.service];
-      return { words, resolve: repo && Object.hasOwn(s.repos ?? {}, repo) ? repoResolver(repo) : null };
-    };
-    const dependencySetOf = (s, def, procedures, serviceRepos) => {
+    const dependencySetOf = (s, def) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
       const entries = [];
@@ -3342,20 +3327,9 @@ export function registerImplTools(tools, H) {
         if (deps.some((f) => !listed.has(f))) return [];
       } else for (const f of deps) add(null, f);
       for (const entry of def.checker ?? []) {
-        if (typeof entry !== "string" || !entry) continue;
-        let words;
-        let resolve;
-        if (entry.startsWith("receipt:")) {
-          const procedure = procedures.get(entry.slice("receipt:".length));
-          const declared = procedure?.checkDef ?? procedure?.manualProc;
-          if (!Array.isArray(declared?.argv)) return [];
-          const command = receiptCommand(s, declared, serviceRepos);
-          words = pathWords(command.words);
-          resolve = command.resolve;
-        } else {
-          words = pathWords(String(entry).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean));
-          resolve = hostCommandResolver(s, entry);
-        }
+        if (typeof entry !== "string" || !entry || entry.startsWith("receipt:")) continue;
+        const words = pathWords(String(entry).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean));
+        const resolve = hostCommandResolver(s, entry);
         if (!words || !resolve) return [];
         for (const word of words) {
           const mapped = resolve(word);
@@ -3373,24 +3347,24 @@ export function registerImplTools(tools, H) {
       const merges = ledgerMerges(s);
       const currentHead = currentIntegrationHead(s);
       const { reviewAccepted, reviewHeads } = reviewJudgments(s);
-      const receiptClaimOf = (entry) => (typeof entry === "string" && entry.startsWith("receipt:") ? entry.slice("receipt:".length) : null);
-      const slotClaims = uniq(s.contract_obligations.flatMap((def) => (def.checker ?? []).map(receiptClaimOf).filter(Boolean)));
-      const procedures = receiptProcedures(s, slotClaims);
-      const receiptClaims = slotClaims.filter((claim) => runtimeDeclaresStructured(s.runtime, claim) || procedures.has(claim));
-      const effectiveDefs = s.contract_obligations.map((def) => ({
-        ...def,
-        checker: (def.checker ?? []).filter((entry) => {
-          const claim = receiptClaimOf(entry);
-          return claim === null || receiptClaims.includes(claim);
-        }),
-      }));
-      const required = receiptClaims.length && s.runtime && s.rules === 2 ? requiredEnvironment(s) : null;
-      const receipts = contractReceipts(s, receiptClaims, procedures, required);
+      const receiptClaims = [];
+      const effectiveDefs = s.contract_obligations.map((def) => {
+        const checker = [];
+        for (const entry of def.checker ?? []) {
+          if (typeof entry === "string" && entry.startsWith("receipt:")) {
+            const claim = entry.slice("receipt:".length);
+            if (!runtimeDeclaresStructured(s.runtime, claim)) continue;
+            if (!receiptClaims.includes(claim)) receiptClaims.push(claim);
+          }
+          checker.push(entry);
+        }
+        return { ...def, checker };
+      });
+      const receipts = contractReceipts(s, receiptClaims);
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
-      const serviceRepos = required?.environment?.service_repos ?? null;
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, serviceRepos) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def) })),
         merges,
         currentHead,
         reviewAccepted,

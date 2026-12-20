@@ -57,8 +57,8 @@ for (const key of ["checks", "manual_checks"]) {
     });
     const { contract_obligations: [obligation] } = await tools.impl_status.run({ run_id: state.run_id });
     assert.deepEqual(
-      [obligation.status, obligation.revision, obligation.invalidated_by],
-      ["stale", headsSnapshot(oldHeads), [{ wave: 2, paths: ["web:fixtures/r.json"] }]],
+      [obligation.status, obligation.revision, obligation.carried, obligation.head_rule],
+      ["stale", headsSnapshot(oldHeads), undefined, "receipt evidence counts only at the head it was taken at"],
     );
   });
 }

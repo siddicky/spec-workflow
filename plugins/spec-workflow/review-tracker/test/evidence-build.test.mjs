@@ -397,19 +397,15 @@ async function receiptBuild(label, step2Executor) {
   return { run, m1, ob: obligation(await status(run), "AC-2.E1") };
 }
 
-test("P-5.8 a receipt's procedure operands join the dependency set", async () => {
-  const touched = await receiptBuild("p58-receipt", "echo '{\"v\": 2}' > fixtures/r.json");
-  assert.ok(touched.ob.checker.includes("receipt:AC-2"));
-  assert.ok(touched.ob.dependency_set.includes("scripts/probe.mjs"));
-  assert.ok(touched.ob.dependency_set.includes("fixtures/r.json"));
-  assert.equal(touched.ob.status, "stale");
-  assert.equal(touched.ob.revision, touched.m1.head_sha);
-  assert.deepEqual(touched.ob.invalidated_by, [{ wave: 2, paths: ["fixtures/r.json"] }]);
-
-  const untouched = await receiptBuild("p58-receipt-docs", "mkdir -p docs && echo x > docs/x.md");
-  assert.equal(untouched.ob.status, "satisfied");
-  assert.equal(untouched.ob.carried, true);
-  assert.equal(untouched.ob.revision, untouched.m1.head_sha);
+test("P-5.9 a receipt from an older merge takes the head rule even when no later merge touched its operands", async () => {
+  const { ob, m1 } = await receiptBuild("p59-receipt-docs", "mkdir -p docs && echo x > docs/x.md");
+  assert.ok(ob.checker.includes("receipt:AC-2"));
+  assert.ok(!ob.dependency_set.includes("fixtures/r.json"), JSON.stringify(ob.dependency_set));
+  assert.equal(ob.status, "stale");
+  assert.equal(ob.revision, m1.head_sha);
+  assert.equal(ob.carried, undefined);
+  assert.equal(ob.invalidated_by, undefined);
+  assert.equal(ob.head_rule, "receipt evidence counts only at the head it was taken at");
 });
 
 function reviewBuild(label, { step2Files = ["src/a.mjs"], ac2Cmd = "grep -q two src/a.mjs" } = {}) {
@@ -613,7 +609,7 @@ test("P-5.8 a quoted, escaped or compound checker falls back to the head rule", 
   assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
 });
 
-test("P-5.8 a receipt argv word that holds a path inside a shell script falls back to the head rule", async () => {
+test("P-5.9 a receipt adds no operands to the dependency set and takes the head rule", async () => {
   const procedure = { service: "web", argv: ["sh", "-c", "node scripts/probe.mjs fixtures/r.json"], expected: "probe: ok", observation: "the probe reads the fixture" };
   const state = storedRun({
     runtime: { checks: { "AC-1": procedure } },
@@ -625,29 +621,7 @@ test("P-5.8 a receipt argv word that holds a path inside a shell script falls ba
   });
   const receipt = { ...procedure, claim: "AC-1", evidence_id: "E-stored", target: "merge:1:-", source: { heads: { ".": OLD_HEAD } }, outcome: "verified", finished_at: "2026-12-20T00:00:00Z" };
   const [ob] = (await storedStatus(state, { receipts: [receipt] })).contract_obligations;
-  assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
-});
-
-test("P-5.8 a cited replay's receipt slot keeps its procedure operands in the dependency set", async () => {
-  const cmd = "test -f src/a.mjs";
-  const receipt = {
-    claim: "AC-1", evidence_id: "E-replay", target: "merge:1:-", source: { heads: { ".": OLD_HEAD } },
-    outcome: "verified", service: "web", argv: ["node", "scripts/probe.mjs", "fixtures/r.json"],
-    expected: "probe: ok", observation: "the probe reads the fixture", finished_at: "2026-12-20T00:00:00Z",
-  };
-  const state = storedRun({
-    runtime: { checks: {} },
-    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd, "receipt:AC-1"] }],
-    waves: [
-      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], runtime_evidence: { "AC-1": receipt.evidence_id } } },
-      { n: 2, task_ids: [], lanes: [], merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["fixtures/r.json"], local_checks: [{ cmd, exit: 0 }] } },
-    ],
-  });
-  const [ob] = (await storedStatus(state, { receipts: [receipt] })).contract_obligations;
-  assert.deepEqual(
-    [ob.status, ob.revision, ob.invalidated_by],
-    ["stale", OLD_HEAD, [{ wave: 2, paths: ["fixtures/r.json"] }]],
-  );
+  assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "receipt evidence counts only at the head it was taken at", ["src/a.mjs"]]);
 });
 
 test("P-6.3 a same-head verification retry's own rows replace the archived attempt's rows", async () => {

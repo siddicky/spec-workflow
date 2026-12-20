@@ -1,4 +1,5 @@
 const RECEIPT_PREFIX = "receipt:";
+const RECEIPT_HEAD_RULE = { ok: false, fallback: "receipt evidence counts only at the head it was taken at" };
 
 const checkOk = (row) => row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
 
@@ -285,26 +286,16 @@ export function obligationStatuses({
     const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head);
 
     const hold = holdReason(holds, def.id);
-    if (hold) {
-      return {
-        ...def,
-        status: "blocked",
-        evidence_class: null,
-        revision: null,
-        evidence,
-        reason: `pending_review: ${hold}`,
-      };
-    }
-
     const violated = violatedAssumptions(def, assumptionStatus);
-    if (violated.length) {
+    const violatedText = violated.map((id) => `assumption ${id} violated`).join(", ");
+    if (hold || violated.length) {
       return {
         ...def,
         status: "blocked",
         evidence_class: null,
         revision: null,
         evidence,
-        reason: violated.map((id) => `assumption ${id} violated`).join(", "),
+        reason: hold ? [`pending_review: ${hold}`, violatedText].filter(Boolean).join("; ") : violatedText,
       };
     }
 
@@ -374,7 +365,9 @@ export function obligationStatuses({
     const carryByRevision = new Map();
     for (const result of results) {
       if (head && result.revision === head) continue;
-      if (!carryByRevision.has(result.revision)) {
+      if (result.entry.startsWith(RECEIPT_PREFIX)) {
+        carryByRevision.set(`${RECEIPT_PREFIX}${result.revision}`, RECEIPT_HEAD_RULE);
+      } else if (!carryByRevision.has(result.revision)) {
         carryByRevision.set(result.revision, carries(result.revision, depSet, mergeList, head));
       }
     }

@@ -136,24 +136,22 @@ test("P-5.5 a violated assumption blocks machine and review obligations that ass
   assert.equal(several.reason, "assumption A-2 violated, assumption A-10 violated");
 });
 
-test("P-5.9 a receipt at an older head carries or goes stale with the row at the current head", () => {
+test("P-5.9 a receipt counts only at the head it was taken at and never carries", () => {
   const def = machineDef({ checker: [C, "receipt:AC-1"], dependency_set: ["src/a.mjs"] });
-  const receipts = { "AC-1": { outcome: "verified", evidence_id: "ev-1", revision: "h1" } };
-  const merges = (changed) => [
+  const merges = [
     { wave: 1, head_sha: "h1", rows: [] },
-    { wave: 2, head_sha: "h2", rows: [PASS], changed_paths: changed },
+    { wave: 2, head_sha: "h2", rows: [PASS], changed_paths: ["docs/x.md"] },
   ];
 
-  const carried = statusOf(def, { merges: merges(["docs/x.md"]), receipts });
-  assert.equal(carried.status, "satisfied");
-  assert.equal(carried.evidence_class, "machine");
-  assert.equal(carried.revision, "h1");
-  assert.equal(carried.carried, true);
+  const older = statusOf(def, { merges, receipts: { "AC-1": { outcome: "verified", evidence_id: "ev-1", revision: "h1" } } });
+  assert.equal(older.status, "stale");
+  assert.equal(older.revision, "h1");
+  assert.equal(older.carried, undefined);
 
-  const stale = statusOf(def, { merges: merges(["src/a.mjs"]), receipts });
-  assert.equal(stale.status, "stale");
-  assert.equal(stale.revision, "h1");
-  assert.deepEqual(stale.invalidated_by, [{ wave: 2, paths: ["src/a.mjs"] }]);
+  const atHead = statusOf(def, { merges, receipts: { "AC-1": { outcome: "verified", evidence_id: "ev-2", revision: "h2" } } });
+  assert.equal(atHead.status, "satisfied");
+  assert.equal(atHead.evidence_class, "machine");
+  assert.equal(atHead.revision, "h2");
 });
 
 test("P-5.6 assumption statuses come only from rows of the entry's current check command", () => {
@@ -304,5 +302,15 @@ test("stale results without any new input keep S1's shape and gain head_rule wit
     assert.equal(ob.status, "stale", name);
     assert.equal(ob.reason, "last verified at h1, current head is h2", name);
     assert.match(ob.head_rule, /recorded no changed paths/, name);
+  }
+});
+
+test("an integrity hold comes first and the violated assumption still shows in the reason", () => {
+  const merges = [{ wave: 1, head_sha: "h2", rows: [PASS] }];
+  const inputs = { merges, holds: { "AC-1.E1": "integrity flag on t.mjs" }, assumptionStatus: { "A-1": "violated" } };
+  for (const def of [machineDef({ assumptions: ["A-1"] }), reviewDef({ assumptions: ["A-1"] })]) {
+    const ob = statusOf(def, inputs);
+    assert.equal(ob.status, "blocked");
+    assert.equal(ob.reason, "pending_review: integrity flag on t.mjs; assumption A-1 violated");
   }
 });
