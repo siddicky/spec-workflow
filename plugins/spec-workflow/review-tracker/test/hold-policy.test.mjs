@@ -149,6 +149,7 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n2. PLAN ADHERENCE: FOLLOWS`,
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN ADHERENCE — the pin was bypassed`,
     `PLAN: FOLLOWS\n1. PLAN ADHERENCE: DEVIATES FAILS-OPEN — the required check was bypassed`,
+    `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. plan adherence — the pin was bypassed`,
     `ATTEST T1: NOT-FIXED\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {

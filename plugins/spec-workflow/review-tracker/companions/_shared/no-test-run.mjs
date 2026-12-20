@@ -31,7 +31,7 @@ const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$|^--(?:signal|kill-after|uns
 // shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
 const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
 // shell options that take the next word as their value (`bash -o pipefail x`)
-const SHELL_VALUE_OPTS = /^[-+][oO]$|^--(?:rcfile|init-file)$/;
+const SHELL_VALUE_OPTS = /^[-+][a-zA-Z]*[oO]$|^--(?:rcfile|init-file)$/;
 function program(w) {
   const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
   let k = 0;

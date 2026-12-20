@@ -2004,6 +2004,7 @@ function planAdherenceAutoPrompt({ reattest = false } = {}) {
     "- FAILS-CLOSED: each of them can only make the code too strict: it refuses, stops or warns where it should not, gives a missing or wrong reason, or differs from the plan only in test scope or in a pin detail. None can let a false pass, a false score or data loss through.",
     "- FAILS-OPEN: any of them can let a false pass, a false score or data loss through, or you cannot tell.",
     "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue, unless a FLAG is answered PROBLEM or left unanswered or the verdict is contradicted; anything else returns the task.",
+    "The tracker reads that line by counting words over your whole answer: write the word plan, DEVIATES, FOLLOWS and the rating only on that one line, the ATTEST line once, and the word problem nowhere unless you mean a FLAG answer of PROBLEM. Any other use of them is read as an unclear answer and returns the task on the last iteration.",
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
@@ -8192,7 +8193,7 @@ export function registerImplTools(tools, H) {
         const flagMentions = count(/\bflag\b/gi);
         const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
         const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/\bfails?\W*(?:closed|open)\b/gi) === 1 &&
-          count(/\battest\b/gi) === 1 && count(/\bPLAN\b/g) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
+          count(/\battest\b/gi) === 1 && count(/\bplan\b/gi) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
           !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
         if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
         else planRated = rated;
