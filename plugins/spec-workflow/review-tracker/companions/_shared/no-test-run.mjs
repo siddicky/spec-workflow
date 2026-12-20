@@ -87,13 +87,14 @@ function words(segment) {
   // a word is its quoted and unquoted fragments together (`--test-name-pattern="a b"` is one word); a lone quote is dropped
   for (const m of segment.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"']+|["'])+/g)) {
     if (/"[^"]*"|'[^']*'/.test(m[0])) {
-      out.push(m[0].replace(/"([^"]*)"|'([^']*)'|([^"']+)|["']/g, (_, a, b, c) => a ?? b ?? (c ?? "").replaceAll(/[`\\]/g, "")).replace(/^\(+|\)+$/g, ""));
+      out.push(m[0].replace(/"([^"]*)"|'([^']*)'|([^"']+)|["']/g, (_, a, b, c) => a ?? b ?? (c ?? "").replaceAll("`", "").replace(/\\(.)/g, "$1")).replace(/^\(+|\)+$/g, ""));
       continue;
     }
     m[3] = m[0];
     // a redirection that touches its word (`--test>log`, `run-all.sh>out`) is split off, so the hook sees both
     // a subshell's parentheses are not part of the word: `(node --test)` runs node
-    const bare = m[3].replaceAll(/["'`\\]/g, "").replace(/^\(+|\)+$/g, "");
+    // (a backslash with nothing after it is kept: `grep "a\|b"` split at the `|` leaves `a\`, not a word of its own)
+    const bare = m[3].replaceAll(/["'`]/g, "").replace(/\\(.)/g, "$1").replace(/^\(+|\)+$/g, "");
     const split = /^(.*?[^\d<>&])((?:\d*|&)[<>].*)$/.exec(bare);
     out.push(...(split ? [split[1], split[2]] : [bare]));
   }
@@ -105,11 +106,13 @@ export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
-  // a command substitution among the test runner's arguments can supply any list of files: it is never a named file
-  if (/(?:^|[\s(/])node(?:js)?(?:@\S*)?\s[^;&|\n]*--test\b[^;&|\n]*(?:\$\(|`)/.test(command)) return "node --test takes its file list from a command substitution";
-  // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not
-  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&])/)) {
-    const segment = raw.trim();
+  // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not.
+  // The separators are kept (odd entries) so a segment knows whether a command substitution follows it.
+  const parts = command.split(/(\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&]))/);
+  for (let p = 0; p < parts.length; p += 2) {
+    const segment = parts[p].trim();
+    // only `$(`: backticks are everywhere in the prose of commit messages and heredocs, which the hook also reads
+    const substitutes = parts[p + 1] === "$(";
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
       // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
@@ -139,6 +142,8 @@ export function blockedReason(command, cwd = process.cwd()) {
     if (at < 0) continue;
     // `npx node@22 --test` runs a chosen Node version: the same runner
     if (!w.slice(0, at).some((x) => /(^|\/)node(?:js)?(?:@\S*)?$/.test(x))) continue;
+    // a command substitution among the runner's arguments can supply any list of files: it is never a named file
+    if (substitutes) return "node --test takes its file list from a command substitution";
     const files = [];
     for (let i = at + 1; i < w.length; i++) {
       const x = w[i];
