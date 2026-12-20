@@ -127,48 +127,21 @@ test("auto_policy rule 3: last iteration and FAILS-OPEN returns the task and fil
   assert.equal(b.state().plan_hold_known_issues[0].answer, "return_task");
 });
 
-test("auto_policy fails safe: an ambiguous rating on the last iteration is unrated, rule 3, never a stop", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED / FAILS-OPEN — ${WHAT}`);
-  assert.equal(rec.lane_status, "returned", JSON.stringify(rec));
-  assert.equal(rec.plan_hold_answer.rule, 3);
-  assert.deepEqual(b.state().plan_hold_known_issues[0].unsafe, ["no FAILS-CLOSED rating"]);
-});
-
-test("auto_policy: a FOLLOWS line after a rated DEVIATES does not take the hold away; it is answered unrated (rule 3)", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\nPLAN: FOLLOWS`);
-  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
-  assert.equal(rec.task_status, "returned");
-});
-
-test("auto_policy: a list-wrapped second PLAN line also makes the rating ambiguous (rule 3)", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n- PLAN: DEVIATES FAILS-OPEN — ${WHAT}`);
-  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
-  const b2 = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  assert.equal((await attest(b2, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN: DEVIATES FAILS-OPEN — ${WHAT}`)).rec.plan_hold_answer?.rule, 3);
-});
-
-test("auto_policy: a list-wrapped DEVIATES before a bare FOLLOWS still holds and is answered unrated (rule 3)", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `- PLAN: DEVIATES FAILS-OPEN — ${WHAT}\nPLAN: FOLLOWS`);
-  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
-  assert.equal(rec.task_status, "returned");
-});
-
-test("auto_policy: a FLAG answered PROBLEM in a numbered line and OK in a bare one is a conflict (rule 3)", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `1. FLAG J-1: PROBLEM — weakened\nFLAG J-1: OK\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`);
-  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
-});
-
-test("auto_policy: a misspelt token (FAIL-CLOSED) is unrated (rule 3)", async () => {
-  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  const { rec } = await attest(b, `PLAN: DEVIATES FAIL-CLOSED — ${WHAT}`);
-  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
-  const b2 = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-  assert.equal((await attest(b2, `PLAN: DEVIATES FAILS-CLOSED-ish ${WHAT}`)).rec.plan_hold_answer?.rule, 3);
+test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule 3 on the last iteration, never rule 2", async () => {
+  // unrated, two tokens, misspelt, a second (wrapped) PLAN line, a FOLLOWS after DEVIATES, a FLAG answered twice
+  for (const text of [
+    `PLAN: DEVIATES — ${WHAT}`,
+    `PLAN: DEVIATES FAILS-CLOSED / FAILS-OPEN — ${WHAT}`,
+    `PLAN: DEVIATES FAIL-CLOSED — ${WHAT}`,
+    `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. PLAN: DEVIATES FAILS-OPEN — ${WHAT}`,
+    `- PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\nPLAN: FOLLOWS`,
+    `1. FLAG J-1: PROBLEM — weakened\nFLAG J-1: OK\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
+  ]) {
+    const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+    const { rec } = await attest(b, text);
+    assert.equal(rec.plan_hold_answer?.rule, 3, `${JSON.stringify(text)}: ${JSON.stringify(rec)}`);
+    assert.equal(rec.task_status, "returned");
+  }
 });
 
 test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSED rating", () => {
@@ -176,7 +149,6 @@ test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSE
   assert.deepEqual(unsafeHold({ plan }), []);
   assert.deepEqual(unsafeHold({ plan, problems: [{ id: "J-1" }], unanswered: ["J-2"], contradiction: "x" }), ["FLAG J-1 answered PROBLEM", "FLAG J-2 unanswered", "verdict contradicted: x"]);
   assert.deepEqual(unsafeHold({ plan: { verdict: "MISSING" } }), ["no PLAN line"]);
-  assert.deepEqual(unsafeHold({ plan, conflicting: ["J-1"] }), ["FLAG J-1 answered both OK and PROBLEM"]);
 });
 
 test("set_hold_policy mid-run records who set it, answers the lane held now, and ends the pause taken for that hold", async () => {

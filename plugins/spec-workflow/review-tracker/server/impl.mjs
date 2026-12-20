@@ -435,9 +435,9 @@ const matchRated = (line) => {
 export const HOLD_POLICIES = ["ask", "auto_policy"];
 export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
-export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, conflicting = [] }) {
+export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, unclear = null }) {
   return [
-    ...conflicting.map((id) => `FLAG ${id} answered both OK and PROBLEM`),
+    ...(unclear ? [unclear] : []),
     ...(plan?.verdict === "MISSING" ? ["no PLAN line"] : []),
     ...(plan?.verdict === "DEVIATES" && !plan.severity ? ["no FAILS-CLOSED rating"] : []),
     ...problems.map((f) => `FLAG ${f.id} answered PROBLEM`),
@@ -8160,46 +8160,38 @@ export function registerImplTools(tools, H) {
       if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
       // one answer per test-integrity flag; the last line for an id wins
       const said = new Map();
-      const flagAnswers = new Map(); // every answer given per id: two different ones make the flag conflicting (auto_policy)
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(FLAG_RE);
         if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
-        // every answer, however the line is listed (`1. FLAG J-1: PROBLEM`), counts toward a conflict on auto runs
-        const any = m ?? raw.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").match(FLAG_RE);
-        if (any) (flagAnswers.get(any[1].toUpperCase()) ?? flagAnswers.set(any[1].toUpperCase(), new Set()).get(any[1].toUpperCase())).add(any[2].toUpperCase());
       }
-      const conflictingFlags = [...flagAnswers].filter(([, set]) => set.size > 1).map(([id]) => id);
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
       const planAdherence = s.plan_adherence === true;
       let planHit = null;
-      let planRated = null;
-      let planLines = 0;
-      let lastDeviates = null;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
-          // every PLAN line, bare or wrapped in list or quote marks, counts toward ambiguity; only a bare one is read
-          // list, numbered-list and quote marks around a PLAN line: counted and (on auto runs) read the same as a bare line
-          const unwrapped = raw.trim().replace(/^(?:[-*+>`\s]|\d+[.)])+/, "").replace(/`+$/, "");
-          if (/^PLAN:/i.test(unwrapped)) planLines++;
-          // on an auto run a DEVIATES line holds the lane however it is wrapped (`- PLAN: DEVIATES ...`)
-          if (holdPolicyOf(s) === "auto_policy") {
-            const wrapped = unwrapped.match(PLAN_RE);
-            if (wrapped && wrapped[1].toUpperCase() === "DEVIATES") lastDeviates = wrapped;
-          }
           const m = raw.trim().match(PLAN_RE);
-          if (m) {
-            planHit = m;
-            if (m[1].toUpperCase() === "DEVIATES") lastDeviates = m;
-            planRated = holdPolicyOf(s) === "auto_policy" ? matchRated(raw.trim()) : null;
-          }
+          if (m) planHit = m;
         }
       }
-      if (holdPolicyOf(s) === "auto_policy") {
-        // nothing the attester says after a DEVIATES line takes the hold away on an auto run, and a rating counts only from the
-        // attestation's one PLAN line with no second rating in its text: anything else is unrated (rule 3 on the last iteration)
-        if (lastDeviates) planHit = lastDeviates;
-        if (planLines > 1 || /\bFAILS?-?(?:CLOSED|OPEN)\b/i.test(planRated?.[2] ?? "")) planRated = null;
+      // hold_policy auto_policy: ONE fail-safe rule instead of a case per spelling. A rating counts only when the attestation
+      // reads cleanly: exactly one line that mentions PLAN, bare and in the rated form with one token, and every line that
+      // mentions a FLAG bare, one answer per id. Anything else (wrapped, duplicated, conflicting, misspelt, unparsed) is
+      // unclear: never rule 2. And any line that says PLAN ... DEVIATES, however it is written, holds the lane.
+      let planRated = null;
+      let unclear = null;
+      if (planAdherence && holdPolicyOf(s) === "auto_policy") {
+        const lines = scan.split("\n").map((l) => l.trim());
+        const planLines = lines.filter((l) => /\bPLAN\s*:/i.test(l));
+        const flagLines = lines.filter((l) => /\bFLAG\s+J-\d+/i.test(l));
+        const flagIds = flagLines.map((l) => l.match(FLAG_RE)?.[1]?.toUpperCase() ?? null);
+        const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
+        if (!rated || /\bFAILS?-?(?:CLOSED|OPEN)\b/i.test(rated[2] ?? "") || flagIds.includes(null) || new Set(flagIds).size !== flagIds.length)
+          unclear = "the attestation's PLAN or FLAG lines cannot be read cleanly";
+        else planRated = rated;
+        const deviates = planLines.findLast((l) => /\bPLAN\s*:[\s*_`]*DEVIATES\b/i.test(l));
+        if (deviates && planHit?.[1]?.toUpperCase() !== "DEVIATES")
+          planHit = [deviates, "DEVIATES", deviates.replace(/^.*?DEVIATES\b\s*(?:FAILS?-?(?:CLOSED|OPEN)\b)?\s*(?:[—–:-]+\s*)?/i, "")];
       }
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
@@ -8369,7 +8361,7 @@ export function registerImplTools(tools, H) {
             at: H.nowIso(),
             ...(plan?.severity ? { severity: plan.severity } : {}),
             // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
-            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction, conflicting: conflictingFlags }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction, conflicting: conflictingFlags }) } : {}),
+            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction, unclear }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction, unclear }) } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
