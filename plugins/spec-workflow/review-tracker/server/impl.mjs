@@ -3261,25 +3261,27 @@ export function registerImplTools(tools, H) {
       for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
       return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
     };
-    const PLAIN_WORD_RE = /^[A-Za-z0-9_\-./:=+@,%]+$/;
-    const PATH_WORD_RE = /^[A-Za-z0-9_\-./+@,%]+$/;
-    const HIDDEN_INPUT_PROGRAMS = new Set(["sh", "bash", "zsh", "env", "xargs", "cd", "npx", "npm", "make"]);
+    const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun", "test"]);
+    const FILE_TEST_OPERATORS = new Set(["-e", "-f", "-d", "-s"]);
+    const PLAIN_LITERAL_RE = /^[A-Za-z0-9_./+@,%:-]+$/;
     const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
     const normalizedPath = (p) => path.posix.normalize(p).replace(/(.)\/+$/, "$1");
-    const pathWords = (words) => {
-      const [program] = words;
-      if (!program || program.includes("=") || !words.every((w) => PLAIN_WORD_RE.test(w))) return null;
-      if (HIDDEN_INPUT_PROGRAMS.has(path.posix.basename(program))) return null;
-      const out = [];
-      for (const word of words) {
-        if (!word.includes("/")) {
-          if (word === "." || word === "..") return null;
-          continue;
-        }
-        if (word.startsWith("-") || !PATH_WORD_RE.test(word)) return null;
-        out.push(word);
+    const isTreePath = (word) =>
+      word.includes("/") && !word.startsWith("-") && PLAIN_LITERAL_RE.test(word) && !outsideRepoTree(normalizedPath(word));
+    const isAllowedOption = (program, word) =>
+      word === "--test" || word === "--" || (program === "test" && FILE_TEST_OPERATORS.has(word));
+    const rootRelativeOperands = (cmd) => {
+      const [program, ...rest] = cmd.replace(SR_REPO_RE, "").split(/[ \t]+/).filter(Boolean);
+      if (!program) return null;
+      const programIsPath = isTreePath(program);
+      if (!programIsPath && !CHECKER_PROGRAMS.has(program)) return null;
+      const operands = programIsPath ? [program] : [];
+      for (const word of rest) {
+        if (isAllowedOption(program, word)) continue;
+        if (!isTreePath(word)) return null;
+        operands.push(word);
       }
-      return out;
+      return operands.length ? operands : null;
     };
     const workspaceRepoPath = (s, rootRel) => {
       let best = null;
@@ -3328,10 +3330,10 @@ export function registerImplTools(tools, H) {
       } else for (const f of deps) add(null, f);
       for (const entry of def.checker ?? []) {
         if (typeof entry !== "string" || !entry || entry.startsWith("receipt:")) continue;
-        const words = pathWords(String(entry).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean));
+        const operands = rootRelativeOperands(entry);
         const resolve = hostCommandResolver(s, entry);
-        if (!words || !resolve) return [];
-        for (const word of words) {
+        if (!operands || !resolve) return [];
+        for (const word of operands) {
           const mapped = resolve(word);
           if (!mapped) return [];
           add(mapped.repo, mapped.path);

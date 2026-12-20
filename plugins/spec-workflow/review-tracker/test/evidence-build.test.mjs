@@ -630,6 +630,41 @@ test("P-5.8 a quoted, escaped or compound checker falls back to the head rule", 
   assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
 });
 
+test("P-5.8 a checker outside the program and word allowlist takes the head rule after an unrelated merge", async () => {
+  for (const cmd of [
+    "npx vitest run test/a.test.mjs",
+    "git -C fixtures ls-files --error-unmatch -- ./data.json",
+    "env node test/check-data.mjs fixtures/data.json",
+    "node --prefix fixtures test/check-data.mjs fixtures/data.json",
+    "node test/check-data.mjs ./",
+    "node check-data.mjs",
+    "node --test",
+  ]) {
+    const state = storedRun({
+      obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
+      waves: twoWaves(cmd, ["docs/guide.md"]),
+    });
+    const [ob] = (await storedStatus(state)).contract_obligations;
+    assert.deepEqual([ob.status, ob.revision, ob.head_rule, ob.dependency_set, ob.carried], ["stale", OLD_HEAD, "no dependency set", [], undefined], cmd);
+  }
+});
+
+test("P-5.8 an allowlisted checker of root-relative literal words carries past an unrelated merge", async () => {
+  for (const cmd of [
+    "node test/check-data.mjs fixtures/data.json",
+    "node --test test/a.test.mjs",
+    "bin/check fixtures/data.json",
+    "test -f src/a.mjs",
+  ]) {
+    const state = storedRun({
+      obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
+      waves: twoWaves(cmd, ["docs/guide.md"]),
+    });
+    const [ob] = (await storedStatus(state)).contract_obligations;
+    assert.deepEqual([ob.status, ob.revision, ob.carried], ["satisfied", OLD_HEAD, true], cmd);
+  }
+});
+
 test("P-5.9 a receipt adds no operands to the dependency set and takes the head rule", async () => {
   const procedure = { service: "web", argv: ["sh", "-c", "node scripts/probe.mjs fixtures/r.json"], expected: "probe: ok", observation: "the probe reads the fixture" };
   const state = storedRun({
