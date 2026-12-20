@@ -3282,16 +3282,31 @@ export function registerImplTools(tools, H) {
     const isTreePath = (word) =>
       word.includes("/") && !word.startsWith("-") && PLAIN_LITERAL_RE.test(word) && !outsideRepoTree(normalizedPath(word));
     const isAllowedOption = (word) => word === "--test" || word === "--";
+    const LITERAL_PATH_FORMS = ["", "/"];
+    const NODE_SCRIPT_FORMS = [
+      ...LITERAL_PATH_FORMS,
+      ".js", ".mjs", ".cjs", ".json", ".node",
+      "/index.js", "/index.mjs", "/index.cjs", "/package.json",
+    ];
+    const BUN_SCRIPT_FORMS = [
+      ...NODE_SCRIPT_FORMS,
+      ".ts", ".tsx", ".jsx", ".mts", ".cts",
+      "/index.ts", "/index.tsx", "/index.jsx", "/index.mts", "/index.cts",
+    ];
+    const RESOLVED_SCRIPT_FORMS = { node: NODE_SCRIPT_FORMS, bun: BUN_SCRIPT_FORMS };
     const rootRelativeOperands = (cmd) => {
       const [program, ...rest] = cmd.replace(SR_REPO_RE, "").split(/[ \t]+/).filter(Boolean);
       if (!program) return null;
       const programIsPath = isTreePath(program);
       if (!programIsPath && !CHECKER_PROGRAMS.has(program)) return null;
-      const operands = programIsPath ? [program] : [];
+      const operands = programIsPath ? [{ word: program, forms: LITERAL_PATH_FORMS }] : [];
+      let scriptForms = programIsPath ? null : RESOLVED_SCRIPT_FORMS[program] ?? null;
       for (const word of rest) {
+        if (word === "--test" && scriptForms && program === "node") scriptForms = null;
         if (isAllowedOption(word)) continue;
         if (!isTreePath(word)) return null;
-        operands.push(word);
+        operands.push({ word, forms: scriptForms ?? LITERAL_PATH_FORMS });
+        scriptForms = null;
       }
       return operands.length ? operands : null;
     };
@@ -3345,11 +3360,10 @@ export function registerImplTools(tools, H) {
         const operands = rootRelativeOperands(entry);
         const resolve = hostCommandResolver(s, entry);
         if (!operands || !resolve) return [];
-        for (const word of operands) {
+        for (const { word, forms } of operands) {
           const mapped = resolve(word);
           if (!mapped) return [];
-          add(mapped.repo, mapped.path);
-          add(mapped.repo, `${mapped.path}/`);
+          for (const form of forms) add(mapped.repo, `${mapped.path}${form}`);
         }
       }
       return entries;

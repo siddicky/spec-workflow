@@ -295,7 +295,7 @@ const CHECK_DATA_SCRIPT = [
   "",
 ].join("\n");
 
-async function operandBuild(label, { check, scriptPath, step2Executor }) {
+async function operandBuild(label, { check, scriptPath, step2Executor, source = CHECK_DATA_SCRIPT }) {
   const ctx = await newBuild(label, {
     files: { "fixtures/data.json": "{\"v\": 1}\n" },
     steps: [
@@ -312,7 +312,7 @@ async function operandBuild(label, { check, scriptPath, step2Executor }) {
       { ac: "AC-2", contract: { ensures: { E1: "src/b.mjs exists" } } },
     ],
   });
-  const script = Buffer.from(CHECK_DATA_SCRIPT).toString("base64");
+  const script = Buffer.from(source).toString("base64");
   const m1 = await landWave(ctx.run, [["T-1", `mkdir -p "$(dirname ${scriptPath})" && echo ${script} | base64 -d > ${scriptPath}`]]);
   await landWave(ctx.run, [["T-2", `mkdir -p src && echo b > src/b.mjs && ${step2Executor}`]]);
   editState(ctx.run, (st) => withoutRowsFor(st.waves[1].merge, check));
@@ -358,6 +358,28 @@ test("P-5.8 a checker's explicit file operands join the dependency set", async (
   assert.ok(program.ob.dependency_set.includes("bin/check/"));
   assert.equal(program.ob.status, "stale");
   assert.ok(program.ob.invalidated_by.some((e) => e.wave === 2 && e.paths.includes("bin/check")), JSON.stringify(program.ob.invalidated_by));
+});
+
+const CHECK_DATA_SCRIPT_CJS = [
+  "const fs = require('node:fs');",
+  "JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));",
+  "",
+].join("\n");
+
+test("P-5.8 an extensionless node script operand goes stale when the file node resolves it to changes", async () => {
+  const resolved = await operandBuild("p58-bin-js", {
+    check: "node bin/check fixtures/data.json",
+    scriptPath: "bin/check.js",
+    source: CHECK_DATA_SCRIPT_CJS,
+    step2Executor: "echo '// changed' >> bin/check.js",
+  });
+  for (const form of ["bin/check", "bin/check/", "bin/check.js", "bin/check.mjs", "bin/check.cjs", "bin/check.json", "bin/check.node", "bin/check/index.js", "bin/check/index.mjs", "bin/check/index.cjs", "bin/check/package.json"]) {
+    assert.ok(resolved.ob.dependency_set.includes(form), `${form} in ${JSON.stringify(resolved.ob.dependency_set)}`);
+  }
+  assert.equal(resolved.ob.status, "stale");
+  assert.equal(resolved.ob.revision, resolved.m1.head_sha);
+  assert.equal(resolved.ob.carried, undefined);
+  assert.ok(resolved.ob.invalidated_by.some((e) => e.wave === 2 && e.paths.includes("bin/check.js")), JSON.stringify(resolved.ob.invalidated_by));
 });
 
 const PROBE = { service: "web", argv: ["node", "scripts/probe.mjs", "fixtures/r.json"], expected: "probe: ok", observation: "the probe reads the fixture" };
@@ -667,6 +689,23 @@ test("P-5.8 an allowlisted checker of root-relative literal words carries past a
     });
     const [ob] = (await storedStatus(state)).contract_obligations;
     assert.deepEqual([ob.status, ob.revision, ob.carried], ["satisfied", OLD_HEAD, true], cmd);
+  }
+});
+
+test("P-5.8 node resolution forms join only the script operand, never --test files or data operands", async () => {
+  const cases = [
+    ["node bin/check fixtures/data.json", ["bin/check.js", "bin/check/package.json"], ["fixtures/data.json.js"]],
+    ["node -- bin/check fixtures/data.json", ["bin/check.js", "bin/check/package.json"], ["fixtures/data.json.js"]],
+    ["node --test test/a.test.mjs", ["test/a.test.mjs"], ["test/a.test.mjs.js"]],
+  ];
+  for (const [cmd, present, absent] of cases) {
+    const state = storedRun({
+      obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] }],
+      waves: twoWaves(cmd, ["docs/guide.md"]),
+    });
+    const [ob] = (await storedStatus(state)).contract_obligations;
+    for (const p of present) assert.ok(ob.dependency_set.includes(p), `${cmd}: ${p}`);
+    for (const p of absent) assert.ok(!ob.dependency_set.includes(p), `${cmd}: ${p}`);
   }
 });
 
