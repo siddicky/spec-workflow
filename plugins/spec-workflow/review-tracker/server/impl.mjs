@@ -3485,6 +3485,7 @@ export function registerImplTools(tools, H) {
         frozen: Boolean(s.reference_freeze?.[o.ac]),
         digest: s.reference_freeze?.[o.ac]?.digest ?? null,
         cmd: oracleCommand(s, o.ac),
+        cmds: oracleCommands(s, o.ac),
       }]));
     };
     function contractStatuses(s) {
@@ -4172,6 +4173,7 @@ export function registerImplTools(tools, H) {
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
   const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
+  const oracleCommands = (s, ac) => (s.acs ?? []).filter((a) => a.ac === ac && a.check?.cmd).map((a) => a.check.cmd);
   const withOracle = (s, c, approvedEdits = []) => {
     const o = c.repro ? null : (s.reference_oracles ?? []).find((entry) => entry.ac === c.ac);
     if (!o) return c;

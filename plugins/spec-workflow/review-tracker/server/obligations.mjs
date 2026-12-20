@@ -24,12 +24,7 @@ function holdReason(holds, id) {
 }
 
 function latestRowsForCmd(merges, cmd) {
-  for (let i = merges.length - 1; i >= 0; i--) {
-    const merge = merges[i];
-    const rows = (merge?.rows ?? []).filter((row) => row && row.cmd === cmd);
-    if (rows.length) return { merge, mergeIndex: i, rows };
-  }
-  return null;
+  return latestRowsWhere(merges, cmd, () => true);
 }
 
 function classifyRow(row) {
@@ -210,7 +205,7 @@ function reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence })
   };
 }
 
-function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
+function collectCheckerState(checker, merges, receipts, headRank, currentHead, rowsFor = latestRowsForCmd) {
   const evidence = [];
   const results = [];
   const missing = [];
@@ -239,7 +234,7 @@ function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
       continue;
     }
 
-    const found = latestRowsForCmd(merges, rawEntry);
+    const found = rowsFor(merges, rawEntry);
     if (!found) {
       missing.push(rawEntry);
       continue;
@@ -275,16 +270,49 @@ function oracleRowProblem(ac, oracle, row, headSha) {
   return null;
 }
 
-function isOracleEntry(entry, ac, oracle, mergeList) {
-  if (entry === oracle.cmd) return true;
-  return Boolean(latestRowsForCmd(mergeList, entry)?.rows.some((row) => row.ac === ac));
+const oracleFactsOf = (row) => (row?.oracle && typeof row.oracle === "object" ? row.oracle : null);
+
+function latestRowsWhere(merges, cmd, keep) {
+  for (let i = merges.length - 1; i >= 0; i--) {
+    const merge = merges[i];
+    const rows = (merge?.rows ?? []).filter((row) => row && row.cmd === cmd && keep(row));
+    if (rows.length) return { merge, mergeIndex: i, rows };
+  }
+  return null;
 }
 
-function oracleCredit(def, oracle, { results, evidence, mergeList, head, ledger }) {
+function latestOracleRows(merges, cmd, ac) {
+  return latestRowsWhere(merges, cmd, (row) => oracleFactsOf(row)?.ac === ac)
+    ?? latestRowsWhere(merges, cmd, (row) => oracleFactsOf(row) !== null);
+}
+
+function oracleEntriesOf(def, oracle, merges) {
+  const ac = def.oracle;
+  const owned = new Set([oracle.cmd, ...(Array.isArray(oracle.cmds) ? oracle.cmds : [])].filter(Boolean));
+  for (const merge of merges) {
+    for (const row of merge?.rows ?? []) {
+      if (row && (row.ac === ac || oracleFactsOf(row)?.ac === ac)) owned.add(row.cmd);
+    }
+  }
+  const checker = Array.isArray(def.checker) ? def.checker : [];
+  return new Set(checker.filter((entry) => owned.has(entry)));
+}
+
+function oracleRowSelector(ac, entries) {
+  return (merges, entry) => {
+    if (!entries.has(entry)) return latestRowsForCmd(merges, entry);
+    return latestOracleRows(merges, entry, ac) ?? latestRowsForCmd(merges, entry);
+  };
+}
+
+function oracleCredit(def, oracle, entries, { results, evidence, mergeList, head, ledger }) {
   const ac = def.oracle;
   const uncredited = { ...def, evidence_class: null, revision: null, evidence };
-  const oracleEntries = new Set(results.map((r) => r.entry).filter((entry) => isOracleEntry(entry, ac, oracle, mergeList)));
-  const oracleResults = results.filter((r) => oracleEntries.has(r.entry));
+  const select = oracleRowSelector(ac, entries);
+  const judged = [...entries].map((entry) => ({ entry, found: select(mergeList, entry) }));
+  const bare = judged.find(({ found }) => !found.rows.some(oracleFactsOf));
+  if (bare) return { ...uncredited, status: "blocked", reason: oracleRowProblem(ac, oracle, bare.found.rows[0], null) };
+  const oracleResults = results.filter((r) => entries.has(r.entry));
   if (oracleResults.some((r) => !head || r.revision !== head)) {
     const oldest = oldestRevision(oracleResults);
     return {
@@ -297,18 +325,17 @@ function oracleCredit(def, oracle, { results, evidence, mergeList, head, ledger 
       head_rule: ORACLE_HEAD_RULE,
     };
   }
-  const primary = oracle.cmd ? latestRowsForCmd(mergeList, oracle.cmd) : null;
+  const primary = oracle.cmd ? latestOracleRows(mergeList, oracle.cmd, ac) : null;
   if (!primary || primary.merge.head_sha !== head) {
     return { ...uncredited, status: "pending", reason: `no tracker-run result yet (for ${oracle.cmd ?? `the check of ${ac}`})` };
   }
-  for (const entry of oracleEntries) {
-    const found = latestRowsForCmd(mergeList, entry);
+  for (const { found } of judged) {
     for (const row of found.rows) {
       const problem = oracleRowProblem(ac, oracle, row, found.merge.head_sha);
       if (problem) return { ...uncredited, status: "blocked", reason: problem };
     }
   }
-  const rest = machineCredit(def, results.filter((r) => !oracleEntries.has(r.entry)), { evidence, mergeList, head, ledger });
+  const rest = machineCredit(def, results.filter((r) => !entries.has(r.entry)), { evidence, mergeList, head, ledger });
   if (rest.status !== "satisfied") return rest;
   const newest = primary.rows.at(-1).oracle;
   return {
@@ -411,7 +438,10 @@ export function obligationStatuses({
 
   return (obligations ?? []).map((def) => {
     const checker = Array.isArray(def.checker) ? def.checker : [];
-    const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head);
+    const oracle = def.oracle ? mapGet(oracles, def.oracle) ?? null : null;
+    const oracleEntries = oracle ? oracleEntriesOf(def, oracle, mergeList) : null;
+    const rowsFor = oracleEntries ? oracleRowSelector(def.oracle, oracleEntries) : latestRowsForCmd;
+    const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head, rowsFor);
 
     const hold = holdReason(holds, def.id);
     const violated = violatedAssumptions(def, assumptionStatus);
@@ -431,7 +461,6 @@ export function obligationStatuses({
       return reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence });
     }
 
-    const oracle = def.oracle ? mapGet(oracles, def.oracle) ?? null : null;
     if (def.oracle && !oracle?.frozen) {
       return {
         ...def,
@@ -490,7 +519,7 @@ export function obligationStatuses({
     }
 
     const ctx = { results, evidence, mergeList, head, ledger: ledgerInputsGiven };
-    if (def.oracle) return oracleCredit(def, oracle, ctx);
+    if (def.oracle) return oracleCredit(def, oracle, oracleEntries, ctx);
     return machineCredit(def, results, ctx);
   });
 }

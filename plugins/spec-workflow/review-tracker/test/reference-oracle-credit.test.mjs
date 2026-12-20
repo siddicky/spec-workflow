@@ -679,3 +679,34 @@ test("P-4.3 a check without oracle has no oracle key and the same fields as befo
   assert.deepEqual(withStart, without);
   assert.equal(without.runner_adapter, "node-tap");
 });
+
+test("a row's oracle role comes from its own oracle facts: ordinary rows on the oracle command neither mask, replace nor block oracle evidence", () => {
+  const def = oracleDef({ dependency_set: [PROD] });
+  const ordinary = { cmd: CMD, exit: 0 };
+  const beside = statusOf(def, [mergeAt(HEAD, [ordinary, { ac: "AC-1", cmd: CMD, exit: 0 }, { ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() }])]);
+  assert.equal(beside.status, "satisfied", beside.reason);
+  assert.equal(beside.evidence_method, "property_tested");
+
+  const rerun = statusOf(def, [
+    mergeAt("h1", [{ ac: "AC-4", cmd: CMD, exit: 0, oracle: facts({ head: "h1" }) }], 1),
+    { wave: 2, head_sha: HEAD, final: true, changed_paths: ["README.md"], rows: [ordinary] },
+  ]);
+  assert.equal(rerun.status, "stale");
+  assert.equal(rerun.head_rule, HEAD_RULE);
+  assert.equal(Object.hasOwn(rerun, "evidence_method"), false);
+
+  const failedOrdinary = statusOf(def, [mergeAt(HEAD, [{ cmd: CMD, exit: 1 }, { ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() }])]);
+  assert.equal(failedOrdinary.status, "satisfied", failedOrdinary.reason);
+});
+
+test("every check command of the oracle AC named in oracles is judged by the oracle rules even before any of its rows names the AC", () => {
+  const second = "node test/boundary.check.mjs";
+  const out = obligationStatuses({
+    obligations: [oracleDef({ checker: [CMD, second] })],
+    merges: [mergeAt(HEAD, [{ ac: "AC-4", cmd: CMD, exit: 0, oracle: facts() }, { cmd: second, exit: 0 }])],
+    currentHead: HEAD,
+    oracles: { "AC-4": { frozen: true, digest: DIGEST, cmd: CMD, cmds: [CMD, second] } },
+  })[0];
+  assert.equal(out.status, "blocked");
+  assert.equal(out.reason, "reference oracle AC-4: check row has no oracle facts");
+});
