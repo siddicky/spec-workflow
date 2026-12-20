@@ -145,6 +145,37 @@ test("a reference file written between the pre-run snapshot and checkResult fail
   assert.equal(result.acceptance_reason, "reference oracle AC-4: reference files changed during the check");
 });
 
+test("a reference file that becomes a symlink during the check gives the end snapshot's symlink reason", (t) => {
+  const { repo } = makeRepo(t);
+  const check = oracleCheck(repo);
+  const result = judge(repo, check, { between: () => { fs.rmSync(path.join(repo, REF)); fs.symlinkSync("../price.mjs", path.join(repo, REF)); } });
+  assert.equal(checkPassed(result), false);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: reference file src/ref/price.mjs is a symlink");
+});
+
+test("a start snapshot with a problem keeps the digest of the reference files it hashed", (t) => {
+  const { repo } = makeRepo(t);
+  const check = oracleCheck(repo);
+  write(repo, "src/price.mjs", "export const price = () => 0;\n");
+  const result = judge(repo, check);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: tracked files differ from the checked-out head");
+  assert.equal(result.oracle.oracle_digest, frozen(repo).digest);
+});
+
+test("the merge freeze reads the head's files, not the working copy", (t) => {
+  const { repo } = makeRepo(t);
+  const head = git(repo, "rev-parse", "HEAD");
+  const committed = (rel) => sha(execFileSync("git", ["show", `${head}:${rel}`], { cwd: repo }));
+  write(repo, REF, "export const price = () => 0;\n");
+  fs.rmSync(path.join(repo, HARNESS));
+  write(repo, "src/generated.mjs", "export const generated = true;\n");
+  const files = [{ path: REF, sha256: committed(REF) }, { path: HARNESS, sha256: committed(HARNESS) }];
+  assert.deepEqual(referenceDigests(repo, head, [{ ac: "AC-4", files: [REF, HARNESS] }, { ac: "AC-6", files: ["src/generated.mjs"] }]), {
+    "AC-4": { files, digest: digestOf(files) },
+    "AC-6": { files: [{ path: "src/generated.mjs", sha256: null }], digest: null },
+  });
+});
+
 test("a head that moves during the check fails the row", (t) => {
   const { repo } = makeRepo(t);
   const check = oracleCheck(repo);

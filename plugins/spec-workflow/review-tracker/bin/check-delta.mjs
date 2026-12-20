@@ -1246,8 +1246,8 @@ const sha256Hex = (buf) => crypto.createHash("sha256").update(buf).digest("hex")
 
 class OracleGitError extends Error {}
 
-function oracleGit(cwd, args) {
-  const r = spawnSync("git", ["--no-optional-locks", "--literal-pathspecs", ...args], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+function oracleGit(cwd, args, { encoding = "utf8", env = process.env } = {}) {
+  const r = spawnSync("git", ["--no-optional-locks", "--literal-pathspecs", ...args], { cwd, encoding, env, maxBuffer: 256 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
     const firstLine = String(r.stderr ?? "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? r.error?.message ?? `exit ${r.status}`;
     throw new OracleGitError(firstLine);
@@ -1260,45 +1260,69 @@ const isPlainFileAt = (cwd, rel) => {
   return !fs.lstatSync(abs).isSymbolicLink() && fs.realpathSync(abs) === path.join(fs.realpathSync(cwd), rel);
 };
 
-/** The sha256 of the checked-out reference file `rel` in `cwd`, as `oracleSnapshot` hashes it; null when it is missing or a symlink. */
-export function referenceFileSha256(cwd, rel) {
-  try {
-    return isPlainFileAt(cwd, rel) ? sha256Hex(fs.readFileSync(path.join(cwd, rel))) : null;
-  } catch {
-    return null;
-  }
+const REGULAR_FILE_MODES = new Set(["100644", "100755"]);
+
+/**
+ * The file a clean checkout of `rev` writes at `file` (relative to `cwd`, the worktree root): `{ name, oid, sha256 }`
+ * with `sha256` over its bytes after git's checkout conversion under `rev`'s own attributes, or null when `rev` has no
+ * regular file there. Throws `OracleGitError` when git fails.
+ */
+export function checkoutFile(cwd, rev, file) {
+  if (file.endsWith("/")) return null;
+  const entries = oracleGit(cwd, ["ls-tree", "-z", "--full-name", rev, "--", file]).split("\0").filter(Boolean);
+  const entry = entries.length === 1 ? entries[0].match(/^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s) : null;
+  if (!entry || entry[2] !== "blob" || !REGULAR_FILE_MODES.has(entry[1])) return null;
+  const [, , , oid, name] = entry;
+  const bytes = oracleGit(cwd, ["cat-file", "--filters", `--path=${name}`, oid], { encoding: "buffer", env: { ...process.env, GIT_ATTR_SOURCE: rev } });
+  return { name, oid, sha256: sha256Hex(bytes) };
 }
+
+/** The blob id git stores for the working file `file` in `cwd` when cleaned as the file `name` under `rev`'s attributes. */
+const workingBlobId = (cwd, rev, file, name) =>
+  oracleGit(cwd, ["hash-object", `--path=${name}`, "--", file], { env: { ...process.env, GIT_ATTR_SOURCE: rev } }).trim();
 
 /**
  * Hashes an oracle check's reference files in `cwd` and counts its git-tracked corpus files, at the checked-out head.
- * Returns `{ files: [{ path, sha256 }], corpus_files, head, problem }`; `problem` (or null) names the first reason the
- * inputs are not the committed ones of `head`.
+ * A reference file whose content is the head's counts as the bytes a clean checkout of the head writes there (git's
+ * checkout conversion applied), the same bytes the merge freezes; any other file counts as its bytes on disk.
+ * Returns `{ files: [{ path, sha256 }], corpus_files, head, problem, unreadable }`; `problem` (or null) names the first
+ * reason the inputs are not the committed ones of `head`, and `unreadable` is true when that reason is a reference file
+ * that could not be hashed or a git failure, as opposed to inputs that differ from the head.
  */
 export function oracleSnapshot(check, cwd) {
   const { ac, files = [], corpus } = check.oracle;
   const say = (text) => `reference oracle ${ac}: ${text}`;
-  const snapshot = { files: [], corpus_files: null, head: null, problem: null };
+  const snapshot = { files: [], corpus_files: null, head: null, problem: null, unreadable: false };
+  const unreadable = (text) => {
+    if (snapshot.problem !== null) return;
+    snapshot.problem = say(text);
+    snapshot.unreadable = true;
+  };
   const corpusPathspec = corpus ? [corpus] : [];
   for (const file of files) {
     try {
       if (!isPlainFileAt(cwd, file)) {
-        snapshot.problem ??= say(`reference file ${file} is a symlink`);
+        unreadable(`reference file ${file} is a symlink`);
         continue;
       }
       snapshot.files.push({ path: file, sha256: sha256Hex(fs.readFileSync(path.join(cwd, file))) });
     } catch {
-      snapshot.problem ??= say(`reference file ${file} is missing`);
+      unreadable(`reference file ${file} is missing`);
     }
   }
   try {
     snapshot.head = oracleGit(cwd, ["rev-parse", "HEAD"]).trim();
+    for (const hashed of snapshot.files) {
+      const committed = checkoutFile(cwd, snapshot.head, hashed.path);
+      if (committed && committed.oid === workingBlobId(cwd, snapshot.head, hashed.path, committed.name)) hashed.sha256 = committed.sha256;
+    }
     snapshot.corpus_files = corpus ? oracleGit(cwd, ["ls-files", "-z", "--", corpus]).split("\0").filter(Boolean).length : 0;
     if (oracleGit(cwd, ["status", "--porcelain", "--untracked-files=no"]).trim()) snapshot.problem ??= say("tracked files differ from the checked-out head");
     if (oracleGit(cwd, ["status", "--porcelain", "--ignored=matching", "--untracked-files=all", "--", ...files, ...corpusPathspec]).trim())
       snapshot.problem ??= say("reference or corpus file differs from the checked-out head");
   } catch (e) {
     if (!(e instanceof OracleGitError)) throw e;
-    snapshot.problem ??= say(`git failed: ${e.message}`);
+    unreadable(`git failed: ${e.message}`);
   }
   return snapshot;
 }
@@ -1325,7 +1349,7 @@ function oracleFileProblem(ac, start, end) {
   if (!start) return `reference oracle ${ac}: no pre-run snapshot`;
   if (start.problem) return start.problem;
   if (end.head && end.head !== start.head) return `reference oracle ${ac}: head moved during the check`;
-  if (oracleDigest(start.files) !== oracleDigest(end.files)) return null;
+  if (oracleDigest(start.files) !== oracleDigest(end.files)) return end.unreadable ? end.problem : null;
   return end.problem;
 }
 
@@ -1343,7 +1367,7 @@ function oracleResult(check, row, facts, start, cwd, result) {
     seed: facts.seed,
     corpus_replayed: facts.corpus,
     corpus_files: start?.corpus_files ?? null,
-    oracle_digest: start && !start.problem ? oracleDigest(start.files) : null,
+    oracle_digest: start && start.files.length === (o.files ?? []).length ? oracleDigest(start.files) : null,
     frozen_digest: o.frozen_digest ?? null,
     approved_paths: o.approved_paths ?? [],
     counterexamples: facts.counterexamples,

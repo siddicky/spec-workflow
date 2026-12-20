@@ -33,7 +33,7 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleStart, referenceFileSha256, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleStart, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
@@ -137,13 +137,19 @@ function referenceFileList(value, what) {
   return value;
 }
 
-// {"AC-n": {files: [{path, sha256}], digest}} of each oracle's reference files as checked out in `wt` at `rev`, hashed as
-// the runner's oracleSnapshot hashes them; a missing or symlinked file has sha256 null and nulls the digest.
+// {"AC-n": {files: [{path, sha256}], digest}} of each oracle's reference files as a clean checkout of `rev` writes them
+// (checkoutFile), whatever setup, Verification or a check left in the working copy. A path that is not a regular file in
+// `rev` has sha256 null and nulls the digest.
 export function referenceDigests(wt, rev, referenceFiles) {
-  const checkedOut = headSha(wt);
-  if (checkedOut !== rev) throw new InfraError(`reference digests: worktree is at ${checkedOut}, not ${rev}`);
+  const committedSha256 = (file) => {
+    try {
+      return checkoutFile(wt, rev, file)?.sha256 ?? null;
+    } catch (e) {
+      throw new InfraError(`reference digests: git failed for ${rev}:${file}: ${e.message}`);
+    }
+  };
   return Object.fromEntries(referenceFiles.map(({ ac, files }) => {
-    const hashed = files.map((file) => ({ path: file, sha256: referenceFileSha256(wt, file) }));
+    const hashed = files.map((file) => ({ path: file, sha256: committedSha256(file) }));
     return [ac, { files: hashed, digest: hashed.every((f) => f.sha256) ? oracleDigest(hashed) : null }];
   }));
 }
