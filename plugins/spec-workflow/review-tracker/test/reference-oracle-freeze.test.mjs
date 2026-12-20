@@ -21,13 +21,14 @@ import {
   writeFileCmd,
 } from "./helpers/contract-fixture.mjs";
 import { checkPassed, checkResult, oracleSnapshot } from "../bin/check-delta.mjs";
+import { referenceDigests } from "../bin/wave-merge.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
 
 const { root, stateDir } = initContractEnv("rt-reference-oracle-freeze-");
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const { tools } = await import("../server/review-tracker.mjs");
-const { tamperFailures } = await import("../server/impl.mjs");
+const { parsePlan, tamperFailures } = await import("../server/impl.mjs");
 const D = drivers(tools);
 const call = D.call;
 
@@ -375,3 +376,58 @@ test("P-3.5 the merge digests the manifest's reference files at the merged head;
   const plain = waveMerge(mergeFixture("p35-plain"), {});
   assert.equal(Object.hasOwn(plain, "reference_digests"), false);
 });
+
+const SPELLED_REF = "plugins/spec-workflow/review-tracker/server/reference-oracle.mjs";
+const SPELLED_HARNESS = "plugins/spec-workflow/review-tracker/test/reference-oracle-runner.test.mjs";
+
+function spelledOracle(ref, dir, cwd) {
+  const parsed = parsePlan(contractPlanText({
+    steps: [
+      { n: 2, files: [ref, SPELLED_HARNESS] },
+      { n: 3, files: ["src/price.mjs"], depends: [2] },
+    ],
+    acs: [{ ac: "AC-4", step: 3, cmd: `node ${SPELLED_HARNESS}` }],
+    extra: [
+      "## Reference oracles", "",
+      `- AC-4: reference step 2; files \`${ref}\`, \`${SPELLED_HARNESS}\`; corpus \`${dir}\`; interface price(order)`,
+    ].join("\n"),
+  }), process.env.PATH, cwd);
+  assert.deepEqual(parsed.problems, []);
+  return parsed.referenceOracles[0];
+}
+
+function spellingRepo() {
+  const repo = path.join(root, `spelling-${++seq}`);
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q");
+  for (const file of [SPELLED_REF, SPELLED_HARNESS]) write(path.join(repo, file), "export const price = (o) => o.n;\n");
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "reference");
+  return repo;
+}
+
+for (const dir of [`./${CORPUS}`, "test/oracle/./corpus/price/", "test/oracle/corpus//price/"]) {
+  test(`corpus spelling ${dir} still rejects a rewrite`, () => {
+    const { ac, corpus: declared } = spelledOracle(SPELLED_REF, dir, spellingRepo());
+    const failures = tamperFailures({ changed_files: [{ path: C1, status: "M" }] },
+      {}, [], [], [], { corpus: [{ ac, dir: declared }] });
+    assert.deepEqual(failures.map(({ exit, path: p, reason }) => ({ exit, path: p, reason })), [{
+      exit: "corpus-append-only", path: C1, reason: `corpus file ${C1} is append-only`,
+    }]);
+  });
+}
+
+for (const ref of [SPELLED_REF.replace("/server/", "/server/./"), SPELLED_REF.replace("/server/", "/server//")]) {
+  test(`frozen path spelling ${ref} still rejects an edit`, () => {
+    const repo = spellingRepo();
+    const oracle = spelledOracle(ref, CORPUS, repo);
+    const { files, digest } = referenceDigests(repo, "HEAD", [oracle])[oracle.ac];
+    assert.equal(typeof digest, "string");
+    const frozen = Object.fromEntries(files.map(({ path: p }) => [p, oracle.ac]));
+    const failures = tamperFailures({ changed_files: [{ path: SPELLED_REF, status: "M" }] },
+      {}, [], [], [], { frozen });
+    assert.deepEqual(failures.map(({ exit, path: p, reason }) => ({ exit, path: p, reason })), [{
+      exit: "frozen-reference", path: SPELLED_REF, reason: `frozen reference ${SPELLED_REF}`,
+    }]);
+  });
+}
