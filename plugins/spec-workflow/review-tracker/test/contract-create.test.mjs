@@ -455,9 +455,9 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
   const dir = freshDir("p44");
   const claims = ["AC-1", "AC-2", "AC-3", "P-1.1", "P-2.1", "P-3.1"];
   installFakeDocker(dir, { exec: claims.map((claim) => ({ when: `echo ${claim}:ok`, stdout: `${claim}:ok\n` })) });
-  const repo = makeRepo(dir, "repo", { stateDir });
+  const repo = makeRepo(dir, "repo", { stateDir, files: { "bin/exists.mjs": "import fs from 'node:fs';\nprocess.exit(fs.existsSync(process.argv[2]) ? 0 : 1);\n" } });
   const planFile = path.join(dir, "build.plan.md");
-  const cmd1 = "test -f src/f1.txt";
+  const cmd1 = "node bin/exists.mjs src/f1.txt";
   const cmd2 = "test -f src/f2.txt";
   const cmd3 = "test -f src/f3.txt";
 

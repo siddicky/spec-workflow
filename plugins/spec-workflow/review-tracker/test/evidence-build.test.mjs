@@ -78,6 +78,9 @@ async function landWave(run, lanes, { gate = true } = {}) {
   return merged;
 }
 
+const EXISTS_FILES = { "bin/exists.mjs": "import fs from 'node:fs';\nprocess.exit(process.argv.slice(2).every((f) => fs.existsSync(f)) ? 0 : 1);\n" };
+const exists = (file) => `node bin/exists.mjs ${file}`;
+
 const status = (run) => call("impl_status", { run_id: run.run_id });
 const obligation = (st, id) => st.contract_obligations.find((o) => o.id === id);
 const withoutRowsFor = (merge, cmd) => {
@@ -236,8 +239,9 @@ test("P-2.2 a run opened before the registry existed resumes and reports its ass
 });
 
 test("P-5.7 machine evidence carries past merges that did not touch its dependency set and goes stale when one does", async () => {
-  const cmd1 = "test -f src/a.mjs";
+  const cmd1 = exists("src/a.mjs");
   const ctx = await newBuild("p57", {
+    files: EXISTS_FILES,
     steps: [
       { n: 1, files: ["src/a.mjs"] },
       { n: 2, depends: [1], files: ["src/b.mjs"] },
@@ -362,7 +366,7 @@ async function receiptBuild(label, step2Executor) {
   const claims = ["AC-1", "AC-2", "P-1.1", "P-2.1"];
   const dir = freshDir(label);
   installFakeDocker(dir, { exec: [...execRules(claims), { when: "node scripts/probe.mjs fixtures/r.json", stdout: "probe: ok\n" }] });
-  const repo = makeRepo(dir, "repo", { stateDir, files: { "fixtures/r.json": "{}\n" } });
+  const repo = makeRepo(dir, "repo", { stateDir, files: { ...EXISTS_FILES, "fixtures/r.json": "{}\n" } });
   const plan = path.join(dir, "build.plan.md");
   write(
     plan,
@@ -372,8 +376,8 @@ async function receiptBuild(label, step2Executor) {
         { n: 2, depends: [1], files: ["src/b.mjs"] },
       ],
       acs: [
-        { ac: "AC-2", step: 1, tag: "[static_assertion] [new]", cmd: "test -f scripts/probe.mjs" },
-        { ac: "AC-1", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+        { ac: "AC-2", step: 1, tag: "[static_assertion] [new]", cmd: exists("scripts/probe.mjs") },
+        { ac: "AC-1", step: 2, tag: "[static_assertion] [new]", cmd: exists("src/b.mjs") },
       ],
       pins: ["P-1.1 [AC-1.E1] b exists", "P-2.1 [AC-2.E1] the probe answers"],
     }),
@@ -431,12 +435,13 @@ test("P-5.9 a checker with a receipt stays stale under the head rule through imp
 
 function reviewBuild(label, { step2Files = ["src/a.mjs"], ac2Cmd = "grep -q two src/a.mjs" } = {}) {
   return newBuild(label, {
+    files: EXISTS_FILES,
     steps: [
       { n: 1, files: ["src/a.mjs"] },
       { n: 2, depends: [1], files: step2Files },
     ],
     acs: [
-      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs" },
+      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: exists("src/a.mjs") },
       { ac: "AC-2", step: 2, tag: "[static_assertion] [new]", cmd: ac2Cmd },
     ],
     pins: ["P-1.1 [AC-1.E1] a exists", "P-1.2 [AC-1.E2] a reads well", "P-2.1 [AC-2.E1] step 2 holds"],
@@ -639,6 +644,7 @@ test("P-5.8 a checker outside the program and word allowlist takes the head rule
     "node test/check-data.mjs ./",
     "node check-data.mjs",
     "node --test",
+    "test -f src/a.mjs",
   ]) {
     const state = storedRun({
       obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
@@ -654,7 +660,6 @@ test("P-5.8 an allowlisted checker of root-relative literal words carries past a
     "node test/check-data.mjs fixtures/data.json",
     "node --test test/a.test.mjs",
     "bin/check fixtures/data.json",
-    "test -f src/a.mjs",
   ]) {
     const state = storedRun({
       obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
@@ -754,7 +759,7 @@ test("P-5.8 a workspace check with no SR_REPO prefix resolves its operands from 
 });
 
 test("P-6.3 a same-head verification retry's changed_paths are the retry record's own, as stored", async () => {
-  const cmd = "test -f src/a.mjs";
+  const cmd = exists("src/a.mjs");
   const archived = { head_sha: NEW_HEAD, conflicts: [] };
   const retried = { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["docs/guide.md"] };
   const state = storedRun({
@@ -766,4 +771,14 @@ test("P-6.3 a same-head verification retry's changed_paths are the retry record'
   });
   const [ob] = (await storedStatus(state)).contract_obligations;
   assert.deepEqual([ob.status, ob.carried, ob.revision], ["satisfied", true, OLD_HEAD]);
+});
+
+test("P-5.8 a file test checker takes the head rule after an unrelated merge", async () => {
+  const cmd = "test -f src/a.mjs";
+  const state = storedRun({
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] }],
+    waves: twoWaves(cmd, ["docs/guide.md"]),
+  });
+  const [ob] = (await storedStatus(state)).contract_obligations;
+  assert.deepEqual([ob.status, ob.revision, ob.head_rule, ob.carried], ["stale", OLD_HEAD, "no dependency set", undefined]);
 });

@@ -3233,8 +3233,9 @@ export function registerImplTools(tools, H) {
     const reviewJudgedLane = (s, t) => {
       if (t.status !== "done") return null;
       const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
-      const stance = lane?.history?.findLast((h) => h.attest)?.attest ?? lane?.attest?.stance ?? null;
-      if (stance === "FIXED") return lane;
+      const judgment = lane?.history?.findLast((h) => h.attest) ?? (lane?.attest?.stance ? { attest: lane.attest.stance, snapshot: lane.attest.snapshot } : null);
+      const finalHead = lane?.last_head_sha ?? lastIterationRow(lane)?.head_sha ?? null;
+      if (judgment?.attest === "FIXED" && finalHead && judgment.snapshot === finalHead) return lane;
       return operatorRejudgedLane(s, t);
     };
     const landingHead = (s, laneIds) => {
@@ -3261,15 +3262,13 @@ export function registerImplTools(tools, H) {
       for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
       return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
     };
-    const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun", "test"]);
-    const FILE_TEST_OPERATORS = new Set(["-e", "-f", "-d", "-s"]);
+    const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun"]);
     const PLAIN_LITERAL_RE = /^[A-Za-z0-9_./+@,%:-]+$/;
     const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
     const normalizedPath = (p) => path.posix.normalize(p).replace(/(.)\/+$/, "$1");
     const isTreePath = (word) =>
       word.includes("/") && !word.startsWith("-") && PLAIN_LITERAL_RE.test(word) && !outsideRepoTree(normalizedPath(word));
-    const isAllowedOption = (program, word) =>
-      word === "--test" || word === "--" || (program === "test" && FILE_TEST_OPERATORS.has(word));
+    const isAllowedOption = (word) => word === "--test" || word === "--";
     const rootRelativeOperands = (cmd) => {
       const [program, ...rest] = cmd.replace(SR_REPO_RE, "").split(/[ \t]+/).filter(Boolean);
       if (!program) return null;
@@ -3277,7 +3276,7 @@ export function registerImplTools(tools, H) {
       if (!programIsPath && !CHECKER_PROGRAMS.has(program)) return null;
       const operands = programIsPath ? [program] : [];
       for (const word of rest) {
-        if (isAllowedOption(program, word)) continue;
+        if (isAllowedOption(word)) continue;
         if (!isTreePath(word)) return null;
         operands.push(word);
       }
