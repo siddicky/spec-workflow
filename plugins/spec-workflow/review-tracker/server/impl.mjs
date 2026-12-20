@@ -1616,25 +1616,32 @@ export function selectWave(candidates, {
   return { rows, picked, clashes, reasons };
 }
 
+export function canonicalRepoPath(file) {
+  return path.posix.normalize(String(file)).replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+}
+
 // Edits that fail the iteration: a frozen reference file changed (only an approved protected edit lets it through), a
 // file under a reference oracle's corpus directory changed in any way but added, a check's own program script modified
 // or deleted, or a file under a protected path changed, unless the step names it (the literal stepNames match: no model
-// judges intent). `oracles` holds the run's frozen paths ({path: AC}) and corpus directories ([{ac, dir}]).
+// judges intent). `oracles` holds the run's frozen paths ({path: AC}) and corpus directories ([{ac, dir}]); both are
+// compared in the canonical repo-relative form git reports.
 export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = [], oracles = {}) {
   const approved = new Set(approvedPaths);
+  const approvedCanonical = new Set(approvedPaths.map(canonicalRepoPath));
   const strict = new Set(strictPaths);
-  const frozen = new Map(Object.entries(oracles.frozen ?? {}));
-  const corpora = oracles.corpus ?? [];
+  const frozen = new Map(Object.entries(oracles.frozen ?? {}).map(([file, ac]) => [canonicalRepoPath(file), ac]));
+  const corpora = (oracles.corpus ?? []).map(({ ac, dir }) => ({ ac, dir, prefix: `${canonicalRepoPath(dir)}/` }));
   const out = [];
   const seen = new Set();
   for (const f of result.changed_files ?? []) {
     if (seen.has(f.path)) continue;
-    if (frozen.has(f.path) && !approved.has(f.path)) {
+    const file = canonicalRepoPath(f.path);
+    if (frozen.has(file) && !approvedCanonical.has(file)) {
       seen.add(f.path);
-      out.push({ ac: null, cmd: `reference oracle ${frozen.get(f.path)}`, exit: "frozen-reference", path: f.path, reason: `frozen reference ${f.path}` });
+      out.push({ ac: null, cmd: `reference oracle ${frozen.get(file)}`, exit: "frozen-reference", path: f.path, reason: `frozen reference ${f.path}` });
       continue;
     }
-    const corpus = f.status !== "A" && corpora.find(({ dir }) => f.path.startsWith(dir));
+    const corpus = f.status !== "A" && corpora.find(({ prefix }) => file.startsWith(prefix));
     if (corpus) {
       seen.add(f.path);
       out.push({ ac: null, cmd: `reference oracle ${corpus.ac} corpus ${corpus.dir}`, exit: "corpus-append-only", path: f.path, reason: `corpus file ${f.path} is append-only` });
@@ -6512,7 +6519,7 @@ export function registerImplTools(tools, H) {
 
   // the plan's protected and test path globs that apply to a lane (its repo's, in a workspace run)
   const laneProtected = (s, lane) => pathsFor(s, s.protected_paths ?? [], laneRepo(s, lane));
-  const frozenReferencePaths = (s) => new Map(Object.entries(s.reference_freeze ?? {}).flatMap(([ac, freeze]) => freeze.files.map((f) => [f.path, ac])));
+  const frozenReferencePaths = (s) => new Map(Object.entries(s.reference_freeze ?? {}).flatMap(([ac, freeze]) => freeze.files.map((f) => [canonicalRepoPath(f.path), ac])));
   const oracleTamperRules = (s) => ({
     frozen: Object.fromEntries(frozenReferencePaths(s)),
     corpus: (s.reference_oracles ?? []).map((o) => ({ ac: o.ac, dir: o.corpus })),
@@ -9043,14 +9050,29 @@ export function registerImplTools(tools, H) {
     return { claims, passing };
   }
 
-  function freezeLandedReferences(s, wave, r) {
+  function freezeLandedReferences(s, wave, r, changedPaths) {
     const landed = new Set([...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean).map((l) => l.task_id));
     const landedTasks = s.tasks.filter((t) => landed.has(t.id));
+    const changedIn = (repo) => new Set((changedPaths ?? []).flatMap((p) => {
+      if (!multi(s)) return [canonicalRepoPath(p)];
+      const prefix = `${repo}:`;
+      return p.startsWith(prefix) ? [canonicalRepoPath(p.slice(prefix.length))] : [];
+    }));
+    const isReferenceStep = (t, oracle) => t.source === "plan" && Number(t.plan_step) === oracle.step;
+    const landedApprovedEdit = (t, frozenPaths) => {
+      const repo = taskRepo(s, t);
+      const base = waveBase(s, wave, repo);
+      const changed = changedIn(repo);
+      return (t.protected_edits ?? []).some((edit) => edit.base_sha === base &&
+        frozenPaths.has(canonicalRepoPath(edit.path)) && changed.has(canonicalRepoPath(edit.path)));
+    };
     const notes = [];
     for (const oracle of s.reference_oracles ?? []) {
-      const frozenPaths = new Set((s.reference_freeze?.[oracle.ac]?.files ?? []).map((f) => f.path));
-      const lands = landedTasks.some((t) => t.reference_for === oracle.ac ||
-        (t.protected_edits ?? []).some((edit) => frozenPaths.has(edit.path)));
+      const freeze = s.reference_freeze?.[oracle.ac];
+      const frozenPaths = new Set((freeze?.files ?? []).map((f) => canonicalRepoPath(f.path)));
+      const lands = freeze
+        ? landedTasks.some((t) => landedApprovedEdit(t, frozenPaths))
+        : landedTasks.some((t) => isReferenceStep(t, oracle));
       if (!lands) continue;
       const digests = r.reference_digests?.[oracle.ac];
       if (!digests?.digest) {
@@ -9206,7 +9228,7 @@ export function registerImplTools(tools, H) {
           l.superseded_by = "conflict lane";
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
-      const referenceNotes = freezeLandedReferences(s, wave, r);
+      const referenceNotes = freezeLandedReferences(s, wave, r, changedPaths);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
       r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
       // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
