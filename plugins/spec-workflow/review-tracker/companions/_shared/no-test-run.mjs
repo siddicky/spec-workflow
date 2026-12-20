@@ -24,7 +24,7 @@ export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFIL
 const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--env-file-if-exists", "--inspect-port", "--max-old-space-size", "--conditions", "-C", "--input-type", "--loader", "--experimental-loader", "--test-coverage-lines", "--test-coverage-branches", "--test-coverage-functions"]);
 // what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
-const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout)$/;
+const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout|arch)$/;
 // wrapper options that take the next word as their value (`env -u NAME`, `nice -n 5`, `caffeinate -w PID`, `timeout -s KILL`)
 const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c)$|^--(?:signal|kill-after|unset|chdir|split-string|adjustment|user|group)$/;
 // the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell

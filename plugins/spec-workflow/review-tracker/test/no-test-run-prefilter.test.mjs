@@ -147,7 +147,7 @@ test("run-all.sh is refused, however it is called", () => {
 
 test("ordinary spellings of a whole-suite run are refused", () => {
   for (const c of ["node --test>/tmp/x.log", "bash -lc 'node --test'", "(node --test)", "nodejs --test", "npx node@22 --test", "nvm exec 22 node --test", "nvm exec 22 node --experimental-test-coverage --test", "bash -O globstar -c 'node --test'","find test -name '*.test.mjs' -print0 | xargs -0 node --test"]) refusedWith(c, /no test file/);
-  for (const c of ["true & ./run-all.sh", "timeout 600 ./test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
+  for (const c of ["true & ./run-all.sh", "timeout 600 ./test/run-all.sh", "arch -arm64 zsh test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
   refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
   refusedWith("RT_S01_HEAVY=1 node --test a.test.mjs", /RT_S01_HEAVY=1/);
 });
