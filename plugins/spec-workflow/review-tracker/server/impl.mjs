@@ -8160,18 +8160,24 @@ export function registerImplTools(tools, H) {
       let planHit = null;
       let planRated = null;
       let planLines = 0;
+      let lastDeviates = null;
       if (planAdherence) {
         for (const raw of scan.split("\n")) {
           const m = raw.trim().match(PLAN_RE);
           if (m) {
             planHit = m;
             planLines++;
+            if (m[1].toUpperCase() === "DEVIATES") lastDeviates = m;
             planRated = holdPolicyOf(s) === "auto_policy" ? raw.trim().match(PLAN_RATED_RE) : null;
           }
         }
       }
-      // a rating counts only from the one PLAN line of the attestation: two or more make it unrated (rule 3 on the last iteration)
-      if (planLines > 1) planRated = null;
+      if (holdPolicyOf(s) === "auto_policy") {
+        // nothing the attester says after a DEVIATES line takes the hold away on an auto run, and a rating counts only from the
+        // attestation's one PLAN line with no second rating in its text: anything else is unrated (rule 3 on the last iteration)
+        if (lastDeviates) planHit = lastDeviates;
+        if (planLines > 1 || /\bFAILS?-(?:CLOSED|OPEN)\b/i.test(planRated?.[2] ?? "")) planRated = null;
+      }
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
       if (flagReattest || planReattest) {

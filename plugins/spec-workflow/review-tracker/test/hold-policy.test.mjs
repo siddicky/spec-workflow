@@ -126,6 +126,13 @@ test("auto_policy fails safe: an ambiguous rating on the last iteration is unrat
   assert.deepEqual(b.state().plan_hold_known_issues[0].unsafe, ["no FAILS-CLOSED rating"]);
 });
 
+test("auto_policy: a FOLLOWS line after a rated DEVIATES does not take the hold away; it is answered unrated (rule 3)", async () => {
+  const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
+  const { rec } = await attest(b, `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\nPLAN: FOLLOWS`);
+  assert.equal(rec.plan_hold_answer?.rule, 3, JSON.stringify(rec));
+  assert.equal(rec.task_status, "returned");
+});
+
 test("a test-integrity problem or a contradicted verdict outweighs a FAILS-CLOSED rating", () => {
   const plan = { verdict: "DEVIATES", text: WHAT, severity: "FAILS-CLOSED" };
   assert.deepEqual(unsafeHold({ plan }), []);
