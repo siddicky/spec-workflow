@@ -106,6 +106,8 @@ test("P-3.1 fully mapped spec and plan exit 0 with ok: true", (t) => {
     problems: [],
     unmapped: [],
     unknown: [],
+    assumption_problems: [],
+    warnings: [],
   });
 });
 
@@ -122,6 +124,8 @@ test("P-3.2 unmapped invariant clause exits 1 and names it with block dispositio
     problems: [],
     unmapped: [{ id: "AC-1.I1", disposition: BLOCK_DISPOSITION }],
     unknown: [],
+    assumption_problems: [],
+    warnings: [],
   });
 });
 
@@ -157,6 +161,8 @@ test("P-3.3 unknown citations exit 1 while requires and cross-AC citations are v
     problems: [],
     unmapped: [],
     unknown: [],
+    assumption_problems: [],
+    warnings: [],
   });
 });
 
@@ -305,6 +311,8 @@ test("P-3.6 reports both unmapped obligations and unknown citations in one invoc
       { pin: "P-1.2", cite: "AC-1.E9" },
       { pin: "P-2.1", cite: "AC-3.E1" },
     ],
+    assumption_problems: [],
+    warnings: [],
   });
 });
 
