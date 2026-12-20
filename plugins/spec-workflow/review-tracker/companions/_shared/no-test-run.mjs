@@ -209,6 +209,8 @@ export function blockedReason(command, cwd = process.cwd()) {
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
   const parts = splitCommands(command);
+  // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite, however that file is then run
+  if (/RT_S01_HEAVY\s*=\s*["']?1/.test(command)) return "RT_S01_HEAVY=1 makes a test run launch the whole suite";
   if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
     return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
   for (const part of parts) {
@@ -252,8 +254,6 @@ export function blockedReason(command, cwd = process.cwd()) {
     // a standalone node word anywhere before the test flag is a run
     if (nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
     if (nodeIdx < 0 || nodeIdx >= at) continue;
-    // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite from one named file
-    if (/RT_S01_HEAVY\s*=\s*["']?1/.test(command) || process.env.RT_S01_HEAVY === "1") return "RT_S01_HEAVY=1 makes a node test run launch the whole suite";
     // a command substitution among the runner's arguments can supply any list of files: it is never a named file
     if (substitutes) return "node --test takes its file list from a command substitution";
     const files = [];

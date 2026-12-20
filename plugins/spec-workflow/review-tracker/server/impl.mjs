@@ -8196,7 +8196,7 @@ export function registerImplTools(tools, H) {
           !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
         if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
         else planRated = rated;
-        const deviates = planLines.findLast((l) => /\bplan\b.*\bdeviates\b/i.test(l));
+        const deviates = lines.findLast((l) => /\bplan\b.*\bdeviates\b/i.test(l));
         if (deviates && planHit?.[1]?.toUpperCase() !== "DEVIATES")
           planHit = [deviates, "DEVIATES", deviates.replace(/^.*?DEVIATES\b\s*(?:FAILS?-?(?:CLOSED|OPEN)\b)?\s*(?:[—–:-]+\s*)?/i, "")];
       }

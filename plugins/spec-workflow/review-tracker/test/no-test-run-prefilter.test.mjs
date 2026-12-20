@@ -151,6 +151,7 @@ test("ordinary spellings of a whole-suite run are refused", () => {
   refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
   refusedWith("RT_S01_HEAVY=1 node --test a.test.mjs", /RT_S01_HEAVY=1/);
   refusedWith("export RT_S01_HEAVY=1; node --test a.test.mjs", /RT_S01_HEAVY=1/);
+  refusedWith("RT_S01_HEAVY=1 node test/clean-controls.test.mjs", /RT_S01_HEAVY=1/);
 });
 
 test("fail-safe: a command the hook cannot read cleanly that mentions a test runner is refused", () => {

@@ -30,7 +30,7 @@ case $low in
 esac
 s=$(printf %s "$low" | tr -d '\042\047\140\134')
 case $s in
-  *run-all.sh*|*ordinary-suite.sh*) run_node ;;
+  *run-all.sh*|*ordinary-suite.sh*|*rt_s01_heavy*) run_node ;;
 esac
 case $s in
   *node-tests.sh*) case $s in *--all*) run_node ;; esac ;;
