@@ -33,7 +33,7 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleStart, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleStart, referenceFileSha256, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
@@ -137,19 +137,13 @@ function referenceFileList(value, what) {
   return value;
 }
 
-function blobSha256(wt, rev, file) {
-  const entry = git(wt, ["ls-tree", "-z", "--full-tree", rev, "--", file]).out.split("\0").find((line) => line.endsWith(`\t${file}`));
-  const m = entry && /^(100644|100755) blob ([0-9a-f]+)\t/.exec(entry);
-  if (!m) return null;
-  const r = spawnSync("git", ["-C", wt, "cat-file", "blob", m[2]], { maxBuffer: 256 * 1024 * 1024 });
-  if (r.error || r.status !== 0) throw new InfraError(`git cat-file blob ${m[2]}: ${r.error?.message ?? String(r.stderr).trim()}`);
-  return crypto.createHash("sha256").update(r.stdout).digest("hex");
-}
-
-// {"AC-n": {files: [{path, sha256}], digest}} of each oracle's reference files at `rev`; a file absent there has sha256 null and nulls the digest.
+// {"AC-n": {files: [{path, sha256}], digest}} of each oracle's reference files as checked out in `wt` at `rev`, hashed as
+// the runner's oracleSnapshot hashes them; a missing or symlinked file has sha256 null and nulls the digest.
 export function referenceDigests(wt, rev, referenceFiles) {
+  const checkedOut = headSha(wt);
+  if (checkedOut !== rev) throw new InfraError(`reference digests: worktree is at ${checkedOut}, not ${rev}`);
   return Object.fromEntries(referenceFiles.map(({ ac, files }) => {
-    const hashed = files.map((file) => ({ path: file, sha256: blobSha256(wt, rev, file) }));
+    const hashed = files.map((file) => ({ path: file, sha256: referenceFileSha256(wt, file) }));
     return [ac, { files: hashed, digest: hashed.every((f) => f.sha256) ? oracleDigest(hashed) : null }];
   }));
 }

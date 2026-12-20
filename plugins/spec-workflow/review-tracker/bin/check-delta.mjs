@@ -179,7 +179,7 @@ function applyDeltaCore(check, row, obsBox = null) {
     obs,
   );
   if (judged.refused) return { ...base, delta_incomplete: true };
-  return { ...base, delta_ok: judged.ok, new_sigs: judged.new_sigs };
+  return { ...base, delta_ok: judged.ok && !oracleUnpassed(row), new_sigs: judged.new_sigs };
 }
 
 // ---- the comparator: one observation format, one classification, one delta rule, a policy per stage
@@ -1146,7 +1146,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const nonRun = oracleReported ? null : nodeZero ? "zero executed tests"
     : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
-  const maskedFailure = testKind && row.exit === 0 && reportedTestFailure(text);
+  const maskedFailure = (testKind || Boolean(check.oracle)) && row.exit === 0 && reportedTestFailure(text);
   const noGit = gitAbsent({ exit: row.exit, text, argv: [String(check.cmd ?? "")] });
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind || oracleReported ? "ran" : "unknown";
   const result = { ...row, ...(noGit ? { git_absent: true } : {}), check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
@@ -1260,6 +1260,15 @@ const isPlainFileAt = (cwd, rel) => {
   return !fs.lstatSync(abs).isSymbolicLink() && fs.realpathSync(abs) === path.join(fs.realpathSync(cwd), rel);
 };
 
+/** The sha256 of the checked-out reference file `rel` in `cwd`, as `oracleSnapshot` hashes it; null when it is missing or a symlink. */
+export function referenceFileSha256(cwd, rel) {
+  try {
+    return isPlainFileAt(cwd, rel) ? sha256Hex(fs.readFileSync(path.join(cwd, rel))) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Hashes an oracle check's reference files in `cwd` and counts its git-tracked corpus files, at the checked-out head.
  * Returns `{ files: [{ path, sha256 }], corpus_files, head, problem }`; `problem` (or null) names the first reason the
@@ -1355,6 +1364,10 @@ export async function withOracleStart(check, cwd, launch) {
   return { ...(await launch()), oracle_start };
 }
 
+function oracleUnpassed(row) {
+  return Boolean(row.oracle) && row.oracle.pass !== true;
+}
+
 export function checkPassed(row) {
-  return row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
+  return row.acceptance_valid !== false && !row.non_run && !oracleUnpassed(row) && (row.exit === 0 || row.delta_ok === true);
 }

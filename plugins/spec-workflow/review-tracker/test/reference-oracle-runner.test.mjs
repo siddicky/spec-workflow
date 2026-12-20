@@ -5,8 +5,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { checkResult, checkPassed, oracleSnapshot } from "../bin/check-delta.mjs";
+import { applyDelta, checkResult, checkPassed, oracleSnapshot } from "../bin/check-delta.mjs";
 import { runCheckRow } from "../bin/lane-iter.mjs";
+import { referenceDigests } from "../bin/wave-merge.mjs";
 
 const WM = new URL("../bin/wave-merge.mjs", import.meta.url).pathname;
 const GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"];
@@ -326,6 +327,45 @@ function mergeRepo(t, harness) {
   git(env.repo, "checkout", "-q", "main");
   return env;
 }
+
+test("a Verification baseline never credits an oracle row the judge did not pass", (t) => {
+  const { repo, root } = makeRepo(t);
+  const log = path.join(root, "check.log");
+  const text = "REFERENCE AC-4: cases=0 seed=42 corpus=0\nnot ok 1 - harness failed\n";
+  fs.writeFileSync(log, text);
+  const check = { ...oracleCheck(repo), baseline_sigs: ["not ok 1 - harness failed"] };
+  const row = applyDelta(check, judge(repo, check, { exit: 1, log: text, row: { log } }));
+  assert.equal(row.oracle.pass, false);
+  assert.notEqual(row.delta_ok, true);
+  assert.equal(checkPassed(row), false);
+  assert.equal(checkPassed({ exit: 1, delta_ok: true, oracle: { pass: false } }), false);
+});
+
+test("the masked-failure rule refuses an oracle row whatever its tag", (t) => {
+  const { repo } = makeRepo(t);
+  for (const check_kind of ["behavioral_test", "regression_check", undefined]) {
+    const result = judge(repo, oracleCheck(repo, check_kind ? { check_kind } : {}), { log: `${PASSING_LOG}1 failed\n` });
+    assert.equal(checkPassed(result), false, String(check_kind));
+    assert.equal(result.acceptance_reason, "runner reported a test failure despite the command exiting zero");
+  }
+});
+
+test("the merge freeze hashes the checked-out file at the path the snapshot reads", (t) => {
+  for (const [file, attributes] of [[`./${REF}`, `${REF} text eol=lf\n`], [REF, `${REF} text eol=crlf\n`]]) {
+    const { repo } = makeRepo(t);
+    write(repo, ".gitattributes", attributes);
+    commitAll(repo, "attributes");
+    git(repo, "rm", "-q", "--cached", REF);
+    git(repo, "checkout", "-q", "HEAD", "--", REF);
+    const check = oracleCheck(repo, {}, { files: [file], frozen_files: null, frozen_digest: null });
+    const start = oracleSnapshot(check, repo);
+    assert.equal(start.problem, null);
+    const freeze = referenceDigests(repo, start.head, [{ ac: "AC-4", files: [file] }])["AC-4"];
+    assert.deepEqual(freeze.files, [{ path: file, sha256: shaOf(repo, REF) }]);
+    const result = judge(repo, { ...check, oracle: { ...check.oracle, frozen_files: freeze.files, frozen_digest: freeze.digest } }, { start });
+    assert.equal(checkPassed(result), true, `${file}: ${result.acceptance_reason}`);
+  }
+});
 
 function merge(env, manifest) {
   const file = path.join(env.root, "manifest.json");
