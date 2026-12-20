@@ -61,9 +61,9 @@ async function build(params = {}) {
   return b;
 }
 
-async function attest(b, plan, stance = "FIXED") {
+async function attest(b, plan, stance = "FIXED", { raw = false } = {}) {
   const assigned = await call("assign_lane_attest", { run_id: b.run_id, lane_id: b.laneId });
-  write(b.lane().attest.output_file, `${plan}\nATTEST T-1: ${stance} — read the diff and ran the checks\n`);
+  write(b.lane().attest.output_file, raw ? plan : `${plan}\nATTEST T-1: ${stance} — read the diff and ran the checks\n`);
   return { assigned, rec: await call("record_lane_attest", { run_id: b.run_id, lane_id: b.laneId }) };
 }
 
@@ -152,11 +152,12 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n1. plan adherence — the pin was bypassed`,
     { text: `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`, stance: "FIXED-ish" },
     `    PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
+    { text: `ATTEST T-1: FIXED — read the diff\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n`, raw: true },
     `ATTEST T1: NOT-FIXED\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {
     const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
-    const { rec } = typeof text === "string" ? await attest(b, text) : await attest(b, text.text, text.stance);
+    const { rec } = typeof text === "string" ? await attest(b, text) : await attest(b, text.text, text.stance, { raw: text.raw });
     assert.equal(rec.plan_hold_answer?.rule, 3, `${JSON.stringify(text)}: ${JSON.stringify(rec)}`);
     assert.equal(rec.task_status, "returned");
   }

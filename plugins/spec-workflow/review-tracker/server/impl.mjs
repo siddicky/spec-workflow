@@ -8194,7 +8194,7 @@ export function registerImplTools(tools, H) {
         const flagMentions = count(/\bflag\b/gi);
         const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
         const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/\bfails?\W*(?:closed|open)\b/gi) === 1 &&
-          count(/\battest\b/gi) === 1 && lines.some((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l)) && count(/\bplan\b/gi) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
+          count(/\battest\b/gi) === 1 && lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l)) > lines.indexOf(planLines[0]) && count(/\bplan\b/gi) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
           !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
         if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
         else planRated = rated;
