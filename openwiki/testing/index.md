@@ -1,3 +1,3 @@
 # Files
 
-- [Test Suite and Regression Fixtures](test-suite.md) - Choose focused offline tests for tracker state, routing, evidence, and release contracts. Distinguish fixture coverage from checks that need live dependencies.
+- [Testing the Workflow Harness](test-suite.md) - Choose focused regressions for skill instructions, release packaging, lane holds, gates, and runtime proof. Distinguish offline fixture coverage from checks that need an installed CLI or live services.

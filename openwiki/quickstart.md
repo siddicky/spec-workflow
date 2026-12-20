@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -31,6 +31,8 @@ sources:
     resource: repo://plugins/spec-workflow/mcp_config.json
   - id: openwiki-source-98d71025b77487724cd7b4f3
     resource: repo://plugins/spec-workflow/README.md
+  - id: openwiki-source-861d0e9a3bfeba063d9c5641
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-fca918fe3996ebc9dd969a7e
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -57,8 +59,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs
   - id: openwiki-source-2da284d1849d9984ee2a07d9
     resource: repo://plugins/spec-workflow/rules/AGENTS.md
-  - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -73,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,11 +118,11 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.31.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.31.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+**Expect `server_version: "1.32.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.32.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
-For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; direct `spec-ralph` checks all three. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
+For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing; `spec-ralph` checks all three plus `plan_adherence`, including when Spec Flow invokes it. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
 If the tool is missing, confirm the plugin is enabled and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools. In Codex, check `/mcp` or `codex mcp list` for `review-tracker` and `orbstack`. If startup fails, check Node 22+ and remove or disable any duplicate standalone registration.
 
@@ -161,13 +161,13 @@ flowchart LR
 ```
 *The arrows show prerequisites, not automatic transitions. PR review is a separate entry point, and guard is never required for delivery.*
 
-**Interactive by default.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not replace a stage’s own approval or cover a changed brief. To force interactive checkpoints even if auto is saved in `/spec-settings`, use `/spec-flow <idea-or-slug> --no-auto`.
+**Interactive by default.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not replace a stage’s own approval or cover a changed brief. Before the first brief on each interactive invocation, including a resume, Spec Flow asks which optional features to use for the stages still ahead. It shows choices already supplied or saved and keeps settings fixed by an open run unchanged. In auto mode it prints the effective flags instead of asking. To force interactive checkpoints even if auto is saved in `/spec-settings`, use `/spec-flow <idea-or-slug> --no-auto`.
 
 In Codex, the same checkpoint uses structured input when available. Otherwise, the assistant asks in chat and waits for your reply before continuing. Silence and approval of an earlier stage do not count.
 
 **Opt-in auto mode.** Use `--auto` for this invocation or enable auto in `/spec-settings`. Investigation and interview still require human input, including initial spec approval. After that approval, auto prints the brief and can take recommended actions at unblocked plan and build checkpoints. It can start recipe setup only when a missing or unapproved recipe is the sole blocker. It does not override a held gate, invent reasons for missing proof or a preflight bypass, or start the optional guard. The separate PR review route still requires Go.
 
-**Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. The default headless decider needs Claude Code even when you start the build in Codex. The dispatcher stops for a pause, remote hold, wave cap, or two sessions that leave the same decision pending.
+**Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. The default headless decider needs Claude Code even when you start the build in Codex. The dispatcher stops for a pause, remote hold, plan hold, wave cap, or two sessions that leave the same decision pending. A plan hold means an attester found that a change departs from the plan step’s design; the operator must decide how to proceed.
 
 **Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`, and its checked-out commit must match the tip of the recipe’s local `base_branch`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git.
 

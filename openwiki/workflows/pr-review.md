@@ -5,8 +5,10 @@ description: Review someone else's pull request with read-only lanes pinned to t
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
+  - id: openwiki-source-861d0e9a3bfeba063d9c5641
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
@@ -31,13 +33,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs
   - id: openwiki-source-bd4901b49f86573fdee11240
     resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
-  - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -89,7 +89,7 @@ sequenceDiagram
     alt Draft queue available
         S->>Q: Submit revised draft with its head SHA
         Q-->>O: Present draft for approval, editing or rejection
-        Note over O,Q: Queueing does not send the review
+        Note over O,Q: Only operator approval in the pane authorizes sending
     else No draft queue
         S-->>O: Report the local draft path and leave posting to the operator
     end
@@ -125,9 +125,11 @@ An existing open run can be resumed on the **same** head with `--resume RUN_ID` 
 
 The usual [model lanes](../integrations/model-lanes.md) are three separate Claude discover lenses and one Codex verify lane. Discover works blind within each lens; verify checks the PR's stated behavior, unchanged behavior and test claims, and reports unlisted behavior changes. The brief can propose a separate attack lane for high-stakes changes such as money movement, auth or irreversible operations. Resolve model defaults with `model-config.mjs pr-review <provider>`, pass each lane’s `model` and `effort` to `create_run`, and launch the tracker-returned command. Check the companion’s `model=` receipt and report any provider change when a configured backup takes over. A swapped model requires a new Go.
 
-Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The tracker checks for the role sentinel and unfilled placeholders. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The working directory controls where the command runs; the tracker separately stores the run's pinned snapshot as the assignment target. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision but can normalize a matching hexadecimal prefix of at least seven characters to the assigned SHA. Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
+Fill the tracker skeletons in `review-run/c1/prompts/` with the PR URL, brief path, head SHA, diff command and, for verify, the ledger. Keep their review rules and structured output contract intact. The required-skeleton check refuses a missing role sentinel or unfilled placeholders. It does not verify where a finding can be anchored or whether the PR caused it; the orchestrator checks both before delivery. Call `assign_task` with `cwd` set to `head`, launch the returned commands in parallel, then `record_result`. The working directory controls where the command runs; the tracker separately stores the run's pinned snapshot as the assignment target. The skill asks for the exact head SHA in `reviewed_revision`; the tracker rejects a different revision but can normalize a matching hexadecimal prefix of at least seven characters to the assigned SHA. Don't replace a failed lane with an in-session review: after two failures abandon it and disclose the gap in coverage.
 
 Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs. Record independent reports of the same defect as duplicates, not as extra defects. Keep both tags: `[IN-DIFF]` or `[OUTSIDE-DIFF]` describes the anchor; `[NEW-IN-PR]` or `[PRE-EXISTING]` describes whether the PR caused the defect. Report pre-existing issues only on paths the PR touches. On structured runs, `ledger_add` requires `scope_kind`, `scope_ref`, `trigger`, `consequence`, and `evidence` for every `CRITICAL` or `MAJOR` finding, including independent re-reports. Use `requirement` for a broken acceptance criterion or stated requirement, `stakes` for harm to a listed stake, or `new_scope` for a concern outside the requirements. Name the relevant scope, the conditions that trigger the defect, the resulting harm, and what was read or run. Use `MINOR` or `NOTE` if you cannot substantiate a must-fix claim.
+
+For standalone PR review, record ordinary `EDGE` findings as `MINOR` with `[EDGE]` in the description. If that lowers the lane's reported severity, give `reconcile_review` `downgrade_evidence` explaining why the trigger is an edge case. A stakes finding keeps its reported severity even when rated `EDGE`; a gate defect cannot be downgraded. The exception for `EDGE` stakes findings belongs to a [wave gate](build-waves.md) that inherits `plan_adherence` from its parent build, not to the standalone PR workflow.
 
 In a runtime run, mapping a report as new or duplicate in `reconcile_review` is not adoption and needs no receipt. That mapping is distinct from recording an independent re-report with `ledger_add duplicate_of`: the latter requires a current `verified` receipt for the original finding at any severity. Record the original and obtain that receipt before recording the re-report. If you reject a report during reconciliation, cite a `contradicted` receipt or pass the operator's quoted ruling as `user_decision`. Deferring a report requires a `verified` receipt and must also satisfy the tracker's deferral rules; a receipt alone does not make a blocking finding deferrable. At this stage, receipts are matched to `<lane>/<local_id>`, not the ledger's `F-…` ID. Map disputed reports now and decide them after checks under their ledger IDs.
 

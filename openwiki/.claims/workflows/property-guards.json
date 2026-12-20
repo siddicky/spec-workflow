@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:0464dc2d20b8f3bf800a351fe26bd7143dd7c59dbda562d17df33be27a2282c4",
+  "pageVersion": "sha256:ee4b3d96b34c36a1ac882f880ccacccc098e9f033af250dfc6804cb6fa2308a8",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
-      "statement": "Spec-guard is an optional post-completion check of operator-selected known issues, invoked on request or Go through spec-flow, never as a build or shipping gate.",
+      "statement": "After a build closes complete, spec-flow lists open known issues as deferred edge cases with ID, trigger, and signal and offers spec-guard. Listing an issue does not schedule it: this optional stage starts only on direct operator request or Go through spec-flow, checks only operator-selected issues, and is never a build or shipping gate.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L224-L231",
-          "version": "repo-lines-v1:sha256:7ec327e0d742190524d67bbd450af310124eb714649aa3eefe47d9661c9cafe7:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjQ3MDIzNDhmYjUxODZjMDJhMGEyZTQ3Njk0OGY4M2MyYTUxYmJjMWU3YjU2YzU3NzczZTJjMzk0MjkzNzA3OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODNiNDdlNGFjZmQwOTNhN2I2MjMzZDIwN2QxNzYxNGUwNTNjNzE4ZDFjOTE3YmI2ZmMzNjdiMzNjYjNkNGJhZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmEzZTQ4MmJmMDVhMTAxYjkwOTllOTkwOTYxYWI5YTI0MTZkMDQyZTVmZTJhZWQ3MjE5ZWE4OTQ1Y2ZhNDBhZCJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L244-L244",
+          "version": "repo-lines-v1:sha256:a79e4b184b3bf314e7f6533d0070df6478ea43ffe187b4e960e4d044f56aea7f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTc5ZTRiMTg0YjNiZjMxNGU3ZjY1MzNkMDA3MGRmNjQ3OGVhNDNmZmUxODdiNGU5NjBlNGQwNDRmNTZhZWE3ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTc5ZTRiMTg0YjNiZjMxNGU3ZjY1MzNkMDA3MGRmNjQ3OGVhNDNmZmUxODdiNGU5NjBlNGQwNDRmNTZhZWE3ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZmYTIwN2VhMGQzZjJlY2VlNzYzNTY0YTVkMDE4YmQzYjg2YTFlYjE0ZWJjYWI0YjE0YjhlMGM3MTA4MTVkMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTgxNDczZWI3NTU1ZWIzMzIxOWQyOTM1MTU2MzExNGRmZDljMTVhNWUyMjkxNWNkMWY1NjEzMzlhNWZkMTI5MiJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L6-L19",
-          "version": "repo-lines-v1:sha256:e0aab75264edb53fb122cf5eb48d1e8035a521badf7710d2117ac99e2e86d405:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiODZmMWE3NjVkYmU1MGY3YzFkNzgwZTk3YTgyZWQ2NTkzZWUwODkzNWE0OTVjNzE4OWM0ODBiMTlmNGNkODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMDQxNzI5MGNmOGI2NjMzOThkNzJiZTQ3Njk5OWI1ZGRiZWNmYTVkNWNmODk1Y2Y3MzY4YWE4OTgxY2QzMDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3MmE5ZjgxMjRiMDE0Y2M0ZDY2NjU3ZTljYTE4M2M5ZGZlNTAyZWJhOWExNWMyZjhhYzRiMGU2ZTc1MzE0ZWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxM2MzNDMyNzNjNWI5YzdjZTlkMGQ4Y2VjMDFmZWU5MjI5MWZmYTZiYjk1Yzc3Y2JmZGI2Njg1MTE5YWI2YzIifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L10-L20",
+          "version": "repo-lines-v1:sha256:ce2aec38c4297bff7aa931ba976b3e87554c395e6f71aa9c804041b59d6a6e9a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2MDMxYjRkYTM2ZGM2Y2M0NTQ0Mjg0MTBiMjQwMDJjMzYxOGFkYTNlMTE5ODExMzlkYmVmN2FlMTk2YzNkODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5Yzg4MGYzYTgxMTE5NjI3MzJmMDQ1ZGM0MjIwZjQzMjg0NTlkNTc3MjM3NzJiZTAzODUwNjljZTY1ZmQzMTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyODYwYzdlMDdhNzZjOGI3MzE1N2UwMzU1YjM0MjVjNzZlODNkZmFiMzA5ZmVkMjlhZDAzY2EwMTc1ZGE4ZDkifQ"
         }
       ]
     },
@@ -227,7 +227,7 @@
       "statement": "The tracker rejects new build plans with marked property pins, a Property files section, or selected build check commands naming tlc-check.sh, directing property checks to spec-guard. It does not inspect prose or the bodies of project commands.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3653-L3717",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3832-L3896",
           "version": "repo-lines-v1:sha256:de6986b59601c54e2bf021ddf9063757f98038af285d31d67844152750fe8e77:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2M2M1ZjgyOTk0ODFiZWU5ZTgxMjU0ZjE0ZGQ1OGVmNjNmMTBjYjA3NWQxODM3MDA1ZmU2NDNlYmI1MmE1YjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxN2JlNjYxM2EzZTdlNjdmZDdmODVjMzVhYjRlM2U5YWY0MjE2NzJhNjU5Njc2Y2ZkODcwZmQ3MjgxOWQxYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwMWViY2I5YmI4MDJjNTIxOGVkZjMyOGVjMTc1MTRlYjMyZDU0ZWRlOWJmNTY5MTkwZDFjNTQ5NzczZmE0ZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhMGZjMWJjNjJhNjc4OGI2MDc1YzU5M2UyZmU3N2VjNjdlM2FjZDAxZTU2ZjM1NmZkZTAyZTg2OTc1NzY2ZmUifQ"
         }
       ]
@@ -378,7 +378,7 @@
     }
   ],
   "verification": {
-    "by": "openwiki/0.9.0",
-    "at": "2026-12-16T03:32:46.297Z"
+    "by": "openwiki/0.10.0",
+    "at": "2026-12-19T08:11:12.915Z"
   }
 }

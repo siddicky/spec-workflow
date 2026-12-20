@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery
-description: Diagnose held, paused, interrupted, or unverified runs from tracker state and worker evidence. Know when to retry, when to resume, and when an unattended run needs an operator.
+title: Recovery and Operator Decisions
+description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -101,6 +101,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
+  - id: openwiki-source-413f5baab18294cafd80e713
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
+  - id: openwiki-source-5bff1f4a446780428253b987
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
   - id: openwiki-source-9191e96603da057cd784e9cb
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs
   - id: openwiki-source-2d79b0d03aed4e8052f1b24a
@@ -141,7 +145,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -155,7 +159,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.31.0** bundles tracker **1.31.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. Resume does not opt an older run into the new gate rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.32.0** bundles tracker **1.32.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -200,6 +204,22 @@ The [preflight fixtures](../../plugins/spec-workflow/review-tracker/test/env-pre
 Use the same build arguments in preflight and creation, including `require_runtime_coverage: true`. Verification probing is on by default. Read `disposition` on each Verification item: `ready` needs no repair; `baseline-captured` means recognized base failures are compared against later results; `deferred` names producer steps in `waiting_on` and is judged without a baseline once activated; `blocked` is a refusal to fix before creation. A pass also binds the verification policy and, when probing is enabled, the verification and baseline inputs. Declared claim prerequisites also bind the check definitions even when Verification probing is bypassed. A recipe trial alone does not supply those inputs.
 
 Read `claim-prerequisite` rows separately from Verification results. Preflight groups identical file, executable and version probes by service and lists the affected `claims`. A failing required probe blocks creation: check the approved service image and its inputs. `disposition: unknown` for an undeclared dependency is advisory, not proof that the dependency exists. With prerequisites declared, preflight also checks a bare `argv[0]` on the service's PATH; it does not infer executables from path-based commands or inspect what a script invokes.
+
+## Answer a lane plan hold
+
+A lane with `status: held` is waiting for a decision, not a worker. On a build created with `plan_adherence: true`, the attester compares the diff with the plan design and pin expectations. `PLAN: DEVIATES` holds the lane regardless of its `ATTEST` verdict. A missing PLAN line gets one re-attestation on the same head; a second miss holds the lane with reason `no PLAN line`. Read `lanes[].plan_hold` in `impl_status` for the reason, head and `would` (the status the verdict would have produced). The task stays active and the wave cannot merge or close past it. Assignment, reset and task resolution cannot clear this hold.
+
+Show the operator the deviation and the design the plan calls for. Record their answer using `answer_plan_hold {run_id, lane_id, answer, reason, decision_ref}`. Use the operator's words for `reason` and identify where they gave the answer in `decision_ref`. The tracker records both in lane history and includes the answer in task notes and the build report.
+
+| Operator choice | Effect |
+| --- | --- |
+| `back_to_plan` | Returns the lane to `checking`, or returns the task to routing at the iteration cap. Later iteration prompts for the task quote the deviation under `Return to the plan`. |
+| `accept_deviation` | Records the accepted deviation and applies the saved verdict's disposition, including pending close work if applicable. A later deviation can hold again. |
+| `return_task` | Returns the lane and task to routing, preserving the branch. |
+
+Never answer under `--auto`; the tool refuses `auto: true`. Unattended dispatch requests a pause and stops without starting a decider. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
+
+A lane plan hold is distinct from a held review gate (settle findings on the review run), a remote hold (attribute the change on the build run), or an environment blocker (repair the recipe, preflight, or deployment as indicated). None is cleared by relaunching a lane worker.
 
 ## Diagnose a held gate
 
@@ -289,8 +309,10 @@ Inspect `remote_incidents`, the before/after evidence in `remote-refs/<sha256>.t
 flowchart TD
     Read["Read impl_status"] --> Allowed{"Open, authorized and unpaused?"}
     Allowed -->|No| Stop["Stop and report why"]
-    Allowed -->|Yes| Human{"Remote hold or non-complete close?"}
-    Human -->|Yes| Operator["Stop for an operator decision"]
+    Allowed -->|Yes| Human{"Operator-only action selected?"}
+    Human -->|Plan hold| HoldPause["Request a pause and stop dispatch"]
+    HoldPause --> Operator["Wait for an operator decision"]
+    Human -->|Remote hold or non-complete close| Operator
     Human -->|No| Judge{"Other decision pending?"}
     Judge -->|Yes| Enabled
     Judge -->|No| Ready{"Mechanical action ready?"}
@@ -311,11 +333,11 @@ flowchart TD
     Cap -->|No| Session["Hand off to one headless decision session"]
     Session --> Read
 ```
-*Dispatcher decision flow: tracker state controls each round. A stop ends dispatch, not necessarily the build; remote attribution and non-complete closure stay with the operator.*
+*Dispatcher decision flow: tracker state controls each round. A plan hold requests a pause before dispatch exits; the operator answers the hold and explicitly unpauses before work resumes.*
 
 The mechanical calls are `route_wave` with explicit candidates and the assign/record pairs for lane iterations, attestations and wave merges. A routing proposal, an affected replan action, or a hint to fix the cause first is not mechanical. A paused run leads with `unpause_impl_run` and offers no mechanical actions, even though operators can still record. Dispatch handles decisions before routine work, with operator-only decisions taking precedence. Otherwise it takes one ready action and re-reads status; without a ready action, a vanished worker goes to decision handling rather than an endless wait. Assignments return commands; the dispatcher launches detached workers, waits on their process/output evidence, and records against the same assignment. Restarting dispatch can wait for or record an assignment that a previous dispatcher or interactive session already launched. `--dry-run` previews without writes, `--once` takes a bounded mechanical tick without a decider, and `--no-decider` hands decisions back to a session. `--max-actions` bounds mechanical calls, not how long an already detached worker can run.
 
-By default a decision starts a **paid** `claude -p` session in the repo or workspace. It loads this checkout's plugin and uses the same state directory. It can drive a gate (including foreground gate reviewers, reconciliation and recording), replan, recover a vanished worker or transient merge, make a routing proposal, or close as `complete`. The dispatcher makes no tracker calls while the session runs; after it exits, it can launch newly assigned build workers the session left unstarted, provided dispatch is still authorized and unpaused. A remote hold, a non-`complete` close, an existing pause, revoked authorization, or the session cap stops dispatch rather than going to the decider. The skill also tells the decider to pause instead of waiving checks, forcing a held gate or changing caps. Those instructions and CLI denials are guardrails, **not a shell sandbox**.
+By default a decision starts a **paid** `claude -p` session in the repo or workspace. It loads this checkout's plugin and uses the same state directory. It can drive a gate (including foreground gate reviewers, reconciliation and recording), replan, recover a vanished worker or transient merge, make a routing proposal, or close as `complete`. The dispatcher makes no tracker calls while the session runs; after it exits, it can launch newly assigned build workers the session left unstarted, provided dispatch is still authorized and unpaused. A remote hold, lane plan hold, non-`complete` close, existing pause, revoked authorization, or session cap stops dispatch rather than going to the decider. The default decider also explicitly denies `answer_plan_hold`. The skill also tells the decider to pause instead of waiving checks, forcing a held gate or changing caps. Those instructions and CLI denials are guardrails, **not a shell sandbox**.
 
 Inspect `dispatch-stop.json`, `dispatch.log`, and `decider-<n>.prompt.md` / `decider-<n>.log` beside the run output. Exit `3` means unauthorized; `2` indicates error or no progress; `0` can mean a normal stop with work still pending. An unchanged `next_actions` after a mechanical call exits `2`; this alone does not pause the build. Two consecutive decider sessions leaving the same decision pending make dispatch request `pause_impl_run` and exit `2`; partial gate work, failure or timeout can count as no progress. Check `impl_status.pause` rather than assuming the pause succeeded. Diagnose the log, continue manually or unpause and restart. The default cap is 30 sessions per run (numbered logs carry the count across restarts), with 3600 seconds per session and an optional per-session `--decider-budget-usd` for the default command. There is no whole-run spending cap; gate reviewers cost separately. `--decider` or `SPEC_RALPH_DECIDER` can replace the command. On timeout or dispatcher stop, cleanup targets the decider's process tree, including its process group and identifiable tagged orphans, not separately launched build workers. On normal session exit it also cleans up leftover session processes before dispatch continues.
 
@@ -349,11 +371,11 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-32 | Exact `Builds on:` matching can refuse a directory only implied by a dependency's `Files:`, a `path:line` citation or bold `nothing (new)`. Cite the actual backticked file or use plain `nothing (new)`; preview and get the corrected plan approved. |
 | KI-35, KI-37 | Malformed `Files:` text can still influence stored routing or tamper declarations despite a warning. A long single step line can be dropped by whole-line clipping, leaving little prose in a prompt. Use valid repo-relative paths, wrap long prose, and preview before approving. |
 | KI-38 | A comment immediately after `)` can trigger the `tlc-check.sh` refusal despite being a comment. Put it on its own line or remove it; move real property checks to `spec-guard`. |
-| KI-42 (fixed) | If host checks pass but a claim check fails or times out in the approved environment and produces a qualifying blocked receipt, `record_lane_iteration` records a failed iteration, not a pass. Read `container_failures` and follow `impl_status` to the next iteration or routing at the cap. A failed deployment start, thrown check, or missing, mismatched or contradicted receipt still prevents recording: fix the blocker and retry recording. The old relaunch-and-reset workaround is not the current recovery path. A refusal before a qualifying receipt still consumes no iteration; repeatedly relaunching the executor does not fix that infrastructure blocker. See the [failed-iteration regression](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs). |
+| [KI-42 (fixed)](../../.claude/specs/harness-realign.known-issues.md#L48) | If host checks pass but a claim check fails or times out in the approved environment and produces a qualifying blocked receipt, `record_lane_iteration` records a failed iteration, not a pass. Read `container_failures` and follow `impl_status` to the next iteration or routing at the cap. A failed deployment start, thrown check, or missing, mismatched or contradicted receipt still prevents recording: fix the blocker and retry recording. The old relaunch-and-reset workaround is not the current recovery path. A refusal before a qualifying receipt still consumes no iteration; repeatedly relaunching the executor does not fix that infrastructure blocker. See the [failed-iteration regression](../../plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs). |
 | KI-47 | The generated rules-2 `## Proof` section lists reasons in a separate `Not shown locally:` block and uses `-`, not the plan-format example's `n/a`, in the revision column for an unproved criterion. Distinguish an explicit “not shown locally” reason from “no proof recorded”; read the actual receipt and revision rather than inferring failure from the layout. |
 | KI-49 | Handover moves reproductions to a replacement task but can keep duplicate files; handing one to a task already done does not guarantee it ran. Check the Reproductions section and make sure the intended regression is a verified merge check before relying on it. |
 | KI-52 | Manifest and marketplace text still advertise property pins, which rules-2 build plans reject. The current live OrbStack fixture also checks that a receipt under `AC-1` cannot settle a different gate finding; this part of the historical labeling caveat no longer applies. |
-| KI-53 (fixed) | Recognized Node reports with zero executed tests are refused regardless of check tag, including `static_assertion`. A direct `node --test unit` file-only result also counts as zero even when `unit` has no extension. The [regression tests](../../plugins/spec-workflow/review-tracker/test/zero-test-node-report.test.mjs) cover both spec and TAP reporters and a positive extensionless control. If a check reports a non-run, verify the selected files and name filters and rerun the actual tests; exit 0 is not evidence of execution. |
+| [KI-53 (fixed)](../../.claude/specs/harness-realign.known-issues.md#L59) | Recognized Node reports with zero executed tests are refused regardless of check tag, including `static_assertion`. A direct `node --test unit` file-only result also counts as zero even when `unit` has no extension. The [regression tests](../../plugins/spec-workflow/review-tracker/test/zero-test-node-report.test.mjs) cover both spec and TAP reporters and a positive extensionless control. If a check reports a non-run, verify the selected files and name filters and rerun the actual tests; exit 0 is not evidence of execution. |
 | KI-54 | A genuine top-level Node TAP test titled like an absolute path (e.g. `/api/users`) can be treated as a file entry and wrongly refused. Rename the test title so it isn't a bare path. |
 
 **Historical entries now covered or narrowed.** KI-3's substring refusal is replaced by a checker-name boundary match (KI-38 remains). KI-13 canonicalizes secret paths and KI-18 requires `base_branch`. KI-23 remains open: ordinary lanes place secrets on a fresh worktree or iteration one, not on every later preparation (the checks-only path does place them). If a later iteration loses an unignored secret, inspect the ignore rules and the declared source path in the checkout without reading the secret; keep the file out of commits. For KI-14, build approval/preflight and the approval CLI now share the approval-directory resolver even on direct launch; the direct server's default **run index** directory still differs from the launcher, so explicitly align `REVIEW_TRACKER_STATE_DIR` when switching entrypoints. KI-50's untagged npm wrapper is inferred from recognized Node report output and the tested file-only TAP shape is refused. The ledger marks KI-29 (workspace gate environment hash), KI-30 (missing-proof report), KI-31 (invalid `Files:` warning rather than refusal), KI-40 (legacy resume test), KI-41 (test paths) and KI-51 (all rows sharing a reproduction command become strict) fixed. The old tracker reliability notes about *no* reproduction handover or *no* merge executed-count check are superseded; KI-2, KI-49 and KI-53 describe narrower limits.

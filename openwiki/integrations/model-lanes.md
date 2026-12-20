@@ -1,12 +1,16 @@
 ---
 type: runtime integration
-title: Model Lanes
+title: Model Lanes and Client Integration
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
+  - id: openwiki-source-f43d03e445db7bb07cb7db79
+    resource: repo://plugins/spec-workflow/codex.mcp.json
+  - id: openwiki-source-861d0e9a3bfeba063d9c5641
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-246cfc81e6d6d16d1827763a
@@ -67,6 +71,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
   - id: openwiki-source-220f6d648724669c0d640cf0
     resource: repo://plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs
+  - id: openwiki-source-d0f3cb286fb4dd0f0357707b
+    resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
   - id: openwiki-source-19d1b74904cb305ae2a76b82
     resource: repo://plugins/spec-workflow/review-tracker/test/companion-core.test.mjs
   - id: openwiki-source-59d301d409cd52bc06679d45
@@ -75,6 +81,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs
   - id: openwiki-source-7ebe262c9641ac6a4432fb79
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs
+  - id: openwiki-source-413f5baab18294cafd80e713
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
+  - id: openwiki-source-f72f8b88de4bc24e57281e8f
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
+  - id: openwiki-source-21827d0fd8c9bf6153b336e6
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs
+  - id: openwiki-source-5bff1f4a446780428253b987
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
   - id: openwiki-source-ffa20dfc526d6a39887fafa6
     resource: repo://plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs
   - id: openwiki-source-efe3d98484068c7f33f22221
@@ -89,11 +103,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/test-rex.sh
   - id: openwiki-source-ccb47191a10a438cc1e81cf8
     resource: repo://plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs
-  - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+  - id: openwiki-source-9d368a8b963b6bb564142af7
+    resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -134,6 +148,17 @@ sequenceDiagram
 
 When Codex hosts the attended workflow, it follows the stage skills, obtains operator approvals, and calls the tracker. A tracker-assigned Codex worker instead executes its lane prompt in a separate CLI invocation; its companion disables the local spec-workflow plugin in both headless and Rex launches. A separate Codex review can read independently, but it is still same-vendor if Codex authored the plan. Keep the configured roster and disclose that overlap in the brief. This is distinct from build attestation, where the tracker requires a different vendor from the executor. See [Codex runtime conventions](../../plugins/spec-workflow/references/codex-runtime.md).
 
+The [Codex MCP manifest](../../plugins/spec-workflow/codex.mcp.json) starts `review-tracker` and `orbstack` through the bundled launcher. In an attended session, check that the required tool schemas and server version are available before creating a run. If they are missing, check `/mcp` or `codex mcp list` in a fresh session with the plugin enabled. Claude skill metadata does not grant Codex tool permissions.
+
+## Which role produces which input?
+
+| Role | Launch and recording contract |
+| --- | --- |
+| Plan reviewer | `assign_task` returns a command to review the assigned plan revision. `record_result` ingests the answer and structured findings; voting lanes use `VERDICT`, while attack lanes do not vote. |
+| Build executor | `assign_lane_iteration` returns a runner command for a write-capable executor in the task worktree. `record_lane_iteration` consumes the runner’s `result.json`, not the model’s prose. |
+| Build attester | `assign_lane_attest` returns a read-only, cross-vendor review command bound to the task’s recorded branch head. `record_lane_attest` consumes the task’s `ATTEST` line and any required `FLAG` or `PLAN` lines. |
+| Wave gate reviewer | Uses `assign_task` and `record_result` like plan review, but reviews the gated build snapshot. Structured findings go to the gate ledger for reconciliation; this is not the task-level `ATTEST` or `PLAN` contract. |
+
 ## From assignment to result
 
 - **Resolve two things separately.** The tracker maps the lane ID (for example `claude-blind`) to its vendor and resolves the newest version directory under its bundled `companions/` root at assignment time. `REVIEW_TRACKER_COMPANION_ROOT` can redirect that lookup. The companion then launches the vendor executable by name on its inherited `PATH`, or uses `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `MUSE_BIN`, or `AGY_BIN`. Finding the script does not prove the CLI is installed or authenticated. Plan review checks selected primary and backup binaries on the login PATH before creating the run; the background launch environment must also resolve them. The build runner instead passes the run's saved `path_env` to executor and check processes.
@@ -143,6 +168,8 @@ When Codex hosts the attended workflow, it follows the stage skills, obtains ope
 - **Failover changes the roster, not the session.** A dead or violated lane gets one retry that cycle; a returned lane cannot be reassigned to shop for a verdict. After a second recorded failure, a configured backup takes the same role and lens and the primary stays out of later cycles. The caller still writes the backup prompt and launches its new assignment. Without a backup, moving the lens in-session loses independent coverage. See [Recovery](../operations/recovery.md).
 
 ## Fixed settings and dynamic routing
+
+Use [spec-settings](../../plugins/spec-workflow/skills/spec-settings/SKILL.md) to change defaults for new runs: stage and role presets, routing mode, effort ladders, and tier ceiling. It validates local settings without calling the tracker or a model. The stage clients pass those defaults when creating a run unless the operator overrides them for that run; changing the local settings does not rewrite existing runs.
 
 **Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. Build role overrides and the visual, light, and decider presets have their own resolution rules. Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-5`; set `executor_advisor_model` to `null` to disable it.
 
@@ -232,6 +259,39 @@ On a gate with an approved deployment, the default prompt for an adopted finding
 
 In [Build Waves](../workflows/build-waves.md), `assign_lane_iteration` dispatches `lane-iter.mjs`. Claude, Codex, and agy can execute builds; Grok and Muse can review or attest but are not build executors. The generated companion invocation uses `--full-access` so the executor can edit and use a shell in its worktree. Separately from the review `command` parameter, a nonempty `SPEC_RALPH_EXECUTOR_CMD` in the runner environment replaces the companion invocation with a shell command in the worktree. The runner supplies `SPEC_RALPH_PROMPT_FILE` and `SPEC_RALPH_ITER` to that command and still owns logging, cleanup, commits, and checks. Assignment metadata describes the selected settings, not what an override actually ran. The runner captures `executor.out` and `executor.err` and cleans up surviving executor processes before committing and running checks. For agy, an executor QA MCP config is staged in `.agents/mcp_config.json`: conflicting server definitions are refused, and cleanup removes the staged file or restores the original bytes. The runner sets `core.hooksPath` in the executor environment to the directory containing the `no-push` hook. For Codex it also passes the Git settings explicitly to the CLI's filtered shell environment. The hook rejects an ordinary push through that configuration. This is a guardrail, not a network or filesystem sandbox. The assignment’s `execution` metadata records the selected vendor, model, effort, and advisor; `model_source: companion_default` means the tracker did not pass a model ID. The tracker carries that assigned configuration into iteration history. It is not provider telemetry. `record_lane_iteration` validates the runner’s current `result.json`, including the iteration number and branch head, rather than inferring a result from `executor.out` or from the executor’s exit code alone. Build attestation is a separate read-only assignment against the recorded lane head: `assign_lane_attest` returns its own command and output path, and `record_lane_attest` parses the verdict from that output. Both assignment and recording require a vendor different from the executor's; a changed head requires reassignment. Routing can tune the attester's model and effort, not relax that independence requirement.
 
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator
+    participant T as Tracker
+    participant R as Iteration runner
+    participant E as Executor companion
+    participant A as Attester companion
+    O->>T: assign_lane_iteration
+    T-->>O: Runner command
+    O->>R: Launch in task worktree
+    R->>E: Run write-capable executor
+    E-->>R: Exit status and logs
+    R->>R: Record commit and check results
+    O->>T: record_lane_iteration reads result.json
+    opt Iteration is ready for attestation
+        O->>T: assign_lane_attest
+        T-->>O: Read-only command bound to lane head
+        O->>A: Launch cross-vendor attester
+        A-->>O: Attestation output file
+        O->>T: record_lane_attest reads answer and checks head
+    end
+```
+*Figure: The runner receipt and the attester answer are separate tracker inputs tied to the build lane.*
+
+### Plan adherence is a build-run contract
+
+On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer holds the lane for an operator, even if the task verdict is `FIXED`. Use `answer_plan_hold` to send the task back to the plan, accept the deviation and apply the held outcome, or return the task. `--auto` cannot answer the hold.
+
+The flag also controls two distinct uses of `EDGE`:
+
+- **Task attestation:** An otherwise eligible `REPRO` block rated `EDGE` is filed as an operator note, not a check, even if it cites `STAKES` or citation enforcement is off.
+- **Wave gate review:** The gate inherits the build’s flag. A structured `EDGE` finding scoped to stakes may be reconciled as a MINOR known issue with `downgrade_evidence` instead of holding the gate. Keep the original lane report intact. A gate defect is never `EDGE` and does not qualify. This exception is not a general rule for plan reviews or unflagged builds.
+
 **Distinguish a refused receipt from a recorded failure.** If `result.json` is missing, stale, malformed, or does not match the lane branch, the tracker refuses to record it. A receipt carrying a runner error directs the operator to `reset_lane` and re-dispatch. With a valid receipt, a nonzero executor exit alone does not fail an iteration. On a non-conflict lane whose diff is already nonempty, however, making no new commit fails the iteration even when checks pass: those checks only retested an earlier change. A passing iteration with an entirely empty diff returns the task to routing instead of sending nothing to attestation. Other failed iterations normally go back to `checking` below the cap or return to routing at the cap; two consecutive empty-diff iterations with failing checks return early.
 
 `record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head. If it remains unanswered, the tracker records the omission and downgrades `FIXED` to `PARTIAL` when the task has an agreed review rule or the run uses `monotonic_gate`. Runnable checks and tamper checks are separate.
@@ -255,6 +315,8 @@ Routing decisions and wrapper diagnostics describe what the tracker selected and
 The reviewer funnel comes from episode evaluations, not from the lane's exit status, verdict, or routing decision. The analyzer measures recognition only among episodes with artifact exposure and an applicable recognition outcome. Evidence generation and adjudication each have their own applicable denominators. Exposure and false-positive remediation use all episodes with funnel data; an empty denominator yields `null`, not zero. See [Experiment Capture](../operations/experiment-capture.md) for the offline workflow.
 
 ## Tests for these boundaries
+
+- The opt-in [Codex plugin smoke test](../../plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs) checks skill discovery, both MCP servers, and recovery of the same tracker run in a fresh session. It also checks that the worker’s generated configuration hides the attended skills and servers. It does not start a model turn.
 
 - [Visual routing tests](../../plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs) cover Terra’s effort ladder, automatic cross-vendor attestation, screenshot-triggered visual review, and visual gate roster changes across waves.
 

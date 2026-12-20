@@ -5,12 +5,16 @@ description: How spec-flow derives the next stage from persisted artifacts and t
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.10.0
-    at: 2026-12-18T08:12:00.281Z
+    at: 2026-12-19T08:11:12.915Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
   - id: openwiki-source-f8f7485c982d16fb1dbda63a
     resource: repo://orca-plugin/test/worker.test.mjs
+  - id: openwiki-source-861d0e9a3bfeba063d9c5641
+    resource: repo://plugins/spec-workflow/references/codex-runtime.md
+  - id: openwiki-source-a2344b5bfe40624b6b651164
+    resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -31,8 +35,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/next-action-impl-run.test.mjs
   - id: openwiki-source-d540357698bc4fb1742df1a7
     resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
-  - id: openwiki-source-7aa5142f8c9d138df228dcd2
-    resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -51,7 +53,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -70,8 +72,15 @@ generated: { by: "openwiki/0.10.0", at: "2026-12-18T08:12:00.281Z" }
 
 ```mermaid
 flowchart TD
-    Idea["Idea"] -->|Interview Go| Interview["1 · Spec interview"]
-    Problem["Unexplained problem or production report"] -->|Deep dive Go| Trace["0 · Optional deep dive"]
+    Target["Resolve target and repo scope"] --> Options["Confirm options or log auto flags"]
+    Options -->|New idea and Go| Interview["1 · Spec interview"]
+    Options -->|Unexplained problem or production report and Go| Trace["0 · Optional deep dive"]
+    Options -->|Existing artifacts| Resume["Read artifacts and run tracker"]
+    Resume -->|Approved spec| PlanCheckpoint
+    Resume -->|Approved plan without an open build| Preview
+    Resume -->|Matching open build| BuildResume["Brief and checkpoint for resume"]
+    BuildResume -->|Go and live tracker actions| Build
+    Resume -->|Closed build and report| Brief
     Trace -->|Change needed| Interview
     Interview -->|Empty Project state| Interview
     Interview -->|Human spec approval| PlanCheckpoint["Planning checkpoint"]
@@ -88,7 +97,9 @@ flowchart TD
     Trial -->|Research base drift| Plan
     Trial -->|Other preflight blockers| Repair["Resolve failed items and rerun preflight"]
     Repair --> Trial
-    Trial -->|Matching unused pass| Build["Create build and run waves"]
+    Trial -->|Matching unused pass| Build["Create or resume build and run waves"]
+    Build -->|Lane held by plan adherence| PlanHold["Operator answers plan hold"]
+    PlanHold -->|Decision recorded and run unpaused if needed| Build
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
     Build -->|Any closed outcome| Brief["Final build brief"]
@@ -102,13 +113,15 @@ flowchart TD
     Issues -->|Matching production report| Trace
     Fix -->|Operator Go| Trace
     PullRequest["Another author's PR to review"] -->|Separate brief and Go| PRReview["PR review"]
-    PRReview -->|Follow-up fix idea| Idea
+    PRReview -->|Follow-up fix idea| Target
 ```
-*Spec-flow derives each handoff from artifacts: Project state grounds planning, the preview checks readiness for build, and neither local delivery nor an optional guard is authorized by build Go.*
+*Spec-flow resolves scope and options before a stage checkpoint, resumes from persisted state, and keeps build Go separate from operator-only plan holds, delivery, and optional guards.*
 
 ## Find the next stage and ask for Go
 
-A plan path, spec path, or matching slug selects existing work. An unexplained problem, a known-issue report, or `--deep-dive` selects investigation; a new idea starts at the interview. With no argument, the flow lists specs and their derived stages. Reviewing someone else's pull request goes through the separate [`spec-pr-review` skill](pr-review.md), with its own brief and Go; its suggested follow-up fixes can return as ideas for a new spec.
+A `.plan.md` path selects the plan and its same-slug spec; a spec path or matching slug selects the spec. An unexplained problem, a report matching an open known issue, or `--deep-dive` selects investigation; a new idea starts at the interview. Explicit paths determine scope from their location, not the current directory. With no argument, the flow lists specs and their derived stages and asks which to take forward; inside a workspace it includes both workspace and current-repo specs. Reviewing someone else's pull request goes through the separate [`spec-pr-review` skill](pr-review.md), with its own brief and Go; its suggested follow-up fixes can return as ideas for a new spec. A PR the operator authored or wants changed is an idea to spec, or a problem to investigate if the cause is unknown.
+
+After resolving the target and repos, ask once per interactive invocation which applicable optional features to use, including on resume. Show command-line and saved selections as already on, let the operator turn them off, disclose costs, and ask for any values the selected options need. Choices can cover the review path, build caps, lanes and effort, or experiment capture. On resume, show settings fixed at run creation (such as the roster and experiment enrollment) without offering to change them; new picks apply to stages not yet started. New runs always enable the monotonic gate and plan adherence. Auto mode skips the options question, uses explicit and saved settings with defaults for the rest, and logs `[auto] Flags: …`. This selection is not stage Go; unattended authorization belongs at the build checkpoint.
 
 Read the artifacts and each run's own tracker before acting, including after a stage returns. Conversation history, `list_runs`, and workspace `state.json` are not authoritative substitutes. Common resume cases:
 
@@ -146,6 +159,12 @@ After spec approval, auto mode still prints the full brief and, at build handoff
 **Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, or optional guards. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, the wave cap, or two headless sessions in a row that leave the same decision pending.
 
 The [auto-mode tests](../../plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs) cover flag precedence and forwarding, capability checks, and tracker audit persistence. They also verify that enabling auto does not open a HELD gate or satisfy a blank `user_decision`.
+
+### A build Go cannot answer a plan hold
+
+A build attestation that reports `PLAN: DEVIATES`, or omits its plan stance twice, can put the lane in `held`. The task stays active, but the held lane blocks wave progress. Neither auto mode nor a paid headless decider can answer the hold. An unattended dispatcher pauses the run and stops without launching a decider for it.
+
+Use the live tracker’s `answer_plan_hold` action only after the operator chooses: `back_to_plan` sends the work back with plan guidance (or returns it at the iteration cap), `accept_deviation` records the exception and applies the held verdict, and `return_task` returns the work to routing. Record the operator’s reason and decision reference. Answering does not unpause a paused run; follow the tracker’s separate `unpause_impl_run` action. The final report includes the hold decisions. A build plan hold is distinct from a HELD plan-review gate before build creation.
 
 ## Establish the cause, then approve the change
 

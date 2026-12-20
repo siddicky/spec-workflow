@@ -4,8 +4,8 @@ title: Post-Build Property Guards
 description: How spec-guard checks operator-selected known issues with bounded TLA+ models, binds evidence to revisions, and withdraws credit when checks cannot be maintained.
 tags: [spec workflow, model checking, known issues, evidence]
 verified:
-  - by: openwiki/0.9.0
-    at: 2026-12-16T03:32:46.297Z
+  - by: openwiki/0.10.0
+    at: 2026-12-19T08:11:12.915Z
 sources:
   - id: openwiki-source-9c50fac38f8f3854f5e82803
     resource: repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md
@@ -43,10 +43,12 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-12-16T03:32:46.297Z" }
+generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
 ---
 
-`/spec-guard <slug>` is an optional stage after a build closes `complete`. The operator chooses known issues from `.claude/specs/<slug>.known-issues.md` using their IDs, triggers, and signals. Start only on direct request or on the operator’s Go through `spec-flow`. This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
+`/spec-guard <slug>` is an optional stage after the slug’s build closes `complete`. At that handoff, `spec-flow` lists open rows from `.claude/specs/<slug>.known-issues.md` as **deferred edge cases** (ID, trigger, and signal) and offers the guard stage. Being listed does not schedule a check: the stage starts only on direct request or on the operator’s Go through `spec-flow`, and the operator picks which known issues to check. Results go in `.claude/specs/<slug>.guards.md` and the selected rows’ Status cells.
+
+This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
 
 New [build plans](plan-review.md) cannot use property pins: the tracker refuses a `[property: ...]` pin, a `## Property files` section, or a build check command that names `tlc-check.sh`. The tracker checks the commands it would run, not plan prose or the bodies of project scripts. Use the post-build guard stage for model-checking evidence instead.
 
