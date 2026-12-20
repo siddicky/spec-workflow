@@ -159,6 +159,7 @@ test("a redirection touching its word, or a shell -c string, does not hide a sui
   refusedWith("timeout --signal TERM 60 ./test/run-all.sh", /run-all\.sh runs the whole suite/);
   refusedWith("nodejs --test", /no test file/);
   refusedWith("node --test a.test.mjs $(find . -name '*.test.mjs')", /command substitution/);
+  refusedWith("node --test a.test.mjs \\\n $(find . -name '*.test.mjs')", /command substitution/);
   refusedWith("bash --noprofile --norc -c 'node --test'", /no test file/);
   refusedWith("node --test>\"$log\"", /no test file/);
   refusedWith("node \\\n --test", /no test file/);

@@ -103,11 +103,12 @@ function words(segment) {
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
+  // a backslash before a newline continues the line: the two lines are one command
+  command = command.replaceAll("\\\n", " ");
   // a command substitution among the test runner's arguments can supply any list of files: it is never a named file
   if (/(?:^|[\s(/])node(?:js)?\s[^;&|\n]*--test\b[^;&|\n]*(?:\$\(|`)/.test(command)) return "node --test takes its file list from a command substitution";
   // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not
-  // a backslash before a newline continues the line: the two lines are one command
-  for (const raw of command.replaceAll("\\\n", " ").split(/\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&])/)) {
+  for (const raw of command.split(/\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&])/)) {
     const segment = raw.trim();
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
