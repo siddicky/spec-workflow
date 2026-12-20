@@ -1,0 +1,553 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import {
+  initContractEnv,
+  makeRepo,
+  installFakeDocker,
+  createNewRulesBuild,
+  execRules,
+  runtimeFor,
+  drivers,
+  read,
+  write,
+  refused,
+  receiptsOf,
+  specText,
+  contractPlanText,
+  outsideRunner,
+  runShellOutsideRunner,
+} from "./helpers/contract-fixture.mjs";
+
+const { root, stateDir } = initContractEnv("rt-evidence-build-");
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+const { tools } = await import("../server/review-tracker.mjs");
+const D = drivers(tools);
+const call = D.call;
+
+let seq = 0;
+function freshDir(label) {
+  const dir = path.join(root, `${label}-${++seq}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+const iterateOutside = (run, taskId, executor) => outsideRunner(() => D.iterate(run, taskId, executor));
+const mergeOutside = (run) => outsideRunner(() => D.merge(run));
+const retryVerificationOutside = async (run) => {
+  const retried = await call("retry_wave_verification", { run_id: run.run_id });
+  runShellOutsideRunner(retried.command);
+  return call("record_wave_merge", { run_id: run.run_id });
+};
+
+function assumptionsSection(registry) {
+  const body = Object.entries(registry)
+    .map(([id, entry]) => [`${id}:`, ...Object.entries(entry).map(([k, v]) => `  ${k}: ${JSON.stringify(v)}`)].join("\n"))
+    .join("\n");
+  return `\n## Assumptions\n\n\`\`\`assumptions\n${body}\n\`\`\`\n`;
+}
+
+async function newBuild(label, { steps, acs, pins = [], contracts, registry = null, files = {}, verification = [], claims, runtime }) {
+  const dir = freshDir(label);
+  const allClaims = claims ?? [...acs.map((a) => a.ac), ...pins.map((p) => p.split(" ")[0])];
+  installFakeDocker(dir, { exec: execRules(allClaims) });
+  const repo = makeRepo(dir, "repo", { stateDir, files });
+  const plan = path.join(dir, "build.plan.md");
+  write(plan, contractPlanText({ steps, acs, pins, verification }));
+  if (contracts) write(path.join(dir, "build.md"), specText(contracts) + (registry ? assumptionsSection(registry) : ""));
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime: runtime ?? runtimeFor(allClaims) });
+  return { dir, repo, run, plan, claims: allClaims };
+}
+
+async function landWave(run, lanes, { gate = true } = {}) {
+  await call("route_wave", { run_id: run.run_id, candidates: lanes.map(([task]) => ({ task_id: task })) });
+  for (const [task, executor, stance = "FIXED"] of lanes) {
+    const it = await iterateOutside(run, task, executor);
+    assert.equal(it.rec.lane_status, "attesting", JSON.stringify(it.rec));
+    await D.attest(run, it.lane.lane_id, task, stance);
+  }
+  const merged = await mergeOutside(run);
+  if (gate) D.gateOpen(run);
+  return merged;
+}
+
+const status = (run) => call("impl_status", { run_id: run.run_id });
+const obligation = (st, id) => st.contract_obligations.find((o) => o.id === id);
+const withoutRowsFor = (merge, cmd) => {
+  for (const key of ["verification", "merge_checks", "local_checks"]) merge[key] = (merge[key] ?? []).filter((r) => r.cmd !== cmd);
+};
+function editState(run, edit) {
+  const st = read(run.state_file);
+  edit(st);
+  write(run.state_file, st);
+  return st;
+}
+const exported = (a) => ({ id: a.id, claim: a.claim, status: a.status, evidence: a.evidence, affects: a.affects });
+
+const FLAG_CHECK = "node -e \"process.exit(require('fs').readFileSync('flag.txt','utf8').trim()==='ok'?0:1)\"";
+const FLAG_CLAIM = "flag.txt reads ok on the merged head";
+
+function flagBuild(label, { ac1Assumes = ["A-1"], ac2Assumes = ["A-2"] } = {}) {
+  return newBuild(label, {
+    steps: [
+      { n: 1, files: ["flag.txt"] },
+      { n: 2, depends: [1], files: ["src/b.mjs"] },
+    ],
+    acs: [
+      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f flag.txt" },
+      { ac: "AC-2", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+    ],
+    pins: ["P-1.1 [AC-1.E1] flag.txt exists", "P-2.1 [AC-2.E1] src/b.mjs exists"],
+    contracts: [
+      { ac: "AC-1", contract: { ensures: { E1: "flag.txt exists" }, assumes: ac1Assumes } },
+      { ac: "AC-2", contract: { ensures: { E1: "src/b.mjs exists" }, assumes: ac2Assumes } },
+    ],
+    registry: { "A-1": { claim: FLAG_CLAIM, check: FLAG_CHECK }, "A-2": { claim: "the host clock is monotonic" } },
+  });
+}
+
+let flagged = null;
+async function flaggedBuildAfterWave2() {
+  if (flagged) return flagged;
+  const ctx = await flagBuild("p21");
+  const m1 = await landWave(ctx.run, [["T-1", "echo ok > flag.txt"]]);
+  const afterWave1 = await status(ctx.run);
+  const m2 = await landWave(ctx.run, [["T-2", "mkdir -p src && echo b > src/b.mjs && echo bad > flag.txt"]]);
+  const afterWave2 = await status(ctx.run);
+  flagged = { ...ctx, m1, m2, afterWave1, afterWave2 };
+  return flagged;
+}
+
+test("P-2.1 assumption statuses come from the check run at every wave merge", async () => {
+  const { run, m1, m2, afterWave1, afterWave2 } = await flaggedBuildAfterWave2();
+
+  const a1 = afterWave1.assumptions.find((a) => a.id === "A-1");
+  assert.deepEqual(exported(a1), {
+    id: "A-1",
+    claim: FLAG_CLAIM,
+    status: "validated",
+    evidence: [{ wave: 1, head_sha: m1.head_sha, cmd: FLAG_CHECK, exit: 0 }],
+    affects: ["AC-1.E1"],
+  });
+
+  const a1Later = afterWave2.assumptions.find((a) => a.id === "A-1");
+  assert.equal(a1Later.status, "violated");
+  assert.equal(a1Later.evidence.length, 1);
+  assert.equal(a1Later.evidence[0].wave, 2);
+  assert.equal(a1Later.evidence[0].head_sha, m2.head_sha);
+  assert.notEqual(a1Later.evidence[0].exit, 0);
+  const wave2Rows = read(run.state_file).waves[1].merge.assumption_checks;
+  assert.deepEqual(wave2Rows.map((r) => [r.assumption, r.cmd]), [["A-1", FLAG_CHECK]]);
+
+  const a2 = afterWave2.assumptions.find((a) => a.id === "A-2");
+  assert.equal(a2.status, "unverified");
+  assert.equal(a2.reason, "no check");
+  assert.deepEqual(a2.affects, ["AC-2.E1"]);
+});
+
+test("P-3.1 a violated assumption blocks the obligations that assume it and refuses complete; an unverified one does not", async () => {
+  const { run, afterWave2 } = await flaggedBuildAfterWave2();
+  const ac1 = obligation(afterWave2, "AC-1.E1");
+  assert.equal(ac1.status, "blocked");
+  assert.equal(ac1.reason, "assumption A-1 violated");
+  assert.equal(obligation(afterWave2, "AC-2.E1").status, "satisfied");
+  const err = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
+  assert.match(err, /contract obligations outstanding: /);
+  assert.match(err, /AC-1\.E1 \(blocked\)/);
+
+  const other = await flagBuild("p31-unverified", { ac1Assumes: ["A-2"], ac2Assumes: [] });
+  await landWave(other.run, [["T-1", "echo ok > flag.txt"]]);
+  await landWave(other.run, [["T-2", "mkdir -p src && echo b > src/b.mjs && echo bad > flag.txt"]]);
+  const st = await status(other.run);
+  assert.equal(st.assumptions.find((a) => a.id === "A-1").status, "violated");
+  assert.equal(st.assumptions.find((a) => a.id === "A-2").status, "unverified");
+  assert.equal(obligation(st, "AC-1.E1").status, "satisfied");
+  const closed = await call("close_impl_run", { run_id: other.run.run_id, outcome: "complete" });
+  assert.equal(closed.outcome, "complete");
+});
+
+test("P-8.4 the report sorts every obligation into one evidence class and assumptions.json is written beside it", async () => {
+  const { run } = await flaggedBuildAfterWave2();
+  await call("close_impl_run", { run_id: run.run_id, outcome: "aborted", reason: "assumption A-1 violated" });
+  const st = await status(run);
+  const reportDir = path.join(read(run.state_file).repo, ".spec-ralph");
+  const report = fs.readFileSync(path.join(reportDir, "report.md"), "utf8");
+  const obligationsAt = report.indexOf("## Contract obligations");
+  const classesAt = report.indexOf("## Evidence by class");
+  assert.ok(obligationsAt >= 0 && classesAt > obligationsAt);
+  const section = report.slice(classesAt).split(/\n## /)[0];
+  for (const o of st.contract_obligations) {
+    const primary = section.split("\n").filter((line) => line.startsWith(`- ${o.id} (`) || line.startsWith(`- ${o.id}: `));
+    assert.equal(primary.length, 1, `${o.id} in ${section}`);
+  }
+
+  const exportFile = read(path.join(reportDir, "assumptions.json"));
+  assert.equal(exportFile.revision, st.integration_head);
+  assert.deepEqual(exportFile.assumptions, st.assumptions.map(exported));
+
+  const dir = freshDir("p84-nospec");
+  installFakeDocker(dir, { exec: execRules(["AC-1"]) });
+  const repo = makeRepo(dir, "repo", { stateDir });
+  const plan = path.join(dir, "nospec.plan.md");
+  write(
+    plan,
+    contractPlanText({
+      steps: [{ n: 1, files: ["src/a.mjs"] }],
+      acs: [{ ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs" }],
+    }),
+  );
+  const bare = await createNewRulesBuild(tools, dir, { repo, plan, runtime: runtimeFor(["AC-1"]) });
+  await call("close_impl_run", { run_id: bare.run_id, outcome: "aborted", reason: "fixture" });
+  assert.deepEqual(read(path.join(repo, ".spec-ralph", "assumptions.json")).assumptions, []);
+  const bareReport = fs.readFileSync(path.join(repo, ".spec-ralph", "report.md"), "utf8");
+  const bareSection = bareReport.slice(bareReport.indexOf("## Evidence by class")).split(/\n## /)[0];
+  const bodies = bareSection.split(/\n### /).slice(1).map((part) => part.split("\n").slice(1).join("\n").trim());
+  assert.deepEqual(bodies, ["none", "none", "none (spec-guard evidence is not part of the build report)", "none", "none", "none"]);
+});
+
+test("P-2.2 a run opened before the registry existed resumes and reports its assumption ids undefined", async () => {
+  const ctx = await newBuild("p22", {
+    steps: [{ n: 1, files: ["src/a.mjs"] }],
+    acs: [{ ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs" }],
+    pins: ["P-1.1 [AC-1.E1] src/a.mjs exists"],
+    contracts: [{ ac: "AC-1", contract: { ensures: { E1: "src/a.mjs exists" }, assumes: ["A-1", "A-3"] } }],
+  });
+  editState(ctx.run, (st) => {
+    delete st.contract.assumptions;
+    delete st.contract.assumptions_sha256;
+  });
+  const resumed = await call("create_impl_run", {
+    plan_path: ctx.plan,
+    repo: ctx.repo,
+    path_env: process.env.PATH,
+    qa_mcp_servers: { playwright: null },
+    runtime: runtimeFor(ctx.claims),
+  });
+  assert.equal(resumed.resumed, true);
+  const st = await status(ctx.run);
+  assert.deepEqual(st.assumptions.map((a) => [a.id, a.status, a.claim]), [["A-1", "undefined", null], ["A-3", "undefined", null]]);
+});
+
+test("P-5.7 machine evidence carries past merges that did not touch its dependency set and goes stale when one does", async () => {
+  const cmd1 = "test -f src/a.mjs";
+  const ctx = await newBuild("p57", {
+    steps: [
+      { n: 1, files: ["src/a.mjs"] },
+      { n: 2, depends: [1], files: ["src/b.mjs"] },
+      { n: 3, depends: [2], files: ["src/a.mjs"] },
+    ],
+    acs: [
+      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: cmd1 },
+      { ac: "AC-2", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+      { ac: "AC-3", step: 3, tag: "[static_assertion] [new]", cmd: "grep -q three src/a.mjs" },
+    ],
+    pins: ["P-1.1 [AC-1.E1] a exists", "P-2.1 [AC-2.E1] b exists", "P-3.1 [AC-3.E1] a says three"],
+    contracts: [
+      { ac: "AC-1", contract: { ensures: { E1: "src/a.mjs exists" } } },
+      { ac: "AC-2", contract: { ensures: { E1: "src/b.mjs exists" } } },
+      { ac: "AC-3", contract: { ensures: { E1: "src/a.mjs says three" } } },
+    ],
+  });
+  const m1 = await landWave(ctx.run, [["T-1", "mkdir -p src && echo one > src/a.mjs"]]);
+  await landWave(ctx.run, [["T-2", "mkdir -p src && echo b > src/b.mjs"]]);
+  const st2 = editState(ctx.run, (st) => withoutRowsFor(st.waves[1].merge, cmd1));
+
+  const carried = obligation(await status(ctx.run), "AC-1.E1");
+  assert.equal(carried.status, "satisfied");
+  assert.equal(carried.evidence_class, "machine");
+  assert.equal(carried.revision, m1.head_sha);
+  assert.equal(carried.carried, true);
+
+  const changedPaths = st2.waves[1].merge.changed_paths;
+  editState(ctx.run, (st) => delete st.waves[1].merge.changed_paths);
+  const fallback = obligation(await status(ctx.run), "AC-1.E1");
+  assert.equal(fallback.status, "stale");
+  assert.equal(fallback.revision, m1.head_sha);
+  assert.match(fallback.head_rule, /recorded no changed paths/);
+  editState(ctx.run, (st) => (st.waves[1].merge.changed_paths = changedPaths));
+
+  await landWave(ctx.run, [["T-3", "echo three > src/a.mjs"]]);
+  editState(ctx.run, (st) => withoutRowsFor(st.waves[2].merge, cmd1));
+  const stale = obligation(await status(ctx.run), "AC-1.E1");
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.revision, m1.head_sha);
+  const wave3 = stale.invalidated_by.find((e) => e.wave === 3);
+  assert.ok(wave3 && wave3.paths.includes("src/a.mjs"), JSON.stringify(stale.invalidated_by));
+});
+
+const CHECK_DATA_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "const arg = process.argv[2];",
+  "const file = fs.statSync(arg).isDirectory() ? path.join(arg, 'data.json') : arg;",
+  "JSON.parse(fs.readFileSync(file, 'utf8'));",
+  "",
+].join("\n");
+
+async function operandBuild(label, { check, scriptPath, step2Executor }) {
+  const ctx = await newBuild(label, {
+    files: { "fixtures/data.json": "{\"v\": 1}\n" },
+    steps: [
+      { n: 1, files: [scriptPath] },
+      { n: 2, depends: [1], files: ["src/b.mjs"] },
+    ],
+    acs: [
+      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: check },
+      { ac: "AC-2", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+    ],
+    pins: ["P-1.1 [AC-1.E1] the data reads", "P-2.1 [AC-2.E1] b exists"],
+    contracts: [
+      { ac: "AC-1", contract: { ensures: { E1: "the fixture data parses" } } },
+      { ac: "AC-2", contract: { ensures: { E1: "src/b.mjs exists" } } },
+    ],
+  });
+  const script = Buffer.from(CHECK_DATA_SCRIPT).toString("base64");
+  const m1 = await landWave(ctx.run, [["T-1", `mkdir -p "$(dirname ${scriptPath})" && echo ${script} | base64 -d > ${scriptPath}`]]);
+  await landWave(ctx.run, [["T-2", `mkdir -p src && echo b > src/b.mjs && ${step2Executor}`]]);
+  editState(ctx.run, (st) => withoutRowsFor(st.waves[1].merge, check));
+  return { ...ctx, m1, ob: obligation(await status(ctx.run), "AC-1.E1") };
+}
+
+test("P-5.8 a checker's explicit file operands join the dependency set", async () => {
+  const rewriteData = "mkdir -p fixtures && echo '{\"v\": 2}' > fixtures/data.json";
+  const file = await operandBuild("p58-file", {
+    check: "node test/check-data.mjs fixtures/data.json",
+    scriptPath: "test/check-data.mjs",
+    step2Executor: rewriteData,
+  });
+  assert.ok(file.ob.dependency_set.includes("fixtures/data.json"));
+  assert.equal(file.ob.status, "stale");
+  assert.equal(file.ob.revision, file.m1.head_sha);
+  assert.deepEqual(file.ob.invalidated_by, [{ wave: 2, paths: ["fixtures/data.json"] }]);
+
+  const dirOperand = await operandBuild("p58-dir", {
+    check: "node test/check-data.mjs ./fixtures",
+    scriptPath: "test/check-data.mjs",
+    step2Executor: rewriteData,
+  });
+  assert.ok(dirOperand.ob.dependency_set.includes("fixtures/"));
+  assert.equal(dirOperand.ob.status, "stale");
+  assert.deepEqual(dirOperand.ob.invalidated_by, [{ wave: 2, paths: ["fixtures/data.json"] }]);
+
+  const untouched = await operandBuild("p58-docs", {
+    check: "node test/check-data.mjs fixtures/data.json",
+    scriptPath: "test/check-data.mjs",
+    step2Executor: "mkdir -p docs && echo x > docs/x.md",
+  });
+  assert.equal(untouched.ob.status, "satisfied");
+  assert.equal(untouched.ob.carried, true);
+  assert.equal(untouched.ob.revision, untouched.m1.head_sha);
+
+  const program = await operandBuild("p58-bin", {
+    check: "node bin/check fixtures/data.json",
+    scriptPath: "bin/check",
+    step2Executor: "echo '// changed' >> bin/check",
+  });
+  assert.ok(program.ob.dependency_set.includes("bin/check"));
+  assert.ok(program.ob.dependency_set.includes("bin/check/"));
+  assert.equal(program.ob.status, "stale");
+  assert.ok(program.ob.invalidated_by.some((e) => e.wave === 2 && e.paths.includes("bin/check")), JSON.stringify(program.ob.invalidated_by));
+});
+
+const PROBE = { service: "web", argv: ["node", "scripts/probe.mjs", "fixtures/r.json"], expected: "probe: ok", observation: "the probe reads the fixture" };
+
+async function receiptBuild(label, step2Executor) {
+  const claims = ["AC-1", "AC-2", "P-1.1", "P-2.1"];
+  const dir = freshDir(label);
+  installFakeDocker(dir, { exec: [...execRules(claims), { when: "node scripts/probe.mjs fixtures/r.json", stdout: "probe: ok\n" }] });
+  const repo = makeRepo(dir, "repo", { stateDir, files: { "fixtures/r.json": "{}\n" } });
+  const plan = path.join(dir, "build.plan.md");
+  write(
+    plan,
+    contractPlanText({
+      steps: [
+        { n: 1, files: ["scripts/probe.mjs"] },
+        { n: 2, depends: [1], files: ["src/b.mjs"] },
+      ],
+      acs: [
+        { ac: "AC-2", step: 1, tag: "[static_assertion] [new]", cmd: "test -f scripts/probe.mjs" },
+        { ac: "AC-1", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+      ],
+      pins: ["P-1.1 [AC-1.E1] b exists", "P-2.1 [AC-2.E1] the probe answers"],
+    }),
+  );
+  write(
+    path.join(dir, "build.md"),
+    specText([
+      { ac: "AC-1", contract: { ensures: { E1: "src/b.mjs exists" } } },
+      { ac: "AC-2", contract: { ensures: { E1: "the probe answers" } } },
+    ]),
+  );
+  const runtime = runtimeFor(claims);
+  runtime.checks["AC-2"] = PROBE;
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime });
+  const m1 = await landWave(run, [["T-1", "mkdir -p scripts && echo 'console.log(1)' > scripts/probe.mjs"]]);
+  await landWave(run, [["T-2", `mkdir -p src && echo b > src/b.mjs && ${step2Executor}`]]);
+  const receiptDir = path.join(stateDir, "orbstack", run.run_id);
+  for (const r of receiptsOf(stateDir, run.run_id)) {
+    if (r.claim === "AC-2" && String(r.target).startsWith("merge:2")) fs.rmSync(path.join(receiptDir, `${r.evidence_id}.json`));
+  }
+  return { run, m1, ob: obligation(await status(run), "AC-2.E1") };
+}
+
+test("P-5.8 a receipt's procedure operands join the dependency set", async () => {
+  const touched = await receiptBuild("p58-receipt", "echo '{\"v\": 2}' > fixtures/r.json");
+  assert.ok(touched.ob.checker.includes("receipt:AC-2"));
+  assert.ok(touched.ob.dependency_set.includes("scripts/probe.mjs"));
+  assert.ok(touched.ob.dependency_set.includes("fixtures/r.json"));
+  assert.equal(touched.ob.status, "stale");
+  assert.equal(touched.ob.revision, touched.m1.head_sha);
+  assert.deepEqual(touched.ob.invalidated_by, [{ wave: 2, paths: ["fixtures/r.json"] }]);
+
+  const untouched = await receiptBuild("p58-receipt-docs", "mkdir -p docs && echo x > docs/x.md");
+  assert.equal(untouched.ob.status, "satisfied");
+  assert.equal(untouched.ob.carried, true);
+  assert.equal(untouched.ob.revision, untouched.m1.head_sha);
+});
+
+function reviewBuild(label, { step2Files = ["src/a.mjs"], ac2Cmd = "grep -q two src/a.mjs" } = {}) {
+  return newBuild(label, {
+    steps: [
+      { n: 1, files: ["src/a.mjs"] },
+      { n: 2, depends: [1], files: step2Files },
+    ],
+    acs: [
+      { ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs" },
+      { ac: "AC-2", step: 2, tag: "[static_assertion] [new]", cmd: ac2Cmd },
+    ],
+    pins: ["P-1.1 [AC-1.E1] a exists", "P-1.2 [AC-1.E2] a reads well", "P-2.1 [AC-2.E1] step 2 holds"],
+    contracts: [
+      { ac: "AC-1", contract: { ensures: { E1: "src/a.mjs exists", E2: "src/a.mjs reads well" }, verify: { E2: "review" } } },
+      { ac: "AC-2", contract: { ensures: { E1: "step 2 holds" } } },
+    ],
+  });
+}
+
+async function staleReviewBuild(label) {
+  const ctx = await reviewBuild(label);
+  await call("route_wave", { run_id: ctx.run.run_id, candidates: [{ task_id: "T-1" }] });
+  const it = await iterateOutside(ctx.run, "T-1", "mkdir -p src && echo one > src/a.mjs");
+  await D.attest(ctx.run, it.lane.lane_id, "T-1", "FIXED");
+  const beforeMerge = obligation(await status(ctx.run), "AC-1.E2");
+  const m1 = await mergeOutside(ctx.run);
+  D.gateOpen(ctx.run);
+  const afterMerge = obligation(await status(ctx.run), "AC-1.E2");
+  const m2 = await landWave(ctx.run, [["T-2", "echo two > src/a.mjs"]]);
+  return { ...ctx, m1, m2, beforeMerge, afterMerge, afterWave2: await status(ctx.run) };
+}
+
+test("P-6.2 a review judgment takes the landing merge's head and goes stale when a later merge touches its dependencies", async () => {
+  const ctx = await staleReviewBuild("p62");
+  assert.equal(ctx.beforeMerge.status, "pending");
+  assert.equal(ctx.beforeMerge.reason, "awaiting the merge that lands the attested lane");
+  assert.equal(ctx.afterMerge.status, "satisfied");
+  assert.equal(ctx.afterMerge.evidence_class, "reviewer_judgment");
+  assert.equal(ctx.afterMerge.revision, ctx.m1.head_sha);
+
+  const stale = obligation(ctx.afterWave2, "AC-1.E2");
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.evidence_class, "reviewer_judgment");
+  assert.equal(stale.revision, ctx.m1.head_sha);
+  assert.deepEqual(stale.invalidated_by, [{ wave: 2, paths: ["src/a.mjs"] }]);
+  assert.ok(
+    ctx.afterWave2.next.some((h) => h.includes("review obligation AC-1.E2 is stale: route a new task for AC-1")),
+    JSON.stringify(ctx.afterWave2.next),
+  );
+  assert.ok(!ctx.afterWave2.next_actions.some((a) => a.why.includes("review obligation AC-1.E2")));
+
+  const other = await reviewBuild("p62-untouched", { step2Files: ["src/b.mjs"], ac2Cmd: "test -f src/b.mjs" });
+  const m1 = await landWave(other.run, [["T-1", "mkdir -p src && echo one > src/a.mjs"]]);
+  await landWave(other.run, [["T-2", "mkdir -p src && echo b > src/b.mjs"]]);
+  const carried = obligation(await status(other.run), "AC-1.E2");
+  assert.equal(carried.status, "satisfied");
+  assert.equal(carried.evidence_class, "reviewer_judgment");
+  assert.equal(carried.revision, m1.head_sha);
+  assert.equal(carried.carried, true);
+});
+
+test("P-6.3 a review judgment over several tasks takes the latest landing, also through a verification retry", async () => {
+  const ctx = await newBuild("p63", {
+    steps: [
+      { n: 1, files: ["src/a.mjs"] },
+      { n: 2, depends: [1], files: ["src/b.mjs"] },
+    ],
+    acs: [
+      { ac: "AC-1", steps: [1, 2], tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs" },
+      { ac: "AC-2", step: 1, tag: "[static_assertion] [new]", cmd: "test -f src/a.mjs && test ! -f src/break.txt" },
+      { ac: "AC-3", step: 2, tag: "[static_assertion] [new]", cmd: "test -f src/b.mjs" },
+    ],
+    pins: ["P-1.1 [AC-1.E1] a exists", "P-1.2 [AC-1.E2] the work reads well", "P-2.1 [AC-2.E1] nothing breaks", "P-3.1 [AC-3.E1] b exists"],
+    contracts: [
+      { ac: "AC-1", contract: { ensures: { E1: "src/a.mjs exists", E2: "the work reads well" }, verify: { E2: "review" } } },
+      { ac: "AC-2", contract: { ensures: { E1: "nothing breaks" } } },
+      { ac: "AC-3", contract: { ensures: { E1: "src/b.mjs exists" } } },
+    ],
+  });
+  await landWave(ctx.run, [["T-1", "mkdir -p src && echo a > src/a.mjs"]]);
+  const m2 = await landWave(ctx.run, [["T-2", "mkdir -p src && echo b > src/b.mjs && echo x > src/break.txt"]], { gate: false });
+  assert.equal(m2.all_checks_passed, false);
+
+  const landed = obligation(await status(ctx.run), "AC-1.E2");
+  assert.equal(landed.status, "satisfied");
+  assert.equal(landed.revision, m2.head_sha);
+
+  const retried = await retryVerificationOutside(ctx.run);
+  assert.equal(retried.head_sha, m2.head_sha);
+  const wave2 = read(ctx.run.state_file).waves[1];
+  assert.deepEqual(wave2.merge.merged, []);
+  assert.deepEqual(wave2.merge.already, []);
+  assert.ok(wave2.verification_attempts[0].merge.merged.length > 0);
+  const afterRetry = obligation(await status(ctx.run), "AC-1.E2");
+  assert.equal(afterRetry.status, "satisfied");
+  assert.equal(afterRetry.revision, m2.head_sha);
+});
+
+async function rejudge(ctx, executor, { stance = null } = {}) {
+  const decision = { decision_ref: `re-judge ${ctx.run.run_id}`, reason: "AC-1.E2 went stale" };
+  const proposal = { new: { title: "Re-judge AC-1", ac_refs: ["AC-1"], rationale: "Re-judge the review clause of AC-1 on the current head.", operator_decision: decision } };
+  let routed = await call("route_wave", { run_id: ctx.run.run_id, candidates: [proposal] });
+  const task = read(ctx.run.state_file).tasks.find((t) => t.title === "Re-judge AC-1");
+  if (!routed.routed) routed = await call("route_wave", { run_id: ctx.run.run_id, candidates: [{ task_id: task.id }] });
+  assert.equal(routed.routed, true, JSON.stringify(routed));
+  const it = await iterateOutside(ctx.run, task.id, executor);
+  if (stance) {
+    await D.attest(ctx.run, it.lane.lane_id, task.id, stance);
+    await call("reset_lane", { run_id: ctx.run.run_id, lane_id: it.lane.lane_id });
+  }
+  assert.equal(read(ctx.run.state_file).tasks.find((t) => t.id === task.id).status, "returned");
+  await call("resolve_task", { run_id: ctx.run.run_id, task_id: task.id, resolution: "accepted", reason: "the clause still holds on the current head" });
+  return { task, lane: it.lane.lane_id };
+}
+
+test("P-6.4 an operator-accepted no-change re-judge lane gives the review obligation a new revision; a changed lane does not", async () => {
+  const ctx = await staleReviewBuild("p64");
+  assert.equal(obligation(ctx.afterWave2, "AC-1.E2").status, "stale");
+  const { lane } = await rejudge(ctx, "true");
+  const merged = await outsideRunner(async () => {
+    const st = read(ctx.run.state_file);
+    if (st.waves.at(-1).merge) {
+      const wave = await call("route_wave", { run_id: ctx.run.run_id, candidates: [] });
+      assert.equal(wave.routed, true, JSON.stringify(wave));
+    }
+    return D.merge(ctx.run);
+  });
+  const wave = read(ctx.run.state_file).waves.at(-1);
+  assert.ok(wave.merge.already.includes(lane), JSON.stringify(wave.merge));
+  const rejudged = obligation(await status(ctx.run), "AC-1.E2");
+  assert.equal(rejudged.status, "satisfied");
+  assert.equal(rejudged.evidence_class, "reviewer_judgment");
+  assert.equal(rejudged.revision, merged.head_sha);
+
+  const changed = await staleReviewBuild("p64-changed");
+  await rejudge(changed, "echo again > src/a.mjs", { stance: "PARTIAL" });
+  await outsideRunner(async () => {
+    const st = read(changed.run.state_file);
+    if (st.waves.at(-1).merge) await call("route_wave", { run_id: changed.run.run_id, candidates: [] });
+    return D.merge(changed.run);
+  });
+  const still = obligation(await status(changed.run), "AC-1.E2");
+  assert.equal(still.status, "stale");
+  assert.equal(still.revision, changed.m1.head_sha);
+});

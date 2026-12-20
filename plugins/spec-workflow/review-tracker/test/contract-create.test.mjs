@@ -526,6 +526,15 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
   st.waves[1].merge.local_checks = st.waves[1].merge.local_checks.filter((r) => r.cmd !== cmd1);
   write(run.state_file, st);
 
+  const s2Carried = await call("impl_status", { run_id: run.run_id });
+  const obCarried = s2Carried.contract_obligations.find((o) => o.id === "AC-1.E1");
+  assert.equal(obCarried.status, "satisfied");
+  assert.equal(obCarried.carried, true);
+  assert.equal(obCarried.revision, m1.head_sha);
+
+  delete st.waves[1].merge.changed_paths;
+  write(run.state_file, st);
+
   const s2Stale = await call("impl_status", { run_id: run.run_id });
   const obStale = s2Stale.contract_obligations.find((o) => o.id === "AC-1.E1");
   assert.equal(obStale.status, "stale");

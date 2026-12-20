@@ -39,7 +39,8 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
-import { obligationStatuses } from "./obligations.mjs";
+import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
+import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -2429,7 +2430,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null, assumptionStatuses: null }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -3062,7 +3063,20 @@ export function registerImplTools(tools, H) {
       }
       return Object.values(heads)[0] ?? s.final_head ?? s.integration_head ?? null;
     };
-    const contractReceipts = (s, claims) => {
+    const receiptProcedures = (s, claims) => {
+      const out = new Map();
+      if (!claims.length || !s.runtime) return out;
+      const replays = replayDefinitions(s, claims, Orb.claimCheckCeiling(s));
+      for (const claim of claims) {
+        const checkDef = replays.get(claim) ?? (Object.hasOwn(s.runtime.checks ?? {}, claim) ? s.runtime.checks[claim] : null);
+        const manualProc = !checkDef && isObject(s.runtime.manual_checks?.[claim]) && Array.isArray(s.runtime.manual_checks[claim].argv)
+          ? s.runtime.manual_checks[claim]
+          : null;
+        if (checkDef || manualProc) out.set(claim, { checkDef, manualProc });
+      }
+      return out;
+    };
+    const contractReceipts = (s, claims, procedures) => {
       if (!claims.length || !s.runtime) return {};
       let envHash = null;
       if (s.rules === 2) {
@@ -3071,15 +3085,10 @@ export function registerImplTools(tools, H) {
         envHash = required.hash;
       }
       const all = allRunReceipts(s);
-      const ceiling = Orb.claimCheckCeiling(s);
-      const replays = replayDefinitions(s, claims, ceiling);
       const out = {};
       for (const claim of claims) {
-        const checkDef = replays.get(claim) ?? (Object.hasOwn(s.runtime.checks ?? {}, claim) ? s.runtime.checks[claim] : null);
-        const manualProc = !checkDef && isObject(s.runtime.manual_checks?.[claim]) && Array.isArray(s.runtime.manual_checks[claim].argv)
-          ? s.runtime.manual_checks[claim]
-          : null;
-        if (!checkDef && !manualProc) continue;
+        if (!procedures.has(claim)) continue;
+        const { checkDef, manualProc } = procedures.get(claim);
         const matching = all
           .filter((r) => {
             if (r.claim !== claim) return false;
@@ -3178,31 +3187,132 @@ export function registerImplTools(tools, H) {
       }
       return holds;
     };
+    const ledgerMerges = (s) => (s.waves ?? [])
+      .filter((w) => w.merge)
+      .map((w) => ({
+        wave: w.n,
+        head_sha: w.merge.head_sha ?? null,
+        rows: [
+          ...(w.merge.verification ?? []),
+          ...(w.merge.merge_checks ?? []),
+          ...(w.merge.local_checks ?? []),
+        ],
+        changed_paths: w.merge.changed_paths,
+        assumption_checks: w.merge.assumption_checks ?? [],
+      }));
+    const referencedAssumptionIds = (s) => Object.values(s.contract?.snapshot ?? {}).flatMap((c) => c?.assumes ?? []);
+    function contractAssumptionStatuses(s) {
+      if (!s.contract) return [];
+      const memo = scopeFor(s);
+      if (memo?.assumptionStatuses) return memo.assumptionStatuses;
+      const out = assumptionStatuses({
+        registry: contractAssumptions(s),
+        referenced: referencedAssumptionIds(s),
+        merges: ledgerMerges(s),
+        currentHead: currentIntegrationHead(s),
+        obligations: s.contract_obligations ?? [],
+      });
+      if (memo) memo.assumptionStatuses = out;
+      return out;
+    }
+    const lastIterationRow = (lane) => (lane?.history ?? []).findLast((h) => Number.isInteger(h.iter) && h.attest === undefined) ?? null;
+    const operatorRejudgedLane = (s, t) => {
+      if (t.resolution?.kind !== "accepted") return null;
+      const lane = (s.lanes ?? []).find((l) => l.id === t.resolution.lane) ?? null;
+      if (!lane || lastIterationRow(lane)?.empty_diff !== true) return null;
+      const stances = (lane.history ?? []).filter((h) => h.attest).map((h) => h.attest);
+      return stances.some((stance) => stance === "PARTIAL" || stance === "NOT-FIXED") ? null : lane;
+    };
+    const reviewJudgedLane = (s, t) => {
+      if (t.status !== "done") return null;
+      const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
+      const stance = lane?.history?.findLast((h) => h.attest)?.attest ?? lane?.attest?.stance ?? null;
+      if (stance === "FIXED") return lane;
+      return operatorRejudgedLane(s, t);
+    };
+    const landingHead = (s, laneIds) => {
+      let head = null;
+      for (const w of s.waves ?? []) {
+        for (const m of [...(w.verification_attempts ?? []).map((a) => a.merge), w.merge]) {
+          if (!m) continue;
+          if ([...(m.merged ?? []), ...(m.already ?? [])].some((id) => laneIds.has(id))) head = m.head_sha ?? head;
+        }
+      }
+      return head;
+    };
+    const reviewJudgments = (s) => {
+      const lanesByAc = new Map();
+      for (const t of s.tasks ?? []) {
+        const lane = reviewJudgedLane(s, t);
+        if (!lane) continue;
+        for (const ac of t.ac_refs ?? []) {
+          if (!lanesByAc.has(ac)) lanesByAc.set(ac, new Set());
+          lanesByAc.get(ac).add(lane.id);
+        }
+      }
+      const reviewHeads = {};
+      for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
+      return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
+    };
+    const GLOB_CHARS_RE = /[*?[]/;
+    const pathOperands = (words) => {
+      const out = [];
+      for (const [i, word] of words.entries()) {
+        if (!word.includes("/") || (i > 0 && word.startsWith("-"))) continue;
+        if (GLOB_CHARS_RE.test(word)) return null;
+        const norm = path.posix.normalize(word).replace(/\/+$/, "");
+        if (!norm || norm === ".") continue;
+        out.push(norm, `${norm}/`);
+      }
+      return out;
+    };
+    const unquoted = (word) => word.match(/^(['"])(.*)\1$/)?.[2] ?? word;
+    const commandWords = (cmd) => String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean).map(unquoted);
+    const dependencySetOf = (s, def, procedures) => {
+      const ac = def.acceptance_criterion;
+      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
+      const acRepos = multi(s) ? uniq(acTasks.map((t) => taskRepo(s, t)).filter(Boolean)) : [];
+      const soleAcRepo = acRepos.length === 1 ? acRepos[0] : null;
+      const entries = [];
+      const add = (repo, p) => {
+        const entry = repo ? `${repo}:${p}` : p;
+        if (!entries.includes(entry)) entries.push(entry);
+      };
+      const deps = def.dependencies ?? [];
+      if (multi(s)) {
+        for (const t of acTasks) {
+          const repo = taskRepo(s, t);
+          if (repo) for (const f of t.files_line ?? []) if (deps.includes(f)) add(repo, f);
+        }
+      } else for (const f of deps) add(null, f);
+      for (const entry of def.checker ?? []) {
+        if (typeof entry !== "string" || !entry) continue;
+        let words;
+        let repo = null;
+        if (entry.startsWith("receipt:")) {
+          const procedure = procedures.get(entry.slice("receipt:".length));
+          const argv = (procedure?.checkDef ?? procedure?.manualProc)?.argv;
+          if (!Array.isArray(argv)) continue;
+          words = argv.map(String);
+          repo = soleAcRepo;
+        } else {
+          words = commandWords(entry);
+          repo = checkRepo(entry) ?? soleAcRepo;
+        }
+        const operands = pathOperands(words);
+        if (operands === null) return [];
+        if (multi(s) && operands.length && !repo) return [];
+        for (const p of operands) add(multi(s) ? repo : null, p);
+      }
+      return entries;
+    };
     function contractStatuses(s) {
       if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
       const memo = scopeFor(s);
       if (memo?.contractStatuses) return memo.contractStatuses;
-      const merges = (s.waves ?? [])
-        .filter((w) => w.merge)
-        .map((w) => ({
-          wave: w.n,
-          head_sha: w.merge.head_sha ?? null,
-          rows: [
-            ...(w.merge.verification ?? []),
-            ...(w.merge.merge_checks ?? []),
-            ...(w.merge.local_checks ?? []),
-          ],
-        }));
+      const merges = ledgerMerges(s);
       const currentHead = currentIntegrationHead(s);
-      const reviewAccepted = new Set();
-      for (const t of s.tasks ?? []) {
-        if (t.status !== "done") continue;
-        const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
-        const stance = lane?.history?.findLast((h) => h.attest)?.attest ?? lane?.attest?.stance ?? null;
-        if (stance === "FIXED") {
-          for (const ac of t.ac_refs ?? []) reviewAccepted.add(ac);
-        }
-      }
+      const { reviewAccepted, reviewHeads } = reviewJudgments(s);
       const receiptClaims = [];
       const effectiveDefs = s.contract_obligations.map((def) => {
         const checker = [];
@@ -3216,15 +3326,19 @@ export function registerImplTools(tools, H) {
         }
         return { ...def, checker };
       });
-      const receipts = contractReceipts(s, receiptClaims);
+      const procedures = receiptProcedures(s, receiptClaims);
+      const receipts = contractReceipts(s, receiptClaims, procedures);
       const holds = contractHolds(s);
+      const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
       const computed = obligationStatuses({
-        obligations: effectiveDefs,
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures) })),
         merges,
         currentHead,
         reviewAccepted,
         holds,
         receipts,
+        reviewHeads,
+        assumptionStatus,
       });
       const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
       if (memo) memo.contractStatuses = out;
@@ -3282,6 +3396,7 @@ export function registerImplTools(tools, H) {
       const memo = scopeFor(s);
       if (memo) {
         memo.contractStatuses = null;
+        memo.assumptionStatuses = null;
         memo.blockers = null;
       }
     }
@@ -9982,7 +10097,10 @@ export function registerImplTools(tools, H) {
       }
       const line = contractBlocker(s);
       if (!line) return hints;
-      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`];
+      const rejudge = contractStatuses(s)
+        .filter((o) => o.verify === "review" && o.status === "stale")
+        .map((o) => `review obligation ${o.id} is stale: route a new task for ${o.acceptance_criterion} to re-judge it; a re-judge lane with no change is closed as accepted, not on base`);
+      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`, ...rejudge];
     });
   }
   function nextHintsOf(s) {
@@ -10389,6 +10507,7 @@ export function registerImplTools(tools, H) {
         contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
         ...(s.contract_warning ? { contract_warning: s.contract_warning } : {}),
         contract_obligations: contractStatuses(s),
+        assumptions: contractAssumptionStatuses(s),
         contract_changes: s.contract_changes ?? [],
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
         verification_obligations: verificationDispositions(s),
@@ -11697,6 +11816,18 @@ export function registerImplTools(tools, H) {
         }
       }
     }
+    const ledger = withCallScope(() => ({
+      obligations: s.contract_warning ? [] : contractStatuses(s),
+      assumptions: contractAssumptionStatuses(s),
+      revision: currentIntegrationHead(s),
+    }));
+    md.push("", ...evidenceByClass({
+      obligations: ledger.obligations,
+      assumptions: ledger.assumptions,
+      waivedChecks: s.waived_checks ?? [],
+      attestOnlyTasks: s.tasks.filter((t) => t.attest_only && t.status === "done").map((t) => t.id),
+      noTestAcs: (s.acs ?? []).filter((a) => a.no_test).map((a) => ({ ac: a.ac, reason: a.no_test.reason ?? null })),
+    }).lines);
     const contractChanges = s.contract_changes ?? [];
     if (contractChanges.length) {
       md.push(
@@ -11713,6 +11844,7 @@ export function registerImplTools(tools, H) {
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
+    fs.writeFileSync(sr(s, "assumptions.json"), JSON.stringify(assumptionsExport({ revision: ledger.revision, assumptions: ledger.assumptions }), null, 2) + "\n");
     return file;
   }
 
