@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -21,6 +24,7 @@ import {
   writeFileCmd,
 } from "./helpers/contract-fixture.mjs";
 import { obligationStatuses } from "../server/obligations.mjs";
+import { checkPassed, checkResult, oracleSnapshot } from "../bin/check-delta.mjs";
 
 const { root, stateDir } = initContractEnv("rt-reference-oracle-credit-");
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -408,4 +412,196 @@ test("P-4.7 a build whose plan has no oracle gives obligations with no oracle fi
     for (const key of ["evidence_method", "cases", "seed", "oracle_digest", "oracle"]) assert.equal(Object.hasOwn(o, key), false, `${o.id} ${key}`);
   }
   assert.equal(git(repo, "rev-parse", state(run).integration_branch), state(run).integration_head);
+});
+
+const RUNNER_LOG = "REFERENCE AC-4: cases=200 seed=42 corpus=2\nREFERENCE AC-4: holds\nREFERENCE AC-5: COUNTEREXAMPLE x.json\n";
+const GIT_IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"];
+const gitAt = (cwd, ...args) => execFileSync("git", [...GIT_IDENTITY, ...args], { cwd, encoding: "utf8" }).trim();
+const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+const sortedDigest = (files) => sha256([...files].sort((a, b) => (a.path < b.path ? -1 : 1)).map((f) => `${f.path}\u0000${f.sha256}\n`).join(""));
+
+function tempDir(t, prefix) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function put(repo, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  fs.writeFileSync(path.join(repo, rel), text);
+}
+
+function commitIn(repo) {
+  gitAt(repo, "add", "-A");
+  gitAt(repo, "commit", "-q", "-m", "change");
+}
+
+function oracleRepo(t) {
+  const repo = path.join(tempDir(t, "rt-oracle-credit-runner-"), "repo");
+  fs.mkdirSync(repo);
+  gitAt(repo, "init", "-q", "-b", "main");
+  put(repo, ".gitignore", "node_modules/\n*.tmp\n");
+  put(repo, REF, "export const price = (o) => o.qty * o.unit;\n");
+  put(repo, HARNESS_PATH, `console.log(${JSON.stringify(RUNNER_LOG)});\n`);
+  put(repo, PROD, "export const price = (o) => o.unit * o.qty;\n");
+  put(repo, `${CORPUS}c1.json`, '{"qty":1,"unit":2}\n');
+  put(repo, `${CORPUS}c2.json`, '{"qty":0,"unit":9}\n');
+  commitIn(repo);
+  return repo;
+}
+
+function frozenOf(repo) {
+  const files = [REF, HARNESS_PATH].map((p) => ({ path: p, sha256: sha256(fs.readFileSync(path.join(repo, p))) }));
+  return { files, digest: sortedDigest(files) };
+}
+
+function runnerCheck(repo, over = {}) {
+  const f = frozenOf(repo);
+  return {
+    ac: "AC-4",
+    cmd: CMD,
+    ...over,
+    oracle: { ac: "AC-4", files: [REF, HARNESS_PATH], corpus: CORPUS, min_cases: 200, frozen_files: f.files, frozen_digest: f.digest, approved_paths: [] },
+  };
+}
+
+function judgeRow(repo, check, { log = RUNNER_LOG, exit = 0, start = oracleSnapshot(check, repo), between = () => {} } = {}) {
+  between();
+  return checkResult(check, { exit, timed_out: false, log: null }, { cwd: repo, output: log, oracle_start: start });
+}
+
+test("P-4.3 a passing oracle check stores the oracle facts on the row and passes", (t) => {
+  const repo = oracleRepo(t);
+  const result = judgeRow(repo, runnerCheck(repo));
+  assert.equal(checkPassed(result), true, result.acceptance_reason);
+  const digest = frozenOf(repo).digest;
+  assert.deepEqual(result.oracle, {
+    ac: "AC-4", cases: 200, seed: "42", corpus_replayed: 2, corpus_files: 2, oracle_digest: digest, frozen_digest: digest,
+    approved_paths: [], counterexamples: [], counterexample_files: [], head: gitAt(repo, "rev-parse", "HEAD"), pass: true,
+  });
+});
+
+test("P-4.3 a reference file changed after the frozen digest was taken fails on the digest", (t) => {
+  const repo = oracleRepo(t);
+  const check = runnerCheck(repo);
+  put(repo, REF, "export const price = () => 0;\n");
+  commitIn(repo);
+  const result = judgeRow(repo, check);
+  assert.equal(checkPassed(result), false);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: reference digest differs from the frozen one");
+});
+
+test("P-4.3 a reference file that is a symlink is refused", (t) => {
+  const repo = oracleRepo(t);
+  const check = runnerCheck(repo);
+  put(repo, "elsewhere/price.mjs", fs.readFileSync(path.join(repo, REF), "utf8"));
+  fs.rmSync(path.join(repo, REF));
+  fs.symlinkSync("../../elsewhere/price.mjs", path.join(repo, REF));
+  commitIn(repo);
+  const result = judgeRow(repo, check);
+  assert.equal(checkPassed(result), false);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: reference file src/ref/price.mjs is a symlink");
+});
+
+test("P-4.3 a harness written after the pre-run snapshot fails as changed during the check", (t) => {
+  const repo = oracleRepo(t);
+  const result = judgeRow(repo, runnerCheck(repo), { between: () => fs.appendFileSync(path.join(repo, HARNESS_PATH), "// edited\n") });
+  assert.equal(checkPassed(result), false);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: reference files changed during the check");
+});
+
+test("P-4.3 without a pre-run snapshot the row fails", (t) => {
+  const repo = oracleRepo(t);
+  const result = checkResult(runnerCheck(repo), { exit: 0, timed_out: false, log: null }, { cwd: repo, output: RUNNER_LOG });
+  assert.equal(checkPassed(result), false);
+  assert.equal(result.acceptance_reason, "reference oracle AC-4: no pre-run snapshot");
+});
+
+test("P-4.3 an untracked, ignored or ignored-directory corpus file, or a corpus under an ignored parent, differs from the head", (t) => {
+  const reason = "reference oracle AC-4: reference or corpus file differs from the checked-out head";
+  const cases = {
+    "untracked corpus file": (repo) => put(repo, `${CORPUS}c3.json`, "{}\n"),
+    "ignored corpus file": (repo) => put(repo, `${CORPUS}c3.tmp`, "{}\n"),
+    "file under an ignored corpus subdirectory": (repo) => { put(repo, ".git/info/exclude", `${CORPUS}extra/\n`); put(repo, `${CORPUS}extra/c4.json`, "{}\n"); },
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const repo = oracleRepo(t);
+    const check = runnerCheck(repo);
+    mutate(repo);
+    assert.equal(oracleSnapshot(check, repo).problem, reason, name);
+  }
+
+  const repo = oracleRepo(t);
+  put(repo, ".gitignore", "node_modules/\nfixtures/\n");
+  put(repo, "fixtures/corpus/c1.json", "{}\n");
+  commitIn(repo);
+  const check = runnerCheck(repo);
+  check.oracle.corpus = "fixtures/corpus/";
+  assert.equal(oracleSnapshot(check, repo).problem, reason);
+});
+
+test("P-4.3 an uncommitted edit to a tracked production file is refused; untracked node_modules is not", (t) => {
+  const repo = oracleRepo(t);
+  const check = runnerCheck(repo);
+  put(repo, "node_modules/x.js", "module.exports = 1;\n");
+  assert.equal(oracleSnapshot(check, repo).problem, null);
+  put(repo, PROD, "export const price = () => 0;\n");
+  assert.equal(oracleSnapshot(check, repo).problem, "reference oracle AC-4: tracked files differ from the checked-out head");
+});
+
+test("P-4.3 a corpus of c1.json and a tracked .boundary.json counts 2", (t) => {
+  const repo = oracleRepo(t);
+  fs.rmSync(path.join(repo, `${CORPUS}c2.json`));
+  put(repo, `${CORPUS}.boundary.json`, "{}\n");
+  commitIn(repo);
+  assert.equal(oracleSnapshot(runnerCheck(repo), repo).corpus_files, 2);
+});
+
+test("P-4.3 a working directory that is not a git repository gives a git failure", (t) => {
+  const dir = tempDir(t, "rt-oracle-credit-nogit-");
+  for (const rel of [REF, HARNESS_PATH]) put(dir, rel, "x\n");
+  const saved = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = path.dirname(dir);
+  try {
+    const check = { ac: "AC-4", cmd: CMD, oracle: { ac: "AC-4", files: [REF, HARNESS_PATH], corpus: CORPUS, min_cases: 200, frozen_files: null, frozen_digest: null, approved_paths: [] } };
+    const problem = oracleSnapshot(check, dir).problem;
+    assert.ok(problem?.startsWith("reference oracle AC-4: git failed: "), problem);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = saved;
+  }
+});
+
+test("P-4.3 a behavioral_test oracle check reports the reference-oracle runner with its case count", (t) => {
+  const repo = oracleRepo(t);
+  const result = judgeRow(repo, runnerCheck(repo, { check_kind: "behavioral_test" }));
+  assert.equal(checkPassed(result), true, result.acceptance_reason);
+  assert.equal(result.runner_adapter, "reference-oracle");
+  assert.equal(result.executed_count, 200);
+  assert.equal(result.execution_status, "ran");
+  assert.equal(Object.hasOwn(result, "non_run"), false);
+});
+
+test("P-4.3 a counterexample line with its file written carries the file's bytes", (t) => {
+  const repo = oracleRepo(t);
+  const check = runnerCheck(repo);
+  const c3 = `${CORPUS}c3.json`;
+  const text = '{"qty":7}\n';
+  put(repo, c3, text);
+  assert.equal(Buffer.byteLength(text), 10);
+  const start = oracleSnapshot(check, repo);
+  const result = judgeRow(repo, check, { start, exit: 1, log: `REFERENCE AC-4: COUNTEREXAMPLE ${c3}\n` });
+  assert.equal(checkPassed(result), false);
+  assert.deepEqual(result.oracle.counterexample_files, [{ path: c3, sha256: sha256(text), text }]);
+});
+
+test("P-4.3 a check without oracle has no oracle key and the same fields as before", (t) => {
+  const repo = oracleRepo(t);
+  const plain = { ac: "AC-1", cmd: "node --test x.test.mjs", check_kind: "behavioral_test" };
+  const output = "ℹ tests 3\nℹ pass 3\nℹ fail 0\n";
+  const without = checkResult(plain, { exit: 0, timed_out: false, log: null }, { cwd: repo, output });
+  const withStart = checkResult(plain, { exit: 0, timed_out: false, log: null }, { cwd: repo, output, oracle_start: { files: [] } });
+  assert.equal(Object.hasOwn(without, "oracle"), false);
+  assert.deepEqual(withStart, without);
+  assert.equal(without.runner_adapter, "node-tap");
 });
