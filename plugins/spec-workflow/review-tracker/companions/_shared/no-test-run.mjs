@@ -79,6 +79,9 @@ function testFilesIn(d) {
 // shell-like words: a quoted span stays one word (so a quoted --test-name-pattern value is not read as test files)
 function words(segment) {
   const out = [];
+  // an unquoted redirection that touches the word before it starts a word of its own (`"x">out`, `--test>"$log"`); a
+  // digit or `&` before it is the redirection's own (`2>&1`, `&>log`)
+  segment = segment.replace(/"[^"]*"|'[^']*'|(?<=[^\s\d&<>])(?=[<>])/g, (q) => q || " ");
   // an unquoted backslash only escapes the next character (`run\-all.sh` is run-all.sh), so it is dropped like a quote
   // a word is its quoted and unquoted fragments together (`--test-name-pattern="a b"` is one word); a lone quote is dropped
   for (const m of segment.matchAll(/(?:"[^"]*"|'[^']*'|[^\s"']+|["'])+/g)) {
@@ -99,9 +102,9 @@ function words(segment) {
 // why `command` is refused, or null
 export function blockedReason(command, cwd = process.cwd()) {
   let dir = cwd;
-  // a lone `&` ends a command too (`true & run-all.sh`); the `&` of `2>&1` and `&>log` does not
+  // a lone `&` ends a command too (`true & run-all.sh`, `sleep 1& x`); the `&` of `2>&1`, `<&3` and `&>log` does not
   // a backslash before a newline continues the line: the two lines are one command
-  for (const raw of command.replaceAll("\\\n", " ").split(/\|\||&&|;|\n|\||\$\(|`|(?<![>&\d])&(?![>&])/)) {
+  for (const raw of command.replaceAll("\\\n", " ").split(/\|\||&&|;|\n|\||\$\(|`|(?<![<>&])&(?![>&])/)) {
     const segment = raw.trim();
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {

@@ -154,6 +154,9 @@ test("a redirection touching its word, or a shell -c string, does not hide a sui
   for (const c of ["bash -o pipefail test/run-all.sh", "env -i bash test/run-all.sh", "if true; then ./test/run-all.sh; fi"]) refusedWith(c, /run-all\.sh runs the whole suite/);
   refusedWith("bash -e -c 'node --test'", /no test file/);
   refusedWith("bash -c -- 'node --test'", /no test file/);
+  refusedWith("\"./run-all.sh\">out", /run-all\.sh runs the whole suite/);
+  refusedWith("sleep 1& ./run-all.sh", /run-all\.sh runs the whole suite/);
+  refusedWith("node --test>\"$log\"", /no test file/);
   refusedWith("node \\\n --test", /no test file/);
   for (const c of ["caffeinate -i ./test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh", "timeout 600 ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
 });
