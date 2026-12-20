@@ -782,3 +782,24 @@ test("P-5.8 a file test checker takes the head rule after an unrelated merge", a
   const [ob] = (await storedStatus(state)).contract_obligations;
   assert.deepEqual([ob.status, ob.revision, ob.head_rule, ob.carried], ["stale", OLD_HEAD, "no dependency set", undefined]);
 });
+
+test("P-5.7 evidence recorded only at an archived verification attempt's head takes the head rule after the retry merge", async () => {
+  const cmd = exists("src/a.mjs");
+  const ARCHIVED_HEAD = "3".repeat(40);
+  const state = storedRun({
+    obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] }],
+    waves: [
+      { n: 1, task_ids: [], lanes: [], merge: { head_sha: OLD_HEAD, conflicts: [], changed_paths: [] } },
+      {
+        n: 2, task_ids: [], lanes: [],
+        verification_attempts: [{ merge: { head_sha: ARCHIVED_HEAD, conflicts: [], changed_paths: ["src/a.mjs"], local_checks: [{ cmd, exit: 0 }] } }],
+        merge: { head_sha: NEW_HEAD, conflicts: [], changed_paths: ["docs/guide.md"] },
+      },
+    ],
+  });
+  const [ob] = (await storedStatus(state)).contract_obligations;
+  assert.deepEqual(
+    [ob.status, ob.revision, ob.carried, ob.invalidated_by, ob.head_rule],
+    ["stale", ARCHIVED_HEAD, undefined, undefined, `revision ${ARCHIVED_HEAD} is not a final wave-merge head`],
+  );
+});

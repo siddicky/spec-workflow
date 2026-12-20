@@ -3190,6 +3190,18 @@ export function registerImplTools(tools, H) {
       }
       return out;
     };
+    // Where a head_sha enters the evidence ledger, what its changed_paths are diffed from, and whether
+    // evidence or a review judgment at that head may carry to a later head (obligations.mjs `carries`):
+    //
+    //   head_sha source                              changed_paths diffed from              carry origin
+    //   wave.merge (final wave merge)                previous final wave merge (changedSince) yes; scanned
+    //   wave.verification_attempts[].merge, same     same as wave.merge (rows join its entry)  yes (as wave.merge)
+    //     head as wave.merge
+    //   wave.verification_attempts[].merge, other    previous final wave merge, not the       no (final: false);
+    //     head, or no wave.merge yet (retry pending)   attempt before it                        not scanned
+    //   review landing head (landingHead)            the merge it names, one of the above     only if that merge is final
+    //   receipt revision                             none                                   no (receipts take the head rule)
+    //   lane head, attestation snapshot              none                                   no (judgment identity only)
     const attemptsAtHead = (w) => {
       const groups = [];
       for (const merge of [...(w.verification_attempts ?? []).map((a) => a?.merge), w.merge]) {
@@ -3203,6 +3215,7 @@ export function registerImplTools(tools, H) {
     const ledgerMerges = (s) => (s.waves ?? []).flatMap((w) => attemptsAtHead(w).map(({ head_sha, attempts }) => ({
       wave: w.n,
       head_sha,
+      final: Boolean(w.merge) && attempts.at(-1) === w.merge,
       rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
       changed_paths: attempts.at(-1).changed_paths,
       assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
