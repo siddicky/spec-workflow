@@ -137,6 +137,18 @@ test("a missing reference file is refused", (t) => {
   assert.equal(judge(repo, check).acceptance_reason, "reference oracle AC-4: reference file src/ref/price.mjs is missing");
 });
 
+test("a missing reference file under a symlinked directory is refused as a symlink naming that directory", (t) => {
+  const { repo } = makeRepo(t);
+  const check = oracleCheck(repo);
+  fs.renameSync(path.join(repo, "src/ref"), path.join(repo, "src/real-ref"));
+  fs.rmSync(path.join(repo, "src/real-ref/price.mjs"));
+  write(repo, "src/real-ref/other.mjs", "export {};\n");
+  fs.symlinkSync("real-ref", path.join(repo, "src/ref"));
+  commitAll(repo);
+  assert.equal(oracleSnapshot(check, repo).problem, "reference oracle AC-4: reference file src/ref is a symlink");
+  assert.equal(judge(repo, check).acceptance_reason, "reference oracle AC-4: reference file src/ref is a symlink");
+});
+
 test("a reference file written between the pre-run snapshot and checkResult fails as changed during the check", (t) => {
   const { repo } = makeRepo(t);
   const check = oracleCheck(repo);

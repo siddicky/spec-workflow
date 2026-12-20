@@ -1261,6 +1261,18 @@ const isPlainFileAt = (cwd, rel) => {
   return !fs.lstatSync(abs).isSymbolicLink() && fs.realpathSync(abs) === path.join(fs.realpathSync(cwd), rel);
 };
 
+const symlinkedAncestor = (cwd, rel) => {
+  const parts = rel.split("/").filter(Boolean);
+  for (let i = 1; i < parts.length; i++) {
+    try {
+      if (fs.lstatSync(path.join(cwd, ...parts.slice(0, i))).isSymbolicLink()) return parts.slice(0, i).join("/");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
 const REGULAR_FILE_MODES = new Set(["100644", "100755"]);
 
 /**
@@ -1305,7 +1317,8 @@ export function oracleSnapshot(check, cwd) {
       }
       snapshot.files.push({ path: file, sha256: sha256Hex(fs.readFileSync(path.join(cwd, file))) });
     } catch {
-      unreadable(`reference file ${file} is missing`);
+      const link = symlinkedAncestor(cwd, file);
+      unreadable(link === null ? `reference file ${file} is missing` : `reference file ${link} is a symlink`);
     }
   }
   try {
