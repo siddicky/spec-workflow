@@ -39,6 +39,7 @@ function program(w) {
   for (; k < w.length; k++) {
     const x = w[k];
     if (/^\w+=/.test(x) || KEYWORDS.test(x)) continue;
+    if (base(x) === "command" && /^-[vV]$/.test(w[k + 1] ?? "")) return null; // `command -v x` looks x up, runs nothing
     if (WRAPPERS.test(base(x))) {
       for (; k + 1 < w.length && w[k + 1].startsWith("-"); k++) if (!inShell && WRAPPER_VALUE_OPTS.test(w[k + 1])) k++;
       // timeout's duration comes before the command
@@ -108,6 +109,7 @@ function splitCommands(command) {
   const out = [];
   let cur = "";
   let q = null;
+  let docs = []; // delimiters of the heredocs started on this line, in order
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (q) {
@@ -118,6 +120,30 @@ function splitCommands(command) {
     }
     if (ch === "\\" && i + 1 < command.length) { cur += ch + command[++i]; continue; }
     if (ch === "'" || ch === '"') { q = ch; cur += ch; continue; }
+    // a heredoc (`<<EOF`, `<<-'EOF'`; not `<<<`): its body is data, never commands, so it is skipped up to its delimiter
+    const doc = /^<<(-?)\s*(["']?)([\w.-]+)\2/.exec(command.slice(i));
+    if (doc && command[i + 2] !== "<") {
+      docs.push(doc[3]);
+      cur += doc[0];
+      i += doc[0].length - 1;
+      continue;
+    }
+    if (ch === "\n" && docs.length) {
+      out.push({ segment: cur, sep: "\n" });
+      cur = "";
+      let at = i + 1;
+      for (const delim of docs) {
+        for (;;) {
+          const end = command.indexOf("\n", at);
+          const line = command.slice(at, end < 0 ? command.length : end);
+          at = end < 0 ? command.length : end + 1;
+          if (line.trim() === delim || end < 0) break;
+        }
+      }
+      docs = [];
+      i = at - 1;
+      continue;
+    }
     const two = command.slice(i, i + 2);
     let sep = null;
     if (two === "||" || two === "&&" || two === "$(") sep = two;
