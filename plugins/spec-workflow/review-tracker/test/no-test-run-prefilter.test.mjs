@@ -145,6 +145,12 @@ test("run-all.sh is refused, however it is called", () => {
   for (const c of ["run-all.sh", "bash test/run-all.sh 2>&1 | tail", "cd x && ./r\"un-all.sh\"", "./run\\-all.sh", "env CI=1 zsh -x test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
 });
 
+test("a redirection touching its word, or a shell -c string, does not hide a suite run", () => {
+  refusedWith("node --test>/tmp/x.log", /no test file/);
+  refusedWith("./test/run-all.sh>/tmp/x.log", /run-all\.sh runs the whole suite/);
+  refusedWith("bash -lc 'node --test'", /no test file/);
+});
+
 test("node --test naming more than 15 test files is refused", () => {
   refusedWith(`node --test --test-concurrency=6 ${named(big, 16)}`, /names 16 test files, more than 15/);
 });
@@ -155,7 +161,7 @@ test("node --test naming more than half of a directory's test files is refused",
 
 test("node --test with a few named test files is allowed", () => {
   for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
-    "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
+    "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "node --test --experimental-test-coverage a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
     const r = hook(NO_TEST_RUN_HOOK, event(c));
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
   }

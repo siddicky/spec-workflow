@@ -21,7 +21,7 @@ export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
 export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
-const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--experimental-test-coverage"]);
+const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file"]);
 // what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
 const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo)$/;
@@ -47,7 +47,13 @@ function testFilesIn(d) {
 function words(segment) {
   const out = [];
   // an unquoted backslash only escapes the next character (`run\-all.sh` is run-all.sh), so it is dropped like a quote
-  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3].replaceAll(/["'`\\]/g, ""));
+  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    if (m[3] === undefined) { out.push(m[1] ?? m[2]); continue; }
+    // a redirection that touches its word (`--test>log`, `run-all.sh>out`) is split off, so the hook sees both
+    const bare = m[3].replaceAll(/["'`\\]/g, "");
+    const split = /^(.*?[^\d<>&])((?:\d*|&)[<>].*)$/.exec(bare);
+    out.push(...(split ? [split[1], split[2]] : [bare]));
+  }
   return out.filter((w) => w !== "");
 }
 
@@ -71,6 +77,12 @@ export function blockedReason(command, cwd = process.cwd()) {
       w.push(x);
     }
     if (/(^|\/)run-all\.sh$/.test(program(w) ?? "")) return "run-all.sh runs the whole suite";
+    // `bash -lc '<command>'`: the command string is checked by the same rules
+    const sh = w.findIndex((x, i) => SHELLS.test(path.basename(x)) && /^-[a-z]*c[a-z]*$/i.test(w[i + 1] ?? ""));
+    if (sh >= 0 && w[sh + 2] !== undefined) {
+      const inner = blockedReason(w[sh + 2], dir);
+      if (inner) return inner;
+    }
     if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");
     if (at < 0) continue;
