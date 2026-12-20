@@ -500,7 +500,7 @@ try {
     assert.ok(RT.readyIntervals(st, { now: now() }).some((r) => r.ready_kind === "attester_finished" && r.ready_at === wroteAt && r.claim_kind === "attested"));
     // the wave merge's result file (written by hand here)
     const m = await call("assign_wave_merge", { run_id: x.id });
-    write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
+    write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], changed_paths: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
     await finishFixtureAfter(m.result_path, stateOf(x));
     await call("record_wave_merge", { run_id: x.id });
     st = stateOf(x);
@@ -675,7 +675,7 @@ try {
     st = await status(x);
     checkActions(st);
     assert.ok(st.next_actions.some((q) => q.tool === "record_wave_merge" && q.mechanical === true));
-    write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
+    write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], changed_paths: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
     await call("record_wave_merge", { run_id: x.id });
     st = await status(x);
     checkActions(st);

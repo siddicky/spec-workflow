@@ -454,10 +454,10 @@ test("P-4.3 receipt matching checks target and procedure; text-only manual_check
 test("P-4.4 staleness across waves when a merge omits a checker row and refresh when rerun", async () => {
   const dir = freshDir("p44");
   const claims = ["AC-1", "AC-2", "AC-3", "P-1.1", "P-2.1", "P-3.1"];
-  installFakeDocker(dir, { exec: execRules(claims) });
-  const repo = makeRepo(dir, "repo", { stateDir });
+  installFakeDocker(dir, { exec: claims.map((claim) => ({ when: `echo ${claim}:ok`, stdout: `${claim}:ok\n` })) });
+  const repo = makeRepo(dir, "repo", { stateDir, files: { "bin/exists.mjs": "import fs from 'node:fs';\nprocess.exit(fs.existsSync(process.argv[2]) ? 0 : 1);\n" } });
   const planFile = path.join(dir, "build.plan.md");
-  const cmd1 = "test -f src/f1.txt";
+  const cmd1 = "node bin/exists.mjs src/f1.txt";
   const cmd2 = "test -f src/f2.txt";
   const cmd3 = "test -f src/f3.txt";
 
@@ -490,7 +490,7 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
     ]),
   );
 
-  const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, runtime: runtimeFor(claims) });
+  const run = await createNewRulesBuild(tools, dir, { repo, plan: planFile, runtime: { checks: Object.fromEntries(claims.map((claim) => [claim, { ...checkFor(claim), argv: ["echo", `${claim}:ok`], expected: `${claim}:ok` }])) } });
 
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
   const it1 = await iterateOutside(run, "T-1", "mkdir -p src && echo 1 > src/f1.txt");
@@ -524,6 +524,15 @@ test("P-4.4 staleness across waves when a merge omits a checker row and refresh 
 
   const st = read(run.state_file);
   st.waves[1].merge.local_checks = st.waves[1].merge.local_checks.filter((r) => r.cmd !== cmd1);
+  write(run.state_file, st);
+
+  const s2Carried = await call("impl_status", { run_id: run.run_id });
+  const obCarried = s2Carried.contract_obligations.find((o) => o.id === "AC-1.E1");
+  assert.equal(obCarried.status, "satisfied");
+  assert.equal(obCarried.carried, true);
+  assert.equal(obCarried.revision, m1.head_sha);
+
+  delete st.waves[1].merge.changed_paths;
   write(run.state_file, st);
 
   const s2Stale = await call("impl_status", { run_id: run.run_id });
