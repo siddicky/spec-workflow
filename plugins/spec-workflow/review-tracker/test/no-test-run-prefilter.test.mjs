@@ -142,7 +142,7 @@ const refusedWith = (command, why) => {
 };
 
 test("run-all.sh is refused, however it is called", () => {
-  for (const c of ["run-all.sh", "bash test/run-all.sh 2>&1 | tail", "cd x && ./r\"un-all.sh\""]) refusedWith(c, /run-all\.sh runs the whole suite/);
+  for (const c of ["run-all.sh", "bash test/run-all.sh 2>&1 | tail", "cd x && ./r\"un-all.sh\"", "./run\\-all.sh", "env CI=1 zsh -x test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
 });
 
 test("node --test naming more than 15 test files is refused", () => {
@@ -154,7 +154,8 @@ test("node --test naming more than half of a directory's test files is refused",
 });
 
 test("node --test with a few named test files is allowed", () => {
-  for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs"]) {
+  for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs",
+    "node --test --test-concurrency 1 a.test.mjs", "node --test -- a.test.mjs", "git diff -- test/run-all.sh", "cat run-all.sh"]) {
     const r = hook(NO_TEST_RUN_HOOK, event(c));
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
   }

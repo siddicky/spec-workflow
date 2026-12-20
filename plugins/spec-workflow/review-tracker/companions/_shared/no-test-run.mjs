@@ -21,7 +21,18 @@ export const NO_TEST_RUN_HOOK_NODE = `${shq(process.execPath)} ${shq(SELF)}`;
 export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFILTER)} ${shq(process.execPath)} ${shq(SELF)}` : NO_TEST_RUN_HOOK_NODE;
 
 // flags of `node --test` that take their value in the next word
-const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-reporter-destination", "--test-shard", "--experimental-test-coverage"]);
+const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "--test-isolation", "--test-coverage-include", "--test-coverage-exclude", "--test-global-setup", "--env-file", "--experimental-test-coverage"]);
+// what runs a script given as its next word (`bash run-all.sh`), and what runs the command after it (`env X=1 run-all.sh`)
+const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
+const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo)$/;
+// the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
+function program(w) {
+  const base = (x) => path.basename(x.replace(/^\(+|\)+$/g, ""));
+  let k = 0;
+  while (k < w.length && (/^\w+=/.test(w[k]) || WRAPPERS.test(base(w[k])))) k++;
+  if (k < w.length && SHELLS.test(base(w[k]))) for (k++; k < w.length && w[k].startsWith("-"); k++);
+  return k < w.length ? w[k].replace(/^\(+|\)+$/g, "") : null;
+}
 const TEST_FILE = /\.(test|spec)\.(m|c)?jsx?$|^.+\/test-.+\.mjs$/;
 export const MAX_FILES = 15;
 // the share rule needs this many files from one directory, so a small directory's two or three files stay allowed
@@ -35,7 +46,8 @@ function testFilesIn(d) {
 // shell-like words: a quoted span stays one word (so a quoted --test-name-pattern value is not read as test files)
 function words(segment) {
   const out = [];
-  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3].replaceAll(/["'`]/g, ""));
+  // an unquoted backslash only escapes the next character (`run\-all.sh` is run-all.sh), so it is dropped like a quote
+  for (const m of segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3].replaceAll(/["'`\\]/g, ""));
   return out.filter((w) => w !== "");
 }
 
@@ -58,7 +70,7 @@ export function blockedReason(command, cwd = process.cwd()) {
       if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
       w.push(x);
     }
-    if (w.some((x) => /(^|\/)run-all\.sh$/.test(x))) return "run-all.sh runs the whole suite";
+    if (/(^|\/)run-all\.sh$/.test(program(w) ?? "")) return "run-all.sh runs the whole suite";
     if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");
     if (at < 0) continue;
@@ -66,7 +78,7 @@ export function blockedReason(command, cwd = process.cwd()) {
     const files = [];
     for (let i = at + 1; i < w.length; i++) {
       const x = w[i];
-      if (x === "--") break;
+      if (x === "--") { files.push(...w.slice(i + 1).map((f) => f.replace(/\)+$/, ""))); break; }
       if (NODE_VALUE_FLAGS.has(x)) { i++; continue; }
       if (!x.startsWith("-")) files.push(x.replace(/\)+$/, ""));
     }
