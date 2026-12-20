@@ -10536,6 +10536,8 @@ export function registerImplTools(tools, H) {
       }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
       RT.setPause(s, params.reason.trim(), "operator", H.nowIso());
+      // the lane a plan-hold pause waits on, so set_hold_policy can lift it whatever its reason says
+      if (params.plan_hold_lane !== undefined) s.pause.plan_hold_lane = params.plan_hold_lane;
       H.pushEvent(s, `run paused: ${params.reason.trim()}`);
       H.saveRun(s);
       return { run_id: s.run_id, paused: true, pause: s.pause, next: nextWithPause(s) };
@@ -10604,7 +10606,7 @@ export function registerImplTools(tools, H) {
       // a pause taken for a plan hold (the dispatcher's or spec-ralph's "plan hold on <lane>: ...") ends once no lane is held under the
       // new policy, whoever answered that hold; any other pause stays
       let unpaused = false;
-      const holdPause = /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "");
+      const holdPause = s.pause?.plan_hold_lane ?? /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "")?.[1] ?? null;
       if (params.hold_policy === "auto_policy" && holdPause && !s.lanes.some((l) => l.status === "held")) {
         const window = RT.clearPause(s, H.nowIso());
         H.pushEvent(s, `run unpaused by set_hold_policy auto_policy: no lane is held (paused for: ${window.reason})`);

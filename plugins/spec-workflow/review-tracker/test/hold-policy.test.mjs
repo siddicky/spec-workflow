@@ -185,6 +185,14 @@ test("set_hold_policy ends a plan-hold pause even when the operator already answ
   assert.equal(b.state().pause ?? null, null);
 });
 
+test("set_hold_policy lifts a pause made with plan_hold_lane whatever its reason says", async () => {
+  const b = await build();
+  await attest(b, `PLAN: DEVIATES — ${WHAT}`);
+  await call("pause_impl_run", { run_id: b.run_id, reason: "waiting for the operator's ruling", plan_hold_lane: b.laneId });
+  const res = await call("set_hold_policy", { run_id: b.run_id, hold_policy: "auto_policy", by: "Sid", reason: "no stops" });
+  assert.equal(res.unpaused, true, JSON.stringify(res));
+});
+
 test("set_hold_policy ask never lifts a plan-hold pause", async () => {
   const b = await build();
   await attest(b, `PLAN: DEVIATES — ${WHAT}`);
