@@ -127,3 +127,35 @@ test("the hook command runs the prefilter first, then the Node script; the Node-
   assert.match(NO_TEST_RUN_HOOK, /no-test-run\.mjs/);
   assert.ok(!/no-test-run\.sh/.test(NO_TEST_RUN_HOOK_NODE));
 });
+
+// The whole suite however it is spelled: run-all.sh, or node --test naming the files one by one.
+const big = path.join(root, "big");
+const half = path.join(root, "half");
+for (let i = 0; i < 40; i++) write(path.join(big, `t${i}.test.mjs`), "");
+for (let i = 0; i < 6; i++) write(path.join(half, `h${i}.test.mjs`), "");
+const named = (d, n) => Array.from({ length: n }, (_, i) => `${path.basename(d)}/${d === big ? "t" : "h"}${i}.test.mjs`).join(" ");
+const refusedWith = (command, why) => {
+  const r = hook(NO_TEST_RUN_HOOK, event(command));
+  assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+  assert.match(r.stderr, why);
+  assert.match(r.stderr, /Run only the test files your change touches/);
+};
+
+test("run-all.sh is refused, however it is called", () => {
+  for (const c of ["run-all.sh", "bash test/run-all.sh 2>&1 | tail", "cd x && ./r\"un-all.sh\""]) refusedWith(c, /run-all\.sh runs the whole suite/);
+});
+
+test("node --test naming more than 15 test files is refused", () => {
+  refusedWith(`node --test --test-concurrency=6 ${named(big, 16)}`, /names 16 test files, more than 15/);
+});
+
+test("node --test naming more than half of a directory's test files is refused", () => {
+  refusedWith(`node --test ${named(half, 4)}`, /names 4 of the 6 test files in .*half, more than half/);
+});
+
+test("node --test with a few named test files is allowed", () => {
+  for (const c of [`node --test --test-concurrency=6 ${named(big, 3)}`, `node --test ${named(half, 2)}`, "node --test a.test.mjs ./test-b.mjs"]) {
+    const r = hook(NO_TEST_RUN_HOOK, event(c));
+    assert.equal(r.status, 0, `${c}: ${r.stderr}`);
+  }
+});

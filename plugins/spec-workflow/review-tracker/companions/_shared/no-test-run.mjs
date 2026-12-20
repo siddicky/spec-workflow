@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// PreToolUse hook of every Claude lane: a lane does not run the whole suite without the operator's permission (operator
-// rule, 2026-12-03, narrowed the same day: "You only need permission to run --all, ok to run categories without
-// approval"). Refuses `node-tests.sh --all`, and `node --test` with no test file, a directory, a glob or a missing path
-// (each runs everything it discovers). Tier runs (`node-tests.sh`, `--default`, `--regression`, `--property`) and
-// `node --test <existing test files>` are not refused. Shell redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
+// PreToolUse hook of every Claude lane, and of every clauth session (it reads no lane environment): the whole test suite is
+// never run (operator rule, 2026-12-20: run only the test files the change touches). Refuses `run-all.sh`,
+// `node-tests.sh --all`, `node --test` with no test file, a directory, a glob or a missing path (each runs everything it
+// discovers), and `node --test` naming more than MAX_FILES test files, or at least MIN_SHARE_FILES files that are more than
+// half of the test files in the directory they come from (the suite spelled out file by file). Tier runs (`node-tests.sh`,
+// `--default`, `--regression`, `--property`) and `node --test` with a few named test files are not refused. Shell
+// redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +22,14 @@ export const NO_TEST_RUN_HOOK = fs.existsSync(PREFILTER) ? `/bin/sh ${shq(PREFIL
 // flags of `node --test` that take their value in the next word
 const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pattern", "--test-reporter-destination", "--test-shard", "--experimental-test-coverage"]);
 const TEST_FILE = /\.(test|spec)\.(m|c)?jsx?$|^.+\/test-.+\.mjs$/;
+export const MAX_FILES = 15;
+// the share rule needs this many files from one directory, so a small directory's two or three files stay allowed
+export const MIN_SHARE_FILES = 3;
+
+// the test files in a directory (null when it cannot be read)
+function testFilesIn(d) {
+  try { return fs.readdirSync(d).filter((name) => TEST_FILE.test(path.join(d, name))).length; } catch { return null; }
+}
 
 // shell-like words: a quoted span stays one word (so a quoted --test-name-pattern value is not read as test files)
 function words(segment) {
@@ -46,7 +56,8 @@ export function blockedReason(command, cwd = process.cwd()) {
       if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
       w.push(x);
     }
-    if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the full suite (operator permission needed)";
+    if (w.some((x) => /(^|\/)run-all\.sh$/.test(x))) return "run-all.sh runs the whole suite";
+    if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
     const at = w.indexOf("--test");
     if (at < 0) continue;
     if (!w.slice(0, at).some((x) => /(^|\/)node$/.test(x))) continue;
@@ -64,6 +75,14 @@ export function blockedReason(command, cwd = process.cwd()) {
       if (!stat?.isFile()) return `node --test names a directory, a glob or a missing path (${f})`;
       if (!TEST_FILE.test(f)) return `node --test names a file that is not a test file (${f})`;
     }
+    const named = new Set(files.map((f) => path.resolve(dir, f)));
+    if (named.size > MAX_FILES) return `node --test names ${named.size} test files, more than ${MAX_FILES}`;
+    const byDir = new Map();
+    for (const f of named) byDir.set(path.dirname(f), (byDir.get(path.dirname(f)) ?? 0) + 1);
+    for (const [d, n] of byDir) {
+      const total = testFilesIn(d);
+      if (n >= MIN_SHARE_FILES && total !== null && n * 2 > total) return `node --test names ${n} of the ${total} test files in ${d}, more than half`;
+    }
   }
   return null;
 }
@@ -74,7 +93,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (event.tool_name === "Bash") {
     const why = blockedReason(String(event.tool_input?.command ?? ""), event.cwd || process.cwd());
     if (why) {
-      process.stderr.write(`Blocked by the operator's rule: a lane does not run the whole test suite (${why}). Run a tier (node-tests.sh --default, --regression or --property) or name the test files. Do not work around this.\n`);
+      process.stderr.write(`Blocked by the operator's rule: never run the whole test suite (${why}). Run only the test files your change touches. Do not work around this.\n`);
       process.exit(2);
     }
   }
