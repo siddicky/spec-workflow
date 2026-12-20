@@ -8186,13 +8186,13 @@ export function registerImplTools(tools, H) {
         // needs DEVIATES, a FAILS-CLOSED/OPEN rating and an ATTEST verdict each exactly once, the rating on the one bare PLAN
         // line; the word "problem" nowhere; and every `flag J-n` mention a clean `FLAG J-n: OK` line, one per id.
         const count = (re) => (scan.match(re) ?? []).length;
-        const planLines = lines.filter((l) => /\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
+        const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
         const flagLines = lines.filter((l) => /\bflag\W*j-\d+/i.test(l));
         const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
         const flagMentions = count(/\bflag\W*j-\d+/gi);
         const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
         const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/\bfails?\W*(?:closed|open)\b/gi) === 1 &&
-          count(/\battest\b\W*t-\d+/gi) === 1 && count(/\bproblem\b/gi) === 0 &&
+          count(/\battest\b\W*t-\d+/gi) === 1 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
           !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
         if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
         else planRated = rated;

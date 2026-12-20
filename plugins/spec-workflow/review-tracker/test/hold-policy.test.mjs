@@ -144,6 +144,8 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\nPLAN — DEVIATES FAILS-OPEN`,
     `FLAG J-1: OK — correction: FLAG J-1: PROBLEM\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     `ATTEST T-1: NOT-FIXED — first look\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
+    `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\nPLAN ADHERENCE: the pin was bypassed`,
+    "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {
     const b = await build({ hold_policy: "auto_policy", lane_iter_cap: 1 });
     const { rec } = await attest(b, text);
