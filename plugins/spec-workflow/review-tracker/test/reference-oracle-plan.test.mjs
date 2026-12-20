@@ -178,3 +178,17 @@ test("parsePlan validates oracles against the AC row's check command and every s
   assert.deepEqual(none.referenceOracles, []);
   assert.equal(none.tasks.some((t) => Object.hasOwn(t, "reference_for")), false);
 });
+
+test("an oracle whose files omit the reference implementation refuses creation with one problem", async () => {
+  const FILES_INCOMPLETE = "reference oracle AC-4: files must name the reference implementation and the harness";
+  const harnessOnly = ORACLE_BULLET.replace("`src/ref/price.mjs`, ", "");
+  const { repo, planFile } = setup("harness-only", { section: ["## Reference oracles", "", harnessOnly, ""] });
+  const parsed = parsePlan(fs.readFileSync(planFile, "utf8"), process.env.PATH, repo);
+  assert.deepEqual(parsed.problems.filter((p) => p.startsWith("reference oracle")), [FILES_INCOMPLETE]);
+  assert.deepEqual(parsed.referenceOracles, []);
+
+  const err = await refused(call("create_impl_run", createCall(repo, planFile)));
+  assert.match(err, /build preflight failed/);
+  assert.ok(err.includes(FILES_INCOMPLETE), err);
+  assert.equal(fs.existsSync(trackerOf(repo)), false);
+});

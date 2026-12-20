@@ -44,8 +44,9 @@ function parseBullet(ac, body) {
   else problems.push(problemFor(ac, "no reference step"));
 
   const files = quotedList(values.files);
-  if (files?.length) entry.files = files;
-  else problems.push(problemFor(ac, "no files"));
+  if (!files?.length) problems.push(problemFor(ac, "no files"));
+  else if (new Set(files).size < 2) problems.push(problemFor(ac, "files must name the reference implementation and the harness"));
+  else entry.files = files;
 
   if (values.corpus === undefined || values.corpus === "") problems.push(problemFor(ac, "no corpus"));
   else {
