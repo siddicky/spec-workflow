@@ -159,3 +159,11 @@ test("node --test with a few named test files is allowed", () => {
     assert.equal(r.status, 0, `${c}: ${r.stderr}`);
   }
 });
+
+test("cd ~/... is read as the home directory, so named files there are not taken for missing paths", () => {
+  const home = path.join(root, "home");
+  write(path.join(home, "proj", "x.test.mjs"), "");
+  const cmd = ["cd ~/proj", "&&", "node", "--test", "x.test.mjs"].join(" ");
+  const r = spawnSync("/bin/sh", ["-c", NO_TEST_RUN_HOOK], { input: event(cmd), encoding: "utf8", env: { ...process.env, HOME: home } });
+  assert.equal(r.status, 0, r.stderr);
+});

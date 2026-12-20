@@ -7,6 +7,7 @@
 // `--default`, `--regression`, `--property`) and `node --test` with a few named test files are not refused. Shell
 // redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +46,8 @@ export function blockedReason(command, cwd = process.cwd()) {
     const segment = raw.trim();
     const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
     if (cd) {
-      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, ""));
+      // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
+      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, os.homedir()));
       continue;
     }
     const w = [];
