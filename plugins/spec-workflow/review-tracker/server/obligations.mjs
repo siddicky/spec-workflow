@@ -1,4 +1,5 @@
 const RECEIPT_PREFIX = "receipt:";
+const RECEIPT_HEAD_RULE = { ok: false, fallback: "receipt evidence counts only at the head it was taken at" };
 
 const checkOk = (row) => row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
 
@@ -103,25 +104,29 @@ function coversPath(depSet, path) {
  * Returns `{ ok: true }`, `{ ok: false, invalidated_by: [{ wave, paths }] }` when a later merge
  * changed a path covered by `depSet` (an entry ending in `/` covers every path under it), or
  * `{ ok: false, fallback: <reason> }` when the dependency rule cannot decide.
+ * A merge marked `final: false` is not a wave's final merge: its `changed_paths` were not diffed
+ * from the merge before it, so carry neither starts from it nor reads its paths.
  */
 export function carries(fromHead, depSet, merges, currentHead) {
-  const mergeList = Array.isArray(merges) ? merges : [];
+  const mergeList = (Array.isArray(merges) ? merges : []).filter(Boolean);
+  const finals = mergeList.filter((merge) => merge.final !== false);
   const deps = stringEntries(depSet);
-  let fromIndex = -1;
-  for (let i = mergeList.length - 1; i >= 0; i--) {
-    if (fromHead && mergeList[i]?.head_sha === fromHead) {
-      fromIndex = i;
-      break;
-    }
+  const fromIndex = fromHead ? finals.findLastIndex((merge) => merge.head_sha === fromHead) : -1;
+  if (fromIndex === -1) {
+    const recorded = Boolean(fromHead) && mergeList.some((merge) => merge.head_sha === fromHead);
+    return {
+      ok: false,
+      fallback: recorded
+        ? `revision ${fromHead} is not a final wave-merge head`
+        : `revision ${fromHead} is not a recorded merge head`,
+    };
   }
-  if (fromIndex === -1) return { ok: false, fallback: `revision ${fromHead} is not a recorded merge head` };
 
   const invalidatedBy = [];
   let unrecordedWave;
-  for (let i = fromIndex + 1; i < mergeList.length; i++) {
-    const merge = mergeList[i];
-    if (!Array.isArray(merge?.changed_paths)) {
-      if (unrecordedWave === undefined) unrecordedWave = merge?.wave;
+  for (const merge of finals.slice(fromIndex + 1)) {
+    if (!Array.isArray(merge.changed_paths)) {
+      if (unrecordedWave === undefined) unrecordedWave = merge.wave;
       continue;
     }
     const touched = [...new Set(stringEntries(merge.changed_paths).filter((path) => coversPath(deps, path)))].sort();
@@ -132,7 +137,7 @@ export function carries(fromHead, depSet, merges, currentHead) {
   if (unrecordedWave !== undefined) {
     return { ok: false, fallback: `merge at wave ${unrecordedWave} recorded no changed paths` };
   }
-  if (mergeList.at(-1)?.head_sha !== currentHead) {
+  if (finals.at(-1).head_sha !== currentHead) {
     return { ok: false, fallback: "current head is not the last merge head" };
   }
   return { ok: true };
@@ -285,26 +290,16 @@ export function obligationStatuses({
     const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head);
 
     const hold = holdReason(holds, def.id);
-    if (hold) {
-      return {
-        ...def,
-        status: "blocked",
-        evidence_class: null,
-        revision: null,
-        evidence,
-        reason: `pending_review: ${hold}`,
-      };
-    }
-
     const violated = violatedAssumptions(def, assumptionStatus);
-    if (violated.length) {
+    const violatedText = violated.map((id) => `assumption ${id} violated`).join(", ");
+    if (hold || violated.length) {
       return {
         ...def,
         status: "blocked",
         evidence_class: null,
         revision: null,
         evidence,
-        reason: violated.map((id) => `assumption ${id} violated`).join(", "),
+        reason: hold ? [`pending_review: ${hold}`, violatedText].filter(Boolean).join("; ") : violatedText,
       };
     }
 
@@ -374,7 +369,9 @@ export function obligationStatuses({
     const carryByRevision = new Map();
     for (const result of results) {
       if (head && result.revision === head) continue;
-      if (!carryByRevision.has(result.revision)) {
+      if (result.entry.startsWith(RECEIPT_PREFIX)) {
+        carryByRevision.set(`${RECEIPT_PREFIX}${result.revision}`, RECEIPT_HEAD_RULE);
+      } else if (!carryByRevision.has(result.revision)) {
         carryByRevision.set(result.revision, carries(result.revision, depSet, mergeList, head));
       }
     }

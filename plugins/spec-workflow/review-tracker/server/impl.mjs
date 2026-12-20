@@ -39,7 +39,8 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
-import { obligationStatuses } from "./obligations.mjs";
+import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
+import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -2429,7 +2430,7 @@ export function registerImplTools(tools, H) {
   const scopeFor = (s) => {
     if (!callScope) return null;
     let memo = callScope.runs.get(s);
-    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null }));
+    if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null, assumptionStatuses: null }));
     return memo;
   };
   const implRuntimeTarget = (s, laneId, expected) => {
@@ -3178,31 +3179,202 @@ export function registerImplTools(tools, H) {
       }
       return holds;
     };
+    const checkRowsOf = (merge) => [...(merge.verification ?? []), ...(merge.merge_checks ?? []), ...(merge.local_checks ?? [])];
+    const newestRowsByKey = (attempts, rowsOf, keyOf) => {
+      const seen = new Set();
+      const out = [];
+      for (const attempt of [...attempts].reverse()) {
+        const rows = rowsOf(attempt);
+        out.unshift(...rows.filter((row) => !seen.has(keyOf(row))));
+        for (const row of rows) seen.add(keyOf(row));
+      }
+      return out;
+    };
+    // Where a head_sha enters the evidence ledger, what its changed_paths are diffed from, and whether
+    // evidence or a review judgment at that head may carry to a later head (obligations.mjs `carries`):
+    //
+    //   head_sha source                              changed_paths diffed from              carry origin
+    //   wave.merge (final wave merge)                previous final wave merge (changedSince) yes; scanned
+    //   wave.verification_attempts[].merge, same     same as wave.merge (rows join its entry)  yes (as wave.merge)
+    //     head as wave.merge
+    //   wave.verification_attempts[].merge, other    previous final wave merge, not the       no (final: false);
+    //     head, or no wave.merge yet (retry pending)   attempt before it                        not scanned
+    //   review landing head (landingHead)            the merge it names, one of the above     only if that merge is final
+    //   receipt revision                             none                                   no (receipts take the head rule)
+    //   lane head, attestation snapshot              none                                   no (judgment identity only)
+    const attemptsAtHead = (w) => {
+      const groups = [];
+      for (const merge of [...(w.verification_attempts ?? []).map((a) => a?.merge), w.merge]) {
+        if (!merge) continue;
+        const head = merge.head_sha ?? null;
+        if (groups.at(-1)?.head_sha === head) groups.at(-1).attempts.push(merge);
+        else groups.push({ head_sha: head, attempts: [merge] });
+      }
+      return groups;
+    };
+    const ledgerMerges = (s) => (s.waves ?? []).flatMap((w) => attemptsAtHead(w).map(({ head_sha, attempts }) => ({
+      wave: w.n,
+      head_sha,
+      final: Boolean(w.merge) && attempts.at(-1) === w.merge,
+      rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
+      changed_paths: attempts.at(-1).changed_paths,
+      assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
+    })));
+    const referencedAssumptionIds = (s) => Object.values(s.contract?.snapshot ?? {}).flatMap((c) => c?.assumes ?? []);
+    function contractAssumptionStatuses(s) {
+      if (!s.contract) return [];
+      const memo = scopeFor(s);
+      if (memo?.assumptionStatuses) return memo.assumptionStatuses;
+      const out = assumptionStatuses({
+        registry: contractAssumptions(s),
+        referenced: referencedAssumptionIds(s),
+        merges: ledgerMerges(s),
+        currentHead: currentIntegrationHead(s),
+        obligations: s.contract_obligations ?? [],
+      });
+      if (memo) memo.assumptionStatuses = out;
+      return out;
+    }
+    const lastIterationRow = (lane) => (lane?.history ?? []).findLast((h) => Number.isInteger(h.iter) && h.attest === undefined) ?? null;
+    const operatorRejudgedLane = (s, t) => {
+      if (t.resolution?.kind !== "accepted") return null;
+      const lane = (s.lanes ?? []).find((l) => l.id === t.resolution.lane) ?? null;
+      if (!lane || lastIterationRow(lane)?.empty_diff !== true) return null;
+      const stances = (lane.history ?? []).filter((h) => h.attest).map((h) => h.attest);
+      return stances.some((stance) => stance === "PARTIAL" || stance === "NOT-FIXED") ? null : lane;
+    };
+    const reviewJudgedLane = (s, t) => {
+      if (t.status !== "done") return null;
+      const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
+      const judgment = lane?.history?.findLast((h) => h.attest) ?? (lane?.attest?.stance ? { attest: lane.attest.stance, snapshot: lane.attest.snapshot } : null);
+      const finalHead = lane?.last_head_sha ?? lastIterationRow(lane)?.head_sha ?? null;
+      if (judgment?.attest === "FIXED" && finalHead && judgment.snapshot === finalHead) return lane;
+      return operatorRejudgedLane(s, t);
+    };
+    const landingHead = (s, laneIds) => {
+      let head = null;
+      for (const w of s.waves ?? []) {
+        for (const m of [...(w.verification_attempts ?? []).map((a) => a.merge), w.merge]) {
+          if (!m) continue;
+          if ([...(m.merged ?? []), ...(m.already ?? [])].some((id) => laneIds.has(id))) head = m.head_sha ?? head;
+        }
+      }
+      return head;
+    };
+    const reviewJudgments = (s) => {
+      const lanesByAc = new Map();
+      for (const t of s.tasks ?? []) {
+        const lane = reviewJudgedLane(s, t);
+        if (!lane) continue;
+        for (const ac of t.ac_refs ?? []) {
+          if (!lanesByAc.has(ac)) lanesByAc.set(ac, new Set());
+          lanesByAc.get(ac).add(lane.id);
+        }
+      }
+      const reviewHeads = {};
+      for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
+      return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
+    };
+    const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun"]);
+    const PLAIN_LITERAL_RE = /^[A-Za-z0-9_./+@,%:-]+$/;
+    const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
+    const normalizedPath = (p) => path.posix.normalize(p).replace(/(.)\/+$/, "$1");
+    const isTreePath = (word) =>
+      word.includes("/") && !word.startsWith("-") && PLAIN_LITERAL_RE.test(word) && !outsideRepoTree(normalizedPath(word));
+    const isAllowedOption = (word) => word === "--test" || word === "--";
+    const LITERAL_PATH_FORMS = ["", "/"];
+    const NODE_SCRIPT_FORMS = [
+      ...LITERAL_PATH_FORMS,
+      ".js", ".mjs", ".cjs", ".json", ".node",
+      "/index.js", "/index.mjs", "/index.cjs", "/package.json",
+    ];
+    const BUN_SCRIPT_FORMS = [
+      ...NODE_SCRIPT_FORMS,
+      ".ts", ".tsx", ".jsx", ".mts", ".cts",
+      "/index.ts", "/index.tsx", "/index.jsx", "/index.mts", "/index.cts",
+    ];
+    const RESOLVED_SCRIPT_FORMS = { node: NODE_SCRIPT_FORMS, bun: BUN_SCRIPT_FORMS };
+    const rootRelativeOperands = (cmd) => {
+      const [program, ...rest] = cmd.replace(SR_REPO_RE, "").split(/[ \t]+/).filter(Boolean);
+      if (!program) return null;
+      const programIsPath = isTreePath(program);
+      if (!programIsPath && !CHECKER_PROGRAMS.has(program)) return null;
+      const operands = programIsPath ? [{ word: program, forms: LITERAL_PATH_FORMS }] : [];
+      let scriptForms = programIsPath ? null : RESOLVED_SCRIPT_FORMS[program] ?? null;
+      for (const word of rest) {
+        if (word === "--test" && scriptForms && program === "node") scriptForms = null;
+        if (isAllowedOption(word)) continue;
+        if (!isTreePath(word)) return null;
+        operands.push({ word, forms: scriptForms ?? LITERAL_PATH_FORMS });
+        scriptForms = null;
+      }
+      return operands.length ? operands : null;
+    };
+    const workspaceRepoPath = (s, rootRel) => {
+      let best = null;
+      for (const id of repoIds(s)) {
+        const rel = normalizedPath(String(repoOf(s, id).rel ?? ""));
+        const inside = rel === "." || rootRel.startsWith(`${rel}/`);
+        if (inside && (!best || rel.length > best.rel.length)) best = { id, rel };
+      }
+      if (!best) return null;
+      return { repo: best.id, path: best.rel === "." ? rootRel : rootRel.slice(best.rel.length + 1) };
+    };
+    const repoResolver = (repo) => (word) => {
+      const norm = normalizedPath(word);
+      return outsideRepoTree(norm) ? null : { repo, path: norm };
+    };
+    const hostCommandResolver = (s, cmd) => {
+      if (!multi(s)) return repoResolver(null);
+      const alias = checkRepo(cmd);
+      if (alias === null) return (word) => {
+        const norm = normalizedPath(word);
+        return outsideRepoTree(norm) ? null : workspaceRepoPath(s, norm);
+      };
+      return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
+    };
+    const dependencySetOf = (s, def) => {
+      const ac = def.acceptance_criterion;
+      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
+      const entries = [];
+      const add = (repo, p) => {
+        const entry = repo ? `${repo}:${p}` : p;
+        if (!entries.includes(entry)) entries.push(entry);
+      };
+      const deps = def.dependencies ?? [];
+      if (multi(s)) {
+        const listed = new Set();
+        for (const t of acTasks) {
+          const repo = taskRepo(s, t);
+          if (!repo) continue;
+          for (const f of t.files_line ?? []) {
+            if (!deps.includes(f)) continue;
+            add(repo, f);
+            listed.add(f);
+          }
+        }
+        if (deps.some((f) => !listed.has(f))) return [];
+      } else for (const f of deps) add(null, f);
+      for (const entry of def.checker ?? []) {
+        if (typeof entry !== "string" || !entry || entry.startsWith("receipt:")) continue;
+        const operands = rootRelativeOperands(entry);
+        const resolve = hostCommandResolver(s, entry);
+        if (!operands || !resolve) return [];
+        for (const { word, forms } of operands) {
+          const mapped = resolve(word);
+          if (!mapped) return [];
+          for (const form of forms) add(mapped.repo, `${mapped.path}${form}`);
+        }
+      }
+      return entries;
+    };
     function contractStatuses(s) {
       if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
       const memo = scopeFor(s);
       if (memo?.contractStatuses) return memo.contractStatuses;
-      const merges = (s.waves ?? [])
-        .filter((w) => w.merge)
-        .map((w) => ({
-          wave: w.n,
-          head_sha: w.merge.head_sha ?? null,
-          rows: [
-            ...(w.merge.verification ?? []),
-            ...(w.merge.merge_checks ?? []),
-            ...(w.merge.local_checks ?? []),
-          ],
-        }));
+      const merges = ledgerMerges(s);
       const currentHead = currentIntegrationHead(s);
-      const reviewAccepted = new Set();
-      for (const t of s.tasks ?? []) {
-        if (t.status !== "done") continue;
-        const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
-        const stance = lane?.history?.findLast((h) => h.attest)?.attest ?? lane?.attest?.stance ?? null;
-        if (stance === "FIXED") {
-          for (const ac of t.ac_refs ?? []) reviewAccepted.add(ac);
-        }
-      }
+      const { reviewAccepted, reviewHeads } = reviewJudgments(s);
       const receiptClaims = [];
       const effectiveDefs = s.contract_obligations.map((def) => {
         const checker = [];
@@ -3218,13 +3390,16 @@ export function registerImplTools(tools, H) {
       });
       const receipts = contractReceipts(s, receiptClaims);
       const holds = contractHolds(s);
+      const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
       const computed = obligationStatuses({
-        obligations: effectiveDefs,
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def) })),
         merges,
         currentHead,
         reviewAccepted,
         holds,
         receipts,
+        reviewHeads,
+        assumptionStatus,
       });
       const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
       if (memo) memo.contractStatuses = out;
@@ -3282,6 +3457,7 @@ export function registerImplTools(tools, H) {
       const memo = scopeFor(s);
       if (memo) {
         memo.contractStatuses = null;
+        memo.assumptionStatuses = null;
         memo.blockers = null;
       }
     }
@@ -9982,7 +10158,10 @@ export function registerImplTools(tools, H) {
       }
       const line = contractBlocker(s);
       if (!line) return hints;
-      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`];
+      const rejudge = contractStatuses(s)
+        .filter((o) => o.verify === "review" && o.status === "stale")
+        .map((o) => `review obligation ${o.id} is stale: route a new task for ${o.acceptance_criterion} to re-judge it; a re-judge lane with no change is closed as accepted, not on base`);
+      return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`, ...rejudge];
     });
   }
   function nextHintsOf(s) {
@@ -10389,6 +10568,7 @@ export function registerImplTools(tools, H) {
         contract: s.contract ? { spec_path: s.contract.spec_path, sha256: s.contract.sha256 } : null,
         ...(s.contract_warning ? { contract_warning: s.contract_warning } : {}),
         contract_obligations: contractStatuses(s),
+        assumptions: contractAssumptionStatuses(s),
         contract_changes: s.contract_changes ?? [],
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
         verification_obligations: verificationDispositions(s),
@@ -11683,12 +11863,17 @@ export function registerImplTools(tools, H) {
         md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
+    const ledger = withCallScope(() => ({
+      obligations: s.contract_warning ? [] : contractStatuses(s),
+      assumptions: contractAssumptionStatuses(s),
+      revision: currentIntegrationHead(s),
+    }));
     if (s.contract || s.contract_warning) {
       md.push("", "## Contract obligations", "");
       if (s.contract_warning) {
         md.push(`- warning: ${s.contract_warning}`);
       } else {
-        const obs = withCallScope(() => contractStatuses(s));
+        const obs = ledger.obligations;
         if (!obs.length) md.push("none");
         else {
           for (const o of obs) {
@@ -11697,6 +11882,13 @@ export function registerImplTools(tools, H) {
         }
       }
     }
+    md.push("", ...evidenceByClass({
+      obligations: ledger.obligations,
+      assumptions: ledger.assumptions,
+      waivedChecks: s.waived_checks ?? [],
+      attestOnlyTasks: attestOnly.map((t) => t.id),
+      noTestAcs: (s.acs ?? []).filter((a) => a.no_test).map((a) => ({ ac: a.ac, reason: a.no_test.reason ?? null })),
+    }).lines);
     const contractChanges = s.contract_changes ?? [];
     if (contractChanges.length) {
       md.push(
@@ -11713,6 +11905,7 @@ export function registerImplTools(tools, H) {
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
+    fs.writeFileSync(sr(s, "assumptions.json"), JSON.stringify(assumptionsExport({ revision: ledger.revision, assumptions: ledger.assumptions }), null, 2) + "\n");
     return file;
   }
 
