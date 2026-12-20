@@ -272,6 +272,8 @@ export function obligationStatuses({
   const mergeList = Array.isArray(merges) ? merges : [];
   const head = currentHead ?? null;
   const accepted = reviewAccepted instanceof Set ? reviewAccepted : new Set(reviewAccepted ?? []);
+  const ledgerInputsGiven =
+    reviewHeads != null || assumptionStatus != null || mergeList.some((merge) => Array.isArray(merge?.changed_paths));
   const headRank = new Map();
   for (let i = 0; i < mergeList.length; i++) {
     const sha = mergeList[i]?.head_sha;
@@ -401,7 +403,7 @@ export function obligationStatuses({
         invalidated_by: invalidatedBy,
       };
     }
-    return {
+    const legacyStale = {
       ...def,
       status: "stale",
       evidence_class: "machine",
@@ -410,8 +412,9 @@ export function obligationStatuses({
       reason: head
         ? `last verified at ${oldest ?? "unknown"}, current head is ${head}`
         : `last verified at ${oldest ?? "unknown"}`,
-      head_rule: uncarried[0].fallback,
     };
+    if (!ledgerInputsGiven && def.dependency_set === undefined) return legacyStale;
+    return { ...legacyStale, head_rule: uncarried[0].fallback };
   });
 }
 

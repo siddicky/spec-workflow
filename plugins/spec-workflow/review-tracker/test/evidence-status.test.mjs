@@ -279,3 +279,30 @@ test("carries reports touching merges in merge order before any fallback", () =>
   });
   assert.deepEqual(carries("h2", ["src"], merges, "h3"), { ok: true });
 });
+
+test("stale results without any new input keep S1's shape and gain head_rule with any one of them", () => {
+  const legacyDef = machineDef({ dependencies: ["src/a.mjs"] });
+  const legacyMerges = twoMerges({});
+  const legacy = statusOf(legacyDef, { merges: legacyMerges });
+  assert.deepEqual(legacy, {
+    ...legacyDef,
+    status: "stale",
+    evidence_class: "machine",
+    revision: "h1",
+    evidence: [{ wave: 1, head_sha: "h1", cmd: C, exit: 0 }],
+    reason: "last verified at h1, current head is h2",
+  });
+
+  const withNewInput = [
+    ["dependency_set", { def: machineDef({ dependency_set: ["src/a.mjs"] }) }],
+    ["changed_paths", { merges: [{ ...legacyMerges[0], changed_paths: [] }, legacyMerges[1]] }],
+    ["reviewHeads", { reviewHeads: {} }],
+    ["assumptionStatus", { assumptionStatus: {} }],
+  ];
+  for (const [name, { def = legacyDef, merges = legacyMerges, ...inputs }] of withNewInput) {
+    const ob = statusOf(def, { merges, ...inputs });
+    assert.equal(ob.status, "stale", name);
+    assert.equal(ob.reason, "last verified at h1, current head is h2", name);
+    assert.match(ob.head_rule, /recorded no changed paths/, name);
+  }
+});
