@@ -3274,83 +3274,31 @@ export function registerImplTools(tools, H) {
       for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
       return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
     };
-    const GLOB_CHARS_RE = /[*?[]/;
-    const UNREADABLE_SHELL_CHARS = "<>()$`{}";
-    const SHELL_SEPARATORS = ";&|\n";
-    const shellCommands = (cmd) => {
-      const text = String(cmd).replace(SR_REPO_RE, "");
-      if (GLOB_CHARS_RE.test(text)) return null;
-      const commands = [[]];
-      let word = null;
-      const endWord = () => {
-        if (word !== null) commands.at(-1).push(word);
-        word = null;
-      };
-      for (let i = 0; i < text.length; i++) {
-        const c = text[i];
-        if (SHELL_SEPARATORS.includes(c)) {
-          endWord();
-          if (commands.at(-1).length) commands.push([]);
-        } else if (/\s/.test(c)) endWord();
-        else if (UNREADABLE_SHELL_CHARS.includes(c)) return null;
-        else if (word === null && (c === "#" || c === "~")) return null;
-        else if (c === "\\") {
-          if (i + 1 >= text.length) return null;
-          i++;
-          if (text[i] !== "\n") word = (word ?? "") + text[i];
-        } else if (c === "'") {
-          const close = text.indexOf("'", i + 1);
-          if (close === -1) return null;
-          word = (word ?? "") + text.slice(i + 1, close);
-          i = close;
-        } else if (c === '"') {
-          let quoted = "";
-          let j = i + 1;
-          for (; j < text.length && text[j] !== '"'; j++) {
-            if (text[j] === "$" || text[j] === "`") return null;
-            if (text[j] === "\\" && j + 1 < text.length && '$`"\\\n'.includes(text[j + 1])) {
-              j++;
-              if (text[j] !== "\n") quoted += text[j];
-            } else quoted += text[j];
-          }
-          if (j >= text.length) return null;
-          word = (word ?? "") + quoted;
-          i = j;
-        } else word = (word ?? "") + c;
+    const PLAIN_WORD_RE = /^[A-Za-z0-9_\-./:=+@,%]+$/;
+    const HIDDEN_INPUT_PROGRAMS = new Set(["sh", "bash", "zsh", "env", "xargs", "cd", "npx", "npm", "make"]);
+    const outsideRepoTree = (norm) => norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("/");
+    const plainOperands = (words) => {
+      const [program] = words;
+      if (!program || program.includes("=") || !words.every((w) => PLAIN_WORD_RE.test(w))) return null;
+      if (HIDDEN_INPUT_PROGRAMS.has(path.posix.basename(program))) return null;
+      const operands = [];
+      for (const [i, word] of words.entries()) {
+        if (i > 0 && word.startsWith("-")) continue;
+        if (i === 0 && !word.includes("/")) continue;
+        const norm = path.posix.normalize(word).replace(/(.)\/+$/, "$1");
+        if (outsideRepoTree(norm)) return null;
+        if (word.includes("/")) operands.push(norm, `${norm}/`);
       }
-      endWord();
-      return commands.filter((words) => words.length);
+      return operands;
     };
-    const UNREADABLE_ARGV_OPERAND_RE = /[\s'"\\;&|<>()$`{}]/;
-    const argvCommands = (argv) => {
-      const words = argv.map(String);
-      if (words.some((w) => GLOB_CHARS_RE.test(w) || (w.includes("/") && UNREADABLE_ARGV_OPERAND_RE.test(w)))) return null;
-      return [words];
-    };
-    const pathOperands = (commands) => {
-      const out = { paths: [], root: false };
-      for (const words of commands) {
-        for (const [i, word] of words.entries()) {
-          if (!word.includes("/") || (i > 0 && word.startsWith("-"))) continue;
-          const norm = path.posix.normalize(word).replace(/\/+$/, "");
-          if (norm === "." || norm === "") {
-            if (word.startsWith("/")) return null;
-            out.root = true;
-            continue;
-          }
-          if (norm === ".." || norm.startsWith("../")) return null;
-          out.paths.push(norm, `${norm}/`);
-        }
-      }
-      return out;
-    };
+    const commandWords = (cmd) => String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/).filter(Boolean);
     const receiptCommandRepo = (s, procedure, serviceRepos) => {
-      const { argv } = procedure;
-      const prefixed = String(argv[0] ?? "").match(/^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)$/)?.[1];
+      const argv = procedure.argv.map(String);
+      const prefixed = (argv[0] ?? "").match(/^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)$/)?.[1];
       if (prefixed) return { repo: prefixed, argv: argv.slice(1) };
       return { repo: multi(s) ? serviceRepos?.[procedure.service] ?? null : null, argv };
     };
-    const dependencySetOf = (s, def, procedures, merges, serviceRepos) => {
+    const dependencySetOf = (s, def, procedures, serviceRepos) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
       const acRepos = multi(s) ? uniq(acTasks.map((t) => taskRepo(s, t)).filter(Boolean)) : [];
@@ -3367,34 +3315,24 @@ export function registerImplTools(tools, H) {
           if (repo) for (const f of t.files_line ?? []) if (deps.includes(f)) add(repo, f);
         }
       } else for (const f of deps) add(null, f);
-      const rootRepos = new Set();
       for (const entry of def.checker ?? []) {
         if (typeof entry !== "string" || !entry) continue;
-        let commands;
-        let repo = null;
+        let operands;
+        let repo;
         if (entry.startsWith("receipt:")) {
           const procedure = procedures.get(entry.slice("receipt:".length));
           const declared = procedure?.checkDef ?? procedure?.manualProc;
-          if (!Array.isArray(declared?.argv)) continue;
+          if (!Array.isArray(declared?.argv)) return [];
           const runsIn = receiptCommandRepo(s, declared, serviceRepos);
-          commands = argvCommands(runsIn.argv);
+          operands = plainOperands(runsIn.argv);
           repo = runsIn.repo;
         } else {
-          commands = shellCommands(entry);
+          operands = plainOperands(commandWords(entry));
           repo = checkRepo(entry) ?? soleAcRepo;
         }
-        const operands = commands && pathOperands(commands);
         if (!operands) return [];
-        if (multi(s) && (operands.paths.length || operands.root) && !repo) return [];
-        for (const p of operands.paths) add(multi(s) ? repo : null, p);
-        if (operands.root) rootRepos.add(multi(s) ? repo : null);
-      }
-      for (const repo of rootRepos) {
-        for (const merge of merges) {
-          for (const p of merge.changed_paths ?? []) {
-            if (typeof p === "string" && (repo === null || p.startsWith(`${repo}:`))) add(null, p);
-          }
-        }
+        if (multi(s) && operands.length && !repo) return [];
+        for (const p of operands) add(multi(s) ? repo : null, p);
       }
       return entries;
     };
@@ -3421,7 +3359,7 @@ export function registerImplTools(tools, H) {
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
       const serviceRepos = multi(s) && receiptClaims.length ? requiredEnvironment(s).environment?.service_repos ?? null : null;
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, merges, serviceRepos) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, procedures, serviceRepos) })),
         merges,
         currentHead,
         reviewAccepted,

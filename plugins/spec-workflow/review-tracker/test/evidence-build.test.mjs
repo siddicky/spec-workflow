@@ -22,6 +22,10 @@ import {
 import { registerImplTools } from "../server/impl.mjs";
 
 const { root, stateDir } = initContractEnv("rt-evidence-build-");
+
+const plainWordCheck = (claim) => ({ service: "web", argv: ["echo", `${claim}:ok`], expected: `${claim}:ok`, observation: `${claim} holds` });
+const plainWordRuntime = (claims) => ({ checks: Object.fromEntries(claims.map((claim) => [claim, plainWordCheck(claim)])) });
+const plainWordExecRules = (claims) => claims.map((claim) => ({ when: `echo ${claim}:ok`, stdout: `${claim}:ok\n` }));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const { tools } = await import("../server/review-tracker.mjs");
@@ -53,12 +57,12 @@ function assumptionsSection(registry) {
 async function newBuild(label, { steps, acs, pins = [], contracts, registry = null, files = {}, verification = [], claims, runtime }) {
   const dir = freshDir(label);
   const allClaims = claims ?? [...acs.map((a) => a.ac), ...pins.map((p) => p.split(" ")[0])];
-  installFakeDocker(dir, { exec: execRules(allClaims) });
+  installFakeDocker(dir, { exec: plainWordExecRules(allClaims) });
   const repo = makeRepo(dir, "repo", { stateDir, files });
   const plan = path.join(dir, "build.plan.md");
   write(plan, contractPlanText({ steps, acs, pins, verification }));
   if (contracts) write(path.join(dir, "build.md"), specText(contracts) + (registry ? assumptionsSection(registry) : ""));
-  const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime: runtime ?? runtimeFor(allClaims) });
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime: runtime ?? plainWordRuntime(allClaims) });
   return { dir, repo, run, plan, claims: allClaims };
 }
 
@@ -224,7 +228,7 @@ test("P-2.2 a run opened before the registry existed resumes and reports its ass
     repo: ctx.repo,
     path_env: process.env.PATH,
     qa_mcp_servers: { playwright: null },
-    runtime: runtimeFor(ctx.claims),
+    runtime: plainWordRuntime(ctx.claims),
   });
   assert.equal(resumed.resumed, true);
   const st = await status(ctx.run);
@@ -599,16 +603,14 @@ test("P-5.8 a checker the word rule cannot read safely falls back to the head ru
   }
 });
 
-test("P-5.8 a quoted or escaped operand joins the dependency set as the path it names", async () => {
+test("P-5.8 a quoted, escaped or compound checker falls back to the head rule", async () => {
   const cmd = "node test/check-data.mjs 'fixtures/a b.json' fixtures/c\\ d.json && true";
   const state = storedRun({
     obligations: [{ id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["test/check-data.mjs"], checker: [cmd] }],
     waves: twoWaves(cmd, ["docs/guide.md"]),
   });
   const [ob] = (await storedStatus(state)).contract_obligations;
-  assert.ok(ob.dependency_set.includes("fixtures/a b.json"), JSON.stringify(ob.dependency_set));
-  assert.ok(ob.dependency_set.includes("fixtures/c d.json"), JSON.stringify(ob.dependency_set));
-  assert.deepEqual([ob.status, ob.carried, ob.revision], ["satisfied", true, OLD_HEAD]);
+  assert.deepEqual([ob.status, ob.head_rule, ob.dependency_set], ["stale", "no dependency set", []]);
 });
 
 test("P-5.8 a receipt argv word that holds a path inside a shell script falls back to the head rule", async () => {
