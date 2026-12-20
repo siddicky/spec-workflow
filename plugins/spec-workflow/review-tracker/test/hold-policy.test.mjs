@@ -153,6 +153,8 @@ test("auto_policy fail-safe: PLAN or FLAG lines it cannot read cleanly take rule
     { text: `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`, stance: "FIXED-ish" },
     `    PLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     { text: `ATTEST T-1: FIXED — read the diff\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n`, raw: true },
+    `PLAN: DEVIATES FAILS-CLOSED — FAILS_OPEN`,
+    `PLAN: FOLLOWS\nPLAN: DEVAITES FAILS-OPEN — the required check was bypassed`,
     `ATTEST T1: NOT-FIXED\nPLAN: DEVIATES FAILS-CLOSED — ${WHAT}`,
     "```\n" + `PLAN: DEVIATES FAILS-CLOSED — ${WHAT}\n` + "```",
   ]) {

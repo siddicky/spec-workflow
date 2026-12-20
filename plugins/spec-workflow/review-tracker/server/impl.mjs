@@ -8193,7 +8193,7 @@ export function registerImplTools(tools, H) {
         const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
         const flagMentions = count(/\bflag\b/gi);
         const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
-        const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/\bfails?\W*(?:closed|open)\b/gi) === 1 &&
+        const clean = rated && count(/\bdeviates\b/gi) === 1 && count(/fails?[\W_]*(?:closed|open)/gi) === 1 &&
           count(/\battest\b/gi) === 1 && lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l)) > lines.indexOf(planLines[0]) && count(/\bplan\b/gi) === 1 && count(/\bfollows\b/gi) === 0 && count(/\bproblem\b/gi) === 0 && count(/```|~~~/g) === 0 &&
           !flagIds.includes(null) && new Set(flagIds).size === flagIds.length && flagMentions === flagIds.length;
         if (!clean) unclear = "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly";
@@ -8201,6 +8201,9 @@ export function registerImplTools(tools, H) {
         const deviates = lines.findLast((l) => /\bplan\b.*\bdeviates\b/i.test(l));
         if (deviates && planHit?.[1]?.toUpperCase() !== "DEVIATES")
           planHit = [deviates, "DEVIATES", deviates.replace(/^.*?DEVIATES\b\s*(?:FAILS?-?(?:CLOSED|OPEN)\b)?\s*(?:[—–:-]+\s*)?/i, "")];
+        // more than one PLAN line (`PLAN: FOLLOWS` and a misspelt second one) cannot be read as FOLLOWS: it holds, unrated
+        else if (!deviates && planLines.length > 1)
+          planHit = [planLines.at(-1), "DEVIATES", `the attestation gives ${planLines.length} PLAN lines: ${planLines.join(" | ").slice(0, 300)}`];
       }
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);

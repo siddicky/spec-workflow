@@ -26,7 +26,7 @@ const NODE_VALUE_FLAGS = new Set(["--import", "-r", "--require", "--test-name-pa
 const SHELLS = /^(?:sh|bash|zsh|dash|ksh|source|\.)$/;
 const WRAPPERS = /^(?:env|exec|time|nohup|command|nice|sudo|caffeinate|stdbuf|ionice|timeout|gtimeout|arch)$/;
 // wrapper options that take the next word as their value (`env -u NAME`, `nice -n 5`, `caffeinate -w PID`, `timeout -s KILL`)
-const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c|o)$|^--(?:signal|kill-after|unset|chdir|split-string|adjustment|user|group)$/;
+const WRAPPER_VALUE_OPTS = /^-(?:u|C|S|n|w|t|s|k|c|o|f)$|^--(?:signal|kill-after|unset|chdir|split-string|adjustment|user|group|format|output)$/;
 // the script a segment runs: its first word past assignments and wrappers, or the script operand of a shell
 // shell keywords that come before a command (`if x; then run-all.sh; fi` splits into `then run-all.sh`)
 const KEYWORDS = /^(?:if|then|else|elif|do|while|until|!|\{)$/;
