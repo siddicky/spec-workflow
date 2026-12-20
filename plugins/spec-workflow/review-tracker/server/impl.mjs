@@ -9050,21 +9050,30 @@ export function registerImplTools(tools, H) {
     return { claims, passing };
   }
 
-  function freezeLandedReferences(s, wave, r, changedPaths) {
-    const landed = new Set([...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean).map((l) => l.task_id));
+  function freezeLandedReferences(s, wave, r) {
+    const landedLanes = [...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean);
+    const landed = new Set(landedLanes.map((l) => l.task_id));
     const landedTasks = s.tasks.filter((t) => landed.has(t.id));
-    const changedIn = (repo) => new Set((changedPaths ?? []).flatMap((p) => {
-      if (!multi(s)) return [canonicalRepoPath(p)];
-      const prefix = `${repo}:`;
-      return p.startsWith(prefix) ? [canonicalRepoPath(p.slice(prefix.length))] : [];
-    }));
+    const laneLandedPaths = (lane) => {
+      if (!lane.last_head_sha) return new Set();
+      const lr = laneRepo(s, lane);
+      const repo = repoPath(s, lr);
+      const laneWave = (s.waves ?? []).find((w) => w.n === lane.wave) ?? wave;
+      const from = effectiveDiffBase(repo, waveBase(s, laneWave, lr), lane.last_head_sha);
+      const out = git(repo, ["diff", "--name-only", "--no-renames", "-z", from, lane.last_head_sha, "--"], { allowFail: true });
+      return new Set((out ?? "").split("\0").filter(Boolean).map(canonicalRepoPath));
+    };
     const isReferenceStep = (t, oracle) => t.source === "plan" && Number(t.plan_step) === oracle.step;
     const landedApprovedEdit = (t, frozenPaths) => {
-      const repo = taskRepo(s, t);
-      const base = waveBase(s, wave, repo);
-      const changed = changedIn(repo);
-      return (t.protected_edits ?? []).some((edit) => edit.base_sha === base &&
-        frozenPaths.has(canonicalRepoPath(edit.path)) && changed.has(canonicalRepoPath(edit.path)));
+      const base = waveBase(s, wave, taskRepo(s, t));
+      const approved = (t.protected_edits ?? [])
+        .filter((edit) => edit.base_sha === base && frozenPaths.has(canonicalRepoPath(edit.path)))
+        .map((edit) => canonicalRepoPath(edit.path));
+      if (!approved.length) return false;
+      return landedLanes.filter((l) => l.task_id === t.id).some((lane) => {
+        const changed = laneLandedPaths(lane);
+        return approved.some((file) => changed.has(file));
+      });
     };
     const notes = [];
     for (const oracle of s.reference_oracles ?? []) {
@@ -9228,7 +9237,7 @@ export function registerImplTools(tools, H) {
           l.superseded_by = "conflict lane";
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
-      const referenceNotes = freezeLandedReferences(s, wave, r, changedPaths);
+      const referenceNotes = freezeLandedReferences(s, wave, r);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
       r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
       // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
