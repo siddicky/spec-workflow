@@ -150,6 +150,7 @@ test("ordinary spellings of a whole-suite run are refused", () => {
   for (const c of ["true & ./run-all.sh", "timeout 600 ./test/run-all.sh", "arch -arm64 zsh test/run-all.sh", "env -u NODE_OPTIONS ./test/run-all.sh"]) refusedWith(c, /run-all\.sh runs the whole suite/);
   refusedWith("zsh test/ordinary-suite.sh", /ordinary-suite\.sh runs the whole suite/);
   refusedWith("RT_S01_HEAVY=1 node --test a.test.mjs", /RT_S01_HEAVY=1/);
+  refusedWith("export RT_S01_HEAVY=1; node --test a.test.mjs", /RT_S01_HEAVY=1/);
 });
 
 test("fail-safe: a command the hook cannot read cleanly that mentions a test runner is refused", () => {

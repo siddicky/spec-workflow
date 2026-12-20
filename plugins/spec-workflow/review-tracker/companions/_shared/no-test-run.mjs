@@ -253,7 +253,7 @@ export function blockedReason(command, cwd = process.cwd()) {
     if (nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
     if (nodeIdx < 0 || nodeIdx >= at) continue;
     // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite from one named file
-    if (w.some((x) => /^RT_S01_HEAVY=(?!0?$)/.test(x)) || process.env.RT_S01_HEAVY === "1") return "RT_S01_HEAVY=1 makes a node test run launch the whole suite";
+    if (/RT_S01_HEAVY\s*=\s*["']?1/.test(command) || process.env.RT_S01_HEAVY === "1") return "RT_S01_HEAVY=1 makes a node test run launch the whole suite";
     // a command substitution among the runner's arguments can supply any list of files: it is never a named file
     if (substitutes) return "node --test takes its file list from a command substitution";
     const files = [];
