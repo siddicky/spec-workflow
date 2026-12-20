@@ -252,6 +252,7 @@ test("non-Codex UI task with screenshot receipt in lane.qa_dir attests on codex:
     wave: 1,
     head_sha: head,
     merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    changed_paths: ["src/Button.tsx"],
     conflicts: [],
     all_checks_passed: true,
     merge_checks: [],
@@ -342,7 +343,7 @@ test("all-visual light wave with alternate visual_provider (agy) always includes
   const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, head]);
   fs.writeFileSync(merge.result_path, JSON.stringify({
-    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }], changed_paths: ["e2e/home.visual.spec.ts"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -435,7 +436,7 @@ test("multi-wave visual -> non-visual transition sits out codex-visual and filte
   const m1 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h1]);
   fs.writeFileSync(m1.result_path, JSON.stringify({
-    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }],
+    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }], changed_paths: ["src/Card.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -482,7 +483,7 @@ test("multi-wave visual -> non-visual transition sits out codex-visual and filte
   const m2 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h2]);
   fs.writeFileSync(m2.result_path, JSON.stringify({
-    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }],
+    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }], changed_paths: ["app.mjs"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -565,7 +566,7 @@ test("custom gate roster using codex-visual as sole verify lane stays active on 
   const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, head]);
   fs.writeFileSync(merge.result_path, JSON.stringify({
-    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }], changed_paths: ["app.mjs"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -650,7 +651,7 @@ test("mixed visual wave with operator-configured codex-visual roster allocates v
   const merge = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, head]);
   fs.writeFileSync(merge.result_path, JSON.stringify({
-    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }],
+    wave: 1, head_sha: head, merged: [{ lane: assigned.lane_id, branch: assigned.branch, sha: head }], changed_paths: ["src/Card.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -744,7 +745,7 @@ test("reused agy visual gate lane keeps effort-suffixed model across consecutive
   const m1 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h1]);
   fs.writeFileSync(m1.result_path, JSON.stringify({
-    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }],
+    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }], changed_paths: ["src/Header.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -792,7 +793,7 @@ test("reused agy visual gate lane keeps effort-suffixed model across consecutive
   const m2 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h2]);
   fs.writeFileSync(m2.result_path, JSON.stringify({
-    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }],
+    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }], changed_paths: ["src/Footer.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -889,7 +890,7 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   const m1 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h1]);
   fs.writeFileSync(m1.result_path, JSON.stringify({
-    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }],
+    wave: 1, head_sha: h1, merged: [{ lane: w1.lane_id, branch: w1.branch, sha: h1 }], changed_paths: ["e2e/layout.visual.spec.ts"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -936,7 +937,7 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   const m2 = tools.assign_wave_merge.run({ run_id: created.run_id });
   git(repo, ["branch", "-f", created.integration_branch, h2]);
   fs.writeFileSync(m2.result_path, JSON.stringify({
-    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }],
+    wave: 2, head_sha: h2, merged: [{ lane: w2.lane_id, branch: w2.branch, sha: h2 }], changed_paths: ["app.mjs"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -1007,7 +1008,7 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   const mg2 = tools.assign_wave_merge.run({ run_id: run2.run_id });
   git(repo2, ["branch", "-f", run2.integration_branch, h2b]);
   fs.writeFileSync(mg2.result_path, JSON.stringify({
-    wave: 1, head_sha: h2b, merged: [{ lane: l2.lane_id, branch: l2.branch, sha: h2b }],
+    wave: 1, head_sha: h2b, merged: [{ lane: l2.lane_id, branch: l2.branch, sha: h2b }], changed_paths: ["src/Card.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));
@@ -1086,7 +1087,7 @@ test("visual-to-nonvisual transition restores verifier effort (neon-xhigh -> car
   const mg3 = tools.assign_wave_merge.run({ run_id: run3.run_id });
   git(repo3, ["branch", "-f", run3.integration_branch, h3]);
   fs.writeFileSync(mg3.result_path, JSON.stringify({
-    wave: 1, head_sha: h3, merged: [{ lane: l3.lane_id, branch: l3.branch, sha: h3 }],
+    wave: 1, head_sha: h3, merged: [{ lane: l3.lane_id, branch: l3.branch, sha: h3 }], changed_paths: ["src/Badge.tsx"],
     conflicts: [], all_checks_passed: true, merge_checks: [],
     verification: [{ cmd: "sh check.sh", exit: 0, passed: true }],
   }));

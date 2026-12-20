@@ -38,7 +38,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, contractSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges } from "./contract.mjs";
 import { obligationStatuses } from "./obligations.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
@@ -3031,6 +3031,18 @@ export function registerImplTools(tools, H) {
   const routedFrom = (s) => (multi(s) ? { base: null, bases: integrationHeads(s) } : { base: integrationHead(s), bases: null });
   // the head a wave's merge left in a repo (wave.merge.heads for a workspace run)
   const mergedHead = (s, wave, id = SOLO) => (multi(s) ? (wave?.merge?.heads?.[id] ?? null) : (wave?.merge?.head_sha ?? null));
+  const changedSince = (s) => {
+    const last = s.waves.filter((w) => w.merge).at(-1) ?? null;
+    const sinceOf = (id) => mergedHead(s, last, id) ?? repoOf(s, id).base_sha ?? null;
+    if (!multi(s)) return sinceOf(SOLO);
+    const heads = Object.fromEntries(repoIds(s).map((id) => [id, sinceOf(id)]));
+    return Object.values(heads).every(Boolean) ? heads : null;
+  };
+  const contractAssumptions = (s) => s.contract?.assumptions ?? {};
+  const assumptionCheckRows = (s) => Object.entries(contractAssumptions(s))
+    .filter(([, entry]) => typeof entry?.check === "string" && entry.check)
+    .sort(([a], [b]) => Number(a.slice(2)) - Number(b.slice(2)))
+    .map(([assumption, entry]) => ({ assumption, cmd: entry.check }));
   // One string for the heads of every repo, the gate's snapshot of a workspace run: "api@<12 hex>+web@<12 hex>", sorted
   // by alias. Compared only for equality; past 300 characters (many repos) it is the sha256 of that string instead.
   // How a failing Verification command of a workspace run was traced to a repo's change (wave-merge), for a person.
@@ -4447,6 +4459,7 @@ export function registerImplTools(tools, H) {
       const parsedSpec = parseSpecContracts(spec.text);
       for (const ac of parsedSpec.missing) problems.push(`${ac} has no contract block in ${spec.path}`);
       for (const problem of parsedSpec.problems) problems.push(problem);
+      for (const problem of parseSpecAssumptions(spec.text).problems) problems.push(`assumptions block in ${spec.path}: ${problem}`);
       const cov = contractCoverage(parsedSpec.contracts, contractPinLines(cfg.planText));
       for (const u of cov.unmapped) problems.push(`contract obligation ${u.id} is not discharged by any pin (${u.disposition})`);
       for (const u of cov.unknown) problems.push(`pin ${u.pin} cites unknown contract clause ${u.cite}`);
@@ -4725,10 +4738,13 @@ export function registerImplTools(tools, H) {
         tasks: parsed.tasks,
       };
     }
+    const { assumptions } = parseSpecAssumptions(spec.text);
     const contract = {
       spec_path: spec.path,
       sha256: contractSha256(parsedSpec.contracts),
       snapshot: parsedSpec.contracts,
+      assumptions,
+      assumptions_sha256: assumptionsSha256(assumptions),
     };
     const contract_obligations = buildContractObligations(parsedSpec.contracts, {
       tasks: parsed.tasks,
@@ -8432,6 +8448,8 @@ export function registerImplTools(tools, H) {
       const obligations = splitVerificationObligations(s, lanes);
       // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
       const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
+      const since = changedSince(s);
+      const assumptionChecks = assumptionCheckRows(s);
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
@@ -8442,6 +8460,8 @@ export function registerImplTools(tools, H) {
           ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? knownSigs(s, b) : { ...withEnv(s, b), sigs: knownSigs(s, b) }])) }
           : {}),
         lanes,
+        ...(since ? { changed_since: since } : {}),
+        ...(assumptionChecks.length ? { assumption_checks: assumptionChecks } : {}),
         ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -8566,6 +8586,23 @@ export function registerImplTools(tools, H) {
     }
   };
 
+  function resultChangedPaths(result, manifest) {
+    if (result.changed_paths === undefined) {
+      if (manifest.changed_since !== undefined) throw new ToolError("result.json lacks changed_paths");
+      return null;
+    }
+    if (!Array.isArray(result.changed_paths) || !result.changed_paths.every((p) => typeof p === "string"))
+      throw new ToolError("malformed result.json (changed_paths must be an array of paths)");
+    return result.changed_paths;
+  }
+
+  function resultAssumptionRows(result) {
+    if (result.assumption_checks === undefined) return null;
+    if (!Array.isArray(result.assumption_checks) || !result.assumption_checks.every((row) => row && typeof row.assumption === "string" && typeof row.cmd === "string"))
+      throw new ToolError("malformed result.json (assumption_checks rows need a string assumption and cmd)");
+    return result.assumption_checks;
+  }
+
   function mergeRuntimeProof(s, wave, result) {
     if (!s.runtime || result.errors?.length || result.conflicts?.length) return { claims: [], passing: false };
     const manifest = readJson(wave.merge_assigned.manifest_file, "merge manifest");
@@ -8646,6 +8683,8 @@ export function registerImplTools(tools, H) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
       }
+      const changedPaths = resultChangedPaths(r, readJson(initialWave.merge_assigned.manifest_file, "merge manifest"));
+      const assumptionRows = resultAssumptionRows(r);
       const mergeAssignmentProblem = (state, waveObj) => {
         const seen = new Set();
         const candidates = [];
@@ -8907,6 +8946,8 @@ export function registerImplTools(tools, H) {
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
         activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute" })),
+        ...(changedPaths ? { changed_paths: changedPaths } : {}),
+        ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
