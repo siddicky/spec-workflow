@@ -271,7 +271,7 @@ test("P-10.5 review-tracker README documents Acceptance contracts (1.33.0) and l
     assert.ok(sec.includes(token), `## Acceptance contracts (1.33.0) lacks ${token}`);
   }
   const listed = tools.list_runs.run({});
-  assert.equal(listed.server_version, "1.33.0");
+  assert.equal(listed.server_version, "1.34.0");
   assert.ok(listed.capabilities.includes("acceptance_contracts"), 'list_runs.capabilities lacks "acceptance_contracts"');
 });
 
