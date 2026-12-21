@@ -6,7 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { compareDumpWithFixture, isWithinDir, loadFixture } from "../../skills/spec-guard/scripts/conformance/traces.mjs";
+import {
+  checkFixture, compareDumpWithFixture, isWithinDir, loadFixture, makeScratchDir,
+} from "../../skills/spec-guard/scripts/conformance/traces.mjs";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(TD, "../../../..");
@@ -291,6 +293,83 @@ test("P-1.6 a dump whose lock is the string \"r1\" instead of the model value r1
   assert.notEqual(quoted, smallDot());
   assert.equal(compareDumpWithFixture(smallDot(), fixture), null);
   assert.match(compareDumpWithFixture(quoted, fixture) ?? "", /^state only in the dump/);
+});
+
+test("P-1.6 a dump label decodes TLC's DOT and TLA+ string escapes to the characters they stand for", () => {
+  const { fixture } = smallFixture();
+  const withSection = (text) => smallDot().replace('section = \\"none\\"', `section = \\"${text}\\"`);
+  assert.equal(compareDumpWithFixture(withSection("none"), fixture), null);
+  assert.match(compareDumpWithFixture(withSection(String.raw`no\\ne`), fixture) ?? "", /^state only in the dump: TLC node 11\b/);
+  assert.match(compareDumpWithFixture(withSection(String.raw`non\\te`), fixture) ?? "", /^state only in the dump: TLC node 11\b/);
+  assert.match(compareDumpWithFixture(withSection(String.raw`no\\\"ne`), fixture) ?? "", /^state only in the dump: TLC node 11\b/);
+  assert.match(compareDumpWithFixture(withSection(String.raw`no\\qne`), fixture) ?? "", /unknown string escape \\q/);
+  assert.throws(() => compareDumpWithFixture(withSection(String.raw`no\tne`), fixture), /unknown DOT label escape \\t/);
+});
+
+test("P-1.6 a dump that repeats an edge or a state, or adds a Done self-loop at a non-terminal state, differs", () => {
+  const { ids, fixture } = smallFixture();
+  const lines = smallDot().split("\n");
+  const edgeLine = lines.find((l) => l.startsWith("11 -> "));
+  const repeatedEdge = lines.flatMap((l) => (l === edgeLine ? [l, l] : [l])).join("\n");
+  assert.match(compareDumpWithFixture(repeatedEdge, fixture) ?? "", new RegExp(`^edge repeated in the dump: ${ids.init} -TakeLock\\(r1\\)-> ${ids.locked}$`));
+
+  const initLine = lines.find((l) => l.startsWith("11 [label="));
+  const repeatedState = lines.flatMap((l) => (l === initLine ? [l, l.replace(/^11 /, "66 ").replace(",style = filled", "")] : [l])).join("\n");
+  assert.match(compareDumpWithFixture(repeatedState, fixture) ?? "", new RegExp(`^state repeated in the dump: ${ids.init}\\b`));
+
+  const doneLoop = lines.flatMap((l) => (l === edgeLine ? [l, '11 -> 11 [label="Done",color="black",fontcolor="black"];'] : [l])).join("\n");
+  assert.match(compareDumpWithFixture(doneLoop, fixture) ?? "", new RegExp(`^edge only in the dump: ${ids.init} -Done\\(\\)-> ${ids.init}, at a state that is not terminal$`));
+});
+
+test("P-1.3 malformed field values are named without hiding the model digest or count problems", () => {
+  const altered = sha("not the KI-69 dir");
+  for (const field of ["schema_version", "config", "module", "tla2tools", "jar_sha256", "init"]) {
+    const fixture = read(NORMAL);
+    fixture.model_dir_digest = altered;
+    fixture.counts.states -= 1;
+    fixture[field] = { toString: null };
+    const problems = checkFixture(fixture, { modelDigest: A2_DIGEST, jarPin: pin() });
+    assert.ok(problems.includes(`model digest ${altered} differs from ${A2_DIGEST}`), `${field}:\n${problems.join("\n")}`);
+    assert.ok(problems.some((p) => /^counts disagree: states\b/.test(p)), `${field}:\n${problems.join("\n")}`);
+    assert.ok(problems.some((p) => p.includes('{"toString":null}')), `${field}:\n${problems.join("\n")}`);
+  }
+});
+
+test("P-1.2 an edge with a parameter its state diff does not give, even one named __proto__, is refused", () => {
+  const file = tamperedCopy("proto-param", (f) => {
+    f.edges[0].params = { ...f.edges[0].params, ...JSON.parse('{"__proto__":"unexpected"}') };
+  });
+  const { problems } = loadFixture(file, { modelDir: MODEL_DIR });
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /^edge 0 .* has parameters other than its state diff gives/);
+});
+
+test("P-1.5 a dangling symlink whose target lies in the KI-69 dir is inside the model dir", () => {
+  const into = path.join(scratch, "dangling-into-model");
+  fs.symlinkSync(path.join(MODEL_DIR, "not-there", "traces.normal.json"), into);
+  const chained = path.join(scratch, "dangling-chain");
+  fs.symlinkSync(into, chained);
+  const outside = path.join(scratch, "dangling-outside");
+  fs.symlinkSync(path.join(scratch, "not-there.json"), outside);
+  assert.ok(isWithinDir(into, MODEL_DIR));
+  assert.ok(isWithinDir(chained, MODEL_DIR));
+  assert.ok(isWithinDir(path.join(into, "deeper"), MODEL_DIR));
+  assert.ok(!isWithinDir(outside, MODEL_DIR));
+});
+
+test("P-1.5 a scratch dir whose parent resolves inside the model dir is refused before anything is written", () => {
+  const modelDir = fs.mkdtempSync(path.join(scratch, "fake-model-"));
+  const link = path.join(scratch, "tmp-into-fake-model");
+  fs.symlinkSync(modelDir, link);
+  const dangling = path.join(scratch, "tmp-dangling-into-fake-model");
+  fs.symlinkSync(path.join(modelDir, "tmp"), dangling);
+  for (const parent of [modelDir, path.join(modelDir, "tmp"), link, dangling]) {
+    assert.throws(() => makeScratchDir({ parent, modelDir }), /inside the model dir/, parent);
+  }
+  assert.deepEqual(fs.readdirSync(modelDir), []);
+  const ok = makeScratchDir({ parent: scratch, modelDir });
+  assert.ok(fs.statSync(ok).isDirectory());
+  assert.ok(!isWithinDir(ok, modelDir));
 });
 
 test("P-1.5 an output dir inside the KI-69 dir, directly or through a symlink, is inside the model dir", () => {

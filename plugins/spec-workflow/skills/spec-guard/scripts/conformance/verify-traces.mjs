@@ -7,66 +7,86 @@ import fs from "node:fs";
 import path from "node:path";
 import { FIXTURE_FILES, MODEL_DIR, compareDumpWithFixture, loadFixture } from "./traces.mjs";
 
-function usage(message) {
-  process.stderr.write(`verify-traces: ${message}\nusage: verify-traces.mjs [--fixture <file>]... [--model-dir <dir>] | --dump <dot file> --fixture <file>\n`);
-  process.exit(2);
-}
+const USAGE = "usage: verify-traces.mjs [--fixture <file>]... [--model-dir <dir>] | --dump <dot file> --fixture <file>";
+
+class UsageError extends Error {}
 
 function parseArgs(argv) {
   const opts = { fixtures: [], modelDir: MODEL_DIR, dump: null };
   for (let i = 0; i < argv.length; i++) {
-    const value = () => (i + 1 < argv.length ? path.resolve(argv[++i]) : usage(`${argv[i]} needs a value`));
-    if (argv[i] === "--fixture") opts.fixtures.push(value());
-    else if (argv[i] === "--model-dir") opts.modelDir = value();
-    else if (argv[i] === "--dump") opts.dump = value();
-    else usage(`unknown argument ${argv[i]}`);
+    const flag = argv[i];
+    const value = () => {
+      if (i + 1 >= argv.length) throw new UsageError(`${flag} needs a value`);
+      return path.resolve(argv[++i]);
+    };
+    if (flag === "--fixture") opts.fixtures.push(value());
+    else if (flag === "--model-dir") opts.modelDir = value();
+    else if (flag === "--dump") opts.dump = value();
+    else throw new UsageError(`unknown argument ${flag}`);
   }
+  if (opts.dump && opts.fixtures.length !== 1) throw new UsageError("--dump needs exactly one --fixture");
   return opts;
 }
 
-function verifyDump(dumpFile, fixtureFile) {
+function verifyDump(dumpFile, fixtureFile, out) {
   let fixture;
   let dot;
   try {
     fixture = JSON.parse(fs.readFileSync(fixtureFile, "utf8"));
     dot = fs.readFileSync(dumpFile, "utf8");
   } catch (err) {
-    process.stdout.write(`${err.message}\n`);
+    out.push(err.message);
+    return 1;
+  }
+  if (fixture === null || typeof fixture !== "object" || Array.isArray(fixture)) {
+    out.push(`fixture ${fixtureFile} is not a JSON object`);
     return 1;
   }
   let difference;
   try {
     difference = compareDumpWithFixture(dot, fixture);
   } catch (err) {
-    process.stdout.write(`cannot read dump ${dumpFile}: ${err.message}\n`);
+    out.push(`cannot read dump ${dumpFile}: ${err.message}`);
     return 1;
   }
   if (difference) {
-    process.stdout.write(`dump differs from ${fixtureFile}: ${difference}\n`);
+    out.push(`dump differs from ${fixtureFile}: ${difference}`);
     return 1;
   }
-  process.stdout.write(`dump ok: ${fixture.config}\n`);
+  out.push(`dump ok: ${typeof fixture.config === "string" ? fixture.config : JSON.stringify(fixture.config)}`);
   return 0;
 }
 
-function verifyFixtures(files, modelDir) {
-  let failed = false;
+function verifyFixtures(files, modelDir, out) {
+  let status = 0;
   for (const file of files) {
     const { fixture, problems } = loadFixture(file, { modelDir });
     if (problems.length) {
-      failed = true;
-      for (const p of problems) process.stdout.write(`${file}: ${p}\n`);
+      status = 1;
+      for (const p of problems) out.push(`${file}: ${p}`);
       continue;
     }
     const { states, non_stutter_edges } = fixture.counts;
-    process.stdout.write(`traces ok: ${fixture.config} ${states} states, ${non_stutter_edges} transitions, ${fixture.traces.length} traces\n`);
+    out.push(`traces ok: ${fixture.config} ${states} states, ${non_stutter_edges} transitions, ${fixture.traces.length} traces`);
   }
-  return failed ? 1 : 0;
+  return status;
 }
 
-const opts = parseArgs(process.argv.slice(2));
-if (opts.dump) {
-  if (opts.fixtures.length !== 1) usage("--dump needs exactly one --fixture");
-  process.exit(verifyDump(opts.dump, opts.fixtures[0]));
+function main(argv) {
+  const out = [];
+  let status;
+  try {
+    const opts = parseArgs(argv);
+    status = opts.dump
+      ? verifyDump(opts.dump, opts.fixtures[0], out)
+      : verifyFixtures(opts.fixtures.length ? opts.fixtures : Object.values(FIXTURE_FILES), opts.modelDir, out);
+  } catch (err) {
+    if (out.length) process.stdout.write(`${out.join("\n")}\n`);
+    process.stderr.write(err instanceof UsageError ? `verify-traces: ${err.message}\n${USAGE}\n` : `verify-traces: ${err.stack}\n`);
+    return 2;
+  }
+  if (out.length) process.stdout.write(`${out.join("\n")}\n`);
+  return status;
 }
-process.exit(verifyFixtures(opts.fixtures.length ? opts.fixtures : Object.values(FIXTURE_FILES), opts.modelDir));
+
+process.exitCode = main(process.argv.slice(2));

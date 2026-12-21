@@ -6,8 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  FIXTURE_DIR, MODEL_DIR, MODULE, TLA2TOOLS_VERSION, buildFixture, checkFixture, fileSha256, isWithinDir, modelDirDigest,
-  readPinnedJarSha, serializeFixture,
+  FIXTURE_DIR, MODEL_DIR, MODULE, TLA2TOOLS_VERSION, buildFixture, checkFixture, fileSha256, isWithinDir, makeScratchDir,
+  modelDirDigest, readPinnedJarSha, serializeFixture,
 } from "./traces.mjs";
 
 const MODEL_FILES = ["Publication.tla", "Rules.tla", "Normal.cfg", "Broken.cfg"];
@@ -31,6 +31,12 @@ function refuseOutputInModelDir(out) {
   if (isWithinDir(out, MODEL_DIR)) throw new Refusal(`--out ${out} is inside the model dir ${MODEL_DIR}, which the generator never writes`);
 }
 
+function refuseScratchInModelDir(parent) {
+  if (isWithinDir(parent, MODEL_DIR)) {
+    throw new Refusal(`the scratch parent ${parent} (TMPDIR) is inside the model dir ${MODEL_DIR}, which the generator never writes`);
+  }
+}
+
 function pinnedJar() {
   const cacheHome = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
   const jar = path.resolve(process.env.TLA2TOOLS_JAR || path.join(cacheHome, "tlc", `tla2tools-${TLA2TOOLS_VERSION}.jar`));
@@ -43,8 +49,9 @@ function pinnedJar() {
 
 function runTlc({ jar, work, config, extra, expect }) {
   const dotFile = `${config}.dot`;
-  const run = spawnSync("java", ["-cp", jar, "tlc2.TLC", "-dump", "dot,actionlabels", dotFile, "-workers", "1",
-    ...extra, "-config", config, MODULE], { cwd: work, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const run = spawnSync("java", [`-Djava.io.tmpdir=${work}`, "-cp", jar, "tlc2.TLC", "-metadir", path.join(work, "states"),
+    "-dump", "dot,actionlabels", dotFile, "-workers", "1", ...extra, "-config", config, MODULE],
+  { cwd: work, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (run.error) throw new Refusal(`cannot run java: ${run.error.message}`);
   const log = `${run.stdout ?? ""}${run.stderr ?? ""}`;
   const totals = /(\d+) states generated, (\d+) distinct states found, 0 states left on queue\./.exec(log);
@@ -56,9 +63,16 @@ function runTlc({ jar, work, config, extra, expect }) {
 
 function generate(out) {
   refuseOutputInModelDir(out);
+  const scratchParent = os.tmpdir();
+  refuseScratchInModelDir(scratchParent);
   const { jar, sha, pin } = pinnedJar();
   const modelDigest = modelDirDigest(MODEL_DIR);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "gen-traces-"));
+  let work;
+  try {
+    work = makeScratchDir({ parent: scratchParent, modelDir: MODEL_DIR });
+  } catch (err) {
+    throw new Refusal(err.message);
+  }
   try {
     for (const name of MODEL_FILES) fs.copyFileSync(path.join(MODEL_DIR, name), path.join(work, name));
     const outputs = [];
