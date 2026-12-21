@@ -81,6 +81,117 @@ Keep the default Codex verify and Claude blind discovery lanes. Only when the op
 - For scripted edits, use `node "${CLAUDE_SKILL_DIR}/scripts/edit-plan.mjs" <plan_path>` with JSON on stdin. Supply the inspected file’s `snapshot` (SHA-256) and `edits: [{heading, before, after}]`. Use the full heading line and the exact anchor inside it. A mismatch reports the current section when available. The script validates all edits and the revision before publishing the batch.
 
 
+### Reference oracles
+
+Give an AC a reference oracle when its behaviour is a computation or rule a much simpler program can also state, so that comparing the two on generated inputs catches what hand-picked examples miss: pricing, state transitions, pagination and filtering, scheduling, permission rules, data transformations. Leave it out when the project has no property-testing library (fast-check, Hypothesis or an equivalent) its check can import; a plan without the section builds exactly as before. Zero to two oracles per spec is the usual count.
+
+Declare each oracle in a `## Reference oracles` section, one bullet per AC (fields separated by `;`, paths backticked or single-quoted):
+
+```markdown
+## Reference oracles
+- AC-4: reference step 2; files `src/ref/price.mjs`, `test/oracle/price.oracle.mjs`; corpus `test/oracle/corpus/price/`; min cases 200; interface price(order) in src/price.mjs
+```
+
+- `reference step <N>`: the step that writes the reference implementation and the comparison harness. It lists every reference file in its `Files:` line, and it does not deliver the AC (or any other AC): no row of the AC trace table names it. spec-ralph runs it on the run's attester vendor, so the reference is not written by the model that writes the production code.
+- `files`: at least two distinct paths, the reference implementation and the harness (the generator, the comparison and the protocol output live in the harness). They are frozen by digest at the merge that lands the reference step.
+- `corpus`: one directory ending in `/`, not overlapping any reference file, holding the kept counterexamples. Every git-tracked file under it counts as a corpus case, so keep only case files there (no `.gitkeep`); the corpus is append-only once a case is committed.
+- `min cases <K>`: the fewest generated cases a passing run may report (default 100).
+- `interface`: one line naming the production entry point the harness calls.
+
+The AC's row in the trace table names exactly one delivering step besides the reference step. That step depends directly on the reference step (`Depends on: step 2`) and does not list a reference file. The row's Verified by cell holds only the check command, which is exactly `node <harness>` or `python3 <harness>` with a reference file as the harness (`^(node|python3) [A-Za-z0-9_./-]+$`: no flags, extra arguments, runner, environment assignment or shell syntax), for example `` | AC-4 | 3 | [behavioral_test] `node test/oracle/price.oracle.mjs` | ``. The harness calls the property-testing library itself; there is no test runner in between. Two oracle ACs may not share a check command. `preview_plan.mjs` prints the parsed `reference_oracles` and lists every malformed case under `problems` (`reference oracle AC-n: ...`), and `create_impl_run` refuses the plan with the same text.
+
+The harness prints, for its AC, the protocol the tracker's runners read from the check output:
+
+- `REFERENCE AC-n: cases=<N> seed=<S> corpus=<C>`: N generated cases compared, S the seed (one token), C the corpus files replayed (the last such line counts);
+- `REFERENCE AC-n: holds`: exactly this line, printed only when the comparison held on every generated and corpus case;
+- `REFERENCE AC-n: COUNTEREXAMPLE <path>`: a failing input, written as a new file under the corpus directory (printed instead of `holds`; exit non-zero).
+
+The runners compute the reference files' digest and count the corpus files themselves; a run that prints `holds` with fewer than min cases, no seed, a corpus count that differs from the tracked corpus files, or against reference files whose digest differs from the frozen one fails its check. A fast-check (node) harness sketch, run as `node test/oracle/price.oracle.mjs` from the repo root:
+
+```js
+import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import fc from "fast-check";
+import { price as reference } from "../../src/ref/price.mjs";
+import { price } from "../../src/price.mjs";
+
+const AC = "AC-4", CORPUS = "test/oracle/corpus/price/", SEED = 42;
+const order = fc.record({
+  items: fc.array(fc.record({ cents: fc.nat(100000), qty: fc.integer({ min: 1, max: 50 }) })),
+  coupon: fc.option(fc.constantFrom("TEN", "HALF")),
+});
+
+let replayed = 0;
+for (const name of fs.existsSync(CORPUS) ? fs.readdirSync(CORPUS).sort() : []) {
+  const input = JSON.parse(fs.readFileSync(CORPUS + name, "utf8"));
+  if (!isDeepStrictEqual(price(input), reference(input))) {
+    console.log(`REFERENCE ${AC}: COUNTEREXAMPLE ${CORPUS}${name}`);
+    process.exit(1);
+  }
+  replayed++;
+}
+
+let cases = 0;
+const run = fc.check(fc.property(order, (o) => { cases++; return isDeepStrictEqual(price(o), reference(o)); }), { numRuns: 200, seed: SEED });
+console.log(`REFERENCE ${AC}: cases=${cases} seed=${SEED} corpus=${replayed}`);
+if (run.failed) {
+  const file = `${CORPUS}seed-${SEED}-${Date.now()}.json`;
+  fs.mkdirSync(CORPUS, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(run.counterexample[0]) + "\n");
+  console.log(`REFERENCE ${AC}: COUNTEREXAMPLE ${file}`);
+  process.exit(1);
+}
+console.log(`REFERENCE ${AC}: holds`);
+```
+
+A Hypothesis (python) harness sketch, run as `python3 test/oracle/price_oracle.py` from the repo root (`max_examples` is a ceiling: Hypothesis stops early on a small input space, so set min cases to what the strategy can reach):
+
+```python
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+from hypothesis import given, seed, settings, strategies as st
+from src.ref.price import price as reference
+from src.price import price
+
+AC, CORPUS, SEED = "AC-4", "test/oracle/corpus/price/", 42
+item = st.fixed_dictionaries({"cents": st.integers(0, 100000), "qty": st.integers(1, 50)})
+order = st.fixed_dictionaries({"items": st.lists(item), "coupon": st.none() | st.sampled_from(["TEN", "HALF"])})
+
+replayed = 0
+for name in sorted(os.listdir(CORPUS)) if os.path.isdir(CORPUS) else []:
+    with open(CORPUS + name) as f:
+        case = json.load(f)
+    if price(case) != reference(case):
+        print(f"REFERENCE {AC}: COUNTEREXAMPLE {CORPUS}{name}")
+        sys.exit(1)
+    replayed += 1
+
+cases, last = 0, None
+
+@seed(SEED)
+@settings(max_examples=200, database=None, deadline=None)
+@given(order)
+def same(o):
+    global cases, last
+    cases, last = cases + 1, o
+    assert price(o) == reference(o)
+
+try:
+    same()
+except Exception:
+    path = f"{CORPUS}seed-{SEED}-{cases}.json"
+    os.makedirs(CORPUS, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(last, f)
+    print(f"REFERENCE {AC}: cases={cases} seed={SEED} corpus={replayed}")
+    print(f"REFERENCE {AC}: COUNTEREXAMPLE {path}")
+    sys.exit(1)
+print(f"REFERENCE {AC}: cases={cases} seed={SEED} corpus={replayed}")
+print(f"REFERENCE {AC}: holds")
+```
+
+Pin the oracle AC like any other (its clauses are credited from the oracle check's rows); `[property: ...]` pins and `## Property files` stay refused in new builds.
+
 ### Service status: research it, then ask, before the plan builds on a service
 
 A plan that builds on a service nobody runs any more pays for reviews of behaviour that no longer matters. Settle the status of every such service before a step's `Files:` line, a pin or an AC check depends on it, and before `create_run`: no paid lane runs while a service a step depends on has no row.

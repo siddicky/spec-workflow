@@ -237,7 +237,7 @@ test("P-10.4 spec-flow preflight, stage-3 brief, and hard safety stops document 
   assert.ok(hardStops.includes("approve_contract_change"), "Hard safety stops lacks approve_contract_change");
 });
 
-test("P-10.5 review-tracker README documents Acceptance contracts (1.33.0) and list_runs advertises 1.35.0 and acceptance_contracts", () => {
+test("P-10.5 review-tracker README documents Acceptance contracts (1.33.0) and list_runs advertises 1.36.0 and acceptance_contracts", () => {
   const sec = section(README, "## Acceptance contracts (1.33.0)");
   for (const token of [
     "```contract",
@@ -271,7 +271,7 @@ test("P-10.5 review-tracker README documents Acceptance contracts (1.33.0) and l
     assert.ok(sec.includes(token), `## Acceptance contracts (1.33.0) lacks ${token}`);
   }
   const listed = tools.list_runs.run({});
-  assert.equal(listed.server_version, "1.35.0");
+  assert.equal(listed.server_version, "1.36.0");
   assert.ok(listed.capabilities.includes("acceptance_contracts"), 'list_runs.capabilities lacks "acceptance_contracts"');
 });
 
