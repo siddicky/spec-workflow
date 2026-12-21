@@ -17,6 +17,12 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.37.0 — the KI-69 recorder is replayed against its model (review-tracker 1.37.0)
+
+- **Conformance (E4, KI-69).** `spec-guard/scripts/conformance/gen-traces.mjs` generates traces of the guard-integrity model with the pinned TLC, on the host. `spec-guard/scripts/conformance/run.mjs` replays them against the real `guard-record.mjs` step by step, runs six recorder mutants and the broken-configuration control, and writes `conformance.json` and `Conformance.md` to `.claude/specs/guard-integrity.conformance/KI-69/`. Replay needs only Node. The verdict is `conformance tested: <N> traces, <E>/1332 transitions, 0 discrepancies at <sha12>` or `conformance not established: <cause>`.
+- **No new evidence class.** The guards section's implementation verifier line still reads `unavailable (no implementation verifier configured)`.
+- **No dependency change.** The `package.json` and `package-lock.json` files are unchanged.
+
 ## 0.36.1 — gate lanes stop tagging diff_scope in unscoped cycles; tracker hints (review-tracker 1.36.1)
 
 - **`diff_scope` only where a cycle is scoped.** The lane contract asks for `diff_scope` only when the prompt has a "Scope of this cycle" section (the plan-diff discover cycle and the fix-only gate verify cycle). Gate lanes had tagged every finding because every gate prompt shows the wave's diff, and the orchestrator then passed `ledger_add scope`, which an unscoped cycle refuses. `spec-ralph` and `spec-ralplan` say when `scope` is allowed. The `ledger_add` guard is unchanged.
