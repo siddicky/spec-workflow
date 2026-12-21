@@ -83,6 +83,8 @@ print "== idle heartbeat (--idle-timeout-sec)"
 zmodload zsh/datetime
 cat > $T/bin/codex <<'CEOF'
 #!/bin/sh
+# the read-only profile preflight (`codex sandbox ... -- true`) answers at once; only the lane's own run hangs
+[ "$1" = sandbox ] && exit 0
 cat >/dev/null
 sleep 30
 CEOF

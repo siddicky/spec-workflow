@@ -17,11 +17,17 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
-## 0.37.0 — the KI-69 recorder is replayed against its model (review-tracker 1.37.0)
+## 0.38.0 — the KI-69 recorder is replayed against its model (review-tracker 1.38.0)
 
 - **Conformance (E4, KI-69).** `spec-guard/scripts/conformance/gen-traces.mjs` generates traces of the guard-integrity model with the pinned TLC, on the host. `spec-guard/scripts/conformance/run.mjs` replays them against the real `guard-record.mjs` step by step, runs six recorder mutants and the broken-configuration control, and writes `conformance.json` and `Conformance.md` to `.claude/specs/guard-integrity.conformance/KI-69/`. Replay needs only Node. The verdict is `conformance tested: <N> traces, <E>/1332 transitions, 0 discrepancies at <sha12>` or `conformance not established: <cause>`.
 - **No new evidence class.** The guards section's implementation verifier line still reads `unavailable (no implementation verifier configured)`.
 - **No dependency change.** The `package.json` and `package-lock.json` files are unchanged.
+
+## 0.37.0 — read-only Codex lanes can read the network (review-tracker 1.37.0)
+
+- **Codex permission profile for read-only lanes.** Review, verify, attest and other `task --read-only` Codex lanes run under a permission profile (`spec-lane-read`: the whole filesystem read-only, network on) instead of `sandbox_mode="read-only"`, which also blocked network and sockets. A lane can now use gh, Jira, Slack, Sentry, ssh and the OrbStack Docker socket to take runtime receipts, and still cannot write a file. Executor lanes keep `workspace-write` (or full access with `--full-access`).
+- **Fallback to full access.** The companion checks the profile once per process with `codex sandbox ... -- true`. If this Codex rejects it, the lane runs with full access and says so in one stderr line.
+- **Write-nothing rule in every companion.** Codex, Claude, Muse, Grok and Antigravity read-only prompts carry one shared rule: read anything, write nothing (no file writes, no HTTP POST/PUT/PATCH/DELETE, no docker run/rm/exec/volume/build, no messages, no remote-changing ssh, no MCP write tools). Network writes are held back by this rule only, not by the sandbox.
 
 ## 0.36.1 — gate lanes stop tagging diff_scope in unscoped cycles; tracker hints (review-tracker 1.36.1)
 

@@ -4,8 +4,8 @@ title: Post-Build Property Guards
 description: How spec-guard checks operator-selected known issues with bounded TLA+ models, binds evidence to revisions, and withdraws credit when checks cannot be maintained.
 tags: [spec workflow, model checking, known issues, evidence]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-9c50fac38f8f3854f5e82803
     resource: repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md
@@ -15,8 +15,12 @@ sources:
     resource: repo://.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md
   - id: openwiki-source-2d5f4769ab5c172620702964
     resource: repo://.claude/specs/monotonic-gate-convergence.known-issues.md
+  - id: openwiki-source-eb9640afef6c6f7b340210e5
+    resource: repo://plugins/spec-workflow/review-tracker/server/evidence-report.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-a30734f4e7a86e92bdb913fb
+    resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
   - id: openwiki-source-2a3a9e0f82f733924344cab7
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs
   - id: openwiki-source-387f92d90d9e7d7da7d9808c
@@ -43,12 +47,14 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after the slug’s build closes `complete`. At that handoff, `spec-flow` lists open rows from `.claude/specs/<slug>.known-issues.md` as **deferred edge cases** (ID, trigger, and signal) and offers the guard stage. Being listed does not schedule a check: the stage starts only on direct request or on the operator’s Go through `spec-flow`, and the operator picks which known issues to check. Results go in `.claude/specs/<slug>.guards.md` and the selected rows’ Status cells.
 
 This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
+
+A guard result belongs in the guards record, not in the [build completion evidence](build-evidence.md). The build report's **Checked within bounded models** section says `none (spec-guard evidence is not part of the build report)`. Build evidence labeled `property tested` comes from [tracker-run reference-oracle checks](build-evidence.md#freeze-the-reference-before-verifying-production), not TLC. The report lists the case count, seed, and reference digest prefix for that evidence.
 
 New [build plans](plan-review.md) cannot use property pins: the tracker refuses a `[property: ...]` pin, a `## Property files` section, or a build check command that names `tlc-check.sh`. The tracker checks the commands it would run, not plan prose or the bodies of project scripts. Use the post-build guard stage for model-checking evidence instead.
 

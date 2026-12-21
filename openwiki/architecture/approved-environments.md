@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments
+title: Approved Environments and Local Deployments
 description: How spec-workflow approves exact recipe bytes, qualifies them in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and the boundary between a deployment and source-bound runtime proof.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -55,10 +55,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
-# Approved Environments
+# Approved Environments and Local Deployments
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -68,7 +68,7 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 
 | Entry point | What it does |
 | --- | --- |
-| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model; a failing member prevents approval of the batch. |
+| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model and take an `alias:prefix` for each member. A failing trial or a hash mismatch at the post-trial recheck prevents any approval writes. The subsequent writes are sequential, not transactional: if a later write fails, the result lists the members already approved. |
 | `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
 | `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. Supply missing secret files separately on the target before trialling. |
 
@@ -140,8 +140,8 @@ sequenceDiagram
         Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
         Tracker->>Tracker: Consume pass on successful creation
         Tracker->>Tracker: Resolve approved recipe at build checkout and match pinned hash
-        Note over Tracker: A wave gate uses its parent build for the recipe and its own target for source
-        Tracker->>Store: Start deployment from selected target snapshot
+        Note over Tracker: A wave gate inherits the parent's recipe pin, not its deployment
+        Tracker->>Store: Start under the requesting run ID from that run's source target
         Store->>Docker: Start isolated project from snapshot
         Op->>Tracker: run_claim_check on the ready deployment
         Tracker->>Store: Look up the deployment under the requested run
@@ -158,7 +158,7 @@ sequenceDiagram
         Store->>Docker: Remove project resources
     end
 ```
-*Trial and manual approval both record exact recipe bytes. Neither grants the single-use build preflight pass. Deployment checks produce receipts bound to the checked source and environment.*
+*Approval records the recipe digest, preflight qualifies it for build creation, and each run checks its own deployment to produce source- and environment-bound receipts.*
 
 ## Choose the recipe and provision the snapshot
 

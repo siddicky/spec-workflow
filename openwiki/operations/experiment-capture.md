@@ -4,8 +4,8 @@ title: Experiment Capture
 description: Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export evidence for independent scoring. Compare recorded settings, outcomes, and provider usage without treating missing measurements as zero or descriptive comparisons as causal.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -69,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 # Experiment Capture
@@ -118,7 +118,7 @@ flowchart TD
    ```
 
    The helper sets `schema_version: 1`, supplies an `episode_id` if omitted, freezes the manifest, and prints the absolute path of `<episode_id>.experiment.json`. Helpers and tracker must use the same state directory: `${REVIEW_TRACKER_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/review-tracker}`.
-2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. For stages 2 and 3, follow the current skills' **1.29.0** minimum rather than the older minimum in the repository experiment guide. Before creating a run, check `list_runs.server_version` and the capabilities required by the invoking skill: `effort_only_routing` and `auto_mode_audit` for plan review; spec-flow also checks `visual_verification_routing`, and the build checks all three plus `plan_adherence`. If the version or a required capability is missing, stop before creating the run. On new runs, including light runs, the skills pass `min_server_version: "1.29.0"` and the absolute `experiment_manifest` path to `create_run` or `create_impl_run`. The version argument is a second guard, not a substitute for preflight: an old server may silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
+2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. For stages 2 and 3, follow the current skills' **1.29.0** minimum rather than the older minimum in the repository experiment guide. Before creating a run, check `list_runs.server_version` and the capabilities required by the invoking skill: `effort_only_routing` and `auto_mode_audit` for plan review; spec-flow also checks `visual_verification_routing`, `acceptance_contracts`, and `evidence_ledger`. The build checks `effort_only_routing`, `auto_mode_audit`, `visual_verification_routing`, `plan_adherence`, and `acceptance_contracts`, plus `hold_policy` when that policy is set or saved. If the version or a required capability is missing, stop before creating the run. On new runs, including light runs, the skills pass `min_server_version: "1.29.0"` and the absolute `experiment_manifest` path to `create_run` or `create_impl_run`. The version argument is a second guard, not a substitute for preflight: an old server may silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
 3. Carry that same manifest through review and build, including light invocations and restarts. The build opens gate reviews from the **archived** manifest. On build resume, omitting the flag keeps existing enrollment; supplying it must match the saved manifest digest, so it cannot add or switch enrollment. Plan review `--resume RUN_ID` skips `create_run`; check the saved tracker's enrollment before continuing. A replacement review is a new run and must receive the manifest explicitly. Do not edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
 
 For a standalone PR review, pass `--experiment /absolute/path/<episode_id>.experiment.json` directly to `/spec-pr-review`. It requires tracker **1.29.0** or later and passes `experiment_manifest` on creation. Record start and close checkpoints, departures from the approved brief, and the actual delivery outcome (sent, failed with the error, or rejected). Queuing a draft is not evidence that it was sent. A PR-only episode can be exported, but it has no implementation build for the study packet to score.
@@ -162,8 +162,11 @@ sequenceDiagram
         Tracker->>Archive: Retry pending writes and record capture failures
         Tracker->>Live: Persist capture bookkeeping only
     end
+    participant Exporter as Export CLI
+    Exporter->>Archive: Read frozen manifest, snapshots and observations
+    Archive-->>Exporter: Return archived evidence for the dataset
 ```
-*Figure: The live tracker commits the workflow change and its pending receipt before copying evidence. The second tracker write records capture bookkeeping, not a new workflow revision.*
+*Figure: The live tracker commits the workflow change before copying evidence. Retry updates capture bookkeeping without repeating that change. Directory-form export reads the archive without consulting the live tracker.*
 
 Missing source files, non-files and evidence that exceeds traversal or size limits can leave a snapshot with partial evidence even when capture reports `ok`. Unexpected I/O errors or failed archive publication can instead stop the drain with a pending receipt. If the final tracker bookkeeping write fails, the durable pending queue can be drained again; published receipts need not be rewritten.
 
@@ -181,7 +184,7 @@ Use directory form for a read-only export: it needs neither the original manifes
 
 - **Calls are dispatch records, not a billing ledger.** Attempt IDs keep redispatches distinct even when they reuse a prompt. Undispatched lanes are not calls; an interrupted executor can appear with no result. Export uses archived evidence and retains completed call metadata even when later captures lack the original logs.
 - **Launch settings are not provider measurements.** Executor and build-attester attempts can include `launch_configuration`, with the assigned vendor, model and effort and whether the model was explicit or left to the companion default. Use this to see what the tracker assigned, not to fill in a missing provider model or token count. For build attesters, these are the settings resolved for the read-only command at assignment time, after routing. An assignment can be archived even if its command never starts.
-- **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay; for executors with process timestamps it measures the runner's child process. Do not sum overlapping calls or nested build and gate durations as episode wall time.
+- **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay. For executors it uses the runner's child-process timestamps when available; otherwise it falls back to assignment and recorded return if both are known. Do not sum overlapping calls or nested build and gate durations as episode wall time.
 - **Missing usage or cost is not zero.** Export reads the archived companion stderr: the first-line header supplies model and effort when available, and `SPEC_FLOW_TELEMETRY` supplies usage and any reported cost. Unreported values are unknown, including when a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
 
 ### Distinguish assignment, routing and execution

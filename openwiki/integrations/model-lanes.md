@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Client Integration
+title: Model Lanes and Routing
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -55,6 +55,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/model-config.mjs
   - id: openwiki-source-b8d6b38d381d0daf79616bc2
     resource: repo://plugins/spec-workflow/review-tracker/server/models.json
+  - id: openwiki-source-0386384cb3674e9177261ef6
+    resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-c83c0c761a4bb47ab4a27be8
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -71,6 +73,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
   - id: openwiki-source-220f6d648724669c0d640cf0
     resource: repo://plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs
+  - id: openwiki-source-86042325bdeff8653cc40b60
+    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
   - id: openwiki-source-d0f3cb286fb4dd0f0357707b
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
   - id: openwiki-source-19d1b74904cb305ae2a76b82
@@ -81,8 +85,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs
   - id: openwiki-source-7ebe262c9641ac6a4432fb79
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs
-  - id: openwiki-source-413f5baab18294cafd80e713
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
   - id: openwiki-source-f72f8b88de4bc24e57281e8f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
   - id: openwiki-source-21827d0fd8c9bf6153b336e6
@@ -91,6 +93,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
   - id: openwiki-source-ffa20dfc526d6a39887fafa6
     resource: repo://plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs
+  - id: openwiki-source-fa01973cfe5052756ad6bf89
+    resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-routing.test.mjs
   - id: openwiki-source-efe3d98484068c7f33f22221
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs
   - id: openwiki-source-8252154fd50337b56cb5b135
@@ -107,7 +111,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -196,7 +200,14 @@ sequenceDiagram
         end
         T-->>O: No worker launched or interrupted
     end
-    T->>T: Resolve fixed settings for this lane
+    alt New reference authoring lane
+        T->>T: Use run attester as author before visual selection
+    else New dedicated visual lane
+        T->>T: Select saved visual target
+    else Ordinary or existing lane
+        T->>T: Use role settings or retain the lane executor
+    end
+    T->>T: Resolve fixed model and effort for the selected role
     T->>R: Saved mode, policy, menu and bounded assignment inputs
     alt Off or fixed assignment
         R-->>T: No decision or fixed decision
@@ -213,7 +224,9 @@ sequenceDiagram
     end
     T->>T: Save assignment and build the companion command
 ```
-*Figure: An operator switch changes defaults for new ordinary build lanes and can optionally move eligible idle lanes. Assignment then routes from the lane’s effective settings and enforces any applicable launch cap.*
+*Figure: Assignment picks the executor role before routing effort. Reference authors take precedence over visual executors, and the launch cap is applied after routing where applicable.*
+
+**Checker time budgets are separate from model effort.** `executor_timeout_sec` defaults to 1,800 seconds and can be overridden for one assignment with `executor_timeout_reason`. The runner gives each local check `check_timeout_sec` (default 600 seconds), independently of the executor timeout. Container claim checks instead have a per-check `timeout_sec` (default 120 seconds), validated against `claim_check_ceiling_sec` (default 600 seconds for new builds). Raising the ceiling allows a longer explicit timeout; it does not change the per-check default.
 
 **Bounded request.** The router builds an allowlisted state for each decision point. Build state includes task metadata, clipped step text and stakes, paths and review counters; attestations also carry diffstat rows. Review state carries role, lens, cycle, stakes, finding counts and diffstat, plus landed task IDs and titles and scope for build gates. The routing request does not send the full prompt or raw patch. The child makes a synchronous, deadline-bound request on behalf of the tracker (3.5 seconds under both saved policies); it can retry a 429 or 529 once if time remains.
 
@@ -223,13 +236,17 @@ sequenceDiagram
 
 **Fallback and replay.** Timeout, missing key or SDK, request errors, invalid input or answer, and low confidence normally keep the fixed settings. In live mode, a build attester or plan-review fallback with a prior minimum tier and a valid menu entry keeps that minimum rather than dropping to fixed. This routing fallback is separate from test-edit scoring below. The run saves its menu, ceiling and policy version; build resume cannot switch the policy and the build's gate inherits it. New shadow runs default to `routing-policy-v2`; live runs default to v1 unless explicitly set to v2. Older unversioned records use v1. V2 raises the high-tier and deep-reasoning thresholds and separates the stakes floors for executors and attesters. Decisions record the policy version, bounded state and hash, answers or failure, guard trace, and fixed, routed and launch choices. [Offline replay](../../plugins/spec-workflow/review-tracker/bin/routing.mjs) can check recorded decisions or compare a different policy without contacting TypeSafe; see [Experiment Capture](../operations/experiment-capture.md).
 
+### Reference authoring reverses the default build roles
+
+For a plan step marked as a reference oracle author, the tracker selects the run's attester vendor and model before it considers visual routing. The fixed authoring settings use that vendor's build effort and no advisor. The default read-only reviewer is the run's executor; the tracker still checks that this vendor differs from the lane's actual author. Ordinary production steps keep their usual role settings. See [Build Evidence](../workflows/build-evidence.md) for how the reference is used and [reference routing tests](../../plugins/spec-workflow/review-tracker/test/reference-oracle-routing.test.mjs) for the role reversal and visual precedence.
+
 ### Switch the executor of an open build
 
 Use `set_run_executor` with `run_id`, `executor` (`claude`, `codex`, or `agy`), and a `reason` after an outage or quota failure. This is an operator decision, not a router or unattended dispatcher action. The call works while paused, leaves the pause in place, and neither launches nor interrupts a worker. If the new executor is the current attester’s vendor, supply a different `attester` in the same call. The tracker validates model IDs, effort, companion availability, and compatibility with the saved routing menu and launch cap before saving. A configured `SPEC_RALPH_EXECUTOR_CMD` can substitute for a missing executor companion, not a missing attester companion. `changed` reports whether the run settings changed: an identical-settings call can return `changed: false` and still move lanes if `repin_lanes: true`.
 
 - **New ordinary lanes:** Explicit executor overrides win. Omitted settings stay put for the same vendor; when switching vendors, the tracker uses a matching explicit build role preset if present, then the saved vendor model default when resolving the launch. The effort defaults to the new vendor’s build effort; only Claude gets a default advisor. An unchanged attester keeps its omitted settings, while a changed attester does not inherit the old vendor’s model or effort. The visual target, gate roster, and routing menu, ceiling, and policy do not change.
 - **Existing lanes:** The assigned command is unchanged. When executor settings change, ordinary lanes on the outgoing primary that were not already pinned retain its model, effort and advisor in `executor_pinned`; subsequent iterations still route within that lane’s settings and cap. To move a task, `reset_lane` a `checking` or `attesting` lane to retire it as `returned` and keep its branch. A task already returned at the iteration cap needs no reset. Once unpaused, the next assignment for that task creates a new lane from the retained branch. Resetting an in-flight iteration instead leaves the lane `interrupted`; re-dispatch reuses that lane rather than switching it. Attestation still checks independence against the actual lane executor, not the new run default.
-- **Move idle lanes in place:** Pass `repin_lanes: true` on the switch or on a later call with the current settings. It moves every non-visual `interrupted` or `checking` lane on a different executor or pinned to old settings. It clears the old pin, retains the same lane and worktree, and applies the run’s executor settings to the next dispatch. It does not move `running` or `attesting` lanes. To move a running lane after an outage, first use `reset_lane` to interrupt it, then repin before re-dispatching.
+- **Move idle lanes in place:** Pass `repin_lanes: true` on the switch or on a later call with the current settings. For ordinary `interrupted` or `checking` lanes, it moves those on a different executor or pinned to old settings. For a reference lane in either status, it instead updates the author to the current run attester and its model, if either differs. Visual lanes are excluded. Repinning clears the old pin and retains the same lane and worktree. The next dispatch uses the settings for the updated role. It does not move `running` or `attesting` lanes. To move a running lane after an outage, first use `reset_lane` to interrupt it, then repin before re-dispatching.
 - **Audit:** `impl_status` shows current `executor_settings`, each lane’s executor, and `executor_changes` with before/after settings, reason, operator, and pinned or repinned lane IDs. A repin records the previous executor and iteration count in `lane.executor_repins`, without adding or rewriting iteration history. The event log and report retain the change; resuming with `create_impl_run` keeps the switched settings.
 
 ## Visual verification selects a target before routing effort
@@ -285,7 +302,7 @@ sequenceDiagram
 
 ### Plan adherence is a build-run contract
 
-On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer holds the lane for an operator, even if the task verdict is `FIXED`. Use `answer_plan_hold` to send the task back to the plan, accept the deviation and apply the held outcome, or return the task. `--auto` cannot answer the hold.
+On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer triggers a hold even if the task verdict is `FIXED`. With `hold_policy: ask`, the operator uses `answer_plan_hold` to send the task back to the plan, accept the deviation, or return the task. `--auto` alone does not answer the hold. A run explicitly configured with `hold_policy: auto_policy` applies tracker rules instead: request an in-budget correction, accept a qualifying fail-closed deviation at the cap, or return the task when it cannot be shown to fail closed.
 
 The flag also controls two distinct uses of `EDGE`:
 

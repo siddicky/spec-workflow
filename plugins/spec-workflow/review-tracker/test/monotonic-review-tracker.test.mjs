@@ -110,7 +110,7 @@ test("P-1.1 create_run refuses a non-boolean monotonic_gate and echoes true on c
   assert.equal(r.run.monotonic_gate, true);
   assert.equal(tools.get_run.run({ run_id: r.run_id }).monotonic_gate, true);
   assert.equal(tools.status.run({ run_id: r.run_id }).monotonic_gate, true);
-  assert.equal(r.run.server_version, "1.37.0");
+  assert.equal(r.run.server_version, "1.38.0");
   assert.equal(assign(r).cfg.monotonic_gate, true);
 });
 

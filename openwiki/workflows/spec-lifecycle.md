@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle and Approval Boundaries
+title: Spec Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -13,8 +13,6 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
-  - id: openwiki-source-a2344b5bfe40624b6b651164
-    resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -53,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -98,7 +96,9 @@ flowchart TD
     Trial -->|Other preflight blockers| Repair["Resolve failed items and rerun preflight"]
     Repair --> Trial
     Trial -->|Matching unused pass| Build["Create or resume build and run waves"]
-    Build -->|Lane held by plan adherence| PlanHold["Operator answers plan hold"]
+    Build -->|Plan hold under ask| PlanHold["Operator answers plan hold"]
+    Build -->|Plan hold under auto_policy| Policy["Tracker applies the selected policy"]
+    Policy --> Build
     PlanHold -->|Decision recorded and run unpaused if needed| Build
     Plan -->|Deferred findings| Issues["Known issues"]
     Build -->|Deferred wave findings| Issues
@@ -144,7 +144,7 @@ In Codex, use read-only explorer agents for deep dive when available. Otherwise,
 
 ### Readiness checks
 
-Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
+Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
 For stages 2 and 3, show whether effort routing is off, shadow, or live. When enabled, show the provider/model effort menu, ceiling, and review floor. Routing adjusts effort per turn, not the configured provider or model. Use `spec-settings.mjs show` unless the operator supplied a run override. The build brief also names the configured browser and visual verification provider and model.
 
@@ -162,9 +162,11 @@ The [auto-mode tests](../../plugins/spec-workflow/review-tracker/test/auto-specf
 
 ### A build Go cannot answer a plan hold
 
-A build attestation that reports `PLAN: DEVIATES`, or omits its plan stance twice, can put the lane in `held`. The task stays active, but the held lane blocks wave progress. Neither auto mode nor a paid headless decider can answer the hold. An unattended dispatcher pauses the run and stops without launching a decider for it.
+With the default `hold_policy: ask`, a build attestation that reports `PLAN: DEVIATES`, or omits its plan stance twice, puts the lane in `held`. The task stays active, but the held lane blocks wave progress. Neither auto mode nor a paid headless decider can answer the hold. An unattended dispatcher pauses the run and stops without launching a decider for it.
 
 Use the live tracker’s `answer_plan_hold` action only after the operator chooses: `back_to_plan` sends the work back with plan guidance (or returns it at the iteration cap), `accept_deviation` records the exception and applies the held verdict, and `return_task` returns the work to routing. Record the operator’s reason and decision reference. Answering does not unpause a paused run; follow the tracker’s separate `unpause_impl_run` action. The final report includes the hold decisions. A build plan hold is distinct from a HELD plan-review gate before build creation.
+
+`auto_policy` is a separate operator-selected build setting, not a consequence of `--auto` or `--unattended`. Show the saved run policy when resuming. Under `auto_policy`, the tracker sends the work back while iterations remain. At the cap it accepts only a clean `FAILS-CLOSED` deviation, otherwise returning the task. Either terminal decision is recorded for the known-issues file; the dispatcher does not stop for the hold.
 
 ## Establish the cause, then approve the change
 
@@ -192,7 +194,7 @@ The build preview’s `Builds on:` commit is a separate check, not a validation 
 
 ### What the plan preview tells planning
 
-The same parser preview runs during planning, before paid review. Its `planning_profile` helps set review depth: check design-changing assumptions and indirect consumers for every plan; for architecture-depth work, also trace state ownership, write boundaries, cross-repo contracts, and blast radius. An optional `## Verification profile` maps evidence requirements to existing acceptance criteria, at plan or step level. It does not replace the acceptance or receipt contract.
+The same parser preview runs during planning, before paid review. Planning also runs `contract-check.mjs` against the spec and plan: a nonzero exit blocks plan approval, while undefined assumption IDs are warnings disclosed in the brief. Its `planning_profile` helps set review depth: check design-changing assumptions and indirect consumers for every plan; for architecture-depth work, also trace state ownership, write boundaries, cross-repo contracts, and blast radius. An optional `## Verification profile` maps evidence requirements to existing acceptance criteria, at plan or step level. It does not replace the acceptance or receipt contract.
 
 ### What the build preview must show
 
@@ -213,7 +215,15 @@ A Verification command with recognized failures on the base can be baselined at 
 
 The [skill-text tests](../../plugins/spec-workflow/review-tracker/test/skill-text.test.mjs) pin the Project state and `Builds on:` approval rules, the environment ownership boundary, and the post-build guard offer. The [Builds on tests](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) exercise both the preview and tracker: a path that exists only in the working directory blocks creation, while a missing line is a warning.
 
+## Acceptance contracts and build evidence
+
+The interview puts a fenced `contract` block under each numbered acceptance criterion. The plan's pins cite the `ensures` and `invariants` clauses that the build must verify. A new build with a companion spec rejects missing or malformed contract blocks and missing or unknown clause citations. A plan without a companion spec reports a warning and has no contract obligations. A contracted run cannot close `complete` until every obligation is satisfied. Removing a promised clause during the build blocks progress until it is restored; held changes require the operator's `approve_contract_change`, not auto or unattended approval.
+
+An assumption check runs on the merged head at each wave. A violation blocks only the obligations that depend on it, not the merge; an unverified or undefined assumption does not block completion. Passing evidence can carry across merges that leave its tracked dependencies unchanged. Receipts and reference-oracle checks still require current-head evidence. A stale review obligation needs a new task to re-judge its acceptance criterion. See [Build Evidence](build-evidence.md) and the [spec and plan format](../../docs/plan-format.md).
+
 ## Final build brief and local delivery
+
+Summarize `## Evidence by class` without treating `complete` as proof of everything: distinguish tracker-run checks, reviewer judgment, bounded-model evidence (none in the build report), unverified assumptions and the obligations they affect, items outside verification scope, and obligations not established. Optional guard results belong to the separate guard record.
 
 After the run closes, recheck workspace claims and report any that did not clear. Show the outcome, report path, QA receipts, and the integration branch and short log for each repo. Workspace branches belong together and are merged in dependency order. Highlight returned tasks, missing receipts, waived or held acceptance checks, test-edit review gaps, and, when recorded, review streaks, rejected or still-failing reproductions, and time spent waiting. Return ineffective checks to planning and rebuild the affected steps: for example, a check for `[new]` behavior that already passes on the base does not show that the build added it.
 

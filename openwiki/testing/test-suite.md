@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Testing the Workflow Harness
+title: Test Suite and Regression Fixtures
 description: Choose focused regressions for skill instructions, release packaging, lane holds, gates, and runtime proof. Distinguish offline fixture coverage from checks that need an installed CLI or live services.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-8e7150eb410f39fb723ea62d
     resource: repo://.agents/plugins/marketplace.json
@@ -45,6 +45,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
   - id: openwiki-source-348929899511cf1b9dd24937
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
+  - id: openwiki-source-2b73277f46a9c312a9428270
+    resource: repo://plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs
   - id: openwiki-source-71911624eb5fa76ce81f9b92
     resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
   - id: openwiki-source-e8a4a00c23133d182ee3d787
@@ -85,6 +87,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/guided-compare-exposure.test.mjs
   - id: openwiki-source-00e8d0d3b271a7cfdaff0b33
     resource: repo://plugins/spec-workflow/review-tracker/test/heavy-node.txt
+  - id: openwiki-source-6bd76bf016bcabbcf9f79381
+    resource: repo://plugins/spec-workflow/review-tracker/test/helpers/contract-fixture.mjs
   - id: openwiki-source-f32183ef284aef4d45032660
     resource: repo://plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs
   - id: openwiki-source-66b9244445d6e7045eb0af7a
@@ -163,6 +167,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/property-pin-prose-scope.test.mjs
   - id: openwiki-source-7ba7409729c2f116d763a29c
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
+  - id: openwiki-source-6a14de18ad39e16e617b740f
+    resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs
   - id: openwiki-source-7ed42e1d9ce646b6b1be4455
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
   - id: openwiki-source-6ac6b579ec2963027007b41d
@@ -231,10 +237,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
-# Testing the Workflow Harness
+# Test Suite and Regression Fixtures
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -383,9 +389,34 @@ Run the focused `perf-*.test.mjs` file for the path you changed. These fixtures 
 | Lane check inputs | [`perf-lane-iter-check-inputs.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-lane-iter-check-inputs.test.mjs) wraps Git to assert one `cat-file --batch-check` for the inputs, then checks per-path results against individual `cat-file -e` queries, including unusual paths and bad revisions. |
 | Verification-map status | [`perf-vmap-feature-status.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-vmap-feature-status.test.mjs) compares status with a per-feature diff: literal paths share a union diff per revision, while glob and pathspec-magic features can require separate queries. [`perf-vmap-status-executions.test.mjs`](../../plugins/spec-workflow/review-tracker/test/perf-vmap-status-executions.test.mjs) checks that execution records are read once without changing latest-run, tie-break, control, or cleanup rules. |
 
+## Contract obligations and completion
+
+Run `node plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs` when changing how clause evidence affects build status or close. P-7 uses new-rules builds with temporary Git repos, fake Docker, and in-process tracker calls. The [contract fixture helper](../../plugins/spec-workflow/review-tracker/test/helpers/contract-fixture.mjs) pairs spec contract blocks with plan trace rows and pins while reusing the approved-recipe build helper.
+
+- **Failed merge, then repair:** A failed merge leaves `AC-1.E1` and `AC-1.I1` violated and prevents `complete`. Status adds one diagnostic hint, not a mechanical action. A verification repair wave that clears the failure removes the blockers and lets the build close.
+- **Passing merge without accepted review evidence:** A review-verified clause stays `pending` without accepted attestation even though the merge checks pass. It is the first completion blocker; accepting the returned task is not a substitute for clause evidence.
+
+## Reference oracle integrity
+
+Run `node plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs` when changing reference-file protection. It uses real Git and tracker runner paths, scripted edits, fake Docker, and a harness that prints canned oracle results. It checks protection and evidence bookkeeping, not whether an actual reference implementation agrees with production code.
+
+```mermaid
+flowchart TD
+    Landing["Merge lands the reference step"] --> Present{"All reference files present?"}
+    Present -->|No| Missing["Record a note without freezing"]
+    Present -->|Yes| Frozen["Freeze reference and harness at the merged head"]
+    Frozen --> Edit{"Edit approved for this task, path and base?"}
+    Edit -->|No| Refused["Fail the lane as frozen-reference"]
+    Edit -->|Yes| ReFreeze["Refresh the freeze when the approved edit lands"]
+```
+
+*P-3 distinguishes the landing merge from lane attestation and ties edit approval to the current base.*
+
+The [freeze fixture](../../plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs) also checks that naming a frozen file in step prose is not approval. For corpus changes, compare adding a new file with modifying, deleting, renaming, or replacing an existing file with a symlink: the latter fail the append-only check.
+
 ## Release contracts and end-to-end fixtures
 
-Use [`build-loop-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) for the bounded build review loop: two dependent tasks reach `complete` using the tracker's next actions, with one operator ruling. A kept reproduction runs as a merge check in the merge-only wave; the report records the edge note and the operator's reason. The lane and merge runners are real; the executor is scripted and attestation is hand-written.
+Use [`build-loop-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) for the bounded build review loop: two dependent tasks reach `complete` following `impl_status.next[0]`, with one operator ruling. A kept reproduction runs as a merge check in the merge-only wave; the report records the edge note and the operator's reason. The lane and merge runners are real; the executor is scripted and attestation is hand-written.
 
 For approved-recipe lifecycle coverage, the historical [`realign-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) still exists in the heavy tier. It shares one walkthrough across the **P-25** pins:
 
@@ -411,7 +442,7 @@ Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to che
 
 P-25 uses real tracker/runner paths and Git, scripted executors, canned attestation and review output, and fake `docker` on `PATH`. It proves that the build lifecycle enforces and reports the simulated deployment evidence, not that a real service started or that a model found the right defects.
 
-[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. Run it directly with `node plugins/spec-workflow/review-tracker/test/release.test.mjs`. P-24.5 pins the Claude and Antigravity manifests and the Claude marketplace entry to package version `0.32.0`, and separately pins the tracker’s `SERVER_VERSION` to `1.32.0`. [The same assertion](../../plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99) requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
+[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. Run it directly with `node plugins/spec-workflow/review-tracker/test/release.test.mjs`. P-24.5 pins the Claude and Antigravity manifests and the Claude marketplace entry to package version `0.36.1`, and separately pins the tracker’s `SERVER_VERSION` to `1.36.1`. [The same assertion](../../plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99) requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
 
 For a runtime packaging check, the [`launcher` shard](../../plugins/spec-workflow/review-tracker/test/launcher.sh) starts the commands from `.mcp.json`, checks tool discovery and clean startup, and compares the initialization version to `SERVER_VERSION` read from source. The opt-in Codex smoke test uses an installed `codex` CLI and temporary homes, not just manifest reads:
 
@@ -475,7 +506,7 @@ The **legacy switch is test-only**. Older shell fixtures start through [`legacy-
 ## Replay generated failures and check the harness
 
 - **Properties:** If `fast-check` cannot be resolved, install the locked test dependencies from the repository root with `npm ci --prefix plugins/spec-workflow/review-tracker/test`. The [test package](../../plugins/spec-workflow/review-tracker/test/package.json) pins `fast-check` to `4.11.0`; it is not a tracker runtime dependency. [`helpers/pbt.mjs`](../../plugins/spec-workflow/review-tracker/test/helpers/pbt.mjs) uses pinned seeds and run counts by default. For `zero-test-property.test.mjs` or `preflight-generation-model.test.mjs`, replay a `PBT-REPLAY` diagnostic in a fresh process with its `RT_PBT_SEED`, `RT_PBT_PATH` and `RT_PBT_PROPERTY`. Set `RT_PBT_RUNS` to explore more cases; a replay path is not a substitute for a broad run.
-- **Build sequences:** [`impl-seq.mjs`](../../plugins/spec-workflow/review-tracker/test/impl-seq.mjs) prints the full `--tape` replay command on failure; use it rather than guessing which seed and generator produced the failure. The shell shard runs the pinned seeds, generator 2 (which adds pause, unattended and retry operations), and the saved counterexample corpus. `--corpus <dir>` replays the saved cases and rejects an empty corpus. Refusal checks compare authoritative state, excluding only the diagnostic fields; see [Development](../../docs/development.md#refused-calls-and-the-diagnostic-allowlist) for the known post-save refusal window.
+- **Build sequences:** [`impl-seq.mjs`](../../plugins/spec-workflow/review-tracker/test/impl-seq.mjs) prints the full `--tape` command when it has a replayable counterexample; use it rather than guessing which seed and generator produced the failure. A server startup failure before any sequence has no tape. A server-process failure that depends on several sequences can save them in order in one tape; replay that file with `--tape`, not `--corpus`. The shell shard runs the pinned seeds, generator 2 (which adds pause, unattended and retry operations), and the saved counterexample corpus. `--corpus <dir>` replays the saved cases and rejects an empty corpus. Refusal checks compare authoritative state, excluding only the diagnostic fields; see [Development](../../docs/development.md#refused-calls-and-the-diagnostic-allowlist) for the known post-save refusal window.
 - **Mutations:** Run `node plugins/spec-workflow/review-tracker/test/mutants-run.mjs --clean-only` to check the clean controls. Use `--set tuning|history|heldout|all` or `--only <id>` to narrow the catalog. The harness mutates private tracker copies, not the checkout, and fails when observed outcomes disagree with the catalog. A kill must replay on the mutant and pass on the clean copy; `--artifacts <dir>` keeps the results and generated kill tapes.
 
 ### Restricted ordinary suite (S01)

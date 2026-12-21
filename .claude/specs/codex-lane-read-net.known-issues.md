@@ -1,0 +1,7 @@
+# Known issues: codex-lane-read-net
+
+| KI | From | Trigger | Signal in production | Fix if it happens | Status |
+|---|---|---|---|---|---|
+| KI-1 | spec Locked decision 3 | A read-only lane writes over the network despite the prompt rule: `gh api -X POST`, `docker run`/`volume create` through the OrbStack socket, an agent-slack send, an ssh command that changes remote state. The filesystem profile does not stop these (a probe created and removed a docker volume, 2026-12-21). | A PR comment, Slack message, container or volume appears during a review or attest run, with no executor lane active | Add per-command execpolicy rules for lanes only (a lane-specific CODEX_HOME carrying rules), or drop the socket and network for that lane class | open |
+| KI-2 | spec Locked decision 4 | The installed codex rejects the permission profile (a version without `permissions`), so the preflight fails and a read-only lane runs with danger-full-access, guarded only by the prompt rule | stderr `codex-companion: permission profile unavailable (...); running this read-only lane with full access` in a lane's .err file | Update the profile flags for the new codex version, or pin codex | open |
+| KI-3 | spec Fact base (sentry probe) | A CLI writes its own cache under $HOME during a lane (sentry's local DB) | sentry prints `Could not adapt the local database ... attempt to write a readonly database` | Add that CLI's cache dir as one writable root in the profile (`{":root"="read","<dir>"="write"}`) | open |
