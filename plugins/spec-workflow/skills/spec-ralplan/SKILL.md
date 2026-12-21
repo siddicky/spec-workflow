@@ -121,23 +121,27 @@ const order = fc.record({
   coupon: fc.option(fc.constantFrom("TEN", "HALF")),
 });
 
+const sameOn = (o) => {
+  try { return isDeepStrictEqual(price(o), reference(o)); } catch { return false; }
+};
+
 let replayed = 0;
 for (const name of fs.existsSync(CORPUS) ? fs.readdirSync(CORPUS).sort() : []) {
-  const input = JSON.parse(fs.readFileSync(CORPUS + name, "utf8"));
-  if (!isDeepStrictEqual(price(input), reference(input))) {
+  replayed++;
+  if (!sameOn(JSON.parse(fs.readFileSync(CORPUS + name, "utf8")))) {
+    console.log(`REFERENCE ${AC}: cases=0 seed=${SEED} corpus=${replayed}`);
     console.log(`REFERENCE ${AC}: COUNTEREXAMPLE ${CORPUS}${name}`);
     process.exit(1);
   }
-  replayed++;
 }
 
 let cases = 0;
-const run = fc.check(fc.property(order, (o) => { cases++; return isDeepStrictEqual(price(o), reference(o)); }), { numRuns: 200, seed: SEED });
+const run = fc.check(fc.property(order, (o) => { cases++; return sameOn(o); }), { numRuns: 200, seed: SEED });
 console.log(`REFERENCE ${AC}: cases=${cases} seed=${SEED} corpus=${replayed}`);
 if (run.failed) {
   const file = `${CORPUS}seed-${SEED}-${Date.now()}.json`;
   fs.mkdirSync(CORPUS, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(run.counterexample[0]) + "\n");
+  fs.writeFileSync(file, JSON.stringify(run.counterexample[0]) + "\n", { flag: "wx" });
   console.log(`REFERENCE ${AC}: COUNTEREXAMPLE ${file}`);
   process.exit(1);
 }
@@ -147,7 +151,7 @@ console.log(`REFERENCE ${AC}: holds`);
 A Hypothesis (python) harness sketch, run as `python3 test/oracle/price_oracle.py` from the repo root (`max_examples` is a ceiling: Hypothesis stops early on a small input space, so set min cases to what the strategy can reach):
 
 ```python
-import json, os, sys
+import json, os, sys, time
 sys.path.insert(0, os.getcwd())
 from hypothesis import given, seed, settings, strategies as st
 from src.ref.price import price as reference
@@ -157,14 +161,21 @@ AC, CORPUS, SEED = "AC-4", "test/oracle/corpus/price/", 42
 item = st.fixed_dictionaries({"cents": st.integers(0, 100000), "qty": st.integers(1, 50)})
 order = st.fixed_dictionaries({"items": st.lists(item), "coupon": st.none() | st.sampled_from(["TEN", "HALF"])})
 
+def same_on(o):
+    try:
+        return price(o) == reference(o)
+    except Exception:
+        return False
+
 replayed = 0
 for name in sorted(os.listdir(CORPUS)) if os.path.isdir(CORPUS) else []:
+    replayed += 1
     with open(CORPUS + name) as f:
         case = json.load(f)
-    if price(case) != reference(case):
+    if not same_on(case):
+        print(f"REFERENCE {AC}: cases=0 seed={SEED} corpus={replayed}")
         print(f"REFERENCE {AC}: COUNTEREXAMPLE {CORPUS}{name}")
         sys.exit(1)
-    replayed += 1
 
 cases, last = 0, None
 
@@ -174,14 +185,15 @@ cases, last = 0, None
 def same(o):
     global cases, last
     cases, last = cases + 1, o
-    assert price(o) == reference(o)
+    if not same_on(o):
+        raise AssertionError(o)
 
 try:
     same()
 except Exception:
-    path = f"{CORPUS}seed-{SEED}-{cases}.json"
+    path = f"{CORPUS}seed-{SEED}-{time.time_ns()}.json"
     os.makedirs(CORPUS, exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "x") as f:
         json.dump(last, f)
     print(f"REFERENCE {AC}: cases={cases} seed={SEED} corpus={replayed}")
     print(f"REFERENCE {AC}: COUNTEREXAMPLE {path}")
