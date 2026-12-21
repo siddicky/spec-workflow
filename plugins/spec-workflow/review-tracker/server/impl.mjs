@@ -6565,6 +6565,31 @@ export function registerImplTools(tools, H) {
     return out;
   };
 
+  function taskCounterexamples(s, task) {
+    const byPath = new Map();
+    for (const l of s.lanes) {
+      if (l.task_id !== task.id) continue;
+      for (const h of l.history ?? []) {
+        for (const cx of Array.isArray(h.counterexamples) ? h.counterexamples : []) {
+          const prior = byPath.get(cx.path);
+          if (!prior || cx.sha256 !== null || prior.sha256 === null) byPath.set(cx.path, cx);
+        }
+      }
+    }
+    const all = [...byPath.values()];
+    return { kept: all.filter((cx) => cx.sha256 !== null), all };
+  }
+
+  const counterexampleSection = (s, task) => {
+    const { all } = taskCounterexamples(s, task);
+    if (!all.length) return [];
+    const corpusOf = (ac) => (s.reference_oracles ?? []).find((o) => o.ac === ac)?.corpus ?? "the oracle's corpus";
+    return ["", "## Reference oracle counterexamples:",
+      ...all.map((cx) => cx.sha256 !== null
+        ? `- ${cx.path} (${cx.ac}, seed ${cx.seed}): restored in your worktree; commit it unchanged in ${corpusOf(cx.ac)}; it is replayed on every run. Make the check pass without changing it.`
+        : `- ${cx.path} (${cx.ac}, seed ${cx.seed}): the file was not kept; rerun the check with seed ${cx.seed} to reproduce it.`)];
+  };
+
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
@@ -6704,6 +6729,7 @@ export function registerImplTools(tools, H) {
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
       }
     }
+    out.push(...counterexampleSection(s, task));
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
       out.push("");
       out.push(`## Reviewer feedback (${lane.attest.lane}: ${lane.attest.stance})`);
@@ -7725,6 +7751,10 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
+      const counterexamples = taskCounterexamples(s, task).kept;
+      const counterexamplesFile = counterexamples.length ? path.join(outDir, "counterexamples.json") : null;
+      if (counterexamplesFile) fs.writeFileSync(counterexamplesFile, JSON.stringify({ counterexamples }, null, 2) + "\n");
+      else fs.rmSync(path.join(outDir, "counterexamples.json"), { force: true });
       const engineering = s.engineering_task_profiles?.[task.id] ?? s.engineering_profile;
       const verification = { ...verificationTier({
         checks, approvedRuntime: Boolean(s.runtime),
@@ -7833,6 +7863,7 @@ export function registerImplTools(tools, H) {
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         ...(reviewRuleFile ? ["--review-rule-file", reviewRuleFile] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
+        ...(counterexamplesFile ? ["--counterexamples-file", counterexamplesFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
@@ -7884,6 +7915,7 @@ export function registerImplTools(tools, H) {
         qa_dir: lane.qa_dir,
         port: lane.port,
         ...(reproPlan ? { repros: { to_verify: reproPlan.to_verify, carried: reproPlan.carried, not_kept: reproPlan.not_kept, note: "lane-iter verifies the proposed ones on the lane's commit before the executor runs, puts back and runs the carried ones, and shows the executor the rest as findings" } } : {}),
+        ...(counterexamples.length ? { counterexamples } : {}),
         command,
         note: `launch as a background Bash task; on completion call record_lane_iteration (exit 75 = another instance is live: impl_status / reset_lane)`,
       };
@@ -8113,6 +8145,8 @@ export function registerImplTools(tools, H) {
         failing.push({ ac: "executor", cmd: "executor", exit: Number.isInteger(r.executor_exit) ? r.executor_exit : null, reason: executorFailure.reason });
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
+      failing.push(...counterexampleDrops(r));
+      const counterexamples = foundCounterexamples(r.checks);
       lane.history.push({
         ...(r.checks_rerun ? { checks_rerun: r.checks_rerun } : {}),
         ...attemptEvidence,
@@ -8131,6 +8165,7 @@ export function registerImplTools(tools, H) {
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),
         ...(emptyDiff ? { empty_diff: true } : {}),
         ...(reproBlocked.length ? { repro_blocked: reproBlocked } : {}),
+        ...(counterexamples.length ? { counterexamples } : {}),
       });
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = applyReproResults(s, lane, task, r);
@@ -8198,6 +8233,22 @@ export function registerImplTools(tools, H) {
       };
     },
   };
+
+  const foundCounterexamples = (checks) => {
+    const out = [];
+    for (const c of checks ?? []) {
+      if (checkOk(c) || !isPlainObj(c.oracle) || !Array.isArray(c.oracle.counterexample_files)) continue;
+      for (const f of c.oracle.counterexample_files) {
+        if (!isPlainObj(f) || typeof f.path !== "string" || out.some((x) => x.path === f.path)) continue;
+        out.push({ ac: c.oracle.ac ?? c.ac ?? null, path: f.path, sha256: f.sha256 ?? null, text: f.text ?? null, seed: c.oracle.seed ?? null });
+      }
+    }
+    return out;
+  };
+
+  const counterexampleDrops = (r) => (Array.isArray(r.counterexample_failures) ? r.counterexample_failures : [])
+    .filter((f) => isPlainObj(f) && f.exit === "counterexample-dropped" && typeof f.path === "string")
+    .map((f) => ({ exit: f.exit, path: f.path, reason: f.reason }));
 
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without

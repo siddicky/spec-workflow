@@ -60,6 +60,8 @@ const FLAGS = [
   "workspace-root",
   // the run's base commit: every check sees the paths changed from it to the revision it runs on ($SPEC_RALPH_CHANGED_FILES)
   "changed-from",
+  // the reference oracle counterexamples kept for the task ({"counterexamples": [{ac, path, sha256, text, seed}]})
+  "counterexamples-file",
 ];
 
 export class InfraError extends Error {}
@@ -1014,6 +1016,43 @@ export function readPlaceFile(file) {
     throw new InfraError(`place file ${file}: want {"files": [{"src","dest"}]}`);
   return list;
 }
+export function readCounterexamples(file) {
+  if (!file) return [];
+  const list = readJson(file, "counterexamples file")?.counterexamples;
+  if (!Array.isArray(list) || !list.every((c) => c && typeof c.path === "string" && c.path && typeof c.text === "string" && typeof c.sha256 === "string"))
+    throw new InfraError(`counterexamples file ${file}: want {"counterexamples": [{"ac","path","sha256","text","seed"}]}`);
+  return list;
+}
+
+export function restoreCounterexamples(list, wt) {
+  const out = [];
+  for (const c of list) {
+    const target = reproTarget(wt, c.path);
+    if (target.problem) {
+      out.push({ path: c.path, outcome: "refused", reason: target.problem });
+      continue;
+    }
+    if (fs.lstatSync(target.abs, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      out.push({ path: c.path, outcome: "refused", reason: `${c.path} is a symlink in the worktree; it was left alone` });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(target.abs), { recursive: true });
+    fs.writeFileSync(target.abs, c.text, "utf8");
+    out.push({ path: c.path, outcome: "restored" });
+  }
+  return out;
+}
+
+export function droppedCounterexamples(list, wt, commit) {
+  const out = [];
+  for (const c of list) {
+    const blob = spawnSync("git", ["-C", wt, "cat-file", "blob", `${commit}:${c.path}`], { maxBuffer: 64 * 1024 * 1024 });
+    if (blob.status === 0 && sha256(blob.stdout) === c.sha256) continue;
+    out.push({ exit: "counterexample-dropped", path: c.path, reason: `reference oracle ${c.ac}: counterexample ${c.path} not committed unchanged` });
+  }
+  return out;
+}
+
 export function placeModelFiles(list, wt) {
   const out = [];
   for (const f of list) {
@@ -1603,6 +1642,8 @@ async function laneIter(flags, outDir, partial) {
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
   prompt += reproText;
+  const counterexamples = readCounterexamples(abs("counterexamples-file"));
+  if (counterexamples.length) partial.counterexamples_restored = restoreCounterexamples(counterexamples, wt);
   // the executor reads the prompt plus the harness's Baseline and Reproductions sections; without either the file is used as given
   let effectivePrompt = promptFile;
   if (base_checks || reproText || placeList.length || conflict) {
@@ -1710,6 +1751,7 @@ async function laneIter(flags, outDir, partial) {
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
   if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
+  const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   return {
     iter,
     executor_started_at: executorStartedAt,
@@ -1725,10 +1767,12 @@ async function laneIter(flags, outDir, partial) {
     ...(conflict && { conflict }),
     ...(repro && { repros: repro.outcomes }),
     ...(partial.placed && { placed: partial.placed }),
+    ...(partial.counterexamples_restored && { counterexamples_restored: partial.counterexamples_restored }),
+    ...(counterexamples.length && { counterexample_failures: counterexampleFailures }),
     checks: results,
     // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
     // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
-    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed),
+    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length,
     ...facts,
     qa_dir: qaDir ?? null,
   };
