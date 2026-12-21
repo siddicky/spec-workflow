@@ -88,6 +88,17 @@ On `failed` the Disposition names the counterexample a product defect: `product 
 
 Every section states its Evidence classes, three lines: the model checker's class (`model checked` only after a credited pass, `model checked (coverage: none declared; drift not detected)` when the pass declared no coverage, and `violated`, `blocked` or `stale` otherwise), the counterexample replay's class (`not run`, `empirically tested (no violation reproduced at <commit>)`, `violated (reproduced at <commit>)` or `inconclusive (<reason>)` with its reason), and the implementation verifier's, always `unavailable (no implementation verifier configured)`, because `implementation verified` is not available.
 
+### Conformance (E4, KI-69)
+
+The KI-69 model (guard-integrity) has a conformance check: traces of the model are replayed against the real `guard-record.mjs`, one model step at a time, and the files the recorder leaves are compared with the model's state after each step.
+
+- `scripts/conformance/gen-traces.mjs` is the generator. It runs TLC on the KI-69 model and writes the trace fixtures `traces.normal.json` and `traces.broken.json`. Trace generation runs on the host with the pinned TLC.
+- `scripts/conformance/run.mjs` is the harness. It replays the fixtures against the recorder, runs the six mutants and the broken-configuration control, and writes the report. Replay runs anywhere with Node and needs no Java.
+- The fixtures and the report (`conformance.json` and `Conformance.md`, rendered from the JSON) live in `.claude/specs/guard-integrity.conformance/KI-69/`.
+- The report's first line is the verdict: `conformance tested: <N> traces, <E>/1332 transitions, 0 discrepancies at <sha12>` only when every trace conforms and all 1332 transitions were replayed against the recorder whose sha256 starts with `<sha12>`; otherwise `conformance not established: <cause>`.
+
+A conformance result is not an implementation verifier. The guards section's implementation verifier line is unchanged: it still reads `unavailable (no implementation verifier configured)`.
+
 ## After the results
 
 - Show the operator one line per entry, one per outcome: `pass` (exit 0; nothing asked), `failed` (exit 1; with the trace in plain words: what sequence of events breaks the rule), `blocked` (exit 2; with its reason), `stale` (exit 4; report verification drift, next `/spec-guard <slug> --maintain`), `refused` (exit 3; nothing was written and no attempt was created: report the reason), or `not recorded` (exit 2; no attempt was created and the script prints `guard-record: not recorded: <reason>; no attempt was recorded`: report it).
