@@ -33,7 +33,8 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { oracleDigest } from "../server/reference-oracle.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
 const DEFAULT_CHECK_CONCURRENCY = 4;
@@ -126,6 +127,33 @@ const runChecks = (list, prefix, limit, ran, outDir, { launch, settle, keyOf }) 
   return settle(c, await ran.get(key));
 }, keyOf);
 
+// A shared launch snapshots the reference files when any entry of its command carries `oracle`, whichever entry launches it.
+const withCommandOracle = (manifest, c) => (c.oracle || !manifest.oracleByCommand.has(c.cmd) ? c : { ...c, oracle: manifest.oracleByCommand.get(c.cmd) });
+
+function referenceFileList(value, what) {
+  if (value === undefined) return null;
+  if (!Array.isArray(value) || !value.every((r) => r && typeof r.ac === "string" && r.ac && Array.isArray(r.files) && r.files.every((f) => typeof f === "string" && f)))
+    throw new InfraError(`${what}: want [{"ac","files":[repo-relative paths]}]`);
+  return value;
+}
+
+// {"AC-n": {files: [{path, sha256}], digest}} of each oracle's reference files as a clean checkout of `rev` writes them
+// (checkoutFile), whatever setup, Verification or a check left in the working copy. A path that is not a regular file in
+// `rev` has sha256 null and nulls the digest.
+export function referenceDigests(wt, rev, referenceFiles) {
+  const committedSha256 = (file) => {
+    try {
+      return checkoutFile(wt, rev, file)?.sha256 ?? null;
+    } catch (e) {
+      throw new InfraError(`reference digests: git failed for ${rev}:${file}: ${e.message}`);
+    }
+  };
+  return Object.fromEntries(referenceFiles.map(({ ac, files }) => {
+    const hashed = files.map((file) => ({ path: file, sha256: committedSha256(file) }));
+    return [ac, { files: hashed, digest: hashed.every((f) => f.sha256) ? oracleDigest(hashed) : null }];
+  }));
+}
+
 function secretList(value, what) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every((f) => typeof f === "string" && f)) throw new InfraError(`${what}: want a list of repo-relative paths`);
@@ -164,17 +192,24 @@ function readManifest(file) {
     for (const r of m.repos)
       if (!r.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch)) throw new InfraError(`manifest ${file}: repos.${r.alias}.lanes: want [{"id","task_id","branch"}]`);
   }
+  const verification = checkList(checks.verification, `manifest ${file} checks.verification`);
+  const activated = checkList(checks.activated_verification, `manifest ${file} checks.activated_verification`);
+  const merge = checkList(checks.merge, `manifest ${file} checks.merge`);
+  const local = checkList(checks.local, `manifest ${file} checks.local`);
+  const assumptionChecks = assumptionCheckList(m.assumption_checks, `manifest ${file} assumption_checks`);
   return {
     wave: m.wave,
     lanes: m.lanes,
     repos: m.repos ?? null,
-    verification: checkList(checks.verification, `manifest ${file} checks.verification`),
-    activated: checkList(checks.activated_verification, `manifest ${file} checks.activated_verification`),
+    verification,
+    activated,
     // {cmd: failure signatures on the run's base}, for the Verification commands that failed there
     attributionBaseline: m.attribution_baseline && typeof m.attribution_baseline === "object" ? m.attribution_baseline : {},
-    merge: checkList(checks.merge, `manifest ${file} checks.merge`),
-    local: checkList(checks.local, `manifest ${file} checks.local`),
-    assumptionChecks: assumptionCheckList(m.assumption_checks, `manifest ${file} assumption_checks`),
+    merge,
+    local,
+    assumptionChecks,
+    oracleByCommand: new Map([...verification, ...activated, ...merge, ...local, ...assumptionChecks].filter((c) => c.oracle).map((c) => [c.cmd, c.oracle])),
+    referenceFiles: referenceFileList(m.reference_files, `manifest ${file} reference_files`),
     changedSince: changedSinceOf(m, file),
     baseline: m.baseline === true,
     setup: m.setup ?? [],
@@ -463,11 +498,11 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log }),
+        launch: (c, log) => withOracleSnapshots(withCommandOracle(manifest, c), cwdOf(c.cmd), () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log })),
         settle: (c, r) => {
           const cwd = cwdOf(c.cmd);
           const { ev, integrity } = baseMeta(r.log);
-          return { ...c, ...checkResult(c, r, { revision: baseRevs, cwd, environment: baseEnvOf(cwd, aliasOf(c.cmd)) }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+          return { ...c, ...checkResult(c, r, { revision: baseRevs, cwd, environment: baseEnvOf(cwd, aliasOf(c.cmd)), oracle_start: r.oracle_start, oracle_end: r.oracle_end }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
         },
         keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, baseEncoreCache),
       });
@@ -494,11 +529,11 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     // a property check (bound model files to compare first) is its own entry: the same command without them is not it
-    launch: (c, log) => runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
+    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
     settle: (c, row) => {
       const cwd = cwdOf(c.cmd);
       const alias = aliasOf(c.cmd);
-      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias) })), repo: alias };
+      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias), oracle_start: row.oracle_start, oracle_end: row.oracle_end })), repo: alias };
     },
     keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, postEncoreCache),
   });
@@ -653,10 +688,10 @@ async function waveMerge(flags, outDir, partial) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log }),
+        launch: (c, log) => withOracleSnapshots(withCommandOracle(manifest, c), wt, () => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log })),
         settle: (c, r) => {
           const { ev, integrity } = baseMeta(r.log);
-          return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt) }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
+          return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt), oracle_start: r.oracle_start, oracle_end: r.oracle_end }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };
         },
         keyOf: (c) => encoreAppKey(wt, c.cmd, baseEncoreCache),
       });
@@ -684,8 +719,8 @@ async function waveMerge(flags, outDir, partial) {
   const postEncoreCache = new Map();
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
-    launch: (c, log) => runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
-    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt) })),
+    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
+    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt), oracle_start: row.oracle_start, oracle_end: row.oracle_end })),
     keyOf: (c) => encoreAppKey(wt, c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
@@ -717,6 +752,7 @@ async function waveMerge(flags, outDir, partial) {
     activated_verification,
     assumption_checks,
     ...(manifest.changedSince && { changed_paths: changedPathList(wt, manifest.changedSince, head_sha) }),
+    ...(manifest.referenceFiles && { reference_digests: referenceDigests(wt, head_sha, manifest.referenceFiles) }),
     all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
   };
 }

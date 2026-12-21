@@ -1,5 +1,6 @@
 const RECEIPT_PREFIX = "receipt:";
 const RECEIPT_HEAD_RULE = { ok: false, fallback: "receipt evidence counts only at the head it was taken at" };
+const ORACLE_HEAD_RULE = "reference oracle evidence counts only at the head it was taken at";
 
 const checkOk = (row) => row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
 
@@ -23,12 +24,7 @@ function holdReason(holds, id) {
 }
 
 function latestRowsForCmd(merges, cmd) {
-  for (let i = merges.length - 1; i >= 0; i--) {
-    const merge = merges[i];
-    const rows = (merge?.rows ?? []).filter((row) => row && row.cmd === cmd);
-    if (rows.length) return { merge, mergeIndex: i, rows };
-  }
-  return null;
+  return latestRowsWhere(merges, cmd, () => true);
 }
 
 function classifyRow(row) {
@@ -209,7 +205,7 @@ function reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence })
   };
 }
 
-function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
+function collectCheckerState(checker, merges, receipts, headRank, currentHead, rowsFor = latestRowsForCmd) {
   const evidence = [];
   const results = [];
   const missing = [];
@@ -238,7 +234,7 @@ function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
       continue;
     }
 
-    const found = latestRowsForCmd(merges, rawEntry);
+    const found = rowsFor(merges, rawEntry);
     if (!found) {
       missing.push(rawEntry);
       continue;
@@ -264,6 +260,160 @@ function collectCheckerState(checker, merges, receipts, headRank, currentHead) {
   return { evidence, results, missing, entryCount: seen.size };
 }
 
+function oracleRowProblem(ac, oracle, row, headSha) {
+  const facts = row.oracle;
+  if (!facts || typeof facts !== "object") return `reference oracle ${ac}: check row has no oracle facts`;
+  if (facts.ac !== ac || facts.pass !== true || !oracle.digest || facts.oracle_digest !== oracle.digest) {
+    return `reference oracle ${ac}: no row of this oracle at the frozen digest`;
+  }
+  if (facts.head !== headSha) return `reference oracle ${ac}: row ran at ${facts.head}, not at ${headSha}`;
+  return null;
+}
+
+const oracleFactsOf = (row) => (row?.oracle && typeof row.oracle === "object" ? row.oracle : null);
+
+function latestRowsWhere(merges, cmd, keep) {
+  for (let i = merges.length - 1; i >= 0; i--) {
+    const merge = merges[i];
+    const rows = (merge?.rows ?? []).filter((row) => row && row.cmd === cmd && keep(row));
+    if (rows.length) return { merge, mergeIndex: i, rows };
+  }
+  return null;
+}
+
+function latestOracleRows(merges, cmd, ac) {
+  return latestRowsWhere(merges, cmd, (row) => oracleFactsOf(row)?.ac === ac)
+    ?? latestRowsWhere(merges, cmd, (row) => oracleFactsOf(row) !== null);
+}
+
+function oracleEntriesOf(def, oracle, merges) {
+  const ac = def.oracle;
+  const owned = new Set([oracle.cmd, ...(Array.isArray(oracle.cmds) ? oracle.cmds : [])].filter(Boolean));
+  for (const merge of merges) {
+    for (const row of merge?.rows ?? []) {
+      if (row && (row.ac === ac || oracleFactsOf(row)?.ac === ac)) owned.add(row.cmd);
+    }
+  }
+  const checker = Array.isArray(def.checker) ? def.checker : [];
+  return new Set(checker.filter((entry) => owned.has(entry)));
+}
+
+function oracleRowSelector(ac, entries) {
+  return (merges, entry) => {
+    if (!entries.has(entry)) return latestRowsForCmd(merges, entry);
+    return latestOracleRows(merges, entry, ac) ?? latestRowsForCmd(merges, entry);
+  };
+}
+
+function oracleCredit(def, oracle, entries, { results, evidence, mergeList, head, ledger }) {
+  const ac = def.oracle;
+  const uncredited = { ...def, evidence_class: null, revision: null, evidence };
+  const select = oracleRowSelector(ac, entries);
+  const judged = [...entries].map((entry) => ({ entry, found: select(mergeList, entry) }));
+  const bare = judged.find(({ found }) => !found.rows.some(oracleFactsOf));
+  if (bare) return { ...uncredited, status: "blocked", reason: oracleRowProblem(ac, oracle, bare.found.rows[0], null) };
+  const oracleResults = results.filter((r) => entries.has(r.entry));
+  if (oracleResults.some((r) => !head || r.revision !== head)) {
+    const oldest = oldestRevision(oracleResults);
+    return {
+      ...def,
+      status: "stale",
+      evidence_class: "machine",
+      revision: oldest,
+      evidence,
+      reason: head ? `last verified at ${oldest ?? "unknown"}, current head is ${head}` : `last verified at ${oldest ?? "unknown"}`,
+      head_rule: ORACLE_HEAD_RULE,
+    };
+  }
+  const primary = oracle.cmd ? latestOracleRows(mergeList, oracle.cmd, ac) : null;
+  if (!primary || primary.merge.head_sha !== head) {
+    return { ...uncredited, status: "pending", reason: `no tracker-run result yet (for ${oracle.cmd ?? `the check of ${ac}`})` };
+  }
+  for (const { found } of judged) {
+    for (const row of found.rows) {
+      const problem = oracleRowProblem(ac, oracle, row, found.merge.head_sha);
+      if (problem) return { ...uncredited, status: "blocked", reason: problem };
+    }
+  }
+  const rest = machineCredit(def, results.filter((r) => !entries.has(r.entry)), { evidence, mergeList, head, ledger });
+  if (rest.status !== "satisfied") return rest;
+  const newest = primary.rows.at(-1).oracle;
+  return {
+    ...def,
+    status: "satisfied",
+    evidence_class: "machine",
+    revision: head,
+    evidence,
+    reason: null,
+    evidence_method: "property_tested",
+    cases: newest.cases,
+    seed: newest.seed,
+    oracle_digest: newest.oracle_digest,
+  };
+}
+
+function machineCredit(def, results, { evidence, mergeList, head, ledger }) {
+  if (head && results.every((r) => r.revision === head)) {
+    return {
+      ...def,
+      status: "satisfied",
+      evidence_class: "machine",
+      revision: head,
+      evidence,
+      reason: null,
+    };
+  }
+
+  const oldest = oldestRevision(results);
+  const depSet = dependencySetOf(def);
+  const carryByRevision = new Map();
+  for (const result of results) {
+    if (head && result.revision === head) continue;
+    if (result.entry.startsWith(RECEIPT_PREFIX)) {
+      carryByRevision.set(`${RECEIPT_PREFIX}${result.revision}`, RECEIPT_HEAD_RULE);
+    } else if (!carryByRevision.has(result.revision)) {
+      carryByRevision.set(result.revision, carries(result.revision, depSet, mergeList, head));
+    }
+  }
+  const uncarried = [...carryByRevision.values()].filter((carry) => !carry.ok);
+  if (!uncarried.length) {
+    return {
+      ...def,
+      status: "satisfied",
+      evidence_class: "machine",
+      revision: oldest,
+      evidence,
+      reason: null,
+      carried: true,
+    };
+  }
+  const invalidations = uncarried.filter((carry) => carry.invalidated_by);
+  if (invalidations.length) {
+    const invalidatedBy = unionInvalidations(invalidations.map((carry) => carry.invalidated_by));
+    return {
+      ...def,
+      status: "stale",
+      evidence_class: "machine",
+      revision: oldest,
+      evidence,
+      reason: invalidationText(invalidatedBy),
+      invalidated_by: invalidatedBy,
+    };
+  }
+  const legacyStale = {
+    ...def,
+    status: "stale",
+    evidence_class: "machine",
+    revision: oldest,
+    evidence,
+    reason: head
+      ? `last verified at ${oldest ?? "unknown"}, current head is ${head}`
+      : `last verified at ${oldest ?? "unknown"}`,
+  };
+  if (!ledger && def.dependency_set === undefined) return legacyStale;
+  return { ...legacyStale, head_rule: uncarried[0].fallback };
+}
+
 export function obligationStatuses({
   obligations = [],
   merges = [],
@@ -273,6 +423,7 @@ export function obligationStatuses({
   receipts = null,
   reviewHeads = null,
   assumptionStatus = null,
+  oracles = null,
 } = {}) {
   const mergeList = Array.isArray(merges) ? merges : [];
   const head = currentHead ?? null;
@@ -287,7 +438,10 @@ export function obligationStatuses({
 
   return (obligations ?? []).map((def) => {
     const checker = Array.isArray(def.checker) ? def.checker : [];
-    const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head);
+    const oracle = def.oracle ? mapGet(oracles, def.oracle) ?? null : null;
+    const oracleEntries = oracle ? oracleEntriesOf(def, oracle, mergeList) : null;
+    const rowsFor = oracleEntries ? oracleRowSelector(def.oracle, oracleEntries) : latestRowsForCmd;
+    const { evidence, results, missing, entryCount } = collectCheckerState(checker, mergeList, receipts, headRank, head, rowsFor);
 
     const hold = holdReason(holds, def.id);
     const violated = violatedAssumptions(def, assumptionStatus);
@@ -305,6 +459,17 @@ export function obligationStatuses({
 
     if ((def.verify ?? "machine") === "review") {
       return reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence });
+    }
+
+    if (def.oracle && !oracle?.frozen) {
+      return {
+        ...def,
+        status: "pending",
+        evidence_class: null,
+        revision: null,
+        evidence,
+        reason: `reference oracle ${def.oracle} not landed`,
+      };
     }
 
     if (entryCount === 0) {
@@ -353,65 +518,9 @@ export function obligationStatuses({
       };
     }
 
-    if (head && results.every((r) => r.revision === head)) {
-      return {
-        ...def,
-        status: "satisfied",
-        evidence_class: "machine",
-        revision: head,
-        evidence,
-        reason: null,
-      };
-    }
-
-    const oldest = oldestRevision(results);
-    const depSet = dependencySetOf(def);
-    const carryByRevision = new Map();
-    for (const result of results) {
-      if (head && result.revision === head) continue;
-      if (result.entry.startsWith(RECEIPT_PREFIX)) {
-        carryByRevision.set(`${RECEIPT_PREFIX}${result.revision}`, RECEIPT_HEAD_RULE);
-      } else if (!carryByRevision.has(result.revision)) {
-        carryByRevision.set(result.revision, carries(result.revision, depSet, mergeList, head));
-      }
-    }
-    const uncarried = [...carryByRevision.values()].filter((carry) => !carry.ok);
-    if (!uncarried.length) {
-      return {
-        ...def,
-        status: "satisfied",
-        evidence_class: "machine",
-        revision: oldest,
-        evidence,
-        reason: null,
-        carried: true,
-      };
-    }
-    const invalidations = uncarried.filter((carry) => carry.invalidated_by);
-    if (invalidations.length) {
-      const invalidatedBy = unionInvalidations(invalidations.map((carry) => carry.invalidated_by));
-      return {
-        ...def,
-        status: "stale",
-        evidence_class: "machine",
-        revision: oldest,
-        evidence,
-        reason: invalidationText(invalidatedBy),
-        invalidated_by: invalidatedBy,
-      };
-    }
-    const legacyStale = {
-      ...def,
-      status: "stale",
-      evidence_class: "machine",
-      revision: oldest,
-      evidence,
-      reason: head
-        ? `last verified at ${oldest ?? "unknown"}, current head is ${head}`
-        : `last verified at ${oldest ?? "unknown"}`,
-    };
-    if (!ledgerInputsGiven && def.dependency_set === undefined) return legacyStale;
-    return { ...legacyStale, head_rule: uncarried[0].fallback };
+    const ctx = { results, evidence, mergeList, head, ledger: ledgerInputsGiven };
+    if (def.oracle) return oracleCredit(def, oracle, oracleEntries, ctx);
+    return machineCredit(def, results, ctx);
   });
 }
 

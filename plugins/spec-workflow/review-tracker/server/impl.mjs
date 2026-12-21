@@ -40,7 +40,8 @@ import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
-import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
+import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
+import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -1277,6 +1278,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (digests.length > 1) problems.push(`"## Property files": \`${file}\` is listed with different digests (${digests.map((d) => d.slice(0, 12)).join(", ")})`);
   }
   const acPolarities = new Map();
+  const oracleAcRows = [];
   for (const r of rows) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
@@ -1303,6 +1305,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       for (const tag of polarities) entry.tags.add(tag);
     }
     const witnessPolarity = polarities.length === 1 ? polarities[0] : polarities.length > 1 ? polarities : undefined;
+    oracleAcRows.push({ ac: r.ac, steps: refs, cmd: check ? withRepo(aliases && home, check) : null, spans: spansOf(r.verified) });
     acs.push({
       ac: r.ac,
       steps: refs,
@@ -1433,8 +1436,18 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
+  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
+  const referenceOracles = [];
+  if (oracleSection) {
+    const parsedOracles = parseReferenceOracleSection(oracleSection.join("\n"));
+    referenceOracles.push(...parsedOracles.entries);
+    problems.push(...parsedOracles.problems);
+    const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
+    problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
+  }
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
+    const referenceFor = referenceOracles.find((o) => o.step === s.n)?.ac;
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
     return {
       id: `T-${s.n}`,
@@ -1451,6 +1464,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
+      ...(referenceFor ? { reference_for: referenceFor } : {}),
       ...(aliases ? { repo: s.repo ?? null } : {}),
       status: "pending",
       source: "plan",
@@ -1485,7 +1499,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, referenceOracles, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -1602,13 +1616,37 @@ export function selectWave(candidates, {
   return { rows, picked, clashes, reasons };
 }
 
-// Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
-// protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = []) {
+export function canonicalRepoPath(file) {
+  return path.posix.normalize(String(file)).replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+}
+
+// Edits that fail the iteration: a frozen reference file changed (only an approved protected edit lets it through), a
+// file under a reference oracle's corpus directory changed in any way but added, a check's own program script modified
+// or deleted, or a file under a protected path changed, unless the step names it (the literal stepNames match: no model
+// judges intent). `oracles` holds the run's frozen paths ({path: AC}) and corpus directories ([{ac, dir}]); both are
+// compared in the canonical repo-relative form git reports.
+export function tamperFailures(result, task, protectedPaths, approvedPaths = [], strictPaths = [], oracles = {}) {
   const approved = new Set(approvedPaths);
+  const approvedCanonical = new Set(approvedPaths.map(canonicalRepoPath));
   const strict = new Set(strictPaths);
+  const frozen = new Map(Object.entries(oracles.frozen ?? {}).map(([file, ac]) => [canonicalRepoPath(file), ac]));
+  const corpora = (oracles.corpus ?? []).map(({ ac, dir }) => ({ ac, dir, prefix: `${canonicalRepoPath(dir)}/` }));
   const out = [];
   const seen = new Set();
+  for (const f of result.changed_files ?? []) {
+    if (seen.has(f.path)) continue;
+    const file = canonicalRepoPath(f.path);
+    if (frozen.has(file) && !approvedCanonical.has(file)) {
+      seen.add(f.path);
+      out.push({ ac: null, cmd: `reference oracle ${frozen.get(file)}`, exit: "frozen-reference", path: f.path, reason: `frozen reference ${f.path}` });
+      continue;
+    }
+    const corpus = f.status !== "A" && corpora.find(({ prefix }) => file.startsWith(prefix));
+    if (corpus) {
+      seen.add(f.path);
+      out.push({ ac: null, cmd: `reference oracle ${corpus.ac} corpus ${corpus.dir}`, exit: "corpus-append-only", path: f.path, reason: `corpus file ${f.path} is append-only` });
+    }
+  }
   for (const m of result.check_inputs_modified ?? []) {
     if (!m.is_program || seen.has(m.path) || taskNames(task, m.path) || approved.has(m.path)) continue;
     seen.add(m.path);
@@ -2227,7 +2265,8 @@ function runtimeDeclaresStructured(runtime, claim) {
   return Boolean(manual && typeof manual === "object" && !Array.isArray(manual) && Array.isArray(manual.argv));
 }
 
-function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null } = {}) {
+function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pins = [], runtime = null, referenceOracles = [] } = {}) {
+  const oracleAcs = new Set((referenceOracles ?? []).map((o) => o?.ac).filter(Boolean));
   const pinsByClause = new Map();
   const citingAcsByClause = new Map();
   for (const p of pins ?? []) {
@@ -2281,6 +2320,7 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
         if (!checker.includes(entry)) checker.push(entry);
       }
     }
+    const verify = c.verify?.[clause] === "review" ? "review" : "machine";
     return {
       id,
       acceptance_criterion: ac,
@@ -2288,8 +2328,9 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
       dependencies,
       checker,
       assumptions: [...(c.assumes ?? [])],
-      verify: c.verify?.[clause] === "review" ? "review" : "machine",
+      verify,
       pins: [...(pinsByClause.get(id) ?? [])],
+      ...(verify === "machine" && oracleAcs.has(ac) ? { oracle: ac } : {}),
     };
   });
 }
@@ -3438,6 +3479,15 @@ export function registerImplTools(tools, H) {
       }
       return entries;
     };
+    const contractOracles = (s) => {
+      if (!s.reference_oracles?.length) return null;
+      return Object.fromEntries(s.reference_oracles.map((o) => [o.ac, {
+        frozen: Boolean(s.reference_freeze?.[o.ac]),
+        digest: s.reference_freeze?.[o.ac]?.digest ?? null,
+        cmd: oracleCommand(s, o.ac),
+        cmds: oracleCommands(s, o.ac),
+      }]));
+    };
     function contractStatuses(s) {
       if (!s.contract || !Array.isArray(s.contract_obligations) || !s.contract_obligations.length) return [];
       const memo = scopeFor(s);
@@ -3470,6 +3520,7 @@ export function registerImplTools(tools, H) {
         receipts,
         reviewHeads,
         assumptionStatus,
+        oracles: contractOracles(s),
       });
       const out = computed.map((item, i) => ({ ...item, checker: s.contract_obligations[i].checker }));
       if (memo) memo.contractStatuses = out;
@@ -3513,15 +3564,19 @@ export function registerImplTools(tools, H) {
         mergeChecks: s.merge_checks,
         pins: statePins(s),
         runtime: s.runtime,
+        referenceOracles: s.reference_oracles,
       });
       s.contract_obligations = rebuilt.map((fresh) => {
         const prev = existingById.get(fresh.id);
         if (!prev) return fresh;
+        const kept = { ...prev };
+        delete kept.oracle;
         return {
-          ...prev,
+          ...kept,
           predicate: fresh.predicate,
           assumptions: fresh.assumptions,
           verify: fresh.verify,
+          ...(fresh.oracle ? { oracle: fresh.oracle } : {}),
         };
       });
       const memo = scopeFor(s);
@@ -4117,6 +4172,17 @@ export function registerImplTools(tools, H) {
     RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
+  const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
+  const oracleCommands = (s, ac) => (s.acs ?? []).filter((a) => a.ac === ac && a.check?.cmd).map((a) => a.check.cmd);
+  const withOracle = (s, c, approvedEdits = []) => {
+    const o = c.repro ? null : (s.reference_oracles ?? []).find((entry) => entry.ac === c.ac);
+    if (!o) return c;
+    const freeze = s.reference_freeze?.[o.ac] ?? null;
+    const approved = new Set(approvedEdits.map(canonicalRepoPath));
+    const approvedPaths = (freeze?.files ?? []).map((f) => f.path).filter((file) => approved.has(canonicalRepoPath(file)));
+    return { ...c, oracle: { ac: o.ac, files: o.files, corpus: o.corpus, min_cases: o.min_cases, frozen_files: freeze?.files ?? null, frozen_digest: freeze?.digest ?? null, approved_paths: approvedPaths } };
+  };
+  const approvedEditsAt = (task, base) => (task?.protected_edits ?? []).filter((edit) => edit.base_sha === base).map((edit) => edit.path);
   const withProperty = (s, c) => {
     // a run stamped rules 2 applies no property rule: its check rows are ordinary rows
     const property = c.repro || s.rules === 2 ? null : checkProperty(s, c.ac);
@@ -5091,6 +5157,7 @@ export function registerImplTools(tools, H) {
       mergeChecks: parsed.mergeChecks,
       pins: parsed.pins,
       runtime: cfg.runtime,
+      referenceOracles: parsed.referenceOracles,
     });
     const protectedPaths = [...parsed.protectedPaths];
     const isWs = Boolean(parsed.repos);
@@ -5392,6 +5459,8 @@ export function registerImplTools(tools, H) {
         contract_obligations: contractInit.contract_obligations,
         protected_paths: contractInit.protectedPaths,
         test_paths: parsed.testPaths,
+        reference_oracles: parsed.referenceOracles,
+        reference_freeze: {},
         task_seq: parsed.maxStep,
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
@@ -5792,6 +5861,8 @@ export function registerImplTools(tools, H) {
           contract_obligations: contractInit.contract_obligations,
           protected_paths: contractInit.protectedPaths,
           test_paths: parsed.testPaths,
+          reference_oracles: parsed.referenceOracles,
+          reference_freeze: {},
           gate_run_id: null,
           wave: 0,
           cycle: 0,
@@ -6477,6 +6548,11 @@ export function registerImplTools(tools, H) {
 
   // the plan's protected and test path globs that apply to a lane (its repo's, in a workspace run)
   const laneProtected = (s, lane) => pathsFor(s, s.protected_paths ?? [], laneRepo(s, lane));
+  const frozenReferencePaths = (s) => new Map(Object.entries(s.reference_freeze ?? {}).flatMap(([ac, freeze]) => freeze.files.map((f) => [canonicalRepoPath(f.path), ac])));
+  const oracleTamperRules = (s) => ({
+    frozen: Object.fromEntries(frozenReferencePaths(s)),
+    corpus: (s.reference_oracles ?? []).map((o) => ({ ac: o.ac, dir: o.corpus })),
+  });
   const laneTestPaths = (s, lane) => pathsFor(s, s.test_paths ?? [], laneRepo(s, lane));
   const toolingLines = (s, lane) => {
     const out = [];
@@ -6487,6 +6563,24 @@ export function registerImplTools(tools, H) {
     out.push("- Use the LSP tool and the project's own type-checker, linter and test runner before you stop; fix what they report.");
     out.push(`- Dev servers: bind to port ${lane.port} (\$SPEC_RALPH_PORT / \$PORT). Other lanes run at the same time on other ports; never hard-code one.`);
     return out;
+  };
+
+  function taskCounterexamples(s, task) {
+    const entries = s.lanes.filter((l) => l.task_id === task.id).flatMap((l) => l.history ?? [])
+      .filter((h) => Array.isArray(h.counterexamples))
+      .sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
+    const all = firstCaptures(entries.flatMap((h) => h.counterexamples));
+    return { kept: all.filter((cx) => cx.sha256 !== null), all };
+  }
+
+  const counterexampleSection = (s, task) => {
+    const { all } = taskCounterexamples(s, task);
+    if (!all.length) return [];
+    const corpusOf = (ac) => (s.reference_oracles ?? []).find((o) => o.ac === ac)?.corpus ?? "the oracle's corpus";
+    return ["", "## Reference oracle counterexamples:",
+      ...all.map((cx) => cx.sha256 !== null
+        ? `- ${cx.path} (${cx.ac}, seed ${cx.seed}): restored in your worktree; commit it unchanged in ${corpusOf(cx.ac)}; it is replayed on every run. Make the check pass without changing it.`
+        : `- ${cx.path} (${cx.ac}, seed ${cx.seed}): the file was not kept; rerun the check with seed ${cx.seed} to reproduce it.`)];
   };
 
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
@@ -6568,7 +6662,11 @@ export function registerImplTools(tools, H) {
       if (lane.history.find((h) => h.iter === lastResult.iter)?.empty_diff)
         out.push("", `## Previous attempt (iteration ${lastResult.iter}) changed nothing`, "Your last iteration made no change to any file, so the checks below still fail exactly as before. Make the change this time: read the failing output, edit the code, and do not stop without editing. If you believe the step is already satisfied, say so in your final message and why the check still fails.");
       const failing = lastResult.checks.filter((c) => !checkOk(c));
-      if (failing.length) {
+      const dropped = uniqueDrops([
+        ...counterexampleDrops(lastResult),
+        ...counterexampleDrops({ counterexample_failures: lane.history.find((h) => h.iter === lastResult.iter)?.failing }),
+      ]);
+      if (failing.length || dropped.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) failed these checks`);
         for (const c of failing)
@@ -6576,6 +6674,7 @@ export function registerImplTools(tools, H) {
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
             out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
           else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
+        for (const d of dropped) out.push(`### ${d.exit} \`${d.path}\``, `${d.reason}.`);
       }
       // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
       const priorIteration = lane.history.find((h) => h.iter === lastResult.iter);
@@ -6628,6 +6727,7 @@ export function registerImplTools(tools, H) {
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
       }
     }
+    out.push(...counterexampleSection(s, task));
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
       out.push("");
       out.push(`## Reviewer feedback (${lane.attest.lane}: ${lane.attest.stance})`);
@@ -7476,6 +7576,11 @@ export function registerImplTools(tools, H) {
       const synced = resolveModelForEffort(vendor, s.visual_model ?? s.model_defaults?.[vendor] ?? null, eff);
       return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
     }
+    if (lane?.reference_oracle && vendor === lane.executor) {
+      const eff = buildEffortFor(vendor);
+      const synced = resolveModelForEffort(vendor, lane.executor_model ?? s.model_defaults?.[vendor] ?? null, eff);
+      return { model: synced.model, effort: synced.effort ?? eff, advisor: null };
+    }
     // a lane created before set_run_executor keeps the executor settings it was created with (lane.executor_pinned)
     const own = lane?.executor_pinned && vendor === lane.executor ? lane.executor_pinned : (vendor === s.executor ? s : null);
     if (own) {
@@ -7550,8 +7655,9 @@ export function registerImplTools(tools, H) {
         // may hold the merge unfinished (never committed) or committed with markers, and lane-iter finds either
         // (a branch that already contains the merge makes the merge a no-op)
         const useConflict = Boolean(task.conflict_branch);
-        const visualTask = isDedicatedVisualTask(s, task);
-        const laneExecutor = visualTask && s.visual_provider ? s.visual_provider : s.executor;
+        const referenceOracle = task.reference_for ?? null;
+        const visualTask = !referenceOracle && isDedicatedVisualTask(s, task);
+        const laneExecutor = referenceOracle ? s.attester : visualTask && s.visual_provider ? s.visual_provider : s.executor;
         lane = {
           id: `L-${n}`,
           task_id: task.id,
@@ -7564,6 +7670,9 @@ export function registerImplTools(tools, H) {
           port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
           executor: laneExecutor,
+          ...(referenceOracle
+            ? { executor_model: s.attester_model ?? null, reference_oracle: referenceOracle, executor_reason: `reference oracle ${referenceOracle}` }
+            : {}),
           ...(visualTask ? { visual: true } : {}),
           iterations: 0,
           current_iter: 0,
@@ -7624,7 +7733,8 @@ export function registerImplTools(tools, H) {
       fs.rmSync(path.join(outDir, "result.json"), { force: true });
       const checksFile = path.join(laneDir, "checks.json");
       const checks = task.local_checks;
-      fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks), null, 2) + "\n");
+      const laneApproved = approvedEditsAt(task, waveBase(s, wave, laneRepo(s, lane)));
+      fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks).map((c) => withOracle(s, c, laneApproved)), null, 2) + "\n");
       const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
       if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
       const promptFile = path.join(outDir, "prompt.md");
@@ -7639,6 +7749,10 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
+      const counterexamples = taskCounterexamples(s, task).kept;
+      const counterexamplesFile = counterexamples.length ? path.join(outDir, "counterexamples.json") : null;
+      if (counterexamplesFile) fs.writeFileSync(counterexamplesFile, JSON.stringify({ counterexamples }, null, 2) + "\n");
+      else fs.rmSync(path.join(outDir, "counterexamples.json"), { force: true });
       const engineering = s.engineering_task_profiles?.[task.id] ?? s.engineering_profile;
       const verification = { ...verificationTier({
         checks, approvedRuntime: Boolean(s.runtime),
@@ -7747,6 +7861,7 @@ export function registerImplTools(tools, H) {
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         ...(reviewRuleFile ? ["--review-rule-file", reviewRuleFile] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
+        ...(counterexamplesFile ? ["--counterexamples-file", counterexamplesFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
@@ -7798,6 +7913,7 @@ export function registerImplTools(tools, H) {
         qa_dir: lane.qa_dir,
         port: lane.port,
         ...(reproPlan ? { repros: { to_verify: reproPlan.to_verify, carried: reproPlan.carried, not_kept: reproPlan.not_kept, note: "lane-iter verifies the proposed ones on the lane's commit before the executor runs, puts back and runs the carried ones, and shows the executor the rest as findings" } } : {}),
+        ...(counterexamples.length ? { counterexamples } : {}),
         command,
         note: `launch as a background Bash task; on completion call record_lane_iteration (exit 75 = another instance is live: impl_status / reset_lane)`,
       };
@@ -7907,6 +8023,13 @@ export function registerImplTools(tools, H) {
         }
       }
       const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
+      const requiredCounterexamples = firstCaptures([
+        ...taskCounterexamples(pre, preTask).all,
+        ...foundCounterexamples(r.checks, r.counterexamples_before_rerun),
+      ]).filter((cx) => cx.sha256 !== null);
+      const uncommittedCounterexamples = requiredCounterexamples.length
+        ? (await import("../bin/lane-iter.mjs")).droppedCounterexamples(requiredCounterexamples, preRepo, String(r.head_sha ?? ""))
+        : [];
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
@@ -7980,7 +8103,7 @@ export function registerImplTools(tools, H) {
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
       const specRel = s.contract?.spec_path ? repoRelativeFile(s.contract.spec_path, repoPath(s, laneRepo(s, lane))) : null;
-      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : []);
+      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : [], oracleTamperRules(s));
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -8027,6 +8150,8 @@ export function registerImplTools(tools, H) {
         failing.push({ ac: "executor", cmd: "executor", exit: Number.isInteger(r.executor_exit) ? r.executor_exit : null, reason: executorFailure.reason });
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
+      failing.push(...uniqueDrops([...counterexampleDrops(r), ...counterexampleDrops({ counterexample_failures: uncommittedCounterexamples })]));
+      const counterexamples = foundCounterexamples(r.checks, r.counterexamples_before_rerun);
       lane.history.push({
         ...(r.checks_rerun ? { checks_rerun: r.checks_rerun } : {}),
         ...attemptEvidence,
@@ -8045,6 +8170,7 @@ export function registerImplTools(tools, H) {
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),
         ...(emptyDiff ? { empty_diff: true } : {}),
         ...(reproBlocked.length ? { repro_blocked: reproBlocked } : {}),
+        ...(counterexamples.length ? { counterexamples } : {}),
       });
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = applyReproResults(s, lane, task, r);
@@ -8112,6 +8238,32 @@ export function registerImplTools(tools, H) {
       };
     },
   };
+
+  const counterexamplePath = (p) => gitReportedPath(p) ?? p;
+
+  function firstCaptures(list) {
+    const byPath = new Map();
+    for (const cx of list) {
+      if (!isPlainObj(cx) || typeof cx.path !== "string") continue;
+      const entry = { ...cx, path: counterexamplePath(cx.path) };
+      const prior = byPath.get(entry.path);
+      if (!prior || (prior.sha256 === null && entry.sha256 !== null)) byPath.set(entry.path, entry);
+    }
+    return [...byPath.values()];
+  }
+
+  const foundCounterexamples = (checks, earlier = []) => firstCaptures([
+    ...(Array.isArray(earlier) ? earlier : []),
+    ...(checks ?? []).filter((c) => !checkOk(c) && isPlainObj(c.oracle) && Array.isArray(c.oracle.counterexample_files))
+      .flatMap((c) => c.oracle.counterexample_files.filter(isPlainObj)
+        .map((f) => ({ ac: c.oracle.ac ?? c.ac ?? null, path: f.path, sha256: f.sha256 ?? null, text: f.text ?? null, seed: c.oracle.seed ?? null }))),
+  ]);
+
+  const uniqueDrops = (drops) => [...new Map(drops.map((d) => [d.path, d])).values()];
+
+  const counterexampleDrops = (r) => (Array.isArray(r.counterexample_failures) ? r.counterexample_failures : [])
+    .filter((f) => isPlainObj(f) && f.exit === "counterexample-dropped" && typeof f.path === "string")
+    .map((f) => ({ exit: f.exit, path: counterexamplePath(f.path), reason: f.reason }));
 
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
@@ -8202,7 +8354,9 @@ export function registerImplTools(tools, H) {
       let attester = params.attester;
       let useVisualModel = false;
       if (attester === undefined) {
-        if (visualAttest && s.visual_provider && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
+        if (lane.reference_oracle) {
+          attester = s.executor;
+        } else if (visualAttest && s.visual_provider && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
           attester = s.visual_provider;
           useVisualModel = true;
         } else if (H.laneBase(s.attester) !== H.laneBase(lane.executor)) {
@@ -8812,7 +8966,8 @@ export function registerImplTools(tools, H) {
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
       const obligations = splitVerificationObligations(s, lanes);
       // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-      const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
+      const landingApproved = lanes.flatMap((l) => approvedEditsAt(taskOf(s, l.task_id), waveBase(s, wave, taskRepo(s, taskOf(s, l.task_id)))));
+      const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withOracle(s, withProperty(s, c), landingApproved) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
       const since = changedSince(s);
       const assumptionChecks = assumptionCheckRows(s);
       const manifest = {
@@ -8827,6 +8982,7 @@ export function registerImplTools(tools, H) {
         lanes,
         ...(since ? { changed_since: since } : {}),
         ...(assumptionChecks.length ? { assumption_checks: assumptionChecks } : {}),
+        ...(s.reference_oracles?.length ? { reference_files: s.reference_oracles.map((o) => ({ ac: o.ac, files: o.files })) } : {}),
         ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -8841,8 +8997,8 @@ export function registerImplTools(tools, H) {
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
           // from (held_by: who holds it now, when that is another task or the run); the order is that of those tasks.
           local: [
-            ...s.tasks.filter((t) => t.status === "done").flatMap((t) => withBaseline(s, t.local_checks ?? []).map((c) => ({ task_id: c.from ?? t.id, ...(c.from ? { held_by: t.id } : {}), c }))),
-            ...withBaseline(s, s.run_checks ?? []).map((c) => ({ task_id: c.from ?? null, held_by: RUN, c })),
+            ...s.tasks.filter((t) => t.status === "done").flatMap((t) => withBaseline(s, t.local_checks ?? []).map((c) => ({ task_id: c.from ?? t.id, ...(c.from ? { held_by: t.id } : {}), c: withOracle(s, c, landingApproved) }))),
+            ...withBaseline(s, s.run_checks ?? []).map((c) => ({ task_id: c.from ?? null, held_by: RUN, c: withOracle(s, c, landingApproved) })),
           ]
             .sort((a, b) => taskNum({ id: a.task_id }) - taskNum({ id: b.task_id }))
             .map(({ c, ...row }) => ({ ...row, ...c, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) })),
@@ -8991,6 +9147,51 @@ export function registerImplTools(tools, H) {
     return { claims, passing };
   }
 
+  function freezeLandedReferences(s, wave, r) {
+    const landedLanes = [...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean);
+    const landed = new Set(landedLanes.map((l) => l.task_id));
+    const landedTasks = s.tasks.filter((t) => landed.has(t.id));
+    const laneLandedPaths = (lane) => {
+      if (!lane.last_head_sha) return new Set();
+      const lr = laneRepo(s, lane);
+      const repo = repoPath(s, lr);
+      const laneWave = (s.waves ?? []).find((w) => w.n === lane.wave) ?? wave;
+      const from = effectiveDiffBase(repo, waveBase(s, laneWave, lr), lane.last_head_sha);
+      const out = git(repo, ["diff", "--name-only", "--no-renames", "-z", from, lane.last_head_sha, "--"], { allowFail: true });
+      return new Set((out ?? "").split("\0").filter(Boolean).map(canonicalRepoPath));
+    };
+    const isReferenceStep = (t, oracle) => t.source === "plan" && Number(t.plan_step) === oracle.step;
+    const landedApprovedEdit = (t, frozenPaths) => {
+      const base = waveBase(s, wave, taskRepo(s, t));
+      const approved = (t.protected_edits ?? [])
+        .filter((edit) => edit.base_sha === base && frozenPaths.has(canonicalRepoPath(edit.path)))
+        .map((edit) => canonicalRepoPath(edit.path));
+      if (!approved.length) return false;
+      return landedLanes.filter((l) => l.task_id === t.id).some((lane) => {
+        const changed = laneLandedPaths(lane);
+        return approved.some((file) => changed.has(file));
+      });
+    };
+    const notes = [];
+    for (const oracle of s.reference_oracles ?? []) {
+      const freeze = s.reference_freeze?.[oracle.ac];
+      const frozenPaths = new Set((freeze?.files ?? []).map((f) => canonicalRepoPath(f.path)));
+      const lands = freeze
+        ? landedTasks.some((t) => landedApprovedEdit(t, frozenPaths))
+        : landedTasks.some((t) => isReferenceStep(t, oracle));
+      if (!lands) continue;
+      const digests = r.reference_digests?.[oracle.ac];
+      if (!digests?.digest) {
+        notes.push(`reference oracle ${oracle.ac}: reference file missing at ${r.head_sha}`);
+        continue;
+      }
+      (s.reference_freeze ??= {})[oracle.ac] = { files: digests.files, digest: digests.digest, wave: wave.n, head_sha: r.head_sha };
+      H.pushEvent(s, `reference oracle ${oracle.ac} frozen at ${String(r.head_sha).slice(0, 12)} (wave ${wave.n})`);
+    }
+    for (const n of notes) H.pushEvent(s, n);
+    return notes;
+  }
+
   tools.record_wave_merge = {
     description:
       "Record the wave merge from wave-merge's result.json. The tracker runs configured runtime checks automatically. For a manual claim due at this merge, run_claim_check on the merged target before recording. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing, unless the row runs a reproduction the merge must answer for (wave.merge_assigned.repro_rows): that one always counts as failing. In a run that judges reproductions in the container, a reproduction-only merge row is not run on the host (container_only): its merge receipt from the approved service alone decides it. Refuses an assignment that has no repro_rows snapshot (made by a tracker from before it was kept): run assign_wave_merge again. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing. If runtime verification runs longer than wait_sec (default 900s, or 0 with async: true), returns {status:'running', pending:true, job_id, progress} so the caller can poll record_wave_merge without hitting MCP timeouts.",
@@ -9133,6 +9334,7 @@ export function registerImplTools(tools, H) {
           l.superseded_by = "conflict lane";
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
+      const referenceNotes = freezeLandedReferences(s, wave, r);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
       r.merge_checks = reproMergeResults(s, wave, r.merge_checks, reproProof, new Set(requiredReproRows(s, wave, r).map((x) => x.lane)));
       // a required reproduction answers only with a row that counts (one of a lane that did not land was dropped above)
@@ -9314,6 +9516,7 @@ export function registerImplTools(tools, H) {
         ...(changedPaths ? { changed_paths: changedPaths } : {}),
         ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
+        ...(referenceNotes.length ? { notes: referenceNotes } : {}),
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
           const checks = [];
@@ -9353,6 +9556,7 @@ export function registerImplTools(tools, H) {
         deferred_merge_checks: wave.merge.deferred_merge_checks,
         new_tasks: newTasks,
         ...(mergeWarnings.length ? { warnings: mergeWarnings } : {}),
+        ...(referenceNotes.length ? { notes: referenceNotes } : {}),
         remote_holds: openRemoteHolds(s),
         abort: Boolean(s.abort_reason),
         capture: s.capture_status ?? null,
@@ -10986,7 +11190,11 @@ export function registerImplTools(tools, H) {
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
-    const folded = { ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked), checks_rerun: record };
+    const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
+    const folded = {
+      ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
+      ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
+    };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
     delete lane.checks_rerun;
     (lane.checks_reruns ??= []).push(record);
@@ -11052,10 +11260,12 @@ export function registerImplTools(tools, H) {
       if (prior && !fs.existsSync(priorPath)) throw new ToolError(`lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
       const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
       let r = original;
+      let supersededCounterexamples = [];
       if (prior) {
         const re = readJson(priorPath, `checks rerun ${prior.n} result`);
         if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
+        supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
       }
       const noCommit = executorRunFailure(r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
@@ -11082,7 +11292,8 @@ export function registerImplTools(tools, H) {
       const spec = { bin: "lane-iter.mjs", args, out: path.join(dir, "lane-iter.out"), err: path.join(dir, "lane-iter.err") };
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
         spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
-        ...(superseded.length ? { superseded } : {}) };
+        ...(superseded.length ? { superseded } : {}),
+        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}) };
       lane.checks_rerun = entry;
       H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
       H.saveRun(s);
@@ -11204,25 +11415,32 @@ export function registerImplTools(tools, H) {
         }
       }
       const from = executorSettingsOf(s);
-      const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== executor && !l.visual)
+      const laneTarget = (l) => (l.reference_oracle ? { executor: s.attester, executor_model: s.attester_model ?? null } : { executor });
+      const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== laneTarget(l).executor && !l.visual)
         .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
       // repin_lanes: a lane with nothing in flight ('interrupted': reset_lane stopped it; 'checking': between iterations)
-      // that is on another executor, or pinned to older settings, moves to the run's executor. What it ran on is kept in
-      // lane.executor_repins, so its earlier iterations stay attributed to the executor that ran them.
+      // that is on another executor, or pinned to older settings, moves to the run's executor; a reference lane moves to
+      // the run's attester and its model instead. What it ran on is kept in lane.executor_repins, so its earlier
+      // iterations stay attributed to the executor that ran them.
       const REPINNABLE = new Set(["interrupted", "checking"]);
       const repin = (at) => {
         if (params.repin_lanes !== true) return [];
         const moved = [];
         for (const l of s.lanes) {
           if (l.visual || !REPINNABLE.has(l.status)) continue;
-          if (l.executor === executor && !l.executor_pinned) continue;
-          const was = l.executor_pinned && l.executor === l.executor_pinned.executor
-            ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
-            : { executor: l.executor };
+          const target = laneTarget(l);
+          if (l.reference_oracle) {
+            if (l.executor === target.executor && (l.executor_model ?? null) === target.executor_model) continue;
+          } else if (l.executor === executor && !l.executor_pinned) continue;
+          const was = l.reference_oracle
+            ? { executor: l.executor, executor_model: l.executor_model ?? null }
+            : l.executor_pinned && l.executor === l.executor_pinned.executor
+              ? { executor: l.executor, executor_model: l.executor_pinned.executor_model ?? null, executor_effort: l.executor_pinned.executor_effort ?? null, executor_advisor_model: l.executor_pinned.executor_advisor_model ?? null }
+              : { executor: l.executor };
           // kept on the lane, not as a history row: record_lane_iteration reads the previous row (empty_diff) and the
           // attest records amend the last one
-          (l.executor_repins ??= []).push({ at, from: was, to: executor, after_iterations: l.iterations ?? 0, status: l.status });
-          l.executor = executor;
+          (l.executor_repins ??= []).push({ at, from: was, to: target.executor, after_iterations: l.iterations ?? 0, status: l.status });
+          Object.assign(l, target);
           delete l.executor_pinned;
           moved.push({ lane_id: l.id, task_id: l.task_id, status: l.status, from: was });
         }
@@ -11245,7 +11463,7 @@ export function registerImplTools(tools, H) {
       const pinned = [];
       if (executorMoved) {
         for (const l of s.lanes) {
-          if (l.visual || l.executor_pinned || l.executor !== from.executor) continue;
+          if (l.visual || l.reference_oracle || l.executor_pinned || l.executor !== from.executor) continue;
           l.executor_pinned = { executor: from.executor, executor_model: from.executor_model, executor_effort: from.executor_effort, executor_advisor_model: from.executor_advisor_model, at };
           pinned.push(l.id);
         }
@@ -11440,7 +11658,7 @@ export function registerImplTools(tools, H) {
       const repo = taskRepo(s, task);
       if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
       if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
-      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file))) {
+      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file)) && !frozenReferencePaths(s).has(file)) {
         throw new ToolError("path is outside the run's protected paths");
       }
       const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
@@ -12203,7 +12421,7 @@ export function registerImplTools(tools, H) {
         if (!obs.length) md.push("none");
         else {
           for (const o of obs) {
-            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"})${o.reason ? ` — ${o.reason}` : ""}`);
+            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"}${propertyTestedFacts(o)})${o.reason ? ` — ${o.reason}` : ""}`);
           }
         }
       }
