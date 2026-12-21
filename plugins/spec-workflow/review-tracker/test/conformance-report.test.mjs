@@ -283,3 +283,13 @@ test("P-5.5 the timing replay of the first trace with a Crash and a Reclaim is m
   const incomplete = { ...stepped, records: [{ ...record, steps_run: record.steps - 1 }] };
   assert.deepEqual(timingFields({ stepped: incomplete, unpaused }), { status: "unavailable", reason: `base not complete: ${trace.id}` });
 });
+
+test("a recorder the harness killed before its watched operation k is reported as crash@k", () => {
+  const record = {
+    id: "N-001", result: "discrepancy", truncated: true, steps: 2, steps_run: 1,
+    ledger: [{ edge: 0, kind: "conforms" }], exits: ["teardown@3", "rc 0 after 2 ops"], end_state: CONFORMING_STATE,
+    discrepancies: [{ step: 2, action: "TakeLock", params: { r: "r2" }, expected: "a", observed: "b", fields: ["lock"] }],
+  };
+  const { base } = basePart({ fixture: NORMAL, records: [record], recorderSha256: A1_SHA });
+  assert.deepEqual(base.traces[0].exits, ["crash@3", "rc 0 after 2 ops"]);
+});

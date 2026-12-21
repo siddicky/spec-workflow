@@ -1,6 +1,7 @@
 // The conformance report (model-conformance plan step 5, D13): conformance.json built from replay records, its verdict line,
 // Conformance.md as a pure render of the JSON, and the part-by-part comparison `run.mjs --verify` uses. Pure functions.
 import crypto from "node:crypto";
+import os from "node:os";
 import { canonicalJson, formatParams } from "./traces.mjs";
 import { runResult } from "./replay.mjs";
 
@@ -29,6 +30,13 @@ export const traceIdsSha256 = (ids) => sha256(ids.join("\n"));
 
 /** The trace id of each record, in order. */
 const idsOf = (records) => records.map((r) => r.id);
+
+/** A record whose sandbox setup failed before any step ran or any recorder started: reported, but never run. */
+const neverStarted = (r) => r.result === "inconclusive" && r.steps_run === 0 && !(r.exits?.length)
+  && String(r.reason ?? "").startsWith("sandbox setup");
+
+/** The records of the traces actually run, in order. */
+const startedRecords = (records) => records.filter((r) => !neverStarted(r));
 
 /** The fields every part shares: schema version, guard, recorder binding, model digest and fixture digests. */
 export function sharedFields({ recorderSha256, modelDirDigest, normalSha256, brokenSha256 }) {
@@ -90,13 +98,28 @@ function resultCounts(records) {
 /** sha256 of the canonical JSON of the abstract state observed after the record's last step, or null when no step ran. */
 export const endStateSha256 = (record) => (record.end_state ? sha256(canonicalJson(record.end_state)) : null);
 
+const TEARDOWN_EXIT = /^teardown@(\d+)$/;
+const SIGNAL_EXIT = /^signal (\S+) after (\d+) ops$/;
+
+/**
+ * A replay exit in the E4 encoding: a harness teardown kill before the recorder's k-th watched operation is `crash@<k>`, and a
+ * death by signal is `rc <128 + signal number> after <n> ops`, the shell's exit status for that signal.
+ */
+export function e4Exit(exit) {
+  const teardown = TEARDOWN_EXIT.exec(exit);
+  if (teardown) return `crash@${teardown[1]}`;
+  const signal = SIGNAL_EXIT.exec(exit);
+  if (signal) return `rc ${128 + (os.constants.signals[signal[1]] ?? 0)} after ${signal[2]} ops`;
+  return exit;
+}
+
 function traceEntry(record) {
   const entry = {
     id: record.id,
     result: record.result,
     steps_run: record.steps_run,
     steps: record.steps,
-    exits: [...(record.exits ?? [])],
+    exits: (record.exits ?? []).map(e4Exit),
     end_state_sha256: endStateSha256(record),
   };
   if (record.discrepancies?.length) {
@@ -149,10 +172,11 @@ export function verdictLine({ result, replayed, tracesRun, recorderSha256 }) {
 export function basePart({ fixture, records, recorderSha256, knownIssues = "" }) {
   const admitted = Object.fromEntries(AD_IDS.map((id) => [id, 0]));
   for (const r of records) for (const a of r.admitted ?? []) if (a.ad in admitted) admitted[a.ad] += 1;
+  const run = startedRecords(records);
   const base = {
     traces_total: fixture.traces.length,
-    traces_run: records.length,
-    trace_ids_sha256: traceIdsSha256(idsOf(records)),
+    traces_run: run.length,
+    trace_ids_sha256: traceIdsSha256(idsOf(run)),
     results: resultCounts(records),
     crash_steps: crashSteps(fixture, records),
     traces: records.map(traceEntry),
@@ -176,10 +200,11 @@ export function basePart({ fixture, records, recorderSha256, knownIssues = "" })
 export function mutantFields({ records, recorderSha256 }) {
   const t = records.find((r) => r.result === "discrepancy");
   const first = t ? { trace: t.id, step: t.discrepancies[0].step } : null;
+  const run = startedRecords(records);
   return {
     recorder_sha256: recorderSha256,
-    traces_run: records.length,
-    trace_ids_sha256: traceIdsSha256(idsOf(records)),
+    traces_run: run.length,
+    trace_ids_sha256: traceIdsSha256(idsOf(run)),
     detected: first !== null,
     first,
   };
@@ -190,7 +215,8 @@ export const rateOf = (mutants) => `${MUTANT_IDS.filter((id) => mutants?.[id]?.d
 
 /** The positive control's fields from controlRun's result. */
 export function controlFields({ records, masquerade }) {
-  return { traces_run: records.length, trace_ids_sha256: traceIdsSha256(idsOf(records)), masquerade };
+  const run = startedRecords(records);
+  return { traces_run: run.length, trace_ids_sha256: traceIdsSha256(idsOf(run)), masquerade };
 }
 
 const mean = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : 0);
