@@ -236,9 +236,9 @@ test("P-9.3 spec-flow's preflight and stage-3 paragraph and the README's Evidenc
   assertInOrder(precedence[0], ["hold", "violated assumption", "failure", "infrastructure error", "missing result"], "the status precedence");
 });
 
-test("P-9.4 list_runs reports 1.35.0 with evidence_ledger and acceptance_contracts, and every manifest says 0.35.0", () => {
+test("P-9.4 list_runs reports 1.36.0 with evidence_ledger and acceptance_contracts, and every manifest says 0.36.0", () => {
   const listed = tools.list_runs.run({});
-  assert.equal(listed.server_version, "1.35.0");
+  assert.equal(listed.server_version, "1.36.0");
   assert.ok(listed.capabilities.includes("evidence_ledger"), 'capabilities lack "evidence_ledger"');
   assert.ok(listed.capabilities.includes("acceptance_contracts"), 'capabilities lack "acceptance_contracts"');
 
@@ -249,8 +249,8 @@ test("P-9.4 list_runs reports 1.35.0 with evidence_ledger and acceptance_contrac
     path.join(PLUGIN, ".codex-plugin", "plugin.json"),
     path.join(PLUGIN, "plugin.json"),
   ]) {
-    assert.equal(version(manifest), "0.35.0", path.relative(REPO, manifest));
+    assert.equal(version(manifest), "0.36.0", path.relative(REPO, manifest));
   }
   const entry = JSON.parse(fs.readFileSync(path.join(REPO, ".claude-plugin", "marketplace.json"), "utf8")).plugins.find((p) => p.name === "spec-workflow");
-  assert.equal(entry.version, "0.35.0", "the marketplace entry");
+  assert.equal(entry.version, "0.36.0", "the marketplace entry");
 });
