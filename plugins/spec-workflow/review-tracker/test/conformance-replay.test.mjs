@@ -128,7 +128,8 @@ test("P-2.1 a subset of real Normal traces each runs to its end with exactly one
     const trace = SUBSET[i];
     assert.ok(RESULTS.has(record.result), `${record.id}: one result, got ${record.result}`);
     assert.equal(record.steps, trace.edges.length);
-    if (!record.truncated) assert.equal(record.steps_run, trace.edges.length, `${record.id} ran every step`);
+    assert.equal(record.truncated, false, `${record.id} runs to its end: ${JSON.stringify(record.discrepancies[0] ?? record.reason ?? null)}`);
+    assert.equal(record.steps_run, trace.edges.length, `${record.id} runs to its end`);
     const created = trace.edges.map((e) => NORMAL.edges[e]).filter((e) => e.action === "CreateAttempt").map((e) => e.params.o);
     for (const [j, a] of record.end_state.attempts.entries()) {
       if (a.persisted) assert.equal(a.outcome, created[j], `${record.id} attempt ${j + 1}`);
@@ -161,6 +162,33 @@ test("P-2.2 the run is not established for no traces, a recorder sha256 mismatch
   assert.equal(runResult([record]), "not established: truncated N-009 at step 13");
 });
 
+test("P-2.2 a sandbox setup failure is an inconclusive trace naming sandbox setup, and the run is not established", async (t) => {
+  const first = NORMAL.traces[0];
+  const parent = scratch(t);
+  const run = () => replayRun({ traces: [first.id], variant: "base" });
+  const single = () => replayTrace({ trace: first, fixture: NORMAL, recorderPath: RECORD, expectedSha256: fileSha(RECORD) });
+  const cases = [
+    { name: "git missing for the run template", key: "PATH", value: path.join(parent, "no-bin"), replay: run },
+    { name: "no temp dir for the run root", key: "TMPDIR", value: path.join(parent, "no-temp"), replay: run },
+    { name: "no temp dir for a stand-alone trace root", key: "TMPDIR", value: path.join(parent, "no-temp"), replay: single },
+  ];
+  for (const { name, key, value, replay } of cases) {
+    const saved = process.env[key];
+    process.env[key] = value;
+    let result;
+    try {
+      result = await replay();
+    } finally {
+      if (saved === undefined) delete process.env[key]; else process.env[key] = saved;
+    }
+    const records = result.traces ?? [result];
+    assert.deepEqual(records.map((r) => r.id), [first.id], name);
+    assert.equal(records[0].result, "inconclusive", name);
+    assert.match(records[0].reason, /^sandbox setup: /, name);
+    assert.match(result.traces ? result.result : runResult(records), new RegExp(`^not established: inconclusive ${first.id} \\(sandbox setup: `), name);
+  }
+});
+
 test("P-2.3 a wrong expected state at one step is a discrepancy at that step naming the field, and the trace runs to its end", async () => {
   const persist = firstTrace((e) => e.action === "PersistResult");
   const section = firstTrace((e) => e.action === "PublishSection" && isPassPublication(e));
@@ -168,7 +196,7 @@ test("P-2.3 a wrong expected state at one step is a discrepancy at that step nam
   const cases = [
     { ...persist, field: "attempts", alter: (s) => { s.attempts[s.attempts.length - 1].persisted = false; return s; } },
     { ...section, field: "section", alter: (s) => { s.section = "failed"; return s; } },
-    { ...status, field: "status", alter: (s) => { s.status = "guard blocked"; return s; } },
+    { ...status, field: "status", alter: (s) => { s.status = "not guarded"; return s; } },
   ];
   const sha256 = fileSha(RECORD);
   const records = await Promise.all(cases.map(({ trace, k, alter }) => {

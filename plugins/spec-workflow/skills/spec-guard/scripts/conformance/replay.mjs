@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { observe, expected as expectedOf, classify, settleBlockedWrite } from "./abstraction.mjs";
+import { observe, expected as expectedOf, classify, differingFields, settleBlockedWrite } from "./abstraction.mjs";
 import { FIXTURE_FILES, loadFixture } from "./traces.mjs";
 import { SLUG, ENTRY, buildTemplate, createRunRoot, removeRoot, traceSandbox } from "./sandbox.mjs";
 
@@ -19,6 +19,7 @@ export const DEFAULT_TIMEOUT_MS = 20000;
 export const DEFAULT_JOBS = 4;
 
 const CRASHED = new Set(["crashed", "crashedPersisted"]);
+const FIELDS = ["attempts", "section", "status", "lock"];
 const POLL_MS = 2;
 const STDERR_KEEP = 4096;
 
@@ -165,6 +166,59 @@ class Recorder {
   }
 }
 
+const errorText = (err) => err?.message ?? String(err);
+
+const OBSERVED_SOURCES = {
+  attempts: `${SLUG}.guards.evidence`,
+  section: `${SLUG}.guards.md`,
+  status: `${SLUG}.known-issues.md`,
+  lock: `${SLUG}.guards.lock`,
+};
+
+function failedField(err, specsDir) {
+  const rel = typeof err?.path === "string" ? path.relative(specsDir, err.path) : null;
+  if (rel === null) return null;
+  return FIELDS.find((f) => rel === OBSERVED_SOURCES[f] || rel.startsWith(`${OBSERVED_SOURCES[f]}${path.sep}`)) ?? null;
+}
+
+/**
+ * The abstract state under `specsDir`, with every field whose files cannot be read named in `unreadable` ({field: error code})
+ * instead of throwing: the readable fields are observed through `shadowDir`, a dir of links to the readable sources only.
+ */
+function observeTolerant({ specsDir, shadowDir, pids }) {
+  const unreadable = {};
+  for (;;) {
+    const readable = FIELDS.filter((f) => !(f in unreadable));
+    let dir = specsDir;
+    if (readable.length < FIELDS.length) {
+      fs.rmSync(shadowDir, { recursive: true, force: true });
+      fs.mkdirSync(shadowDir, { recursive: true });
+      for (const f of readable) fs.symlinkSync(path.join(specsDir, OBSERVED_SOURCES[f]), path.join(shadowDir, OBSERVED_SOURCES[f]));
+      dir = shadowDir;
+    }
+    try {
+      const observed = observe({ specsDir: dir, slug: SLUG, id: ENTRY, pids });
+      for (const f of Object.keys(unreadable)) observed[f] = `unreadable (${unreadable[f]})`;
+      return { observed, unreadable: FIELDS.filter((f) => f in unreadable) };
+    } catch (err) {
+      const field = failedField(err, dir);
+      if (field === null || field in unreadable) throw err;
+      unreadable[field] = err.code ?? "error";
+    } finally {
+      if (dir === shadowDir) fs.rmSync(shadowDir, { recursive: true, force: true });
+    }
+  }
+}
+
+function classifyObserved({ action, params, pre, want, observed, unreadable, ops, crashedHolder }) {
+  if (!unreadable.length) return classify({ action, params, pre, expected: want, observed, ops, crashedHolder });
+  const readable = { ...observed };
+  for (const f of unreadable) readable[f] = want[f];
+  const differing = new Set([...unreadable, ...differingFields(want, readable)]);
+  const fields = FIELDS.filter((f) => differing.has(f));
+  return { kind: "discrepancy", ad: null, fields: settleBlockedWrite(ops) ? ["settleBlocked", ...fields] : fields };
+}
+
 const describeExit = (exit) => (exit.signal ? `killed by ${exit.signal}` : `exit rc ${exit.code}`);
 
 function startRecorder({ name, box, root, recorderPath, outcome }) {
@@ -191,6 +245,17 @@ function persistedAttempts(entryDir) {
 }
 
 /** The trace's result from its records: inconclusive, discrepancy, admitted divergence or conforms. */
+function newRecord(trace) {
+  return {
+    id: trace.id, result: null, truncated: false, steps: trace.edges.length, steps_run: 0,
+    step_records: [], ledger: [], discrepancies: [], admitted: [], exits: [], pids: {}, attempts: [], end_state: null,
+  };
+}
+
+function inconclusiveRecord(trace, reason) {
+  return { ...newRecord(trace), result: "inconclusive", reason };
+}
+
 function traceResult({ inconclusive, discrepancies, admitted }) {
   if (inconclusive) return "inconclusive";
   if (discrepancies.length) return "discrepancy";
@@ -206,22 +271,26 @@ function traceResult({ inconclusive, discrepancies, admitted }) {
  */
 export async function replayTrace({ trace, fixture, recorderPath = RECORDER, expectedSha256, root, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   const ownRoot = !root;
-  const runRoot = root ?? createRunRoot();
-  const record = {
-    id: trace.id, result: null, truncated: false, steps: trace.edges.length, steps_run: 0,
-    step_records: [], ledger: [], discrepancies: [], admitted: [], exits: [], pids: {}, attempts: [], end_state: null,
-  };
+  let runRoot = root ?? null;
+  const record = newRecord(trace);
   const recorders = {};
   const started = [];
   let box = null;
   let inconclusive = null;
   try {
     try {
+      runRoot ??= createRunRoot();
       box = traceSandbox(runRoot, trace.id);
     } catch (err) {
-      inconclusive = `sandbox setup: ${err?.message ?? err}`;
+      inconclusive = `sandbox setup: ${errorText(err)}`;
     }
-    if (box) inconclusive = await runSteps();
+    if (box) {
+      try {
+        inconclusive = await runSteps();
+      } catch (err) {
+        inconclusive = `harness: ${errorText(err)}`;
+      }
+    }
   } finally {
     for (const rec of started) {
       if (rec.alive) await rec.kill();
@@ -231,7 +300,7 @@ export async function replayTrace({ trace, fixture, recorderPath = RECORDER, exp
       record.attempts = persistedAttempts(box.entryDir).map(({ outcome, reason }) => ({ outcome, reason }));
       box.remove();
     }
-    if (ownRoot) removeRoot(runRoot);
+    if (ownRoot && runRoot) removeRoot(runRoot);
   }
   if (inconclusive) record.reason = inconclusive;
   record.result = traceResult({ inconclusive, discrepancies: record.discrepancies, admitted: record.admitted });
@@ -277,7 +346,7 @@ export async function replayTrace({ trace, fixture, recorderPath = RECORDER, exp
           box.applyInputs(outcomes[r]);
           applied[r] = true;
         } catch (err) {
-          return `sandbox setup: ${err?.message ?? err}`;
+          return `sandbox setup: ${errorText(err)}`;
         }
         const actual = fileSha256(recorderPath);
         if (actual !== expectedSha256) {
@@ -322,8 +391,10 @@ export async function replayTrace({ trace, fixture, recorderPath = RECORDER, exp
       if (action === "TakeLock") { deadLockPresent = false; reclaimWindow = false; }
       if (action === "Reclaim") { deadLockPresent = true; reclaimWindow = true; }
       const crashedHolder = reclaimWindow ? (["r1", "r2"].find((x) => CRASHED.has(preModel.phase?.[x])) ?? null) : null;
-      const observed = observe({ specsDir: box.specs, slug: SLUG, id: ENTRY, pids: { r1: recorders.r1?.pid, r2: recorders.r2?.pid } });
-      const verdict = classify({ action, params, pre, expected: want, observed, ops: stepRecord.ops, crashedHolder });
+      const { observed, unreadable } = observeTolerant({
+        specsDir: box.specs, shadowDir: path.join(box.dir, "observe"), pids: { r1: recorders.r1?.pid, r2: recorders.r2?.pid },
+      });
+      const verdict = classifyObserved({ action, params, pre, want, observed, unreadable, ops: stepRecord.ops, crashedHolder });
       Object.assign(stepRecord, { kind: verdict.kind, ad: verdict.ad, fields: verdict.fields, crashedHolder, expected: want, observed });
       record.step_records.push(stepRecord);
       record.ledger.push({ edge: edgeIndex, kind: verdict.kind });
@@ -401,22 +472,38 @@ export async function replayRun({ fixture = FIXTURE_FILES["Normal.cfg"], traces,
     if (!byId.has(t)) throw new Error(`no trace ${t} in the fixture`);
     return byId.get(t);
   });
-  const root = createRunRoot();
+  let root = null;
+  let setupFailure = null;
   try {
-    const recorder = await recorderFor(variant, root);
-    if (list.length) buildTemplate(root);
-    const results = new Array(list.length);
-    let next = 0;
-    const worker = async () => {
-      while (next < list.length) {
-        const i = next++;
-        results[i] = await replayTrace({ trace: list[i], fixture: fx, recorderPath: recorder.path, expectedSha256: recorder.sha256, root, timeoutMs });
+    try {
+      root = createRunRoot();
+    } catch (err) {
+      setupFailure = `sandbox setup: ${errorText(err)}`;
+    }
+    const recorder = root || variant === "base" ? await recorderFor(variant, root) : { reported: null };
+    if (!setupFailure && list.length) {
+      try {
+        buildTemplate(root);
+      } catch (err) {
+        setupFailure = `sandbox setup: ${errorText(err)}`;
       }
-    };
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(jobs, list.length)) }, worker));
+    }
+    const results = new Array(list.length);
+    if (setupFailure) {
+      list.forEach((trace, i) => { results[i] = inconclusiveRecord(trace, setupFailure); });
+    } else {
+      let next = 0;
+      const worker = async () => {
+        while (next < list.length) {
+          const i = next++;
+          results[i] = await replayTrace({ trace: list[i], fixture: fx, recorderPath: recorder.path, expectedSha256: recorder.sha256, root, timeoutMs });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.max(1, Math.min(jobs, list.length)) }, worker));
+    }
     return { variant, recorder_sha256: recorder.reported, result: runResult(results), traces: results, root };
   } finally {
-    removeRoot(root);
+    if (root) removeRoot(root);
   }
 }
 
