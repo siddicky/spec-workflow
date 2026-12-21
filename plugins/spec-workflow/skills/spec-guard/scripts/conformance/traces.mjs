@@ -18,6 +18,8 @@ export const TLA2TOOLS_VERSION = "1.7.4";
 export const MODULE = "Rules";
 export const SCHEMA_VERSION = 1;
 export const TRACE_PREFIX = { "Normal.cfg": "N", "Broken.cfg": "B" };
+/** The WriteAhead constant of each config, as Normal.cfg and Broken.cfg set it. */
+export const WRITE_AHEAD = { "Normal.cfg": true, "Broken.cfg": false };
 
 export const RECORDERS = ["r1", "r2"];
 export const OUTCOMES = ["pass", "failed", "blocked", "stale"];
@@ -83,14 +85,17 @@ export const fileSha256 = (file) => sha256(fs.readFileSync(file));
 
 const MAX_SYMLINK_HOPS = 64;
 
-const lstatOrNull = (p) => {
+const missingOrNull = (statFn) => (p) => {
   try {
-    return fs.lstatSync(p);
+    return statFn(p);
   } catch (err) {
-    if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+    if (err.code === "ENOENT" || err.code === "ENOTDIR" || err.code === "ELOOP") return null;
     throw err;
   }
 };
+const lstatOrNull = missingOrNull(fs.lstatSync);
+const statOrNull = missingOrNull(fs.statSync);
+const SYMLINK_TARGET_SEPARATORS = path.sep === "\\" ? /[\\/]+/ : /\/+/;
 
 /**
  * The real path a write to `target` lands on, resolved one component at a time as the kernel does: a symlink, dangling or
@@ -114,7 +119,7 @@ export function realWritePath(target) {
       if (++hops > MAX_SYMLINK_HOPS) throw new Error(`too many symlinks resolving ${target}`);
       const link = fs.readlinkSync(next);
       if (path.isAbsolute(link)) current = path.parse(link).root;
-      pending.unshift(...link.split(/[\\/]+/).filter(Boolean));
+      pending.unshift(...link.split(SYMLINK_TARGET_SEPARATORS).filter(Boolean));
       continue;
     }
     current = next;
@@ -122,10 +127,35 @@ export function realWritePath(target) {
   return current;
 }
 
-/** True when a write to `target`, resolved by realWritePath, lands on `dir` or under it. */
+const fileIdentity = (stat) => `${stat.dev}:${stat.ino}`;
+
+/** The device and inode of `dir` and of every entry beneath it, symlinks inside it not followed. */
+function treeIdentities(dir) {
+  const identities = new Set();
+  const visit = (p, stat) => {
+    if (!stat || identities.has(fileIdentity(stat))) return;
+    identities.add(fileIdentity(stat));
+    if (stat.isDirectory()) for (const name of fs.readdirSync(p)) visit(path.join(p, name), lstatOrNull(path.join(p, name)));
+  };
+  visit(dir, statOrNull(dir));
+  return identities;
+}
+
+/**
+ * True when a write to `target` lands on `dir` or under it. The write's place is resolved by realWritePath, then judged by
+ * filesystem identity: the place or one of its existing ancestors has the device and inode of `dir` or of an entry beneath
+ * it, so case-variant spellings, hard links and symlinks into `dir` all count as inside.
+ */
 export function isWithinDir(target, dir) {
-  const rel = path.relative(realWritePath(dir), realWritePath(target));
-  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
+  const place = realWritePath(target);
+  const rel = path.relative(realWritePath(dir), place);
+  if (rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel))) return true;
+  const inside = treeIdentities(dir);
+  for (let p = place; ; p = path.dirname(p)) {
+    const stat = statOrNull(p);
+    if (stat && inside.has(fileIdentity(stat))) return true;
+    if (path.dirname(p) === p) return false;
+  }
 }
 
 /** Creates a scratch dir under `parent`, refusing before it writes anything when that would put it inside `modelDir`. */
@@ -389,11 +419,65 @@ export function parseDot(text) {
 
 const isTerminal = (state) => RECORDERS.every((r) => TERMINAL_PHASES.has(state.phase[r]));
 
+const CRASHED_PHASES = new Set(["crashed", "crashedPersisted"]);
+const CRASHABLE_PHASES = new Set(["locked", "demoted", "waSectioned", "created", "persisted", "sectioned", "published"]);
+
+function lastPersistedOutcome(attempts) {
+  for (let i = attempts.length - 1; i >= 0; i--) if (attempts[i].persisted) return attempts[i].outcome;
+  return "none";
+}
+
+/**
+ * Every step of Publication's Next from a KI-69 state, as {action, params, to}, under the config's WriteAhead (both values
+ * when it is undefined). Each action's guard and effect follow Publication.tla.
+ */
+export function successors(state, writeAhead) {
+  const steps = [];
+  const step = (action, params, change) => steps.push({ action, params: canonicalize(params), to: canonicalize({ ...state, ...change }) });
+  const withPhase = (r, p) => ({ ...state.phase, [r]: p });
+  const writeAheads = writeAhead === undefined ? [true, false] : [writeAhead];
+  const lpo = lastPersistedOutcome(state.attempts);
+  const noCrashYet = RECORDERS.every((r) => !CRASHED_PHASES.has(state.phase[r]));
+  for (const r of RECORDERS) {
+    const p = state.phase[r];
+    if (state.lock === "none" && p === "idle") step("TakeLock", { r }, { lock: r, phase: withPhase(r, "locked") });
+    if (p === "locked" && writeAheads.includes(true)) {
+      step("DemoteStatus", { r }, { status: state.status === "guarded" ? "guard blocked" : state.status, phase: withPhase(r, "demoted") });
+    }
+    if (p === "demoted" && writeAheads.includes(true)) step("WriteAheadSection", { r }, { section: "blocked", phase: withPhase(r, "waSectioned") });
+    if (writeAheads.some((wa) => p === (wa ? "waSectioned" : "locked"))) {
+      for (const o of OUTCOMES) {
+        step("CreateAttempt", { r, o }, { attempts: [...state.attempts, { outcome: o, persisted: false }], phase: withPhase(r, "created") });
+      }
+    }
+    if (p === "created" && state.attempts.length) {
+      const attempts = state.attempts.map((a, i) => (i === state.attempts.length - 1 ? { ...a, persisted: true } : a));
+      step("PersistResult", { r }, { attempts, phase: withPhase(r, "persisted") });
+    }
+    if (p === "persisted") step("PublishSection", { r }, { section: lpo, phase: withPhase(r, "sectioned") });
+    if (p === "sectioned") {
+      const otherCrashedPersisted = RECORDERS.some((o) => o !== r && state.phase[o] === "crashedPersisted");
+      step("PublishStatus", { r }, {
+        status: lpo === "pass" ? "guarded" : "guard blocked",
+        witnessed: otherCrashedPersisted ? true : state.witnessed,
+        phase: withPhase(r, "published"),
+      });
+    }
+    if (state.lock === r && p === "published") step("ReleaseLock", { r }, { lock: "none", phase: withPhase(r, "finished") });
+    if (CRASHABLE_PHASES.has(p) && noCrashYet) step("Crash", { r }, { phase: withPhase(r, p === "persisted" ? "crashedPersisted" : "crashed") });
+  }
+  if (state.lock !== "none" && CRASHED_PHASES.has(state.phase[state.lock])) step("Reclaim", {}, { lock: "none" });
+  if (isTerminal(state)) step(STUTTER_ACTION, {}, {});
+  return steps;
+}
+
 /**
  * The parameters of a step between two KI-69 states, from the state diff: r is the recorder whose phase changed (none for
- * Reclaim); o of CreateAttempt is the appended attempt's outcome. `error` says why the step is not one of the action's.
+ * Reclaim); o of CreateAttempt is the appended attempt's outcome. `error` says why the step is not one of the action's:
+ * its diff does not give the parameters, or the action with those parameters, under the config's WriteAhead (both values
+ * when it is undefined), does not lead from `from` to `to` in Publication.
  */
-export function deriveParams(action, from, to) {
+export function deriveParams(action, from, to, { writeAhead } = {}) {
   if (!ACTIONS.includes(action)) return { params: {}, error: `${action} is not an action of Publication` };
   const changed = RECORDERS.filter((r) => from.phase[r] !== to.phase[r]);
   const params = {};
@@ -413,6 +497,11 @@ export function deriveParams(action, from, to) {
   if (action === "CreateAttempt") {
     if (to.attempts.length === from.attempts.length + 1) params.o = to.attempts[to.attempts.length - 1].outcome;
     else error = "CreateAttempt does not append one attempt";
+  }
+  if (!error) {
+    const key = JSON.stringify([action, canonicalJson(params), canonicalJson(to)]);
+    const isStep = successors(from, writeAhead).some((s) => JSON.stringify([s.action, canonicalJson(s.params), canonicalJson(s.to)]) === key);
+    if (!isStep) error = `${action}(${formatParams(params)}) does not lead from ${stateId(from)} to ${stateId(to)} in Publication`;
   }
   return { params: canonicalize(params), error };
 }
@@ -440,7 +529,7 @@ function compareEdges(a, b) {
  * (`stutters`), the raw edge count, the step errors, and what the dump repeats: two TLC nodes with one state
  * (`repeatedStates`) and non-stutter edge lines with one identity (`repeatedEdges`). Ids do not depend on TLC's node ids.
  */
-export function graphFromDot(text) {
+export function graphFromDot(text, { writeAhead } = {}) {
   const { nodes, initNode, rawEdges } = parseDot(text);
   const states = {};
   const malformed = [];
@@ -468,7 +557,7 @@ export function graphFromDot(text) {
       stutters.push(from);
       continue;
     }
-    const { params, error } = deriveParams(raw.action, states[from], states[to]);
+    const { params, error } = deriveParams(raw.action, states[from], states[to], { writeAhead });
     const edge = { from, to, action: raw.action, params };
     if (error) errors.push(`${formatEdge(edge)}: ${error}`);
     const key = JSON.stringify([from, to, raw.action, params]);
@@ -553,7 +642,7 @@ function edgeAccountingProblems(graph) {
 export function buildFixture({ dot, config, modelDigest, jarSha256 }) {
   const prefix = TRACE_PREFIX[config];
   if (!prefix) throw new Error(`no trace prefix for config ${config}`);
-  const graph = graphFromDot(dot);
+  const graph = graphFromDot(dot, { writeAhead: WRITE_AHEAD[config] });
   if (graph.malformed.length) {
     throw new Error(`the dump has labels that are not KI-69 states:\n${graph.malformed.map((m) => `node ${m.node}: ${m.error}`).join("\n")}`);
   }
@@ -585,6 +674,8 @@ export function serializeFixture(fixture) {
   const traces = fixture.traces.map((t) => `    ${JSON.stringify({ id: t.id, edges: t.edges })}`);
   return `{\n${head.join(",\n")},\n  "states": {${block(states)}},\n  "edges": [${block(edges)}],\n  "traces": [${block(traces)}]\n}\n`;
 }
+
+const writeAheadOf = (config) => (typeof config === "string" && Object.hasOwn(WRITE_AHEAD, config) ? WRITE_AHEAD[config] : undefined);
 
 function checkGraph(fixture, problems) {
   const states = isPlainObject(fixture.states) ? fixture.states : {};
@@ -618,7 +709,7 @@ function checkGraph(fixture, problems) {
     }
     if (isStutter(e)) problems.push(`edge ${i} is a ${STUTTER_ACTION} self-loop, which the fixture drops`);
     if (valid.has(e.from) && valid.has(e.to)) {
-      const { params, error } = deriveParams(e.action, states[e.from], states[e.to]);
+      const { params, error } = deriveParams(e.action, states[e.from], states[e.to], { writeAhead: writeAheadOf(fixture.config) });
       if (error) problems.push(`edge ${i} ${formatEdge(e)} is not a step of ${e.action}: ${error}`);
       else if (canonicalJson(params) !== canonicalJson(e.params)) {
         problems.push(`edge ${i} ${formatEdge(e)} has parameters other than its state diff gives (${formatParams(params)})`);
@@ -698,10 +789,11 @@ function checkGraph(fixture, problems) {
   });
 
   const counts = isPlainObject(fixture.counts) ? fixture.counts : {};
+  const nonStutterEdges = edges.filter((e) => !(isPlainObject(e) && isStutter(e))).length;
   const actual = {
     states: Object.keys(states).length,
-    edges: edges.length + stutterCount(states),
-    non_stutter_edges: edges.length,
+    edges: nonStutterEdges + stutterCount(states),
+    non_stutter_edges: nonStutterEdges,
   };
   for (const field of ["states", "edges", "non_stutter_edges"]) {
     if (counts[field] !== actual[field]) problems.push(`counts disagree: ${field} (fixture ${show(counts[field])}, graph ${actual[field]})`);

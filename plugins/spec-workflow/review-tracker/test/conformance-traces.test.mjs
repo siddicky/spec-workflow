@@ -373,6 +373,31 @@ test("P-1.2 an edge with a parameter its state diff does not give, even one name
   assert.match(problems[0], /^edge 0 .* has parameters other than its state diff gives/);
 });
 
+test("P-1.2 an edge whose action is swapped for another action of the same recorder is refused naming the edge", () => {
+  const fixture = read(NORMAL);
+  const index = fixture.edges.findIndex((e) => e.from === fixture.init && e.action === "TakeLock");
+  assert.ok(index >= 0);
+  const file = tamperedCopy("swapped-action", (f) => {
+    f.edges[index].action = "ReleaseLock";
+  });
+  const { problems } = loadFixture(file, { modelDir: MODEL_DIR });
+  assert.ok(problems.some((p) => p.startsWith(`edge ${index} ${fixture.init} -ReleaseLock(${fixture.edges[index].params.r})-> `)
+    && p.includes("is not a step of ReleaseLock")), problems.join("\n"));
+});
+
+test("P-1.5 a hard link to a file in the model dir, and a dir that is the model dir under another name, are inside it", () => {
+  const modelDir = fs.mkdtempSync(path.join(scratch, "fake-model-hardlink-"));
+  fs.writeFileSync(path.join(modelDir, "Rules.tla"), "");
+  const outDir = fs.mkdtempSync(path.join(scratch, "out-hardlink-"));
+  const linked = path.join(outDir, "traces.normal.json");
+  fs.linkSync(path.join(modelDir, "Rules.tla"), linked);
+  assert.ok(isWithinDir(linked, modelDir));
+  assert.ok(!isWithinDir(path.join(outDir, "traces.broken.json"), modelDir));
+  const alternateCase = path.join(path.dirname(modelDir), path.basename(modelDir).toUpperCase());
+  const sameDir = fs.existsSync(alternateCase) && fs.statSync(alternateCase).ino === fs.statSync(modelDir).ino;
+  assert.equal(isWithinDir(path.join(alternateCase, "new.json"), modelDir), sameDir);
+});
+
 test("P-1.5 a dangling symlink whose target lies in the KI-69 dir is inside the model dir", () => {
   const into = path.join(scratch, "dangling-into-model");
   fs.symlinkSync(path.join(MODEL_DIR, "not-there", "traces.normal.json"), into);
