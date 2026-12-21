@@ -12,6 +12,7 @@ const COMPANION = path.join(here, "../companions/agy/0.1.0/scripts/agy-companion
 
 const { parseAgyStream, judgeRun, readOnlySettings, stageWorktreeMcp, transcriptUsage, agyHookConfig, pickAgyEvents } = await import(COMPANION);
 const { ensureAgyLaneServer } = await import("../companions/_shared/lane-mcp.mjs");
+const { READ_ONLY_RULE } = await import("../companions/_shared/read-only-rule.mjs");
 const { resolveModelConfig } = await import("../server/model-config.mjs");
 const { effortError } = await import("../server/prompts.mjs");
 const { defaultMenu, validateMenu, questions, replayDecision } = await import("../server/router.mjs");
@@ -132,7 +133,8 @@ process.stdin.on("end", () => {
     assert.ok(settings.permissions.deny.includes("unsandboxed(*)"));
     assert.match(r.stderr, /no OS read-only sandbox active; denying shell commands/);
     const msg = JSON.parse(cap.stdin.trim());
-    assert.deepEqual(msg, { event: "user", message: { content: "Review this diff" } });
+    // a read-only task carries the shared read-only lane rule after the caller's prompt
+    assert.deepEqual(msg, { event: "user", message: { content: `Review this diff\n\n${READ_ONLY_RULE}` } });
 
     // --resume-last picks up the persisted conversation_id
     const { r: r2 } = runCompanion(["task", "--read-only", "--resume-last", "Follow up"], { fakeScript, cwd: root });

@@ -17,6 +17,12 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.37.0 — read-only Codex lanes can read the network (review-tracker 1.37.0)
+
+- **Codex permission profile for read-only lanes.** Review, verify, attest and other `task --read-only` Codex lanes run under a permission profile (`spec-lane-read`: the whole filesystem read-only, network on) instead of `sandbox_mode="read-only"`, which also blocked network and sockets. A lane can now use gh, Jira, Slack, Sentry, ssh and the OrbStack Docker socket to take runtime receipts, and still cannot write a file. Executor lanes keep `workspace-write` (or full access with `--full-access`).
+- **Fallback to full access.** The companion checks the profile once per process with `codex sandbox ... -- true`. If this Codex rejects it, the lane runs with full access and says so in one stderr line.
+- **Write-nothing rule in every companion.** Codex, Claude, Muse, Grok and Antigravity read-only prompts carry one shared rule: read anything, write nothing (no file writes, no HTTP POST/PUT/PATCH/DELETE, no docker run/rm/exec/volume/build, no messages, no remote-changing ssh, no MCP write tools). Network writes are held back by this rule only, not by the sandbox.
+
 ## 0.36.1 — gate lanes stop tagging diff_scope in unscoped cycles; tracker hints (review-tracker 1.36.1)
 
 - **`diff_scope` only where a cycle is scoped.** The lane contract asks for `diff_scope` only when the prompt has a "Scope of this cycle" section (the plan-diff discover cycle and the fix-only gate verify cycle). Gate lanes had tagged every finding because every gate prompt shows the wave's diff, and the orchestrator then passed `ledger_add scope`, which an unscoped cycle refuses. `spec-ralph` and `spec-ralplan` say when `scope` is allowed. The `ledger_add` guard is unchanged.

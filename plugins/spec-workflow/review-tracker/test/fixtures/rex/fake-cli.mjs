@@ -19,6 +19,9 @@ const stayOpen = () => setInterval(() => {}, 1000);
 if (kind === "claude" && args.includes("-p")) {
   process.stdin.resume();
   process.stdin.on("end", () => process.stdout.write(JSON.stringify({ result: ANSWER, session_id: "s-headless", usage: { input_tokens: 1, output_tokens: 1 } })));
+} else if (kind === "codex" && args[0] === "sandbox") {
+  // codex-companion's permission-profile preflight (`codex sandbox -c ... -- true`): the profile is accepted
+  process.exit(0);
 } else if (kind === "codex" && args[0] === "exec") {
   process.stdin.resume();
   process.stdin.on("end", () => {
