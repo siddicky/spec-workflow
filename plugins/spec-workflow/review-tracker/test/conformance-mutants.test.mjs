@@ -1,4 +1,4 @@
-// Mutation detection (model-conformance plan step 4, AC-4, pins P-4.1 to P-4.4): the six fixed mutants of guard-record.mjs, their
+// Mutation detection (model-conformance plan step 4, AC-4, pins P-4.1 to P-4.5): the six fixed mutants of guard-record.mjs, their
 // replay against Normal traces, and M1's control against the Broken traces. Patch texts and expected results come from the plan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -58,6 +58,8 @@ const SUBSET = [GUARDED_DEMOTE, ...NORMAL.traces.filter((t) => t !== GUARDED_DEM
 
 let mutationResult = null;
 const runMutants = () => (mutationResult ??= mutationRun({ fixture: NORMAL, traces: SUBSET, jobs: JOBS }));
+let controlResult = null;
+const runControl = () => (controlResult ??= controlRun({ fixture: BROKEN, jobs: JOBS }));
 
 test("P-4.1 buildMutant writes each patched recorder with absolute imports outside the repo, and refuses an unmatched anchor", () => {
   const original = fs.readFileSync(RECORD, "utf8");
@@ -170,7 +172,7 @@ test("P-4.3 M1 is detected by its write-ahead step, M5 on the guarded demotion, 
 });
 
 test("P-4.4 controlRun replays M1 over every Broken trace and reaches a masquerade, the first in trace order", async () => {
-  const control = await controlRun({ fixture: BROKEN, jobs: JOBS });
+  const control = await runControl();
   assert.equal(control.traces_run, BROKEN.traces.length, "every Broken trace is replayed");
   assert.equal(control.runs.length, BROKEN.traces.length);
   assert.ok(control.masquerade, "M1 reaches a masquerade under Broken.cfg");
@@ -189,4 +191,13 @@ test("P-4.4 controlRun replays M1 over every Broken trace and reaches a masquera
   assert.ok(records.filter((s) => s.step < control.masquerade.step).every((s) => !isMasquerade(s.observed)), "it is the trace's first");
   assert.equal(fileSha(RECORD), RECORD_SHA, "the repo recorder is unchanged");
   assert.ok(!fs.existsSync(path.join(REPO, ".claude/specs/demo.guards.md")), "nothing is written in the repo's specs dir");
+});
+
+test("P-4.5 the repo's guard-record.mjs has the same sha256 before and after the P-4.2 and P-4.4 runs", async () => {
+  const before = fileSha(RECORD);
+  assert.equal(before, RECORD_SHA, "the hash taken at load is the repo recorder's");
+  const [mutation, control] = await Promise.all([runMutants(), runControl()]);
+  assert.equal(Object.keys(mutation.mutants).length, IDS.length, "the P-4.2 run replayed every mutant");
+  assert.equal(control.traces_run, BROKEN.traces.length, "the P-4.4 run replayed every Broken trace");
+  assert.equal(fileSha(RECORD), before, "guard-record.mjs is unchanged after the P-4.2 and P-4.4 runs");
 });
