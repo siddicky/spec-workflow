@@ -41,7 +41,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
-import { parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
+import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -6569,14 +6569,7 @@ export function registerImplTools(tools, H) {
     const entries = s.lanes.filter((l) => l.task_id === task.id).flatMap((l) => l.history ?? [])
       .filter((h) => Array.isArray(h.counterexamples))
       .sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
-    const byPath = new Map();
-    for (const h of entries) {
-      for (const cx of h.counterexamples) {
-        const prior = byPath.get(cx.path);
-        if (!prior || (prior.sha256 === null && cx.sha256 !== null)) byPath.set(cx.path, cx);
-      }
-    }
-    const all = [...byPath.values()];
+    const all = firstCaptures(entries.flatMap((h) => h.counterexamples));
     return { kept: all.filter((cx) => cx.sha256 !== null), all };
   }
 
@@ -6669,7 +6662,8 @@ export function registerImplTools(tools, H) {
       if (lane.history.find((h) => h.iter === lastResult.iter)?.empty_diff)
         out.push("", `## Previous attempt (iteration ${lastResult.iter}) changed nothing`, "Your last iteration made no change to any file, so the checks below still fail exactly as before. Make the change this time: read the failing output, edit the code, and do not stop without editing. If you believe the step is already satisfied, say so in your final message and why the check still fails.");
       const failing = lastResult.checks.filter((c) => !checkOk(c));
-      if (failing.length) {
+      const dropped = counterexampleDrops(lastResult);
+      if (failing.length || dropped.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) failed these checks`);
         for (const c of failing)
@@ -6677,6 +6671,7 @@ export function registerImplTools(tools, H) {
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
             out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
           else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
+        for (const d of dropped) out.push(`### ${d.exit} \`${d.path}\``, `${d.reason}.`);
       }
       // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
       const priorIteration = lane.history.find((h) => h.iter === lastResult.iter);
@@ -8146,7 +8141,7 @@ export function registerImplTools(tools, H) {
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
       failing.push(...counterexampleDrops(r));
-      const counterexamples = foundCounterexamples(r.checks);
+      const counterexamples = foundCounterexamples(r.checks, r.counterexamples_before_rerun);
       lane.history.push({
         ...(r.checks_rerun ? { checks_rerun: r.checks_rerun } : {}),
         ...attemptEvidence,
@@ -8234,21 +8229,29 @@ export function registerImplTools(tools, H) {
     },
   };
 
-  const foundCounterexamples = (checks) => {
-    const out = [];
-    for (const c of checks ?? []) {
-      if (checkOk(c) || !isPlainObj(c.oracle) || !Array.isArray(c.oracle.counterexample_files)) continue;
-      for (const f of c.oracle.counterexample_files) {
-        if (!isPlainObj(f) || typeof f.path !== "string" || out.some((x) => x.path === f.path)) continue;
-        out.push({ ac: c.oracle.ac ?? c.ac ?? null, path: f.path, sha256: f.sha256 ?? null, text: f.text ?? null, seed: c.oracle.seed ?? null });
-      }
+  const counterexamplePath = (p) => gitReportedPath(p) ?? p;
+
+  function firstCaptures(list) {
+    const byPath = new Map();
+    for (const cx of list) {
+      if (!isPlainObj(cx) || typeof cx.path !== "string") continue;
+      const entry = { ...cx, path: counterexamplePath(cx.path) };
+      const prior = byPath.get(entry.path);
+      if (!prior || (prior.sha256 === null && entry.sha256 !== null)) byPath.set(entry.path, entry);
     }
-    return out;
-  };
+    return [...byPath.values()];
+  }
+
+  const foundCounterexamples = (checks, earlier = []) => firstCaptures([
+    ...(Array.isArray(earlier) ? earlier : []),
+    ...(checks ?? []).filter((c) => !checkOk(c) && isPlainObj(c.oracle) && Array.isArray(c.oracle.counterexample_files))
+      .flatMap((c) => c.oracle.counterexample_files.filter(isPlainObj)
+        .map((f) => ({ ac: c.oracle.ac ?? c.ac ?? null, path: f.path, sha256: f.sha256 ?? null, text: f.text ?? null, seed: c.oracle.seed ?? null }))),
+  ]);
 
   const counterexampleDrops = (r) => (Array.isArray(r.counterexample_failures) ? r.counterexample_failures : [])
     .filter((f) => isPlainObj(f) && f.exit === "counterexample-dropped" && typeof f.path === "string")
-    .map((f) => ({ exit: f.exit, path: f.path, reason: f.reason }));
+    .map((f) => ({ exit: f.exit, path: counterexamplePath(f.path), reason: f.reason }));
 
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
@@ -11175,7 +11178,11 @@ export function registerImplTools(tools, H) {
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
-    const folded = { ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked), checks_rerun: record };
+    const beforeRerun = foundCounterexamples(r.checks, r.counterexamples_before_rerun);
+    const folded = {
+      ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
+      ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
+    };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
     delete lane.checks_rerun;
     (lane.checks_reruns ??= []).push(record);

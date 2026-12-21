@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
+import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
@@ -1021,34 +1022,64 @@ export function readCounterexamples(file) {
   const list = readJson(file, "counterexamples file")?.counterexamples;
   if (!Array.isArray(list) || !list.every((c) => c && typeof c.path === "string" && c.path && typeof c.text === "string" && typeof c.sha256 === "string"))
     throw new InfraError(`counterexamples file ${file}: want {"counterexamples": [{"ac","path","sha256","text","seed"}]}`);
-  return list;
+  const byPath = new Map();
+  for (const c of list) {
+    const key = gitReportedPath(c.path) ?? c.path;
+    if (!byPath.has(key)) byPath.set(key, { ...c, path: key });
+  }
+  return [...byPath.values()];
 }
 
 export function restoreCounterexamples(list, wt) {
   const out = [];
   for (const c of list) {
-    const target = reproTarget(wt, c.path);
+    const rel = gitReportedPath(c.path) ?? c.path;
+    const refuse = (reason) => out.push({ path: rel, outcome: "refused", reason });
+    const bytes = Buffer.from(c.text, "utf8");
+    if (sha256(bytes) !== c.sha256) {
+      refuse(`${rel}: the kept text does not hash to the recorded sha256; it was not written`);
+      continue;
+    }
+    const target = reproTarget(wt, rel);
     if (target.problem) {
-      out.push({ path: c.path, outcome: "refused", reason: target.problem });
+      refuse(target.problem);
       continue;
     }
-    if (fs.lstatSync(target.abs, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      out.push({ path: c.path, outcome: "refused", reason: `${c.path} is a symlink in the worktree; it was left alone` });
+    const existing = fs.lstatSync(target.abs, { throwIfNoEntry: false });
+    if (existing?.isSymbolicLink()) {
+      refuse(`${rel} is a symlink in the worktree; it was left alone`);
       continue;
     }
-    fs.mkdirSync(path.dirname(target.abs), { recursive: true });
-    fs.writeFileSync(target.abs, c.text, "utf8");
-    out.push({ path: c.path, outcome: "restored" });
+    if (existing && !existing.isFile()) {
+      refuse(`${rel} is not a regular file in the worktree; it was left alone`);
+      continue;
+    }
+    try {
+      fs.mkdirSync(path.dirname(target.abs), { recursive: true });
+      fs.writeFileSync(target.abs, bytes);
+    } catch (e) {
+      refuse(`${rel} could not be written: ${e.message}`);
+      continue;
+    }
+    out.push({ path: rel, outcome: "restored" });
   }
   return out;
+}
+
+function committedRegularFileSha(wt, commit, rel) {
+  const entry = spawnSync("git", ["-C", wt, "ls-tree", "-z", commit, "--", rel], { encoding: "utf8" });
+  const match = entry.status === 0 ? /^(100644|100755) blob ([0-9a-f]+)\t([^\0]*)\0$/.exec(entry.stdout) : null;
+  if (!match || match[3] !== rel) return null;
+  const blob = spawnSync("git", ["-C", wt, "cat-file", "blob", match[2]], { maxBuffer: 64 * 1024 * 1024 });
+  return blob.status === 0 ? sha256(blob.stdout) : null;
 }
 
 export function droppedCounterexamples(list, wt, commit) {
   const out = [];
   for (const c of list) {
-    const blob = spawnSync("git", ["-C", wt, "cat-file", "blob", `${commit}:${c.path}`], { maxBuffer: 64 * 1024 * 1024 });
-    if (blob.status === 0 && sha256(blob.stdout) === c.sha256) continue;
-    out.push({ exit: "counterexample-dropped", path: c.path, reason: `reference oracle ${c.ac}: counterexample ${c.path} not committed unchanged` });
+    const rel = gitReportedPath(c.path) ?? c.path;
+    if (committedRegularFileSha(wt, commit, rel) === c.sha256) continue;
+    out.push({ exit: "counterexample-dropped", path: rel, reason: `reference oracle ${c.ac}: counterexample ${rel} not committed unchanged` });
   }
   return out;
 }
