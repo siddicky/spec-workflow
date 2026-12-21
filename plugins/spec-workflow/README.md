@@ -17,6 +17,12 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.36.1 — gate lanes stop tagging diff_scope in unscoped cycles; tracker hints (review-tracker 1.36.1)
+
+- **`diff_scope` only where a cycle is scoped.** The lane contract asks for `diff_scope` only when the prompt has a "Scope of this cycle" section (the plan-diff discover cycle and the fix-only gate verify cycle). Gate lanes had tagged every finding because every gate prompt shows the wave's diff, and the orchestrator then passed `ledger_add scope`, which an unscoped cycle refuses. `spec-ralph` and `spec-ralplan` say when `scope` is allowed. The `ledger_add` guard is unchanged.
+- **Tool reload after a compaction.** `spec-ralph`, `spec-ralplan` and `spec-pr-review` say to re-run their `ToolSearch select:` call after a compaction, before the next tracker call.
+- **Argument fixes.** The `run_claim_check` refusal hint names `deployment_id`; `route_wave` accepts a bare task id as `{task_id}`; `reconcile_review` says there is no `"mapped"` disposition.
+
 ## 0.31.0 — Gate findings prove their trigger can happen (review-tracker 1.31.0)
 
 - **One opt-in flag per run.** `create_run` and `create_impl_run` take `reachability_rules: true`, store it on the run and echo it in their result; a build's wave-gate review run copies it from the build. It is fixed at creation: a resume never changes it, and a run created without it (every run opened before 1.31.0 included) keeps today's behaviour. `/spec-ralplan` and `/spec-ralph` pass it on every new run and stop before any lane when a fresh run's result does not echo it.
