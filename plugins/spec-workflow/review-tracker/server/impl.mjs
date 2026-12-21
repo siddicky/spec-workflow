@@ -6566,14 +6566,14 @@ export function registerImplTools(tools, H) {
   };
 
   function taskCounterexamples(s, task) {
+    const entries = s.lanes.filter((l) => l.task_id === task.id).flatMap((l) => l.history ?? [])
+      .filter((h) => Array.isArray(h.counterexamples))
+      .sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
     const byPath = new Map();
-    for (const l of s.lanes) {
-      if (l.task_id !== task.id) continue;
-      for (const h of l.history ?? []) {
-        for (const cx of Array.isArray(h.counterexamples) ? h.counterexamples : []) {
-          const prior = byPath.get(cx.path);
-          if (!prior || cx.sha256 !== null || prior.sha256 === null) byPath.set(cx.path, cx);
-        }
+    for (const h of entries) {
+      for (const cx of h.counterexamples) {
+        const prior = byPath.get(cx.path);
+        if (!prior || (prior.sha256 === null && cx.sha256 !== null)) byPath.set(cx.path, cx);
       }
     }
     const all = [...byPath.values()];
