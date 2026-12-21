@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves, Attestation and Gates
+title: Build Waves
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -53,8 +53,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs
   - id: openwiki-source-f80af30b4e2643ef65b56792
     resource: repo://plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs
-  - id: openwiki-source-413f5baab18294cafd80e713
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
   - id: openwiki-source-f72f8b88de4bc24e57281e8f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
   - id: openwiki-source-386a25964dd0a862a2a495a1
@@ -85,7 +83,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -137,9 +135,12 @@ sequenceDiagram
                     O->>T: Record replacement attestation
                 end
                 opt Plan deviation or second missing PLAN line
-                    T-->>O: Hold lane and keep task active
-                    Note over O: Stop for an operator decision
-                    O->>T: Record operator's answer_plan_hold
+                    alt Default ask policy
+                        T-->>O: Hold lane and keep task active
+                        O->>T: Record operator's answer_plan_hold
+                    else Operator-selected auto_policy
+                        T-->>O: Return recorded policy decision and next action
+                    end
                 end
             end
         end
@@ -211,7 +212,7 @@ The recorder hard-fails unauthorized changes to a check's own inputs or protecte
 
 Spec Ralph requests `plan_adherence: true` for fresh builds. Before creation it requires the `plan_adherence` capability (advertised by tracker 1.32.0), and before routing it checks that fresh creation echoes `true`. The flag defaults to false for direct tracker calls, is fixed at creation, survives resume unchanged, and is copied to wave gate runs.
 
-The attester compares the diff with the approved step's design and pin values. Before `ATTEST`, it writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>`. The recorder uses the last matching PLAN line outside reproduction test bodies. The first omission requests re-attestation on the same head without accepting the verdict. A second omission or a deviation holds the lane even after `FIXED`: the task stays active, the wave cannot merge or complete, and the recorder defers verdict-driven closure and regression-check promotion. The hold records the head, reason, stance, and transition that would otherwise have happened. Iteration, re-attestation, reset and task resolution cannot bypass it. Unflagged runs do not require or act on PLAN lines. See the [hold tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs).
+The attester compares the diff with the approved step's design and pin values. Before `ATTEST`, it writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>`. The recorder uses the last matching PLAN line outside reproduction test bodies. The first omission requests re-attestation on the same head without accepting the verdict. With the default `hold_policy: ask`, a second omission or a deviation holds the lane even after `FIXED`: the task stays active, the wave cannot merge or complete, and the recorder defers verdict-driven closure and regression-check promotion. The hold records the head, reason, stance, and transition that would otherwise have happened. Iteration, re-attestation, reset and task resolution cannot bypass it. Unflagged runs do not require or act on PLAN lines. See the [hold tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs).
 
 Ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer`, their words as `reason`, and a `decision_ref` identifying where they gave the answer:
 
@@ -221,7 +222,9 @@ Ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer
 | `accept_deviation` | Record the deviation and apply the saved transition, including deferred closure and regression checks if the lane becomes done. A later deviation can hold again. |
 | `return_task` | Return the lane and task to routing, retaining the branch. |
 
-This is not an automatic decision: `answer_plan_hold` refuses `auto: true`, and unattended dispatch pauses and stops. An answer on a paused run does not unpause it; use `unpause_impl_run` afterward. Decisions appear in lane history, task notes, the report's **Plan holds** section and the close result's `plan_holds`. See the [answer tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs).
+With the default `hold_policy: ask`, `answer_plan_hold` refuses `auto: true`, and unattended dispatch pauses and stops. A manual answer on a paused run does not unpause it; use `unpause_impl_run` afterward.
+
+The operator can instead select `hold_policy: auto_policy`, independently of `--auto`. The tracker answers inside `record_lane_attest` and returns `plan_hold_answer`: with iterations left, it sends the lane back to the plan; at the cap, a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers closes the task even on an adverse verdict. Otherwise it returns the task to routing. Both cap outcomes record a `PH-n` known issue. Decisions appear in lane history, task notes, the report's **Plan holds** section and the close result's `plan_holds`. See the [answer tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs).
 
 ## From a review finding to a regression check
 
@@ -233,7 +236,7 @@ Those same monotonic container builds can close some `PARTIAL` verdicts as `acce
 
 New rules-2 single-repo builds validate the stored test in the approved service on the reviewed head at `record_lane_attest`. Only a confirmed failure becomes an executor check; fix and merge replay the stored bytes and bind receipts to the environment, revision and attempt. Existing runs without container reproduction validation, legacy-rules runs, and workspace builds use the host lane runner before the next executor: only a demonstrated test failure is kept, not a timeout, infrastructure error, pass, or non-run. Edits and deletions of kept tests reach the next attester. These commands run without individual operator approval; disable handoff with `repro_handoff: false` if that trust is not appropriate.
 
-`closeTask` preserves the handoff when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran. `reproMergeRows` selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
+`closeTask` preserves the handoff when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran: the successor keeps the existing record and its provenance (`moved_from`), with a new ID if necessary to avoid a collision. The same handoff moves filed reproduction notes. An operator can separately use `disposition_repro` to retire an active reproduction or supersede it with a distinct reproduction verified on the original reviewed source and in the same repository; the tracker checks the successor's stored bytes against its digest. `reproMergeRows` selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
 
 **Host rows and container receipts are separate.** A standalone container-only merge row is emitted but not run on the host; the approved-service merge receipt decides it. A shared command can still have host rows for its other obligations, but a green host result does not replace container credit. Validation, fix, and merge produce separate receipts; the tracker rejects missing or altered receipt bytes and receipts bound to another revision or attempt. These reproduction receipts do not replace the ordinary claim receipts used at final close.
 
@@ -281,7 +284,9 @@ The locked reviewer checks carried fixes and regressions in the fix diff. New MA
 
 ## Close and hand off
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5013-L5076) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
+
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6069-L6140) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

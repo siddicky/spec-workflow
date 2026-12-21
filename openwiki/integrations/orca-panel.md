@@ -4,8 +4,8 @@ title: Orca Pipeline Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 # Orca Pipeline Panel
@@ -50,7 +50,7 @@ Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers
 
 The [worker](../../orca-plugin/main.mjs) resolves `workspace.readContext` against `workspace.list` to get a workspace ID and worktree path. It prefers the local entries when there are any, matching display name and branch first, then a unique name, then a unique branch. Activation and `workspace.changed` resolve focus and establish a new baseline. Panel requests wait for initial focus and retry resolution if there is no path. If focus is absent or unresolved, the board shows a reason rather than reading an arbitrary directory.
 
-The [artifact reader](../../orca-plugin/lib/read-state.mjs) starts at the resolved worktree path and walks up to the nearest `.spec-workspace.json`; without one, the worktree is the project root. The board lists the workspace’s specs and the focused repo’s own specs, without duplicating the root if they coincide. It does **not** scan every member repo. Rows are keyed by scope plus slug, so workspace and repo rows can share a name. See [Multi-Repo Builds](../workflows/multi-repo-builds.md) for the workspace layout and repo claims.
+The [artifact reader](../../orca-plugin/lib/read-state.mjs) starts at the resolved worktree path and walks up to the nearest `.spec-workspace.json`; without one, the worktree is the project root. The board lists the workspace’s specs and the focused repo’s own specs, without duplicating the root if they coincide. It does **not** scan every member repo or create the workspace marker. If multi-repo work needs a workspace, `spec-flow` asks the operator before writing `.spec-workspace.json`; the tracker, not Orca, writes the workspace run index. Rows are keyed by scope plus slug, so workspace and repo rows can share a name. See [Multi-Repo Builds](../workflows/multi-repo-builds.md) for the workspace layout and repo claims.
 
 | Input | What Orca reads |
 |---|---|
@@ -125,7 +125,9 @@ Before the first checkpoint brief, `spec-flow` asks about optional flags and fea
 
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup, and build invocations, including resumes. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
-For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
+For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
+
+On build resume, a `resumed: true` response from `create_impl_run` means the run keeps its creation-time gate rules. `spec-ralph` reconstructs progress from `impl_status` and leaves the run alone if a dispatcher is already driving it. The panel’s **Build in progress** preview does not make that determination.
 
 For a new build, the handoff leads to a separate set of checks in [`spec-ralph`](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#local-deployment-evidence). Before creating the run, the build skill preflights the approved environment recipe and requires each claim that needs local proof to have an automatic check, a manual procedure, or an operator-given reason it cannot be shown locally. For Vitest checks, including through Encore, it uses structured definitions and stops before `create_impl_run` if the tracker does not advertise `strict_structured_checks`. Those checks require every named file to report at least one passing test and no failed, skipped, todo, or pending tests; a named pin also needs a passing test whose title names the pin. To close as `complete`, the tracker requires the latest receipt for each checked claim on the merged revision to be verified. Orca projects the recorded build state; its Go button does not run preflight or prove that any of these checks passed.
 

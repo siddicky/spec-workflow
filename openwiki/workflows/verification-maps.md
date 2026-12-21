@@ -1,12 +1,14 @@
 ---
 type: workflow
-title: Verification Maps
-description: Author feature procedures for approved deployments. Distinguish recipe trials, hash-bound map credit, and the preflight and runtime receipts required for builds.
+title: Runtime Verification Maps
+description: Map plan claims to automated checks, manual receipts, or operator-approved reasons they cannot be proved locally. Distinguish build proof on a merged revision from credit for a reusable feature procedure.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-17T08:12:32.121Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
+  - id: openwiki-source-db1a3dcf4a011d7372a37d95
+    resource: repo://docs/plan-format.md
   - id: openwiki-source-5e8e2037a14e5143060c3420
     resource: repo://docs/verification-maps-first-feature.md
   - id: openwiki-source-5ee992ca71126e66f4814fd0
@@ -43,6 +45,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-deferral-probe.test.mjs
   - id: openwiki-source-2fe1d2066591a4d3d8f25112
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
+  - id: openwiki-source-34a85c4fe60b8eaadd08479a
+    resource: repo://plugins/spec-workflow/review-tracker/test/verification-delta-equivalence.test.mjs
   - id: openwiki-source-44d618b817e1af5f22f50bbd
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs
   - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
@@ -59,7 +63,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-17T08:12:32.121Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -177,7 +181,13 @@ A [reviewed plan](plan-review.md) and a verification map answer different questi
 
 ### Declare how each claim will be proved
 
-Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step with no criterion. A criterion shared by several steps also does not replace the task's own proof when that step has no check of its own; use the task ID for that claim. Use `runtime.checks` for automated assertions in the approved deployment and `runtime.manual_checks` for a procedure that produces a revision-bound receipt. A Verification bullet marked `[manual:name]` requires a manual procedure, not an automated check. If local proof is impossible, record the operator's reason in `unprovable` at creation instead of supplying a check or procedure. This is reported as not shown locally, not as a pass; do not invent a reason or start an unattended build that needs one.
+Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step without its own check. A criterion shared by several steps runs at merge once all delivering tasks have landed; it does not replace the unchecked step's own proof. Use the task ID (`T-n`) for that claim. See the [plan format](../../docs/plan-format.md#ac-trace-table).
+
+| Proof path | What to supply |
+|---|---|
+| Automatic | Put the assertion in `runtime.checks` to run it in the approved deployment. |
+| Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. |
+| Not shown locally | At creation, put the operator's reason in `unprovable` instead of supplying a check or procedure. It is not a pass or a receipt. For a Verification command, its host check must still pass for the obligation to be waived. Do not invent a reason or start an unattended build that needs one. |
 
 ### Qualify the checks at the base revision
 
@@ -210,7 +220,9 @@ flowchart TD
 ```
 The build path qualifies checks at the base and evaluates proof on the integration revision; neither operation writes map credit.
 
-The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. For baseline comparisons only new failure signatures count, and an incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit.
+If a deferred check's script already exists but needs a service a later step adds, an automatic probe can still run and fail with a connection refusal. Use a manual procedure at creation, or an operator reason when local proof is impossible. For checks that need the changed paths, read the file named by `SPEC_RALPH_CHANGED_FILES` instead of invoking `git diff`: the container snapshot has no `.git`, and the list is empty at preflight. See the [Verification plan format](../../docs/plan-format.md#verification).
+
+The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. Host and container checks use the same delta rule: compare failure signatures as a multiset, so an extra occurrence of an existing signature still counts as new. An incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit. A delta verdict is not a clean pass, and the shared comparison does not make host and container proof interchangeable: for example, a clean host result can pass while the container receipt is blocked because its expected assertion line is absent. See the [delta equivalence tests](../../plugins/spec-workflow/review-tracker/test/verification-delta-equivalence.test.mjs).
 
 Leave `preflight_verification` unset for normal builds. Only at the operator's request, in an attended run, pass `preflight_verification: false` and the operator's own `preflight_bypass_reason` in both calls. This skips Verification probing, not environment or prerequisite checks. It leaves no container baseline, so a red-on-base command that needs one is refused with `no container baseline: preflight was bypassed`. Do not use bypass to work around a blocked item.
 
@@ -220,12 +232,12 @@ The tracker runs applicable automatic checks on lane and merged deployments. For
 
 If merge recording returns `pending: true`, the runtime proof job is still running; this is not a recorded merge or an evidence verdict. Set `async: true` to return without waiting, or use `wait_sec` to bound the wait (900 seconds by default). Poll `record_wave_merge` again with the same run ID; the tracker uses the existing job for that merge attempt rather than starting another deployment for each poll.
 
-To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. Map QA can show that a user flow still works, but cannot substitute for any of these gates.
+To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. An evidence classification describes the execution, not the build's proof status. The report lists `unprovable` claims as “not shown locally” with their reasons, not as verified. Map QA can show that a user flow still works, but cannot substitute for any of these gates. See [Build Evidence](build-evidence.md).
 
 See the [preflight lifecycle test](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [prerequisite regression tests](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs), and [container delta tests](../../plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs). The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
 
 ### Static and behavioral checks
 
-A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unknown wrapped program is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [static wrapper regression tests](../../plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs) and the [test suite](../testing/test-suite.md).
+A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unknown wrapped program is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [static wrapper regression tests](../../plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs) and the [test suite](../testing/test-suite.md).
 
 For regression coverage, see the [setup-once test](../../plugins/spec-workflow/review-tracker/test/verification-run-setup-once.test.mjs) for the Launch-to-snapshot handoff, the [credit tests](../../plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs) for independent feature edits, stale hash prefixes, mid-run manifest changes, and residual volumes, and the [cleanup ownership tests](../../plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs) for the owned-resource boundary.

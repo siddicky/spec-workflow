@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Recovery and Operator Decisions
+title: Run Recovery and Operator Holds
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
-  - by: openwiki/0.10.0
-    at: 2026-12-19T08:11:12.915Z
+  - by: openwiki/0.11.0
+    at: 2026-12-21T08:14:08.306Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,6 +73,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
   - id: openwiki-source-9871435f4473db7079b38308
     resource: repo://plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs
+  - id: openwiki-source-1b95a7a98fa7f90c98a2ec80
+    resource: repo://plugins/spec-workflow/review-tracker/test/contract-lane.test.mjs
+  - id: openwiki-source-3ce46e1def4db4e663aaee26
+    resource: repo://plugins/spec-workflow/review-tracker/test/contract-status.test.mjs
   - id: openwiki-source-e8a4a00c23133d182ee3d787
     resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
@@ -85,6 +89,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-refusal.test.mjs
   - id: openwiki-source-1f104322a1aaf33199c6e7f7
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-dockerfile.test.mjs
+  - id: openwiki-source-2b381dda4bda5c22cf734e6c
+    resource: repo://plugins/spec-workflow/review-tracker/test/evidence-retry-ledger.test.mjs
   - id: openwiki-source-f80439c55e4a0d2699180a7b
     resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
   - id: openwiki-source-c311ea5f4070503059d8dd70
@@ -103,8 +109,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
   - id: openwiki-source-413f5baab18294cafd80e713
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
-  - id: openwiki-source-5bff1f4a446780428253b987
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
   - id: openwiki-source-9191e96603da057cd784e9cb
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs
   - id: openwiki-source-2d79b0d03aed4e8052f1b24a
@@ -119,6 +123,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/remote-ref-scope.test.mjs
   - id: openwiki-source-b1eecab8ba5414fcec62697f
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-handover.test.mjs
+  - id: openwiki-source-c434446cd77fe948392d4fd9
+    resource: repo://plugins/spec-workflow/review-tracker/test/repro-merge-manifest.test.mjs
   - id: openwiki-source-f919fc9426bcf861300f0ae7
     resource: repo://plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs
   - id: openwiki-source-f27002b6af88f31a6d5ba97e
@@ -145,7 +151,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.10.0", at: "2026-12-19T08:11:12.915Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -159,7 +165,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.32.0** bundles tracker **1.32.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, and `auto_mode_audit` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.36.1** bundles tracker **1.36.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -207,7 +213,7 @@ Read `claim-prerequisite` rows separately from Verification results. Preflight g
 
 ## Answer a lane plan hold
 
-A lane with `status: held` is waiting for a decision, not a worker. On a build created with `plan_adherence: true`, the attester compares the diff with the plan design and pin expectations. `PLAN: DEVIATES` holds the lane regardless of its `ATTEST` verdict. A missing PLAN line gets one re-attestation on the same head; a second miss holds the lane with reason `no PLAN line`. Read `lanes[].plan_hold` in `impl_status` for the reason, head and `would` (the status the verdict would have produced). The task stays active and the wave cannot merge or close past it. Assignment, reset and task resolution cannot clear this hold.
+A lane with `status: held` is waiting for a decision, not a worker. On a build created with `plan_adherence: true`, the attester compares the diff with the plan design and pin expectations. Under the default `hold_policy: ask`, `PLAN: DEVIATES` holds the lane regardless of its `ATTEST` verdict. A missing PLAN line gets one re-attestation on the same head; a second miss holds the lane with reason `no PLAN line`. Read `lanes[].plan_hold` in `impl_status` for the reason, head and `would` (the status the verdict would have produced). The task stays active and the wave cannot merge or close past it. Assignment, reset and task resolution cannot clear this hold.
 
 Show the operator the deviation and the design the plan calls for. Record their answer using `answer_plan_hold {run_id, lane_id, answer, reason, decision_ref}`. Use the operator's words for `reason` and identify where they gave the answer in `decision_ref`. The tracker records both in lane history and includes the answer in task notes and the build report.
 
@@ -217,9 +223,17 @@ Show the operator the deviation and the design the plan calls for. Record their 
 | `accept_deviation` | Records the accepted deviation and applies the saved verdict's disposition, including pending close work if applicable. A later deviation can hold again. |
 | `return_task` | Returns the lane and task to routing, preserving the branch. |
 
-Never answer under `--auto`; the tool refuses `auto: true`. Unattended dispatch requests a pause and stops without starting a decider. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
+Never answer under `--auto`; the tool refuses `auto: true`. Unattended dispatch requests a pause and stops without starting a decider. It passes `plan_hold_lane` so that if the hold has already been answered, the tracker skips the pause and dispatch re-reads status instead. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
 
 A lane plan hold is distinct from a held review gate (settle findings on the review run), a remote hold (attribute the change on the build run), or an environment blocker (repair the recipe, preflight, or deployment as indicated). None is cleared by relaunching a lane worker.
+
+If the operator selected `hold_policy: auto_policy`, the tracker answers during `record_lane_attest` rather than leaving the lane held. Read `plan_hold_answer` and follow `next`. Below the cap it sends the lane back to plan. At the cap it accepts only a clean `FAILS-CLOSED` rating without an integrity problem or contradicted verdict; otherwise it returns the task. Both cap decisions appear in `plan_hold_known_issues`. Resume keeps the saved policy; `set_hold_policy` is an operator decision, not a recovery shortcut for dispatch.
+
+## Clear a contract evidence blocker
+
+Read `impl_status.contract_obligations` and its `reason`, not just the latest check exit. A `blocked` obligation with `pending_review:` has an outstanding test-integrity flag. Inspect the flagged change and the assigned attestation's `FLAG J-n` answers. Re-attest when requested; if the flag names a real problem, restore the assertion or repair the test and get a new attestation. Returning a lane to routing does not erase the flag. Even passing checks cannot establish that obligation while the flag is open. Unaffected obligations are judged separately.
+
+For `assumption A-n violated`, read `impl_status.assumptions` for the command, evidence and affected obligations. Fix the cause and obtain a new tracker-run result; no tool marks it validated by hand. Starting a same-head verification retry does not clear the violation: the archived merge still supplies the failing evidence while the retry runs. `close_impl_run` with `complete` requires every obligation to be satisfied. See [Build Evidence](../workflows/build-evidence.md).
 
 ## Diagnose a held gate
 
@@ -311,7 +325,9 @@ flowchart TD
     Allowed -->|No| Stop["Stop and report why"]
     Allowed -->|Yes| Human{"Operator-only action selected?"}
     Human -->|Plan hold| HoldPause["Request a pause and stop dispatch"]
-    HoldPause --> Operator["Wait for an operator decision"]
+    HoldPause -->|Hold already answered| Read
+    HoldPause -->|Pause recorded| Operator["Wait for an operator decision"]
+    HoldPause -->|Pause failed| Stop
     Human -->|Remote hold or non-complete close| Operator
     Human -->|No| Judge{"Other decision pending?"}
     Judge -->|Yes| Enabled
