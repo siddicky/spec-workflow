@@ -1045,7 +1045,13 @@ export function restoreCounterexamples(list, wt) {
       refuse(target.problem);
       continue;
     }
-    const existing = fs.lstatSync(target.abs, { throwIfNoEntry: false });
+    let existing;
+    try {
+      existing = fs.lstatSync(target.abs, { throwIfNoEntry: false });
+    } catch (e) {
+      refuse(`${rel} could not be inspected: ${e.message}`);
+      continue;
+    }
     if (existing?.isSymbolicLink()) {
       refuse(`${rel} is a symlink in the worktree; it was left alone`);
       continue;

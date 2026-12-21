@@ -6662,7 +6662,10 @@ export function registerImplTools(tools, H) {
       if (lane.history.find((h) => h.iter === lastResult.iter)?.empty_diff)
         out.push("", `## Previous attempt (iteration ${lastResult.iter}) changed nothing`, "Your last iteration made no change to any file, so the checks below still fail exactly as before. Make the change this time: read the failing output, edit the code, and do not stop without editing. If you believe the step is already satisfied, say so in your final message and why the check still fails.");
       const failing = lastResult.checks.filter((c) => !checkOk(c));
-      const dropped = counterexampleDrops(lastResult);
+      const dropped = uniqueDrops([
+        ...counterexampleDrops(lastResult),
+        ...counterexampleDrops({ counterexample_failures: lane.history.find((h) => h.iter === lastResult.iter)?.failing }),
+      ]);
       if (failing.length || dropped.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) failed these checks`);
@@ -8020,6 +8023,13 @@ export function registerImplTools(tools, H) {
         }
       }
       const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
+      const requiredCounterexamples = firstCaptures([
+        ...taskCounterexamples(pre, preTask).all,
+        ...foundCounterexamples(r.checks, r.counterexamples_before_rerun),
+      ]).filter((cx) => cx.sha256 !== null);
+      const uncommittedCounterexamples = requiredCounterexamples.length
+        ? (await import("../bin/lane-iter.mjs")).droppedCounterexamples(requiredCounterexamples, preRepo, String(r.head_sha ?? ""))
+        : [];
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
@@ -8140,7 +8150,7 @@ export function registerImplTools(tools, H) {
         failing.push({ ac: "executor", cmd: "executor", exit: Number.isInteger(r.executor_exit) ? r.executor_exit : null, reason: executorFailure.reason });
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
-      failing.push(...counterexampleDrops(r));
+      failing.push(...uniqueDrops([...counterexampleDrops(r), ...counterexampleDrops({ counterexample_failures: uncommittedCounterexamples })]));
       const counterexamples = foundCounterexamples(r.checks, r.counterexamples_before_rerun);
       lane.history.push({
         ...(r.checks_rerun ? { checks_rerun: r.checks_rerun } : {}),
@@ -8248,6 +8258,8 @@ export function registerImplTools(tools, H) {
       .flatMap((c) => c.oracle.counterexample_files.filter(isPlainObj)
         .map((f) => ({ ac: c.oracle.ac ?? c.ac ?? null, path: f.path, sha256: f.sha256 ?? null, text: f.text ?? null, seed: c.oracle.seed ?? null }))),
   ]);
+
+  const uniqueDrops = (drops) => [...new Map(drops.map((d) => [d.path, d])).values()];
 
   const counterexampleDrops = (r) => (Array.isArray(r.counterexample_failures) ? r.counterexample_failures : [])
     .filter((f) => isPlainObj(f) && f.exit === "counterexample-dropped" && typeof f.path === "string")
@@ -11178,7 +11190,7 @@ export function registerImplTools(tools, H) {
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
-    const beforeRerun = foundCounterexamples(r.checks, r.counterexamples_before_rerun);
+    const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
       ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
       ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
@@ -11248,10 +11260,12 @@ export function registerImplTools(tools, H) {
       if (prior && !fs.existsSync(priorPath)) throw new ToolError(`lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
       const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
       let r = original;
+      let supersededCounterexamples = [];
       if (prior) {
         const re = readJson(priorPath, `checks rerun ${prior.n} result`);
         if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
+        supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
       }
       const noCommit = executorRunFailure(r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
@@ -11278,7 +11292,8 @@ export function registerImplTools(tools, H) {
       const spec = { bin: "lane-iter.mjs", args, out: path.join(dir, "lane-iter.out"), err: path.join(dir, "lane-iter.err") };
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
         spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
-        ...(superseded.length ? { superseded } : {}) };
+        ...(superseded.length ? { superseded } : {}),
+        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}) };
       lane.checks_rerun = entry;
       H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
       H.saveRun(s);

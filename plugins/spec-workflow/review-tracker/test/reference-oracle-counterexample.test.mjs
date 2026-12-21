@@ -314,6 +314,17 @@ test("a corpus file that starts with a UTF-8 byte order mark is restored with th
   assert.deepEqual(fs.readFileSync(path.join(dir, CX)), bytes);
 });
 
+test("restoration refuses a counterexample whose corpus directory is a regular file and leaves that file alone", (t) => {
+  const dir = tmpRepo(t);
+  const text = '{"n":61}\n';
+  const blocker = path.join(dir, CORPUS.replace(/\/$/, ""));
+  fs.mkdirSync(path.dirname(blocker), { recursive: true });
+  fs.writeFileSync(blocker, "existing file\n");
+  const out = restoreCounterexamples([{ ac: "AC-4", path: CX, sha256: sha(text), text, seed: "42" }], dir);
+  assert.deepEqual(out.map((o) => [o.path, o.outcome]), [[CX, "refused"]]);
+  assert.equal(fs.readFileSync(blocker, "utf8"), "existing file\n");
+});
+
 test("restoration refuses a directory at the counterexample's path and text that does not match its sha256", (t) => {
   const dir = tmpRepo(t);
   const text = '{"n":61}\n';
