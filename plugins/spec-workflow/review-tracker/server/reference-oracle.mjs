@@ -178,6 +178,17 @@ export function validateReferenceOracles(entries, { steps = [], acRows = [] } = 
   return problems;
 }
 
+/**
+ * The repo-relative spelling git reports for `p`: `./a`, `a/./b` and `a//b` are all `a/b`. Null when `p` is not a string,
+ * is empty, absolute, holds a NUL, names a directory or the root, or leaves the repo.
+ */
+export function gitReportedPath(p) {
+  if (typeof p !== "string" || !p || p.startsWith("/") || p.includes("\0")) return null;
+  const rel = path.posix.normalize(p);
+  if (rel === "." || rel === ".." || rel.startsWith("../") || rel.endsWith("/")) return null;
+  return rel;
+}
+
 const byteOrder = (a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8"));
 
 /** sha256 (hex) of the UTF-8 lines `<path>\0<sha256>\n`, one per file, sorted by path in byte order. */

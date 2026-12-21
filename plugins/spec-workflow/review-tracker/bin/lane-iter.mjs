@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
+import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
@@ -60,6 +61,8 @@ const FLAGS = [
   "workspace-root",
   // the run's base commit: every check sees the paths changed from it to the revision it runs on ($SPEC_RALPH_CHANGED_FILES)
   "changed-from",
+  // the reference oracle counterexamples kept for the task ({"counterexamples": [{ac, path, sha256, text, seed}]})
+  "counterexamples-file",
 ];
 
 export class InfraError extends Error {}
@@ -1014,6 +1017,79 @@ export function readPlaceFile(file) {
     throw new InfraError(`place file ${file}: want {"files": [{"src","dest"}]}`);
   return list;
 }
+export function readCounterexamples(file) {
+  if (!file) return [];
+  const list = readJson(file, "counterexamples file")?.counterexamples;
+  if (!Array.isArray(list) || !list.every((c) => c && typeof c.path === "string" && c.path && typeof c.text === "string" && typeof c.sha256 === "string"))
+    throw new InfraError(`counterexamples file ${file}: want {"counterexamples": [{"ac","path","sha256","text","seed"}]}`);
+  const byPath = new Map();
+  for (const c of list) {
+    const key = gitReportedPath(c.path) ?? c.path;
+    if (!byPath.has(key)) byPath.set(key, { ...c, path: key });
+  }
+  return [...byPath.values()];
+}
+
+export function restoreCounterexamples(list, wt) {
+  const out = [];
+  for (const c of list) {
+    const rel = gitReportedPath(c.path) ?? c.path;
+    const refuse = (reason) => out.push({ path: rel, outcome: "refused", reason });
+    const bytes = Buffer.from(c.text, "utf8");
+    if (sha256(bytes) !== c.sha256) {
+      refuse(`${rel}: the kept text does not hash to the recorded sha256; it was not written`);
+      continue;
+    }
+    const target = reproTarget(wt, rel);
+    if (target.problem) {
+      refuse(target.problem);
+      continue;
+    }
+    let existing;
+    try {
+      existing = fs.lstatSync(target.abs, { throwIfNoEntry: false });
+    } catch (e) {
+      refuse(`${rel} could not be inspected: ${e.message}`);
+      continue;
+    }
+    if (existing?.isSymbolicLink()) {
+      refuse(`${rel} is a symlink in the worktree; it was left alone`);
+      continue;
+    }
+    if (existing && !existing.isFile()) {
+      refuse(`${rel} is not a regular file in the worktree; it was left alone`);
+      continue;
+    }
+    try {
+      fs.mkdirSync(path.dirname(target.abs), { recursive: true });
+      fs.writeFileSync(target.abs, bytes);
+    } catch (e) {
+      refuse(`${rel} could not be written: ${e.message}`);
+      continue;
+    }
+    out.push({ path: rel, outcome: "restored" });
+  }
+  return out;
+}
+
+function committedRegularFileSha(wt, commit, rel) {
+  const entry = spawnSync("git", ["-C", wt, "ls-tree", "-z", commit, "--", rel], { encoding: "utf8" });
+  const match = entry.status === 0 ? /^(100644|100755) blob ([0-9a-f]+)\t([^\0]*)\0$/.exec(entry.stdout) : null;
+  if (!match || match[3] !== rel) return null;
+  const blob = spawnSync("git", ["-C", wt, "cat-file", "blob", match[2]], { maxBuffer: 64 * 1024 * 1024 });
+  return blob.status === 0 ? sha256(blob.stdout) : null;
+}
+
+export function droppedCounterexamples(list, wt, commit) {
+  const out = [];
+  for (const c of list) {
+    const rel = gitReportedPath(c.path) ?? c.path;
+    if (committedRegularFileSha(wt, commit, rel) === c.sha256) continue;
+    out.push({ exit: "counterexample-dropped", path: rel, reason: `reference oracle ${c.ac}: counterexample ${rel} not committed unchanged` });
+  }
+  return out;
+}
+
 export function placeModelFiles(list, wt) {
   const out = [];
   for (const f of list) {
@@ -1603,6 +1679,8 @@ async function laneIter(flags, outDir, partial) {
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
   prompt += reproText;
+  const counterexamples = readCounterexamples(abs("counterexamples-file"));
+  if (counterexamples.length) partial.counterexamples_restored = restoreCounterexamples(counterexamples, wt);
   // the executor reads the prompt plus the harness's Baseline and Reproductions sections; without either the file is used as given
   let effectivePrompt = promptFile;
   if (base_checks || reproText || placeList.length || conflict) {
@@ -1710,6 +1788,7 @@ async function laneIter(flags, outDir, partial) {
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
   if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
+  const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   return {
     iter,
     executor_started_at: executorStartedAt,
@@ -1725,10 +1804,12 @@ async function laneIter(flags, outDir, partial) {
     ...(conflict && { conflict }),
     ...(repro && { repros: repro.outcomes }),
     ...(partial.placed && { placed: partial.placed }),
+    ...(partial.counterexamples_restored && { counterexamples_restored: partial.counterexamples_restored }),
+    ...(counterexamples.length && { counterexample_failures: counterexampleFailures }),
     checks: results,
     // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
     // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
-    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed),
+    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length,
     ...facts,
     qa_dir: qaDir ?? null,
   };

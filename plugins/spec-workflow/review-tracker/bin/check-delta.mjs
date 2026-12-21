@@ -6,7 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { harnessFacts, judgeOracleRow, oracleDigest } from "../server/reference-oracle.mjs";
+import { gitReportedPath, harnessFacts, judgeOracleRow, oracleDigest } from "../server/reference-oracle.mjs";
 
 // Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
 // with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, and sorted. The list is
@@ -1341,14 +1341,14 @@ function counterexampleFiles(cwd, corpus, paths) {
   const corpusDir = path.posix.normalize(corpus).replace(/\/?$/, "/");
   return paths.map((p) => {
     const none = { path: p, sha256: null, text: null };
-    const rel = path.posix.normalize(p);
-    if (!cwd || path.posix.isAbsolute(rel) || !rel.startsWith(corpusDir)) return none;
+    const rel = gitReportedPath(p);
+    if (!cwd || rel === null || !rel.startsWith(corpusDir)) return none;
     try {
       if (!isPlainFileAt(cwd, rel)) return none;
       const stat = fs.statSync(path.join(cwd, rel));
       if (!stat.isFile() || stat.size > COUNTEREXAMPLE_MAX_BYTES) return none;
       const buf = fs.readFileSync(path.join(cwd, rel));
-      return { path: p, sha256: sha256Hex(buf), text: new TextDecoder("utf-8", { fatal: true }).decode(buf) };
+      return { path: rel, sha256: sha256Hex(buf), text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf) };
     } catch {
       return none;
     }
