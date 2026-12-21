@@ -190,7 +190,7 @@ print(f"REFERENCE {AC}: cases={cases} seed={SEED} corpus={replayed}")
 print(f"REFERENCE {AC}: holds")
 ```
 
-Pin the oracle AC like any other (its clauses are credited from the oracle check's rows); `[property: ...]` pins and `## Property files` stay refused in new builds.
+Pin the oracle AC like any other (its clauses are credited from the oracle check's rows); model-checker pins and property-file sections stay refused in new builds.
 
 ### Service status: research it, then ask, before the plan builds on a service
 
