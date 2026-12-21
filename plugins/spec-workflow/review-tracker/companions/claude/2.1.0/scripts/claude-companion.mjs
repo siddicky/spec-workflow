@@ -13,6 +13,7 @@ import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat
 import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { NO_TEST_RUN_HOOK } from "../../../_shared/no-test-run.mjs";
+import { READ_ONLY_RULE } from "../../../_shared/read-only-rule.mjs";
 
 // every lane (write and read-only): a Bash command that runs the whole suite (node-tests.sh --all, node --test on a directory) is refused (operator rule, 2026-12-03, narrowed to --all)
 const NO_TEST_RUN = { matcher: "Bash", hooks: [{ type: "command", command: NO_TEST_RUN_HOOK }] };
@@ -231,7 +232,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   lines.push("2. Numbered findings, each with: severity (`critical`|`high`|`medium`|`low`), `file:line` references, the problem, why it matters, and a concrete suggested fix. Order by severity. No padding findings.");
   lines.push("3. A final line containing exactly `VERDICT: APPROVE` or `VERDICT: NEEDS-ATTENTION`.");
   lines.push("4. If you find nothing worth reporting, say so plainly and give the APPROVE verdict — do not invent findings.");
-  return lines.join("\n");
+  return `${lines.join("\n")}\n\n${READ_ONLY_RULE}`;
 }
 
 // spec-ralph: the detached child's "<pid> <pgid> <start-time>" (start-time = `ps -o lstart=`, which
@@ -579,8 +580,10 @@ async function main() {
       `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} advisor=${(!opts.readOnly && opts.advisorModel) || "off"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
+    const basePrompt = text || "Continue from the previous session's state.";
+    const prompt = opts.readOnly ? `${basePrompt}\n\n${READ_ONLY_RULE}` : basePrompt;
     const result = await runClaudeLane({
-      prompt: text || "Continue from the previous session's state.",
+      prompt,
       model: opts.model,
       effort: opts.effort,
       advisorModel: opts.advisorModel,

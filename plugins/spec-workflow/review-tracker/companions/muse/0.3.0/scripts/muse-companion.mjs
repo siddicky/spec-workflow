@@ -13,6 +13,7 @@ import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repo
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureMuseLaneServer } from "../../../_shared/lane-mcp.mjs";
+import { READ_ONLY_RULE } from "../../../_shared/read-only-rule.mjs";
 
 const MUSE_BIN = process.env.MUSE_BIN || "muse";
 // Model defaults and allowed effort levels come from server/models.json (+ settings.json / MUSE_COMPANION_MODEL).
@@ -157,7 +158,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   lines.push("2. Numbered findings, each with: severity (`critical`|`high`|`medium`|`low`), `file:line` references, the problem, why it matters, and a concrete suggested fix. Order by severity. No padding findings.");
   lines.push("3. A final line containing exactly `VERDICT: APPROVE` or `VERDICT: NEEDS-ATTENTION`.");
   lines.push("4. If you find nothing worth reporting, say so plainly and give the APPROVE verdict — do not invent findings.");
-  return lines.join("\n");
+  return `${lines.join("\n")}\n\n${READ_ONLY_RULE}`;
 }
 
 // Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
@@ -326,8 +327,10 @@ async function main() {
       `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
+    const basePrompt = text || "Continue from the previous session's state.";
+    const prompt = opts.readOnly ? `${basePrompt}\n\n${READ_ONLY_RULE}` : basePrompt;
     const result = await runMuseLane({
-      prompt: text || "Continue from the previous session's state.",
+      prompt,
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,

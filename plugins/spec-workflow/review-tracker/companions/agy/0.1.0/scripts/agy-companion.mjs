@@ -13,6 +13,7 @@ import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repo
 import { readOnlySandbox } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureAgyLaneServer } from "../../../_shared/lane-mcp.mjs";
+import { READ_ONLY_RULE } from "../../../_shared/read-only-rule.mjs";
 
 const AGY_BIN = process.env.AGY_BIN || "agy";
 // Model defaults and allowed effort levels come from server/models.json (+ settings.json / AGY_COMPANION_MODEL).
@@ -193,7 +194,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   lines.push("2. Numbered findings, each with: severity (`critical`|`high`|`medium`|`low`), `file:line` references, the problem, why it matters, and a concrete suggested fix. Order by severity. No padding findings.");
   lines.push("3. A final line containing exactly `VERDICT: APPROVE` or `VERDICT: NEEDS-ATTENTION`.");
   lines.push("4. If you find nothing worth reporting, say so plainly and give the APPROVE verdict — do not invent findings.");
-  return lines.join("\n");
+  return `${lines.join("\n")}\n\n${READ_ONLY_RULE}`;
 }
 
 export function readOnlySettings(cwd, { sandboxed = false } = {}) {
@@ -688,8 +689,10 @@ async function main() {
       `agy-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
+    const basePrompt = text || "Continue from the previous session's state.";
+    const prompt = opts.readOnly ? `${basePrompt}\n\n${READ_ONLY_RULE}` : basePrompt;
     const result = await runAgyLane({
-      prompt: text || "Continue from the previous session's state.",
+      prompt,
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,

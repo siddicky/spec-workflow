@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { checkApprovedSettings, loadCompanionDefaults, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
+import { READ_ONLY_RULE } from "../../../_shared/read-only-rule.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
 // A delegated lane uses its lane tools. Keep the orchestrator and its MCP servers out of that session.
@@ -184,7 +185,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   lines.push(cwd);
   lines.push("");
   lines.push("Hard rules:");
-  lines.push("- READ-ONLY review. Do not modify, create, move, or delete any file. Do not stage, commit, stash, reset, or rebase anything. The sandbox denies every write; treat any denied write as a signal to stay read-only, not to find a workaround.");
+  lines.push("- READ-ONLY review. Do not modify, create, move, or delete any file and do not stage, commit, stash, reset, or rebase anything. Network reads are allowed; see the read-only lane rule below.");
   lines.push("- Ground every finding in evidence you actually inspected (diff hunks, file contents, command output). Say so explicitly when something could not be verified.");
   lines.push("");
   if (adversarial) {
@@ -211,7 +212,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   lines.push("2. Numbered findings, each with: severity (`critical`|`high`|`medium`|`low`), `file:line` references, the problem, why it matters, and a concrete suggested fix. Order by severity. No padding findings.");
   lines.push("3. A final line containing exactly `VERDICT: APPROVE` or `VERDICT: NEEDS-ATTENTION`.");
   lines.push("4. If you find nothing worth reporting, say so plainly and give the APPROVE verdict — do not invent findings.");
-  return lines.join("\n");
+  return `${lines.join("\n")}\n\n${READ_ONLY_RULE}`;
 }
 
 // codex exec --json prints JSONL events on stdout. We capture the thread id
@@ -621,8 +622,10 @@ async function main() {
       `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
+    const basePrompt = text || "Continue from the previous session's state.";
+    const prompt = opts.readOnly ? `${basePrompt}\n\n${READ_ONLY_RULE}` : basePrompt;
     const result = await runCodexLane({
-      prompt: text || "Continue from the previous session's state.",
+      prompt,
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,
