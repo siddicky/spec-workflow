@@ -306,19 +306,48 @@ test("P-1.6 a dump label decodes TLC's DOT and TLA+ string escapes to the charac
   assert.throws(() => compareDumpWithFixture(withSection(String.raw`no\tne`), fixture), /unknown DOT label escape \\t/);
 });
 
-test("P-1.6 a dump that repeats an edge or a state, or adds a Done self-loop at a non-terminal state, differs", () => {
-  const { ids, fixture } = smallFixture();
+test("P-1.6 a dump compares as two sets, states and non-stutter edges, so repeated lines and Done self-loops leave it equal", () => {
+  const { fixture } = smallFixture();
   const lines = smallDot().split("\n");
   const edgeLine = lines.find((l) => l.startsWith("11 -> "));
-  const repeatedEdge = lines.flatMap((l) => (l === edgeLine ? [l, l] : [l])).join("\n");
-  assert.match(compareDumpWithFixture(repeatedEdge, fixture) ?? "", new RegExp(`^edge repeated in the dump: ${ids.init} -TakeLock\\(r1\\)-> ${ids.locked}$`));
-
   const initLine = lines.find((l) => l.startsWith("11 [label="));
+  const repeatedEdge = lines.flatMap((l) => (l === edgeLine ? [l, l] : [l])).join("\n");
   const repeatedState = lines.flatMap((l) => (l === initLine ? [l, l.replace(/^11 /, "66 ").replace(",style = filled", "")] : [l])).join("\n");
-  assert.match(compareDumpWithFixture(repeatedState, fixture) ?? "", new RegExp(`^state repeated in the dump: ${ids.init}\\b`));
-
   const doneLoop = lines.flatMap((l) => (l === edgeLine ? [l, '11 -> 11 [label="Done",color="black",fontcolor="black"];'] : [l])).join("\n");
-  assert.match(compareDumpWithFixture(doneLoop, fixture) ?? "", new RegExp(`^edge only in the dump: ${ids.init} -Done\\(\\)-> ${ids.init}, at a state that is not terminal$`));
+  assert.equal(compareDumpWithFixture(repeatedEdge, fixture), null);
+  assert.equal(compareDumpWithFixture(repeatedState, fixture), null);
+  assert.equal(compareDumpWithFixture(doneLoop, fixture), null);
+});
+
+test("P-1.6 a committed fixture equals its own graph written as a dump, with or without the terminal Done self-loops", () => {
+  const fixture = read(NORMAL);
+  const ids = Object.keys(fixture.states);
+  const node = new Map(ids.map((id, i) => [id, i + 1]));
+  const nodes = ids.map((id) => `${node.get(id)} [label="${tlaLabel(fixture.states[id])}"${id === fixture.init ? ",style = filled" : ""}];`);
+  const edges = fixture.edges.map((e) => `${node.get(e.from)} -> ${node.get(e.to)} [label="${e.action}",color="black",fontcolor="black"];`);
+  const terminal = ids.filter((id) => Object.values(fixture.states[id].phase).every((p) => ["finished", "crashed", "crashedPersisted"].includes(p)));
+  const loops = terminal.map((id) => `${node.get(id)} -> ${node.get(id)} [label="Done",color="black",fontcolor="black"];`);
+  const dump = (extra) => ["strict digraph DiskGraph {", ...nodes, ...edges, ...extra, "}"].join("\n");
+  assert.ok(loops.length > 1);
+  assert.equal(compareDumpWithFixture(dump(loops), fixture), null);
+  assert.equal(compareDumpWithFixture(dump(loops.slice(1)), fixture), null);
+  assert.equal(compareDumpWithFixture(dump([]), fixture), null);
+  const dropped = fixture.edges[0];
+  assert.equal(compareDumpWithFixture(dump(loops).replace(`${edges[0]}\n`, ""), fixture), `edge only in the fixture: ${edgeText(dropped)}`);
+});
+
+test("P-1.6 a dump line with a second label, or a label with a variable or field named __proto__, is not read as the fixture's", () => {
+  const { fixture } = smallFixture();
+  const lines = smallDot().split("\n");
+  const initLine = lines.find((l) => l.startsWith("11 [label="));
+  const edgeLine = lines.find((l) => l.startsWith("11 -> "));
+  const swap = (from, to) => lines.map((l) => (l === from ? to : l)).join("\n");
+  assert.throws(() => compareDumpWithFixture(swap(initLine, initLine.replace(",style = filled", ',label="x",style = filled')), fixture), /repeats the attribute label/);
+  assert.throws(() => compareDumpWithFixture(swap(edgeLine, edgeLine.replace(',color="black"', ',label="Crash",color="black"')), fixture), /repeats the attribute label/);
+  assert.match(compareDumpWithFixture(swap(initLine, initLine.replace('witnessed = FALSE', 'witnessed = FALSE\\n/\\\\ __proto__ = TRUE')), fixture) ?? "", /^state only in the dump: TLC node 11\b/);
+  const withAttempt = smallDot().replace("attempts = <<>>", 'attempts = <<[outcome |-> \\"pass\\", persisted |-> FALSE, __proto__ |-> TRUE]>>');
+  assert.notEqual(withAttempt, smallDot());
+  assert.match(compareDumpWithFixture(withAttempt, fixture) ?? "", /^state only in the dump: TLC node \S+, which is not a KI-69 state/);
 });
 
 test("P-1.3 malformed field values are named without hiding the model digest or count problems", () => {
@@ -381,6 +410,38 @@ test("P-1.5 an output dir inside the KI-69 dir, directly or through a symlink, i
   assert.ok(isWithinDir(path.join(link, "new-dir"), MODEL_DIR));
   assert.ok(!isWithinDir(path.dirname(NORMAL), MODEL_DIR));
   assert.ok(!isWithinDir(`${MODEL_DIR}-sibling`, MODEL_DIR));
+});
+
+test("P-1.5 a dangling link whose target passes through a symlink before .. is resolved as the filesystem resolves it", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "dangling-parent-"));
+  const out = path.join(root, "out");
+  fs.mkdirSync(out);
+  fs.symlinkSync(MODEL_DIR, path.join(out, "alias"), "dir");
+  const output = path.join(out, "traces.normal.json");
+  fs.symlinkSync(`alias/../${path.basename(MODEL_DIR)}/new.json`, output);
+  assert.equal(fs.existsSync(output), false);
+  assert.ok(isWithinDir(output, MODEL_DIR));
+  const away = path.join(out, "away.json");
+  fs.symlinkSync("alias/../../new.json", away);
+  assert.ok(!isWithinDir(away, MODEL_DIR));
+});
+
+test("P-1.5 gen-traces refuses every output and scratch path inside the KI-69 dir before it writes anything", () => {
+  const root = fs.mkdtempSync(path.join(scratch, "gen-refusal-"));
+  const out = path.join(root, "out");
+  const tmp = path.join(root, "tmp");
+  const brokenOutput = path.join(out, "traces.broken.json");
+  fs.mkdirSync(out);
+  fs.symlinkSync(path.join(MODEL_DIR, "not-there.json"), brokenOutput);
+  fs.symlinkSync(path.join(MODEL_DIR, "not-there-tmp"), tmp);
+  const run = spawnSync(process.execPath, [path.join(SCRIPTS, "conformance/gen-traces.mjs"), "--out", out],
+    { encoding: "utf8", env: { ...process.env, TMPDIR: tmp, TLA2TOOLS_JAR: path.join(root, "no.jar") } });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.ok(run.stderr.includes(`output ${brokenOutput} is inside the model dir`), run.stderr);
+  assert.ok(run.stderr.includes(`the scratch parent (TMPDIR) ${tmp} is inside the model dir`), run.stderr);
+  assert.doesNotMatch(run.stderr, /no jar/);
+  assert.deepEqual(fs.readdirSync(out), ["traces.broken.json"]);
+  assert.equal(a2Digest(MODEL_DIR), A2_DIGEST);
 });
 
 test("P-1.5 the KI-69 dir keeps the A-2 digest before and after, and both fixtures are bound to it", () => {

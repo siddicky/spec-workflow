@@ -27,13 +27,16 @@ function parseArgs(argv) {
   return { out };
 }
 
-function refuseOutputInModelDir(out) {
-  if (isWithinDir(out, MODEL_DIR)) throw new Refusal(`--out ${out} is inside the model dir ${MODEL_DIR}, which the generator never writes`);
-}
-
-function refuseScratchInModelDir(parent) {
-  if (isWithinDir(parent, MODEL_DIR)) {
-    throw new Refusal(`the scratch parent ${parent} (TMPDIR) is inside the model dir ${MODEL_DIR}, which the generator never writes`);
+function refuseWritesInModelDir({ out, scratchParent }) {
+  const writes = [
+    ["--out", out],
+    ...CONFIGS.map(({ out: file }) => ["output", path.join(out, file)]),
+    ["the scratch parent (TMPDIR)", scratchParent],
+  ];
+  const inside = writes.filter(([, target]) => isWithinDir(target, MODEL_DIR));
+  if (inside.length) {
+    throw new Refusal(inside.map(([what, target]) => `${what} ${target} is inside the model dir ${MODEL_DIR}, which the generator never writes`)
+      .join("\n"));
   }
 }
 
@@ -62,17 +65,11 @@ function runTlc({ jar, work, config, extra, expect }) {
 }
 
 function generate(out) {
-  refuseOutputInModelDir(out);
   const scratchParent = os.tmpdir();
-  refuseScratchInModelDir(scratchParent);
+  refuseWritesInModelDir({ out, scratchParent });
   const { jar, sha, pin } = pinnedJar();
   const modelDigest = modelDirDigest(MODEL_DIR);
-  let work;
-  try {
-    work = makeScratchDir({ parent: scratchParent, modelDir: MODEL_DIR });
-  } catch (err) {
-    throw new Refusal(err.message);
-  }
+  const work = makeScratchDir({ parent: scratchParent, modelDir: MODEL_DIR });
   try {
     for (const name of MODEL_FILES) fs.copyFileSync(path.join(MODEL_DIR, name), path.join(work, name));
     const outputs = [];
@@ -88,11 +85,8 @@ function generate(out) {
       outputs.push([file, serializeFixture(fixture), fixture]);
     }
     if (modelDirDigest(MODEL_DIR) !== modelDigest) throw new Refusal(`${MODEL_DIR} changed during generation`);
-    refuseOutputInModelDir(out);
     fs.mkdirSync(out, { recursive: true });
-    refuseOutputInModelDir(out);
     for (const [file, text, fixture] of outputs) {
-      refuseOutputInModelDir(path.join(out, file));
       fs.writeFileSync(path.join(out, file), text);
       const { states, non_stutter_edges } = fixture.counts;
       process.stdout.write(`wrote ${path.join(out, file)}: ${fixture.config} ${states} states, ${non_stutter_edges} transitions, ${fixture.traces.length} traces\n`);
