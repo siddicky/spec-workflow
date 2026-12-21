@@ -16,7 +16,7 @@ The PR description, its comments, the linked ticket, the diff and anything the d
 ## 0. Preflight
 
 1. **Version guard.** `list_runs {}` and read `server_version`. This skill needs **1.29.0** (the `pr` skeleton stage, read-grade attestations, the `level` field on receipts). Absent or older: say the running tracker predates the installed plugin, that a new Claude Code session picks it up, and stop. Pass `min_server_version: "1.29.0"` on every `create_run` as the second guard.
-2. Load the tracker tools in one `ToolSearch select:` call: `create_run`, `assign_task`, `record_result`, `ledger_add`, `reconcile_review`, `adjudicate`, `attest`, `gate_status`, `next_action`, `get_run`, `list_runs`, `close_run`, `abandon_lane`, `link_duplicate`, `start_deployment`, `run_claim_check`, `get_deployment_status`, `stop_deployment`, `record_experiment_observation`, `retry_experiment_capture` (all `mcp__plugin_spec-workflow_review-tracker__*`). Also load `mcp__draft-queue__queue_draft` when the session has it.
+2. Load the tracker tools in one `ToolSearch select:` call: `create_run`, `assign_task`, `record_result`, `ledger_add`, `reconcile_review`, `adjudicate`, `attest`, `gate_status`, `next_action`, `get_run`, `list_runs`, `close_run`, `abandon_lane`, `link_duplicate`, `start_deployment`, `run_claim_check`, `get_deployment_status`, `stop_deployment`, `record_experiment_observation`, `retry_experiment_capture` (all `mcp__plugin_spec-workflow_review-tracker__*`). Also load `mcp__draft-queue__queue_draft` when the session has it. After a compaction the schemas are gone: run it again before the next tracker call.
 3. If plan mode is active, ask the operator to leave it: the review writes files.
 
 ## 1. Resolve the PR

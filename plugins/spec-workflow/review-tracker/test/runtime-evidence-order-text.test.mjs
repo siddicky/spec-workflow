@@ -56,6 +56,10 @@ test("the refusal names why: no E- id, an abbreviated id, or a receipt taken for
   assert.equal(onB.outcome, "verified");
 
   const adopt = (evidence) => () => D.call("adjudicate", { run_id: gateId, finding_id: a.id, disposition: "ADOPTED", evidence });
+  let refused = null;
+  try { await adopt("read the code: it is wrong")(); } catch (e) { refused = e; }
+  assert.ok(refused?.nextAction, "the refusal carries the run_claim_check action");
+  assert.match(refused.nextAction.needs, /^deployment_id of the current deployment/, "the hint names deployment_id, which run_claim_check requires");
   await assert.rejects(async () => adopt("read the code: it is wrong")(), new RegExp(`${a.id} needs verified OrbStack evidence on the current review target .*\\(the evidence cites no E- id`));
   await assert.rejects(async () => adopt(`see ${onB.evidence_id.slice(0, 10)}`)(), /cites an abbreviated E- id; cite the full 32-hex id/);
   await assert.rejects(async () => adopt(onB.evidence_id)(), new RegExp(`${onB.evidence_id} was taken for claim ${b.id}; run run_claim_check with claim ${a.id}`));

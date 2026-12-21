@@ -6281,6 +6281,7 @@ export function registerImplTools(tools, H) {
           description: "task ids and proposals to route; [] opens a wave without lanes: it retries the done branches still waiting to merge and, when no task is open, verifies the resolved tasks",
           items: {
             anyOf: [
+              { type: "string", description: "a bare task id, the same as {task_id}" },
               { type: "object", required: ["task_id"], properties: { task_id: { type: "string" }, repo: { type: "string", description: "workspace run: binds a task that has no repo yet (a gate-finding task whose repo could not be told) to this repo alias" } } },
               {
                 type: "object",
@@ -6333,6 +6334,8 @@ export function registerImplTools(tools, H) {
       if (s.wave >= s.wave_cap) throw new ToolError(`wave cap ${s.wave_cap} reached — close_impl_run outcome=wave_cap`);
       if (!Array.isArray(params.candidates) || params.candidates.length > MAX_CANDIDATES)
         throw new ToolError(`candidates must be an array of 0..${MAX_CANDIDATES} entries ([] opens a wave without lanes: a merge retry or a verification wave)`);
+      // a bare task id is the same candidate as {task_id}
+      params = { ...params, candidates: params.candidates.map((c) => (typeof c === "string" ? { task_id: c } : c)) };
       if (!params.candidates.length) return mergeOnlyWave(s);
 
       // validate everything before persisting anything

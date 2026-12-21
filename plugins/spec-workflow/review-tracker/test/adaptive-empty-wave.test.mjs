@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateArgs } from "../server/schema.mjs";
 import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, drivers, read, write } from "./helpers/realign.mjs";
 
 const root = tmpRoot("rt-adaptive-empty-");
@@ -81,4 +82,13 @@ test("P-9.1 an empty nonfinal adaptive-v1 wave on a boundary wave with no escala
   assert.equal(gate.cycle, null);
   assert.deepEqual(gate.gate_lanes, []);
   assert.doesNotMatch(gate.gate_scope.why, /adaptive-v1/);
+});
+
+test("route_wave takes a bare task id as {task_id}", async () => {
+  const b = await build();
+  // the tools/call handler validates against the schema before run: a bare id has to pass it, a number must not
+  assert.deepEqual(validateArgs(tools.route_wave.schema, { run_id: b.run.run_id, candidates: ["T-1"] }), []);
+  assert.notDeepEqual(validateArgs(tools.route_wave.schema, { run_id: b.run.run_id, candidates: [1] }), []);
+  await d.call("route_wave", { run_id: b.run.run_id, candidates: ["T-1"] });
+  assert.deepEqual(b.state().waves.at(-1).task_ids, ["T-1"]);
 });

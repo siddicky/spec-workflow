@@ -19,6 +19,7 @@ Object.assign(process.env, {
   REVIEW_TRACKER_COMPANION_ROOT: path.join(TD, "../companions"),
 });
 const { tools } = await import(SERVER);
+const { reviewSkeleton } = await import("../server/prompts.mjs");
 
 function lane(cfg, calls) {
   return new Promise((resolve, reject) => {
@@ -139,4 +140,19 @@ test("a submission for another attempt, or with a wrong token, falls back to the
   tools.record_result.run({ run_id: r.run_id, lane: "codex" });
   const state = JSON.parse(fs.readFileSync(path.join(r.base, "review-run/tracker.json"), "utf8"));
   assert.equal(state.lanes.codex.results.at(-1).review_source, "output");
+});
+
+test("the lane contract asks for diff_scope only where the prompt scopes the cycle", () => {
+  const r = newRun("diff-contract", [{ lane: "codex", role: "verify" }]);
+  const a = tools.assign_task.run({ run_id: r.run_id, lane: "codex", prompt_file: r.prompt });
+  assert.match(a.prompt_skeleton, /Only when this prompt has a 'Scope of this cycle' section, diff_scope/);
+  assert.doesNotMatch(a.prompt_skeleton, /In a cycle that reviews a diff, diff_scope/);
+});
+
+test("a prompt that makes submit_review demand a diff tag carries the Scope of this cycle heading; a plain gate prompt does not", () => {
+  const head = /^## Scope of this cycle/m;
+  assert.match(reviewSkeleton({ stage: "ralplan", role: "discover", lane: "claude-blind", planDiffCmd: "git diff a b" }), head);
+  assert.match(reviewSkeleton({ stage: "gate", role: "verify", lane: "codex", monotonicGate: true, fixOnly: true }), head);
+  for (const role of ["verify", "discover"]) assert.doesNotMatch(reviewSkeleton({ stage: "gate", role, lane: "codex", monotonicGate: true }), head, role);
+  assert.doesNotMatch(reviewSkeleton({ stage: "pr", role: "discover", lane: "claude-blind" }), head);
 });
