@@ -127,7 +127,23 @@ OUT_CR=$(SPEC_LANE_META=$T/m6.json node $CX task --read-only "review it" 2>$T/x.
 checkeq "codex answers as headless" "$OUT_CH" "$OUT_CR"
 checkeq "…exit 0" 0 "$RC"
 checkeq "…thread id in the sidecar" t-live "$(jq -r .cli_session_id $T/x.md.rex.json)"
-check "…read-only sandbox, approvals never, folder trusted for this run" 'sandbox_mode="read-only" never' "$(tail -1 $T/cli.log | jq -r '.args | [.[1], .[3]] | join(" ")')"
+# P-1.4: the read-only lane runs under the permission profile (each value after a --config), approvals never, no --sandbox
+RXA=$(tail -1 $T/cli.log | jq -c .args)
+for cfg in 'sandbox_mode="read-only"' 'permissions.spec-lane-read.filesystem={":root"="read"}' 'permissions.spec-lane-read.network.enabled=true' 'default_permissions="spec-lane-read"'; do
+  checkeq "…profile config $cfg after a --config" true "$(jq -r --arg c "$cfg" '. as $a | [range(0; length - 1) | select($a[.] == "--config" and $a[. + 1] == $c)] | length == 1' <<< "$RXA")"
+done
+checkeq "…--ask-for-approval never, adjacent" true "$(jq -r '. as $a | [range(0; length - 1) | select($a[.] == "--ask-for-approval" and $a[. + 1] == "never")] | length == 1' <<< "$RXA")"
+checkeq "…no --sandbox and no danger-full-access" false "$(jq -r 'any(.[]; . == "--sandbox" or test("danger-full-access"))' <<< "$RXA")"
+
+# P-2.2: executor lanes in Rex keep their sandbox argv and get no profile config
+for pair in 'workspace-write:' 'danger-full-access:--full-access'; do
+  mode=${pair%%:*}; flag=${pair#*:}
+  mkmeta $T/m6$mode.json lane-x$mode $T/x$mode.md $T/tabs/codex
+  SPEC_LANE_META=$T/m6$mode.json node $CX task ${flag:+$flag} "do it" > /dev/null 2>$T/x$mode.err
+  EXA=$(jq -c 'select(.kind == "codex") | .args' $T/cli.log | tail -1)
+  checkeq "executor ($mode) in Rex: the base argv head" "[\"--config\",\"sandbox_mode=\\\"$mode\\\"\",\"--ask-for-approval\",\"never\"]" "$(jq -c '.[0:4]' <<< "$EXA")"
+  checkeq "…no profile config" false "$(jq -r 'any(.[]; startswith("permissions.") or startswith("default_permissions"))' <<< "$EXA")"
+done
 
 print "== 5b. grok and muse lanes in Rex answer as their headless runs"
 OUT_GH=$(REVIEW_TRACKER_REX=0 node $GK task --read-only "review it" 2>/dev/null); RC_GH=$?

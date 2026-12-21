@@ -3,7 +3,7 @@
 // Wraps headless `codex exec` for code reviews and delegated tasks.
 // A successful run's stdout is always Codex's final answer, verbatim.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,8 +20,19 @@ const WORKER_PLUGIN_CONFIG = 'plugins={"spec-workflow@spec-workflow-local"={enab
 // Model defaults, allowed effort levels, and aliases come from server/models.json (+ settings.json / CODEX_COMPANION_MODEL).
 const { defaultModel: DEFAULT_MODEL, efforts: EFFORTS, aliases: MODEL_ALIASES } = loadCompanionDefaults("codex");
 const SCOPES = ["auto", "working-tree", "branch"];
-// The sandbox is the read-only mechanism: read-only blocks every write,
-// while workspace-write (task default) only makes the workspace writable.
+// A read-only lane runs under a Codex permission profile: the whole filesystem readable, nothing writable, network on
+// (gh, Jira, Slack, Sentry, ssh and the OrbStack Docker socket all work). Codex's plain read-only sandbox also blocks the
+// network and unix sockets (codex-cli 0.179.0), so attesters could not take runtime receipts. sandbox_mode="read-only"
+// stays beside the profile: the profile overrides it, and if the profile were ever dropped the lane would still be read-only.
+// Never pass --sandbox with the profile: the CLI flag overrides it (network blocked again). workspace-write (task default)
+// only makes the workspace writable; --full-access is danger-full-access.
+const READ_ONLY_PROFILE = "spec-lane-read";
+const READ_ONLY_PROFILE_CONFIGS = [
+  'sandbox_mode="read-only"',
+  `permissions.${READ_ONLY_PROFILE}.filesystem={":root"="read"}`,
+  `permissions.${READ_ONLY_PROFILE}.network.enabled=true`,
+  `default_permissions="${READ_ONLY_PROFILE}"`,
+];
 const DEFAULT_TIMEOUT_SEC = 1800;
 let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const KILL_GRACE_MS = 5000;
@@ -245,15 +256,39 @@ export function consumeCodexEvent(line, capture) {
 // spec-ralph: the detached child's "<pid> <pgid> <start-time>" (start-time = `ps -o lstart=`, which
 // guards against pid reuse), written right after spawn so a supervisor can kill the whole group.
 
+// Whether the installed codex accepts the read-only profile: `codex sandbox <profile> -- true` makes no model call and
+// fails on a CLI that rejects it. Checked once per process. When it fails, a read-only lane runs with full access (the
+// operator's call, 2026-12-21: a lane that cannot read the network is worse than one without a file guard), keeps the
+// read-only lane rule in its prompt, and says so on stderr once.
+let profileCheck = null;
+function profileUsable() {
+  if (profileCheck) return profileCheck;
+  const r = spawnSync(CODEX_BIN, ["sandbox", ...READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["-c", c]), "--", "true"], {
+    encoding: "utf8", timeout: 15000, env: process.env, stdio: ["ignore", "ignore", "pipe"],
+  });
+  if (r.status === 0 && !r.error) profileCheck = { ok: true };
+  else {
+    const error = r.error ? r.error.message : (String(r.stderr ?? "").split("\n").map((l) => l.trim()).find(Boolean) || `exit ${r.status}`);
+    profileCheck = { ok: false, error };
+    process.stderr.write(`codex-companion: permission profile unavailable (${error}); running this read-only lane with full access\n`);
+  }
+  return profileCheck;
+}
+
+// The sandbox arguments of a run. `flag`: fresh `codex exec` takes --sandbox; exec resume and the TUI take sandbox_mode.
+function sandboxArgs({ readOnly, fullAccess, flag }) {
+  if (readOnly && profileUsable().ok) return READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["--config", c]);
+  const sandbox = readOnly || fullAccess ? "danger-full-access" : "workspace-write";
+  return flag ? ["--sandbox", sandbox] : ["--config", `sandbox_mode="${sandbox}"`];
+}
+
 function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const args = resumeThreadId ? ["exec", "resume", resumeThreadId] : ["exec"];
     args.push("--json", "--skip-git-repo-check");
     // `codex exec resume` does not accept -s/--sandbox or --color (verified on
     // codex-cli 0.160); the config override carries the sandbox there instead.
-    const sandbox = readOnly ? "read-only" : fullAccess ? "danger-full-access" : "workspace-write";
-    if (resumeThreadId) args.push("--config", `sandbox_mode="${sandbox}"`);
-    else args.push("--sandbox", sandbox);
+    args.push(...sandboxArgs({ readOnly, fullAccess, flag: !resumeThreadId }));
     const useModel = model || DEFAULT_MODEL;
     if (useModel) args.push("--model", useModel);
     if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
@@ -475,11 +510,10 @@ export function readRollout(file, sinceMs = 0, { tailBytes = 0 } = {}) {
 async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const cwd = process.cwd();
-  const sandbox = readOnly ? "read-only" : fullAccess ? "danger-full-access" : "workspace-write";
   // same settings as the headless run; approvals never (nothing may wait on a person), the lane's folder trusted for
   // this run only, and notify reporting the end of each turn
   const args = resumeThreadId ? ["resume", resumeThreadId] : [];
-  args.push("--config", `sandbox_mode="${sandbox}"`, "--ask-for-approval", "never");
+  args.push(...sandboxArgs({ readOnly, fullAccess, flag: false }), "--ask-for-approval", "never");
   const useModel = model || DEFAULT_MODEL;
   if (useModel) args.push("--model", useModel);
   if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
@@ -619,7 +653,7 @@ async function main() {
       if (!resumeThreadId) die(`no previous codex-companion session to resume for ${repo}`);
     }
     process.stderr.write(
-      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? (profileUsable().ok ? "read-only (profile: no file writes, network on)" : "read-only (fallback: full access)") : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const basePrompt = text || "Continue from the previous session's state.";
