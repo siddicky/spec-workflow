@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadFixture } from "../../skills/spec-guard/scripts/conformance/traces.mjs";
+import { compareDumpWithFixture, isWithinDir, loadFixture } from "../../skills/spec-guard/scripts/conformance/traces.mjs";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(TD, "../../../..");
@@ -76,6 +76,28 @@ test("P-1.1 the committed fixtures load with no problems, have the probe's count
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, new RegExp(`^traces ok: Normal\\.cfg 1209 states, 1332 transitions, ${normal.fixture.traces.length} traces$`, "m"));
   assert.match(run.stdout, new RegExp(`^traces ok: Broken\\.cfg 1105 states, 1212 transitions, ${broken.fixture.traces.length} traces$`, "m"));
+});
+
+test("P-1.1 the committed traces are numbered N-001... for Normal and B-001... for Broken", () => {
+  for (const [file, prefix] of [[NORMAL, "N"], [BROKEN, "B"]]) {
+    const { traces } = read(file);
+    assert.equal(traces[0].id, `${prefix}-001`);
+    traces.forEach((t, i) => assert.equal(t.id, `${prefix}-${String(i + 1).padStart(3, "0")}`));
+  }
+});
+
+test("P-1.4 a trace cut short before a sink is refused naming the trace, though every edge stays covered", () => {
+  const fixture = read(NORMAL);
+  const uses = new Map();
+  for (const t of fixture.traces) for (const i of t.edges) uses.set(i, (uses.get(i) ?? 0) + 1);
+  const trace = fixture.traces.find((t) => t.edges.length > 1 && uses.get(t.edges.at(-1)) > 1);
+  const file = tamperedCopy("cut-short", (f) => {
+    f.traces.find((t) => t.id === trace.id).edges.pop();
+  });
+  const { problems } = loadFixture(file, { modelDir: MODEL_DIR });
+  assert.ok(problems.length > 0);
+  assert.ok(problems.every((p) => p.startsWith(`trace ${trace.id} `)), problems.join("\n"));
+  assert.equal(verify("--fixture", file).status, 1);
 });
 
 test("P-1.2 every step of every committed trace is an edge from the previous step's target, starting at init", () => {
@@ -261,6 +283,25 @@ test("P-1.6 verify-traces --dump accepts a matching dump and names an altered st
       || edgeRun.stdout.includes(`${ids.locked} -Crash(r1)-> ${ids.crashed}`),
     edgeRun.stdout,
   );
+});
+
+test("P-1.6 a dump whose lock is the string \"r1\" instead of the model value r1 differs from the fixture", () => {
+  const { fixture } = smallFixture();
+  const quoted = smallDot().replace(/lock = r1/g, 'lock = \\"r1\\"');
+  assert.notEqual(quoted, smallDot());
+  assert.equal(compareDumpWithFixture(smallDot(), fixture), null);
+  assert.match(compareDumpWithFixture(quoted, fixture) ?? "", /^state only in the dump/);
+});
+
+test("P-1.5 an output dir inside the KI-69 dir, directly or through a symlink, is inside the model dir", () => {
+  const link = path.join(scratch, "model-link");
+  fs.symlinkSync(MODEL_DIR, link);
+  assert.ok(isWithinDir(MODEL_DIR, MODEL_DIR));
+  assert.ok(isWithinDir(path.join(MODEL_DIR, "out", "deeper"), MODEL_DIR));
+  assert.ok(isWithinDir(link, MODEL_DIR));
+  assert.ok(isWithinDir(path.join(link, "new-dir"), MODEL_DIR));
+  assert.ok(!isWithinDir(path.dirname(NORMAL), MODEL_DIR));
+  assert.ok(!isWithinDir(`${MODEL_DIR}-sibling`, MODEL_DIR));
 });
 
 test("P-1.5 the KI-69 dir keeps the A-2 digest before and after, and both fixtures are bound to it", () => {

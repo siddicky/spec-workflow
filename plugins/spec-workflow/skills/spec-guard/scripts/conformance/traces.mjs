@@ -16,9 +16,21 @@ export const FIXTURE_FILES = {
 export const TLA2TOOLS_VERSION = "1.7.4";
 export const MODULE = "Rules";
 export const SCHEMA_VERSION = 1;
+export const TRACE_PREFIX = { "Normal.cfg": "N", "Broken.cfg": "B" };
 
 export const RECORDERS = ["r1", "r2"];
+export const OUTCOMES = ["pass", "failed", "blocked", "stale"];
+export const PHASES = [
+  "idle", "locked", "demoted", "waSectioned", "created", "persisted", "sectioned", "published",
+  "finished", "crashed", "crashedPersisted",
+];
 export const TERMINAL_PHASES = new Set(["finished", "crashed", "crashedPersisted"]);
+export const SECTIONS = ["none", ...OUTCOMES];
+export const STATUSES = ["open", "guarded", "guard blocked"];
+export const ACTIONS = [
+  "TakeLock", "DemoteStatus", "WriteAheadSection", "CreateAttempt", "PersistResult", "PublishSection",
+  "PublishStatus", "ReleaseLock", "Crash", "Reclaim", "Done",
+];
 export const STUTTER_ACTION = "Done";
 export const INIT_STATE = canonicalize({
   attempts: [],
@@ -30,9 +42,10 @@ export const INIT_STATE = canonicalize({
 });
 
 const VARIABLES = ["attempts", "lock", "phase", "section", "status", "witnessed"];
-const TRACE_PREFIX = { "Normal.cfg": "N", "Broken.cfg": "B" };
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const sameKeys = (obj, keys) => Object.keys(obj).sort().join() === [...keys].sort().join();
 
 export function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -64,6 +77,32 @@ export function readPinnedJarSha(tlcCheck = TLC_CHECK) {
 
 export const fileSha256 = (file) => sha256(fs.readFileSync(file));
 
+function realPathOfNearestAncestor(target) {
+  const missing = [];
+  let cur = path.resolve(target);
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(cur), ...missing.reverse());
+    } catch (err) {
+      if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(target);
+      missing.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** True when `target`, after resolving symlinks of its existing part, is `dir` or lies under it. */
+export function isWithinDir(target, dir) {
+  const rel = path.relative(realPathOfNearestAncestor(dir), realPathOfNearestAncestor(target));
+  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
+}
+
+/**
+ * Parses a TLA+ value as TLC prints it, keeping its kind: {seq}, {set}, {record}, {fn: [[key, value]...]}, {str},
+ * {bool}, {int} or {model} (a model value or other bare identifier).
+ */
 function parseTlaValue(text) {
   let pos = 0;
   const fail = (what) => {
@@ -98,24 +137,30 @@ function parseTlaValue(text) {
   };
   const value = () => {
     ws();
-    if (eat("<<")) return list(">>", value);
-    if (eat("{")) return list("}", value);
+    if (eat("<<")) return { seq: list(">>", value) };
+    if (eat("{")) return { set: list("}", value) };
     if (eat("[")) {
-      return Object.fromEntries(list("]", () => {
+      const fields = list("]", () => {
         const key = ident();
         expect("|->");
         return [key, value()];
-      }));
+      });
+      const record = {};
+      for (const [key, v] of fields) {
+        if (Object.hasOwn(record, key)) fail(`record repeats field ${key}`);
+        record[key] = v;
+      }
+      return { record };
     }
     if (eat("(")) {
-      const fn = {};
+      const fn = [];
       do {
         const key = value();
         expect(":>");
-        fn[String(key)] = value();
+        fn.push([key, value()]);
       } while (eat("@@"));
       expect(")");
-      return fn;
+      return { fn };
     }
     if (text[pos] === '"') {
       let out = "";
@@ -126,17 +171,17 @@ function parseTlaValue(text) {
       }
       if (text[pos] !== '"') fail("unterminated string");
       pos++;
-      return out;
+      return { str: out };
     }
     const m = /^-?[0-9]+/.exec(text.slice(pos));
     if (m) {
       pos += m[0].length;
-      return Number(m[0]);
+      return { int: Number(m[0]) };
     }
     const id = ident();
-    if (id === "TRUE") return true;
-    if (id === "FALSE") return false;
-    return id;
+    if (id === "TRUE") return { bool: true };
+    if (id === "FALSE") return { bool: false };
+    return { model: id };
   };
   const result = value();
   ws();
@@ -144,7 +189,64 @@ function parseTlaValue(text) {
   return result;
 }
 
-function stateFromLabel(label) {
+const kindOf = (v) => Object.keys(v)[0];
+
+/** Why a JSON value is not a state of the KI-69 model, or null when it is one. */
+export function stateProblem(state) {
+  if (!isPlainObject(state)) return "it is not an object";
+  if (!sameKeys(state, VARIABLES)) return `its variables are ${Object.keys(state).sort().join(", ")}, not ${VARIABLES.join(", ")}`;
+  if (!Array.isArray(state.attempts)) return "attempts is not a sequence";
+  for (const [i, a] of state.attempts.entries()) {
+    if (!isPlainObject(a) || !sameKeys(a, ["outcome", "persisted"])) return `attempt ${i + 1} is not an [outcome, persisted] record`;
+    if (!OUTCOMES.includes(a.outcome)) return `attempt ${i + 1} has outcome ${JSON.stringify(a.outcome)}`;
+    if (typeof a.persisted !== "boolean") return `attempt ${i + 1} has persisted ${JSON.stringify(a.persisted)}`;
+  }
+  if (!SECTIONS.includes(state.section)) return `section is ${JSON.stringify(state.section)}`;
+  if (!STATUSES.includes(state.status)) return `status is ${JSON.stringify(state.status)}`;
+  if (state.lock !== "none" && !RECORDERS.includes(state.lock)) return `lock is ${JSON.stringify(state.lock)}`;
+  if (!isPlainObject(state.phase) || !sameKeys(state.phase, RECORDERS)) return `phase is not a function of ${RECORDERS.join(", ")}`;
+  for (const r of RECORDERS) if (!PHASES.includes(state.phase[r])) return `phase of ${r} is ${JSON.stringify(state.phase[r])}`;
+  if (typeof state.witnessed !== "boolean") return `witnessed is ${JSON.stringify(state.witnessed)}`;
+  return null;
+}
+
+function stateFromTla(vars) {
+  const fail = (why) => {
+    throw new Error(why);
+  };
+  const str = (v, what) => (kindOf(v) === "str" ? v.str : fail(`${what} is not a string`));
+  const bool = (v, what) => (kindOf(v) === "bool" ? v.bool : fail(`${what} is not a Boolean`));
+  if (kindOf(vars.attempts) !== "seq") fail("attempts is not a sequence");
+  const attempts = vars.attempts.seq.map((a, i) => {
+    if (kindOf(a) !== "record") fail(`attempt ${i + 1} is not a record`);
+    if (!sameKeys(a.record, ["outcome", "persisted"])) fail(`attempt ${i + 1} is not an [outcome, persisted] record`);
+    return { outcome: str(a.record.outcome, `attempt ${i + 1} outcome`), persisted: bool(a.record.persisted, `attempt ${i + 1} persisted`) };
+  });
+  let lock;
+  if (kindOf(vars.lock) === "str" && vars.lock.str === "none") lock = "none";
+  else if (kindOf(vars.lock) === "model" && RECORDERS.includes(vars.lock.model)) lock = vars.lock.model;
+  else fail("lock is neither \"none\" nor a recorder");
+  if (kindOf(vars.phase) !== "fn") fail("phase is not a function");
+  const phase = {};
+  for (const [key, v] of vars.phase.fn) {
+    if (kindOf(key) !== "model" || !RECORDERS.includes(key.model)) fail("phase has a key that is not a recorder");
+    if (Object.hasOwn(phase, key.model)) fail(`phase repeats ${key.model}`);
+    phase[key.model] = str(v, `phase of ${key.model}`);
+  }
+  const state = canonicalize({
+    attempts,
+    section: str(vars.section, "section"),
+    status: str(vars.status, "status"),
+    lock,
+    phase,
+    witnessed: bool(vars.witnessed, "witnessed"),
+  });
+  const problem = stateProblem(state);
+  if (problem) fail(problem);
+  return state;
+}
+
+function varsFromLabel(label) {
   const conjuncts = [];
   for (const line of label.split("\n")) {
     if (line.startsWith("/\\ ")) conjuncts.push(line);
@@ -155,43 +257,65 @@ function stateFromLabel(label) {
   for (const conjunct of conjuncts) {
     const m = /^\/\\ ([A-Za-z_][A-Za-z0-9_]*) = ([\s\S]*)$/.exec(conjunct);
     if (!m) throw new Error(`unexpected state label conjunct: ${conjunct}`);
-    if (m[1] in vars) throw new Error(`state label repeats variable ${m[1]}`);
+    if (Object.hasOwn(vars, m[1])) throw new Error(`state label repeats variable ${m[1]}`);
     vars[m[1]] = parseTlaValue(m[2]);
   }
-  const names = Object.keys(vars).sort();
-  if (names.join() !== VARIABLES.join()) throw new Error(`state label has variables ${names.join(", ")}, expected ${VARIABLES.join(", ")}`);
-  if (!Array.isArray(vars.attempts)) throw new Error(`attempts is not a sequence: ${label}`);
-  return canonicalize({
-    attempts: vars.attempts.map((a) => ({ outcome: String(a.outcome), persisted: a.persisted === true })),
-    section: String(vars.section),
-    status: String(vars.status),
-    lock: String(vars.lock),
-    phase: Object.fromEntries(Object.entries(vars.phase).map(([r, p]) => [r, String(p)])),
-    witnessed: vars.witnessed === true,
-  });
+  if (!sameKeys(vars, VARIABLES)) {
+    throw new Error(`state label has variables ${Object.keys(vars).sort().join(", ")}, expected ${VARIABLES.join(", ")}`);
+  }
+  return vars;
 }
 
 const unescapeDot = (s) => s.replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c));
 
-/** Parses a TLC `-dump dot,actionlabels` file into its states (by TLC node id), initial node and raw edges. */
+const DOT_EDGE = /^(-?\d+) -> (-?\d+) \[label="((?:[^"\\]|\\.)*)"((?:,[^\]]*)?)\];?$/;
+const DOT_NODE = /^(-?\d+) \[label="((?:[^"\\]|\\.)*)"((?:,[^\]]*)?)\];?$/;
+const DOT_LAYOUT = [
+  /^strict digraph DiskGraph \{$/,
+  /^nodesep=[0-9.]+;$/,
+  /^subgraph cluster_graph \{$/,
+  /^color="white";$/,
+  /^\{rank = same;(?:\s*-?\d+;)*\s*\}$/,
+  /^\}$/,
+];
+
+/**
+ * Parses a TLC `-dump dot,actionlabels` file. Each node is `{state}`, or `{error}` when its label is not a KI-69 state.
+ * Throws on a line that is neither a node, an edge nor TLC's layout.
+ */
 export function parseDot(text) {
   const nodes = new Map();
+  const labels = new Map();
   const rawEdges = [];
   let initNode = null;
-  for (const line of text.split("\n")) {
-    const edge = /^(-?\d+) -> (-?\d+) \[label="((?:[^"\\]|\\.)*)"/.exec(line);
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const edge = DOT_EDGE.exec(line);
     if (edge) {
       rawEdges.push({ from: edge[1], to: edge[2], action: unescapeDot(edge[3]) });
       continue;
     }
-    const node = /^(-?\d+) \[label="((?:[^"\\]|\\.)*)"(.*)$/.exec(line);
+    const node = DOT_NODE.exec(line);
     if (node) {
-      nodes.set(node[1], stateFromLabel(unescapeDot(node[2])));
-      if (/style\s*=\s*filled/.test(node[3])) {
+      const label = unescapeDot(node[2]);
+      if (labels.has(node[1])) {
+        if (labels.get(node[1]) !== label) throw new Error(`the dump gives node ${node[1]} two labels`);
+      } else {
+        labels.set(node[1], label);
+        try {
+          nodes.set(node[1], { state: stateFromTla(varsFromLabel(label)) });
+        } catch (err) {
+          nodes.set(node[1], { error: err.message });
+        }
+      }
+      if (/(?:^|,)\s*style\s*=\s*filled\s*(?:,|$)/.test(node[3])) {
         if (initNode !== null && initNode !== node[1]) throw new Error("the dump marks more than one initial state");
         initNode = node[1];
       }
+      continue;
     }
+    if (!DOT_LAYOUT.some((re) => re.test(line))) throw new Error(`unexpected dump line: ${line}`);
   }
   if (initNode === null) throw new Error("the dump marks no initial state");
   for (const e of rawEdges) {
@@ -200,17 +324,29 @@ export function parseDot(text) {
   return { nodes, initNode, rawEdges };
 }
 
-/** The parameters of a step, from the state diff: r is the recorder whose phase changed; o of CreateAttempt is the appended outcome. */
+const isTerminal = (state) => RECORDERS.every((r) => TERMINAL_PHASES.has(state.phase[r]));
+
+/**
+ * The parameters of a step between two KI-69 states, from the state diff: r is the recorder whose phase changed (none for
+ * Reclaim); o of CreateAttempt is the appended attempt's outcome. `error` says why the step is not one of the action's.
+ */
 export function deriveParams(action, from, to) {
-  const changed = Object.keys({ ...from.phase, ...to.phase }).sort().filter((r) => from.phase[r] !== to.phase[r]);
+  if (!ACTIONS.includes(action)) return { params: {}, error: `${action} is not an action of Publication` };
+  const changed = RECORDERS.filter((r) => from.phase[r] !== to.phase[r]);
   const params = {};
   let error = null;
-  if (changed.length === 1) params.r = changed[0];
-  else if (changed.length > 1) {
+  if (action === STUTTER_ACTION) {
+    if (canonicalJson(from) !== canonicalJson(to)) error = `${STUTTER_ACTION} changes the state`;
+  } else if (action === "Reclaim") {
+    if (changed.length) error = "Reclaim changes a recorder's phase";
+  } else if (changed.length === 1) {
+    params.r = changed[0];
+  } else if (changed.length > 1) {
     params.r = changed.join("+");
     error = `${action} changes the phase of ${changed.join(" and ")}`;
-  } else if (action !== "Reclaim" && action !== STUTTER_ACTION) error = `${action} changes no recorder's phase`;
-  if (action === "Reclaim" && changed.length) error = "Reclaim changes a recorder's phase";
+  } else {
+    error = `${action} changes no recorder's phase`;
+  }
   if (action === "CreateAttempt") {
     if (to.attempts.length === from.attempts.length + 1) params.o = to.attempts[to.attempts.length - 1].outcome;
     else error = "CreateAttempt does not append one attempt";
@@ -220,11 +356,10 @@ export function deriveParams(action, from, to) {
 
 export const isStutter = (e) => e.action === STUTTER_ACTION && e.from === e.to;
 
-export const formatParams = (params) => ["r", "o"].filter((k) => k in params).map((k) => params[k]).join(", ");
+export const formatParams = (params) =>
+  (isPlainObject(params) ? ["r", "o"].filter((k) => Object.hasOwn(params, k)).map((k) => params[k]).join(", ") : JSON.stringify(params));
 
 export const formatEdge = (e) => `${e.from} -${e.action}(${formatParams(e.params)})-> ${e.to}`;
-
-const edgeKeyOf = (e) => JSON.stringify([e.from, e.to, e.action, e.params.r ?? ""]);
 
 function compareEdges(a, b) {
   for (const k of ["from", "to", "action"]) if (a[k] !== b[k]) return a[k] < b[k] ? -1 : 1;
@@ -237,23 +372,30 @@ function compareEdges(a, b) {
 }
 
 /**
- * The content graph of a TLC dump: states by id, the initial state id, the non-stutter edges in (from, to, action, r) order,
- * the raw edge count and the param derivation errors. Ids do not depend on TLC's node ids.
+ * The content graph of a TLC dump: the KI-69 states by id, the labels that are not KI-69 states (`malformed`), the initial
+ * state id, the non-stutter edges in (from, to, action, r) order, the raw edge count and the step errors. Ids do not depend
+ * on TLC's node ids.
  */
 export function graphFromDot(text) {
   const { nodes, initNode, rawEdges } = parseDot(text);
   const states = {};
+  const malformed = [];
   const idOfNode = new Map();
-  for (const [node, state] of nodes) {
-    const id = stateId(state);
+  for (const [node, parsed] of nodes) {
+    if (parsed.error) {
+      malformed.push({ node, error: parsed.error });
+      continue;
+    }
+    const id = stateId(parsed.state);
     idOfNode.set(node, id);
-    states[id] = state;
+    states[id] = parsed.state;
   }
   const errors = [];
   const seen = new Map();
   for (const raw of rawEdges) {
     const from = idOfNode.get(raw.from);
     const to = idOfNode.get(raw.to);
+    if (from === undefined || to === undefined) continue;
     if (raw.action === STUTTER_ACTION && from === to) continue;
     const { params, error } = deriveParams(raw.action, states[from], states[to]);
     const edge = { from, to, action: raw.action, params };
@@ -262,8 +404,10 @@ export function graphFromDot(text) {
   }
   const edges = [...seen.values()].sort(compareEdges);
   const sortedStates = Object.fromEntries(Object.keys(states).sort().map((id) => [id, states[id]]));
-  return { states: sortedStates, init: idOfNode.get(initNode), edges, rawEdgeCount: rawEdges.length, errors };
+  return { states: sortedStates, malformed, init: idOfNode.get(initNode), edges, rawEdgeCount: rawEdges.length, errors };
 }
+
+export const traceId = (prefix, n) => `${prefix}-${String(n).padStart(3, "0")}`;
 
 /**
  * Traces covering every edge: for each edge not yet covered, in edge order, the BFS-shortest path from the initial state to
@@ -293,7 +437,6 @@ export function coverEdges({ init, edges, prefix }) {
   };
   const covered = new Uint8Array(edges.length);
   const traces = [];
-  const width = Math.max(3, String(edges.length).length);
   edges.forEach((edge, i) => {
     if (covered[i]) return;
     const steps = [...pathTo(edge.from), i];
@@ -307,23 +450,26 @@ export function coverEdges({ init, edges, prefix }) {
       if (steps.length > edges.length) throw new Error(`the extension from edge ${i} does not reach a sink`);
     }
     for (const s of steps) covered[s] = 1;
-    traces.push({ id: `${prefix}-${String(traces.length + 1).padStart(width, "0")}`, edges: steps });
+    traces.push({ id: traceId(prefix, traces.length + 1), edges: steps });
   });
   return traces;
 }
 
-const stutterCount = (states) =>
-  Object.values(states).filter((s) => Object.values(s.phase).every((p) => TERMINAL_PHASES.has(p))).length;
+const stutterCount = (states) => Object.values(states).filter((s) => stateProblem(s) === null && isTerminal(s)).length;
 
 /** Builds the fixture of one config from its TLC dump text. Throws when the dump cannot be read as the KI-69 graph. */
 export function buildFixture({ dot, config, modelDigest, jarSha256 }) {
+  const prefix = TRACE_PREFIX[config];
+  if (!prefix) throw new Error(`no trace prefix for config ${config}`);
   const graph = graphFromDot(dot);
+  if (graph.malformed.length) {
+    throw new Error(`the dump has labels that are not KI-69 states:\n${graph.malformed.map((m) => `node ${m.node}: ${m.error}`).join("\n")}`);
+  }
   if (graph.errors.length) throw new Error(`cannot derive step parameters:\n${graph.errors.join("\n")}`);
   const stutters = graph.rawEdgeCount - graph.edges.length;
   if (stutters !== stutterCount(graph.states)) {
     throw new Error(`the dump has ${stutters} stutter or duplicate edges, expected ${stutterCount(graph.states)} Done self-loops`);
   }
-  const prefix = TRACE_PREFIX[config] ?? config.replace(/\.cfg$/, "").slice(0, 1).toUpperCase();
   return {
     schema_version: SCHEMA_VERSION,
     config,
@@ -350,68 +496,112 @@ export function serializeFixture(fixture) {
   return `{\n${head.join(",\n")},\n  "states": {${block(states)}},\n  "edges": [${block(edges)}],\n  "traces": [${block(traces)}]\n}\n`;
 }
 
-/** Every problem of a parsed fixture against the model dir digest and the jar pin; an empty list means it is accepted. */
-export function checkFixture(fixture, { modelDigest, jarPin }) {
-  const problems = [];
-  if (!fixture || typeof fixture !== "object") return ["fixture is not a JSON object"];
-  if (fixture.schema_version !== SCHEMA_VERSION) problems.push(`schema_version ${fixture.schema_version} is not ${SCHEMA_VERSION}`);
-  if (fixture.module !== MODULE) problems.push(`module ${fixture.module} is not ${MODULE}`);
-  if (fixture.model_dir_digest !== modelDigest) problems.push(`model digest ${fixture.model_dir_digest} differs from ${modelDigest}`);
-  if (fixture.jar_sha256 !== jarPin) problems.push(`jar sha256 ${fixture.jar_sha256} differs from ${jarPin}`);
-  const states = fixture.states && typeof fixture.states === "object" ? fixture.states : {};
+function checkGraph(fixture, problems) {
+  const states = isPlainObject(fixture.states) ? fixture.states : {};
   const edges = Array.isArray(fixture.edges) ? fixture.edges : [];
   const traces = Array.isArray(fixture.traces) ? fixture.traces : [];
-  if (!fixture.states || typeof fixture.states !== "object") problems.push("states is not an object");
+  if (!isPlainObject(fixture.states)) problems.push("states is not an object");
   if (!Array.isArray(fixture.edges)) problems.push("edges is not a list");
   if (!Array.isArray(fixture.traces)) problems.push("traces is not a list");
 
+  const valid = new Set();
   for (const [id, state] of Object.entries(states)) {
-    if (stateId(state) !== id) problems.push(`state ${id} does not hash to its id (${stateId(state)})`);
+    const why = stateProblem(state);
+    if (why) problems.push(`state ${id} is not a KI-69 state: ${why}`);
+    else if (stateId(state) !== id) problems.push(`state ${id} does not hash to its id (${stateId(state)})`);
+    else valid.add(id);
   }
-  if (!(fixture.init in states) || canonicalJson(states[fixture.init]) !== canonicalJson(INIT_STATE)) {
+  if (!Object.hasOwn(states, fixture.init) || canonicalJson(states[fixture.init]) !== canonicalJson(INIT_STATE)) {
     problems.push(`initial state ${fixture.init} is not Init`);
   }
 
-  const keys = new Map();
-  edges.forEach((e, i) => {
-    if (!e || !(e.from in states) || !(e.to in states) || !e.params || typeof e.params !== "object") {
+  const usable = edges.map((e, i) => {
+    if (!isPlainObject(e) || typeof e.from !== "string" || typeof e.to !== "string" || typeof e.action !== "string"
+      || !isPlainObject(e.params)) {
+      problems.push(`edge ${i} is not a {from, to, action, params} record`);
+      return false;
+    }
+    if (!Object.hasOwn(states, e.from) || !Object.hasOwn(states, e.to)) {
       problems.push(`edge ${i} names a state that is not in the graph`);
-      return;
+      return false;
     }
     if (isStutter(e)) problems.push(`edge ${i} is a ${STUTTER_ACTION} self-loop, which the fixture drops`);
-    const { params, error } = deriveParams(e.action, states[e.from], states[e.to]);
-    if (error || canonicalJson(params) !== canonicalJson(e.params)) {
-      problems.push(`edge ${i} ${formatEdge(e)} has parameters other than its state diff gives (${formatParams(params)})`);
+    if (valid.has(e.from) && valid.has(e.to)) {
+      const { params, error } = deriveParams(e.action, states[e.from], states[e.to]);
+      if (error) problems.push(`edge ${i} ${formatEdge(e)} is not a step of ${e.action}: ${error}`);
+      else if (canonicalJson(params) !== canonicalJson(e.params)) {
+        problems.push(`edge ${i} ${formatEdge(e)} has parameters other than its state diff gives (${formatParams(params)})`);
+      }
     }
-    const key = edgeKeyOf(e) + JSON.stringify(e.params.o ?? "");
+    return true;
+  });
+  const keys = new Map();
+  edges.forEach((e, i) => {
+    if (!usable[i]) return;
+    const key = JSON.stringify([e.from, e.to, e.action, canonicalize(e.params)]);
     if (keys.has(key)) problems.push(`edge ${i} repeats edge ${keys.get(key)}`);
     else keys.set(key, i);
   });
 
+  const outgoing = new Map();
+  edges.forEach((e, i) => {
+    if (!usable[i] || isStutter(e)) return;
+    if (!outgoing.has(e.from)) outgoing.set(e.from, []);
+    outgoing.get(e.from).push(e.to);
+  });
+  const reached = new Set(Object.hasOwn(states, fixture.init) ? [fixture.init] : []);
+  const queue = [...reached];
+  for (let q = 0; q < queue.length; q++) {
+    for (const to of outgoing.get(queue[q]) ?? []) {
+      if (!reached.has(to)) {
+        reached.add(to);
+        queue.push(to);
+      }
+    }
+  }
+  for (const id of Object.keys(states)) {
+    if (!reached.has(id)) problems.push(`state ${id} is not reachable from the initial state`);
+    if (valid.has(id) && !outgoing.has(id) && !isTerminal(states[id])) {
+      problems.push(`state ${id} has no transition but not every recorder is in a terminal phase`);
+    }
+  }
+
+  const prefix = TRACE_PREFIX[fixture.config];
+  if (!traces.length) problems.push("no traces");
+  const ids = new Set();
   const covered = new Uint8Array(edges.length);
-  for (const trace of traces) {
+  traces.forEach((trace, t) => {
+    const id = trace?.id;
+    if (typeof id !== "string" || (prefix && !new RegExp(`^${prefix}-\\d{3,}$`).test(id))) {
+      problems.push(`trace ${t + 1} has id ${JSON.stringify(id)}, not ${prefix ?? "<prefix>"}-<3 digits>`);
+    } else if (ids.has(id)) problems.push(`trace id ${id} repeats`);
+    ids.add(id);
     const steps = Array.isArray(trace?.edges) ? trace.edges : [];
-    if (!steps.length) problems.push(`trace ${trace?.id} has no steps`);
+    if (!steps.length) {
+      problems.push(`trace ${id} has no steps`);
+      return;
+    }
     let cur = fixture.init;
     for (let k = 1; k <= steps.length; k++) {
       const i = steps[k - 1];
-      if (!Number.isInteger(i) || i < 0 || i >= edges.length || !edges[i]) {
-        problems.push(`trace ${trace.id} step ${k}: edge ${i} is not an edge of the graph`);
-        break;
+      if (!Number.isInteger(i) || i < 0 || i >= edges.length || !usable[i] || isStutter(edges[i])) {
+        problems.push(`trace ${id} step ${k}: edge ${i} is not an edge of the graph`);
+        return;
       }
       if (edges[i].from !== cur) {
-        problems.push(`trace ${trace.id} step ${k}: edge ${i} does not start at ${cur}`);
-        break;
+        problems.push(`trace ${id} step ${k}: edge ${i} does not start at ${cur}`);
+        return;
       }
       covered[i] = 1;
       cur = edges[i].to;
     }
-  }
+    if (outgoing.has(cur)) problems.push(`trace ${id} ends at ${cur} after step ${steps.length}, which is not a sink`);
+  });
   edges.forEach((e, i) => {
-    if (!covered[i] && e && e.params && !isStutter(e)) problems.push(`edge ${formatEdge(e)} is covered by no trace`);
+    if (!covered[i] && usable[i] && !isStutter(e)) problems.push(`edge ${formatEdge(e)} is covered by no trace`);
   });
 
-  const counts = fixture.counts ?? {};
+  const counts = isPlainObject(fixture.counts) ? fixture.counts : {};
   const actual = {
     states: Object.keys(states).length,
     edges: edges.length + stutterCount(states),
@@ -419,6 +609,23 @@ export function checkFixture(fixture, { modelDigest, jarPin }) {
   };
   for (const field of ["states", "edges", "non_stutter_edges"]) {
     if (counts[field] !== actual[field]) problems.push(`counts disagree: ${field} (fixture ${counts[field]}, graph ${actual[field]})`);
+  }
+}
+
+/** Every problem of a parsed fixture against the model dir digest and the jar pin; an empty list means it is accepted. */
+export function checkFixture(fixture, { modelDigest, jarPin }) {
+  if (!isPlainObject(fixture)) return ["fixture is not a JSON object"];
+  const problems = [];
+  if (fixture.schema_version !== SCHEMA_VERSION) problems.push(`schema_version ${fixture.schema_version} is not ${SCHEMA_VERSION}`);
+  if (!Object.hasOwn(TRACE_PREFIX, fixture.config)) problems.push(`config ${fixture.config} is not one of ${Object.keys(TRACE_PREFIX).join(", ")}`);
+  if (fixture.module !== MODULE) problems.push(`module ${fixture.module} is not ${MODULE}`);
+  if (fixture.tla2tools !== TLA2TOOLS_VERSION) problems.push(`tla2tools ${fixture.tla2tools} is not ${TLA2TOOLS_VERSION}`);
+  if (fixture.model_dir_digest !== modelDigest) problems.push(`model digest ${fixture.model_dir_digest} differs from ${modelDigest}`);
+  if (fixture.jar_sha256 !== jarPin) problems.push(`jar sha256 ${fixture.jar_sha256} differs from ${jarPin}`);
+  try {
+    checkGraph(fixture, problems);
+  } catch (err) {
+    problems.push(`cannot check the graph: ${err.message}`);
   }
   return problems;
 }
@@ -431,29 +638,42 @@ export function loadFixture(file, { modelDir = MODEL_DIR, tlcCheck = TLC_CHECK }
   } catch (err) {
     return { fixture: null, problems: [`cannot read fixture ${file}: ${err.message}`] };
   }
-  const problems = checkFixture(fixture, { modelDigest: modelDirDigest(modelDir), jarPin: readPinnedJarSha(tlcCheck) });
-  return { fixture, problems };
+  let modelDigest;
+  let jarPin;
+  try {
+    modelDigest = modelDirDigest(modelDir);
+    jarPin = readPinnedJarSha(tlcCheck);
+  } catch (err) {
+    return { fixture, problems: [`cannot read the model dir or the jar pin: ${err.message}`] };
+  }
+  return { fixture, problems: checkFixture(fixture, { modelDigest, jarPin }) };
 }
 
 /**
  * Compares a raw TLC dump with a fixture by content: the set of states (canonical JSON) and the set of non-stutter edges
  * (from state, to state, action, params). Returns the first state or edge present on one side only, or null when equal.
+ * A dump label that is not a KI-69 state is a state only in the dump.
  */
 export function compareDumpWithFixture(dotText, fixture) {
   const graph = graphFromDot(dotText);
-  const fixtureStates = new Set(Object.values(fixture.states).map(canonicalJson));
-  const dumpStates = new Set(Object.values(graph.states).map(canonicalJson));
-  for (const s of [...dumpStates].sort()) {
-    if (!fixtureStates.has(s)) return `state only in the dump: ${stateId(JSON.parse(s))} ${s}`;
+  if (graph.malformed.length) {
+    const [{ node, error }] = graph.malformed;
+    return `state only in the dump: TLC node ${node}, which is not a KI-69 state (${error})`;
   }
-  for (const s of [...fixtureStates].sort()) {
-    if (!dumpStates.has(s)) return `state only in the fixture: ${stateId(JSON.parse(s))} ${s}`;
+  const fixtureStates = isPlainObject(fixture.states) ? fixture.states : {};
+  const fixtureSet = new Set(Object.values(fixtureStates).map(canonicalJson));
+  const dumpSet = new Set(Object.values(graph.states).map(canonicalJson));
+  for (const s of [...dumpSet].sort()) {
+    if (!fixtureSet.has(s)) return `state only in the dump: ${stateId(JSON.parse(s))} ${s}`;
   }
-  const edgeSet = (edges, states) => new Map(edges.filter((e) => !isStutter(e)).map((e) => [
+  for (const s of [...fixtureSet].sort()) {
+    if (!dumpSet.has(s)) return `state only in the fixture: ${stateId(JSON.parse(s))} ${s}`;
+  }
+  const edgeSet = (edges, states) => new Map(edges.filter((e) => isPlainObject(e) && !isStutter(e)).map((e) => [
     JSON.stringify([canonicalJson(states[e.from] ?? null), canonicalJson(states[e.to] ?? null), e.action, canonicalize(e.params)]),
     formatEdge(e),
   ]));
-  const fixtureEdges = edgeSet(fixture.edges, fixture.states);
+  const fixtureEdges = edgeSet(Array.isArray(fixture.edges) ? fixture.edges : [], fixtureStates);
   const dumpEdges = edgeSet(graph.edges, graph.states);
   for (const [key, text] of [...dumpEdges].sort()) {
     if (!fixtureEdges.has(key)) return `edge only in the dump: ${text}`;
