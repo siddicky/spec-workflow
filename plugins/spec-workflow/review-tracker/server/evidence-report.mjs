@@ -30,8 +30,14 @@ function codeSpan(text) {
 const withReason = (head, reason) => (reason ? `${head} — ${oneLine(reason)}` : head);
 const affectsText = (affects) => `affects ${affects?.length ? affects.map(oneLine).join(", ") : "none"}`;
 
+/** The `, property tested: <N> cases, seed <S>, reference <12 hex>` suffix of a property-tested obligation; "" for any other. */
+export function propertyTestedFacts(o) {
+  if (o.evidence_method !== "property_tested") return "";
+  return `, property tested: ${oneLine(o.cases)} cases, seed ${oneLine(o.seed)}, reference ${oneLine(o.oracle_digest).slice(0, 12)}`;
+}
+
 function establishedLine(o) {
-  return `- ${oneLine(o.id)} (revision ${oneLine(o.revision ?? "none")}${o.carried ? ", carried" : ""})`;
+  return `- ${oneLine(o.id)} (revision ${oneLine(o.revision ?? "none")}${propertyTestedFacts(o)}${o.carried ? ", carried" : ""})`;
 }
 
 function outsideScopeLine(item) {

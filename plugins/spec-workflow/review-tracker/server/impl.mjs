@@ -40,7 +40,7 @@ import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
-import { evidenceByClass, assumptionsExport } from "./evidence-report.mjs";
+import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
@@ -12421,7 +12421,7 @@ export function registerImplTools(tools, H) {
         if (!obs.length) md.push("none");
         else {
           for (const o of obs) {
-            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"})${o.reason ? ` — ${o.reason}` : ""}`);
+            md.push(`- ${o.id}: ${o.status} (evidence class: ${o.evidence_class ?? "none"}, revision: ${o.revision ?? "-"}${propertyTestedFacts(o)})${o.reason ? ` — ${o.reason}` : ""}`);
           }
         }
       }
