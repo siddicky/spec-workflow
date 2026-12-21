@@ -99,13 +99,14 @@ test("P-6.3 every plugin manifest, the marketplace entry and SERVER_VERSION agre
 
 const PACKAGE_FILES = new Set(["package.json", "package-lock.json"]);
 
-function packageFiles(root) {
+function packageFiles(root, { includeNodeModules = false } = {}) {
   const found = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === ".git") continue;
+        if (entry.name === ".git") continue;
+        if (entry.name === "node_modules" && !includeNodeModules) continue;
         if (fs.existsSync(path.join(abs, ".git"))) continue;
         walk(abs);
       } else if (entry.isFile() && PACKAGE_FILES.has(entry.name)) {
@@ -130,8 +131,12 @@ test("P-6.2 the package.json and package-lock.json files outside node_modules ar
   for (const rel of files) assert.equal(sha256(path.join(REPO, rel)), BASE_PACKAGE_FILES[rel], `${rel} sha256`);
 });
 
-test("P-6.4 no package.json or package-lock.json mentions rattle in any case", () => {
-  const files = packageFiles(REPO);
-  assert.ok(files.length > 0, "the walk found the package files");
+test("P-6.4 no package.json or package-lock.json anywhere in the repo, node_modules included, mentions rattle in any case", () => {
+  const files = packageFiles(REPO, { includeNodeModules: true });
+  for (const rel of Object.keys(BASE_PACKAGE_FILES)) assert.ok(files.includes(rel), `the walk covers ${rel}`);
+  assert.ok(
+    files.some((rel) => rel.startsWith("plugins/spec-workflow/review-tracker/server/node_modules/")),
+    "the walk covers the vendored manifests under review-tracker/server/node_modules",
+  );
   for (const rel of files) assert.doesNotMatch(fs.readFileSync(path.join(REPO, rel), "utf8"), /rattle/i, rel);
 });
