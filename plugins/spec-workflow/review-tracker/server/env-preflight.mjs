@@ -3,6 +3,7 @@
 // [{kind, item, ok, detail}]. It stops at no failure.
 //
 //   secret_file  each secret file copied from the operator's checkout into the worktree (a missing one: its path only)
+//   host_mount   each of the recipe's opt-in host mounts: its source is present
 //   setup_cmd    each setup command, run in the worktree with the request's path_env
 //   tool         each tool's argv, run in the worktree after setup; exit 0 required
 //   deployment   one deployment of the approved recipe (a workspace: PD-7's union, started once for the request) on the
@@ -306,6 +307,12 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
       }
     }
 
+    // (c2) the opt-in host mounts: each source present (the deployment below refuses a missing one)
+    const hostMounts = trees.flatMap((t) => (approved[t.alias].host_mounts ?? []).map((m) => ({ ...m, alias: t.alias })));
+    for (const m of hostMounts) {
+      const present = fs.existsSync(m.real);
+      environment.push(item("host_mount", `${m.service}:${m.target}`, present, present ? `${m.kind} mounted read-only from ${m.real}` : `missing: ${m.real}`, label(m.alias)));
+    }
     // (d) one deployment of the approved recipe on the base commit; a workspace's is PD-7's union, started once
     if (trees.length === aliases.length) {
       let model;
@@ -339,7 +346,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         try {
           const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));
           const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256,
-            setup: Object.fromEntries(trees.map((t) => [t.rel, { setup_cmds: approved[t.alias].recipe.setup_cmds ?? [], secret_files: t.secrets }])), path_env: pathEnv } });
+            setup: Object.fromEntries(trees.map((t) => [t.rel, { setup_cmds: approved[t.alias].recipe.setup_cmds ?? [], secret_files: t.secrets }])), path_env: pathEnv,
+            host_mounts: trees.flatMap((t) => approved[t.alias].host_mounts ?? []) } });
           deploymentId = started.deployment_id;
           environment.push(startedItem(trial, aliases, base));
           rows = (await store.status(runId, deploymentId)).services ?? [];
@@ -398,5 +406,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
     if (!failed) fs.rmSync(logs, { recursive: true, force: true });
     timings.cleanup_ms = Math.round(performance.now() - cleanupStarted);
   }
-  return { ok: environment.every((e) => e.ok), environment, base, recipes, timings: { ...timings, total_ms: Math.round(performance.now() - startedAt) }, ...(warnings.length ? { warnings } : {}), ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
+  // where each repo's host mounts resolved for this run (--approve records an approval of exactly these)
+  const mounting = aliases.filter((alias) => approved[alias].host_mounts);
+  const host_mounts = Object.fromEntries(mounting.map((alias) => [alias, approved[alias].host_mounts]));
+  return { ok: environment.every((e) => e.ok), environment, base, recipes, ...(mounting.length ? { host_mounts } : {}), timings: { ...timings, total_ms: Math.round(performance.now() - startedAt) }, ...(warnings.length ? { warnings } : {}), ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
 }

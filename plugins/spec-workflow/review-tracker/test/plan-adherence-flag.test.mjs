@@ -96,8 +96,8 @@ test("a build without plan_adherence, or with false, reports false everywhere, s
   }
 });
 
-test("list_runs advertises the plan_adherence capability on server 1.38.1", () => {
+test("list_runs advertises the plan_adherence capability on server 1.39.0", () => {
   const listed = d.call("list_runs", {});
-  assert.equal(listed.server_version, "1.38.1");
+  assert.equal(listed.server_version, "1.39.0");
   assert.ok(listed.capabilities.includes("plan_adherence"));
 });

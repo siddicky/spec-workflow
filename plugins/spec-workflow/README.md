@@ -17,6 +17,13 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.39.0 — opt-in host mounts in the environment recipe (review-tracker 1.39.0)
+
+- **`host_mounts`.** `.spec-ralph/environment.json` can bind a host directory or file (`binds`) or one of its `secret_files` (`secrets`) read-only into a named service. Without the key nothing changes. The mounts reach every deployment of the recipe, lanes included.
+- **Approval.** The approval records where each path resolved; a source that resolves elsewhere needs a new approval. `check-environment.mjs --approve` also needs `--allow-host-mounts`. The hash covers the declaration, not the mounted contents.
+- **Redaction.** A mounted secret file is masked as a whole and by each JSON string value of 8 or more characters. This is best-effort.
+- **Import.** `import-environment.mjs` does not import a recipe with `host_mounts`.
+
 ## 0.38.1 — Opus 5.6 and Sonnet 5.6 defaults, Gemini Helium (review-tracker 1.38.1)
 
 - **Claude defaults.** `server/models.json` now uses `claude-sonnet-5-6` for the build executor, the Claude gate lane, and the Claude defaults of the visual, PR-review and deep-dive stages, and `claude-opus-5-6` for the executor advisor and the unattended decider. Effort settings are unchanged. The Sonnet 5.6 guidance text is copied from Sonnet 5.5 and has not been calibrated on 5.6.

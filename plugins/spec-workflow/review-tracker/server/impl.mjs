@@ -2887,7 +2887,7 @@ export function registerImplTools(tools, H) {
     const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
     if (decision.source === "discover") return legacy(changed_files);
     const environment = decision.environment;
-    return H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, path_env: owner.path_env ?? s.path_env } });
+    return H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
   };
   // Each repo's paths changed from the build's base to the target's head, by the repo's alias in the target.
   const deploymentChangedFiles = async (s, target) => {

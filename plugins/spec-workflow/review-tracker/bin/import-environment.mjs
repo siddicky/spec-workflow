@@ -559,6 +559,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   }
 
   // 4. replace only the string literal of the single top-level base_branch
+  // a host mount's path means something else beside another checkout, and opting in is per checkout
+  if (parsedSource !== null && typeof parsedSource === "object" && Object.hasOwn(parsedSource, "host_mounts")) {
+    return refuse("the source recipe has host_mounts, which are not imported; create the recipe with /spec-environment in the target");
+  }
   const found = findTopLevelBaseBranch(text);
   if (found.problem) return refuse(found.problem);
   if (found.keys.length === 0) return refuse("the source recipe has no top-level base_branch");

@@ -15,7 +15,8 @@
 //       and preflight_impl_run passes.
 //   ... --trial --expect ... --approve
 //       After a trial in which every item passed, records the approval of exactly the hash the trial loaded, for every repo
-//       of the request or none. This is the only way through this script to an approval: no trial pass, no approval.
+//       of the request or none. This is the only way through this script to an approval: no trial pass, no approval. A recipe
+//       with `host_mounts` also needs --allow-host-mounts, the operator's explicit opt-in to what those paths expose.
 //
 // With a linked git worktree as <repo> the recipe of its main checkout is used (recipeRoot).
 // Exit: 0 nothing wrong (and, with --approve, approved), 1 a problem or a failed trial, 2 usage error.
@@ -25,9 +26,9 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
-  approvedRecipe, loadRecipe, mergedCompose, recipePath, recipeRoot, recipeTracked, recordApproval, excludeRecipeDir, stateDirFor, readImportRecord,
+  approvedRecipe, loadRecipe, mergedCompose, recipePath, recipeRoot, recipeTracked, recordApproval, excludeRecipeDir, stateDirFor, readImportRecord, hostMountWarnings,
 } from "../server/environment.mjs";
-import { resolveComposeModel, snapshot } from "../server/orbstack.mjs";
+import { resolveComposeModel, snapshot, mountHostMounts } from "../server/orbstack.mjs";
 import { runEnvironmentPreflight } from "../server/env-preflight.mjs";
 import * as WS from "../server/workspace.mjs";
 
@@ -36,7 +37,7 @@ const real = (p) => { try { return fs.realpathSync(p); } catch { return path.res
 const tail = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
 
 function parseArgs(argv) {
-  const out = { repos: [], workspace: null, trial: false, approve: false, expect: [], pathEnv: null, problems: [] };
+  const out = { repos: [], workspace: null, trial: false, approve: false, allowHostMounts: false, expect: [], pathEnv: null, problems: [] };
   const value = (i, flag) => {
     if (i + 1 >= argv.length) { out.problems.push(`${flag} needs a value`); return null; }
     return argv[i + 1];
@@ -45,6 +46,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--trial") out.trial = true;
     else if (a === "--approve") out.approve = true;
+    else if (a === "--allow-host-mounts") out.allowHostMounts = true;
     else if (a === "--workspace") { const v = value(i, a); i++; if (v !== null) out.workspace = v; }
     else if (a === "--path-env") { const v = value(i, a); i++; if (v !== null) out.pathEnv = v; }
     else if (a === "--expect") { const v = value(i, a); i++; if (v !== null) out.expect.push(...v.split(",").map((s) => s.trim()).filter(Boolean)); }
@@ -130,8 +132,10 @@ export async function staticCheck({ repos, workspaceRoot, stateDir, forApproval 
       sha8: loaded.sha256 ? loaded.sha256.slice(0, 8) : null,
       approved: state.approved === true,
       problems: [...loaded.problems],
-      warnings: [],
+      warnings: hostMountWarnings(loaded.host_mounts),
+      ...(loaded.host_mounts ? { host_mounts: loaded.host_mounts.map(({ kind, service, target, source, real: resolved }) => ({ kind, service, target, source, real: resolved })) } : {}),
     };
+    if (loaded.exists && !loaded.problems.length && state.reason === "host-mount-moved") entry.warnings.push(state.detail);
     const imported = readImportRecord(stateDir, repo);
     if (imported) {
       entry.import = {
@@ -192,6 +196,11 @@ export async function staticCheck({ repos, workspaceRoot, stateDir, forApproval 
           for (const alias of aliases) report[alias].problems.push(`a deployment would refuse this recipe: ${tail(e.message)}`);
           return;
         }
+        try {
+          mountHostMounts(resolved.model, aliases.flatMap((alias) => loadedBy[alias].host_mounts ?? []));
+        } catch (e) {
+          for (const alias of aliases) report[alias].problems.push(`a deployment would refuse this recipe: ${tail(e.message)}`);
+        }
         for (const name of listed) {
           const service = resolved.model.services?.[name];
           if (!service?.build && !bindsSnapshot(service)) {
@@ -231,7 +240,7 @@ export async function checkEnvironment({ argv, stdout, stderr, env }) {
   const args = parseArgs(argv);
   if (args.problems.length) {
     for (const p of args.problems) err(`check-environment: ${p}`);
-    err("usage: check-environment.mjs <repo>... [--workspace <root>] [--trial --expect <sha8> [--approve] [--path-env <PATH>]]");
+    err("usage: check-environment.mjs <repo>... [--workspace <root>] [--trial --expect <sha8> [--approve [--allow-host-mounts]] [--path-env <PATH>]]");
     return 2;
   }
   const target = targetOf(args);
@@ -249,6 +258,10 @@ export async function checkEnvironment({ argv, stdout, stderr, env }) {
   if (!checked.ok) return out({ ...result, trial: "not run: the static check found problems" }, 1);
   const mismatch = expectProblems(args, repos, checked.repos);
   if (mismatch.length) return out({ ...result, ok: false, trial: "not run", problems: mismatch }, 1);
+  const mounting = Object.keys(repos).sort().filter((alias) => checked.repos[alias].host_mounts);
+  if (args.approve && mounting.length && !args.allowHostMounts) {
+    return out({ ...result, ok: false, trial: "not run", problems: [`the recipe of ${mounting.join(", ")} has host_mounts; approving it needs --allow-host-mounts, passed only after the operator agreed to the warnings above`] }, 1);
+  }
 
   const preflight = await runEnvironmentPreflight({
     repos, pathEnv: args.pathEnv ?? env.PATH ?? process.env.PATH, stateDir, workspaceRoot, mode: "trial",
@@ -264,7 +277,7 @@ export async function checkEnvironment({ argv, stdout, stderr, env }) {
   const approved = [];
   try {
     for (const alias of Object.keys(repos).sort()) {
-      recordApproval(stateDir, repos[alias], preflight.recipes[alias]);
+      recordApproval(stateDir, repos[alias], preflight.recipes[alias], preflight.host_mounts?.[alias] ?? []);
       excludeRecipeDir(recipeRoot(repos[alias]));
       approved.push(alias);
     }

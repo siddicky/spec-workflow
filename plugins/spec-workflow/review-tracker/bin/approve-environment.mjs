@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadRecipe, recordApproval, stateDirFor, excludeRecipeDir, RECIPE_DIR } from "../server/environment.mjs";
+import { loadRecipe, recordApproval, stateDirFor, excludeRecipeDir, hostMountWarnings, RECIPE_DIR } from "../server/environment.mjs";
 
 export { stateDirFor };
 
@@ -82,6 +82,10 @@ export async function approveEnvironment({ argv, stdin, stdout, stderr, env }) {
   say("Secret files:");
   for (const f of recipe.secret_files ?? []) say(`  ${f}`);
   if (!(recipe.secret_files ?? []).length) say("  (none)");
+  if (loaded.host_mounts) {
+    say("WARNING, host mounts:");
+    for (const line of hostMountWarnings(loaded.host_mounts)) say(`  ${line}`);
+  }
   say(`SHA-256: ${sha256}`);
   if (!stdin.isTTY) {
     err("approve-environment: standard input is not a terminal; an approval must be typed by the operator");
@@ -95,7 +99,7 @@ export async function approveEnvironment({ argv, stdin, stdout, stderr, env }) {
   }
   let record;
   try {
-    record = recordApproval(stateDirFor(env), repo, sha256);
+    record = recordApproval(stateDirFor(env), repo, sha256, loaded.host_mounts ?? []);
   } catch (e) {
     err(`approve-environment: ${e.message}`);
     return 1;
