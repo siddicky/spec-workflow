@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, mergedCompose, MOUNTED_SECRET_LIMIT } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
 import { classifyRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
 import { gitAbsent, GIT_ABSENT_REASON, COMPARATOR_VERSION } from "../bin/check-delta.mjs";
@@ -518,6 +518,38 @@ function mountChangedFiles(model, dir, lists, owners) {
   return { files, model: withMounts };
 }
 
+// The recipe's opt-in host mounts (environment.mjs), added like the changed-files mount above: after the model was
+// validated, so neither the recipe's Compose model nor validateRecipe ever names a path outside the snapshot, and the
+// approved hash and recipe_digest are unchanged. Always read-only, and Docker never creates a missing source.
+export function mountHostMounts(model, mounts = []) {
+  if (!mounts.length) return model;
+  const out = structuredClone(model);
+  // compose.json is interpolated when Compose reads it, so a literal "$" is doubled
+  const literal = (value) => value.replaceAll("$", () => "$$");
+  for (const { service: name, target, real } of mounts) {
+    if (!Object.hasOwn(out.services ?? {}, name)) throw new Error(`host mount names service ${name}, which the Compose model does not define`);
+    const service = out.services[name];
+    const taken = [
+      ...(service.volumes ?? []).map((v) => v?.target),
+      ...[service.tmpfs ?? []].flat().map((t) => String(t).split(":")[0]),
+      ...["secrets", "configs"].flatMap((kind) => (service[kind] ?? []).map((e) => (e?.target && kind === "secrets" && !e.target.startsWith("/") ? `/run/secrets/${e.target}` : e?.target))),
+    ];
+    if (taken.includes(literal(target))) throw new Error(`host mount target ${target} is already mounted in service ${name}`);
+    service.volumes = [...(service.volumes ?? []), { type: "bind", source: literal(real), target: literal(target), read_only: true, bind: { create_host_path: false } }];
+  }
+  return out;
+}
+
+// read again at start: each source must exist and resolve where it did when the recipe was read and checked
+function assertHostMounts(mounts) {
+  for (const m of mounts) {
+    let real = null;
+    try { real = fs.realpathSync.native(m.path); } catch { /* gone */ }
+    if (real !== m.real) throw new Error(`host mount ${m.source} ${real === null ? "does not exist" : "resolves somewhere else now"}`);
+    if (m.kind === "secret" && fs.statSync(real).size > MOUNTED_SECRET_LIMIT) throw new Error(`host mount ${m.source} is too large to redact`);
+  }
+}
+
 export const ONLY_SOURCE = "an inline recipe and a compose_file are not accepted here: the approved environment recipe is the only source of the deployment";
 
 // The hash of the environment a deployment was started from: a repo's own recipe hash, or, for a workspace, the SHA-256 of the
@@ -543,11 +575,14 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   // each repo's approved setup commands and secret files, by its directory in the snapshot: what a deployment's snapshot runs
   // once in a clean tree to give it the recipe's setup output (copySetupOutput)
   const setup = Object.fromEntries(found.map((e) => [e.rel ?? ".", { setup_cmds: e.recipe.setup_cmds ?? [], secret_files: e.secret_files ?? [] }]));
-  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos, setup };
+  // each repo's opt-in host mounts (service names are unique across the repos of a union)
+  const mounts = found.flatMap((e) => e.host_mounts ?? []);
+  const host = mounts.length ? { host_mounts: mounts } : {};
+  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos, setup, ...host };
   const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
   // the same problems preflight reports; at least one repo is approved, so this is a refusal, never a fallback
   if (merged.problems.length) return { approved: false, reason: "union", detail: `the approved recipes of the workspace repos do not merge: ${merged.problems.join("; ")}`, anyApproved: true };
-  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos, setup };
+  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos, setup, ...host };
 }
 
 // The answer for a target where some repo's recipe is not approved. anyApproved says whether any repo of the target has an
@@ -708,6 +743,14 @@ function maskValues(text, values, replace) {
   const source = String(text ?? "");
   const spans = [];
   for (const value of new Set(values)) {
+    // the values of a mounted secret file (mountedSecretValues): hundreds of them, found in one pass over the text
+    if (value?.prefixes) {
+      for (let at = 0; at + LEAF_MIN <= source.length; at++) {
+        const forms = value.prefixes.get(source.slice(at, at + LEAF_MIN));
+        if (forms) for (const form of forms) if (source.startsWith(form, at)) spans.push([at, at + form.length]);
+      }
+      continue;
+    }
     if (typeof value !== "string" || !value) continue;
     const pattern = valuePattern(value);
     for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
@@ -756,6 +799,48 @@ function withSecretFiles(model, projectDir) {
   return { ...model, [SECRET_FILE_VALUES]: values };
 }
 
+const LEAF_MIN = 8;
+// The values of one host-mounted secret file: its whole text and, when it is JSON, every string value of LEAF_MIN
+// characters or more (a browser state's cookie and storage values, also inside a stored JSON string), so that a value
+// printed alone is masked too. They are matched as written, as JSON writes them and percent-encoded, through an index by
+// their first LEAF_MIN characters: a pattern per value (valuePattern) costs seconds per check for a real browser state.
+// A value the program transforms in any other way before printing it is not covered.
+function mountedSecretValues(file) {
+  let text;
+  try {
+    if (fs.statSync(file).size > MOUNTED_SECRET_LIMIT) return [];
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const found = new Set([text, text.replace(/\r?\n$/, ""), text.trim()]);
+  const parsed = (value) => { try { return JSON.parse(value); } catch { return undefined; } };
+  const pending = [parsed(text)];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node !== null && typeof node === "object") for (const child of Object.values(node)) pending.push(child);
+    else if (typeof node === "string" && node.length >= LEAF_MIN) {
+      found.add(node);
+      if (/^\s*[[{]/.test(node)) pending.push(parsed(node));
+    }
+  }
+  const prefixes = new Map();
+  const short = [];
+  for (const value of found) {
+    if (value.length < LEAF_MIN) { if (value) short.push(value); continue; }
+    const forms = [value, JSON.stringify(value).slice(1, -1)];
+    try { forms.push(encodeURIComponent(value)); } catch { /* a lone surrogate has no percent form */ }
+    for (const form of new Set(forms)) {
+      const key = form.slice(0, LEAF_MIN);
+      prefixes.set(key, [...(prefixes.get(key) ?? []), form]);
+    }
+  }
+  return [...short, { prefixes }];
+}
+// `model` (from withSecretFiles) with further secret values added
+const withValues = (model, values) => (model && values.length ? { ...model, [SECRET_FILE_VALUES]: [...(model[SECRET_FILE_VALUES] ?? []), ...values] } : model);
+const mountedValues = (mounts) => (mounts ?? []).filter((m) => m.kind === "secret").flatMap((m) => mountedSecretValues(m.real));
+
 // The secret set of host runs in `repos` (directories), as one model for `signatureDisplay`: each repo's recipe Compose
 // model as `compose config` resolves it (the model a deployment of that recipe starts from; the recipe's own model when
 // Docker cannot resolve it), with the contents of its Compose secret files and of the recipe's `secret_files`.
@@ -779,6 +864,7 @@ export async function hostSecretModel(repos) {
     values.push(...resolved[SECRET_FILE_VALUES]);
     const listed = withSecretFiles({ secrets: Object.fromEntries((Array.isArray(recipe?.secret_files) ? recipe.secret_files : []).map((file, k) => [k, { file }])) }, dir);
     values.push(...listed[SECRET_FILE_VALUES]);
+    try { values.push(...mountedValues(loadRecipe(dir).host_mounts)); } catch {}
   }
   return { services, [SECRET_FILE_VALUES]: values };
 }
@@ -1005,7 +1091,15 @@ export function deploymentStore(stateDir) {
     err.nextAction = [{ tool: "start_deployment", args: { run_id: run } }];
     throw err;
   };
-  const composeModel = (dir) => { try { return withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")); } catch { return null; } };
+  // The values of a deployment's mounted secrets as they were at its start: a file replaced by rename leaves the old
+  // bytes in the container, so both the old and the current values are masked. Kept in memory only.
+  const startValues = new Map();
+  const secretMountValues = (dir) => {
+    let mounts = [];
+    try { mounts = json(path.join(dir, "deployment.json")).host_mounts ?? []; } catch {}
+    return [...(startValues.get(dir) ?? []), ...mountedValues(mounts)];
+  };
+  const composeModel = (dir) => { try { return withValues(withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")), secretMountValues(dir)); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
@@ -1146,6 +1240,14 @@ export function deploymentStore(stateDir) {
       const projectDir = recipe !== undefined ? root : path.dirname(file);
       const { model, normalized } = await resolveComposeModel({ root, file, projectDir, project: info.project, listed: approved?.services ?? [] });
       const mounted = mountChangedFiles(model, dir, changed_files, approved?.service_repos);
+      const hostMounts = approved?.host_mounts ?? [];
+      if (hostMounts.length) {
+        assertHostMounts(hostMounts);
+        mounted.model = mountHostMounts(mounted.model, hostMounts);
+        info.host_mounts = hostMounts.map(({ kind, service, target, source, real }) => ({ kind, service, target, source, real }));
+        startValues.set(dir, mountedValues(hostMounts));
+      }
+      const masked = () => withValues(withSecretFiles(model, projectDir), startValues.get(dir) ?? []);
       // shared, content-addressed images for the services that build (only the compose.json model carries the tags)
       const imageTags = await driveAsync(planImagesSteps(mounted.model, root));
       fs.writeFileSync(path.join(dir, "compose.json"), JSON.stringify(mounted.model) + "\n", { mode: 0o600 });
@@ -1167,8 +1269,8 @@ export function deploymentStore(stateDir) {
         // an image that was there at the check and is gone now (another tracker's cleanup) is rebuilt once
         let gone = false;
         if (!building) for (const tag of present) if (!(await imageExists(tag))) gone = true;
-        if (!gone) throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir));
-        await up(true).catch((again) => { throw dockerError("Compose up failed or readiness timed out", again, withSecretFiles(model, projectDir)); });
+        if (!gone) throw dockerError("Compose up failed or readiness timed out", err, masked());
+        await up(true).catch((again) => { throw dockerError("Compose up failed or readiness timed out", again, masked()); });
       }
       if (Object.keys(imageTags).length) {
         touchImages(Object.values(imageTags));

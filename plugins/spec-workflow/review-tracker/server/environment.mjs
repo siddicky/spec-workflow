@@ -15,7 +15,7 @@ import { nativePath, readIfExists } from "./native-fs.mjs";
 export const RECIPE_DIR = ".spec-ralph";
 export const RECIPE_FILE = "environment.json";
 export const RECIPE_VERSION = 1;
-const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services", "tools", "secret_files"];
+const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services", "tools", "secret_files", "host_mounts"];
 
 // The state directory: the launcher's rule (bin/review-tracker.sh). The server and the approval command both read it
 // here, so a server run directly and the command look in the same place.
@@ -370,6 +370,123 @@ export function secretFilesOf(recipe) {
   return out;
 }
 
+// ---- opt-in host mounts
+
+// `host_mounts` is the one way a recipe reaches past the snapshot: { binds: [{source, service, target}], secrets: [{file,
+// service, target}] }. The tracker binds each declared path read-only into its service after the Compose model was
+// validated (orbstack.mjs mountHostMounts); the Compose model itself may still name neither kind of path.
+const MOUNT_KEYS = { binds: ["source", "service", "target"], secrets: ["file", "service", "target"] };
+// the tracker's own mounts live here (orbstack.mjs CHANGED_FILES_TARGET)
+const RESERVED_TARGET = "/spec-ralph";
+// a mounted secret file over this size cannot be redacted (orbstack.mjs mountedSecretValues), so it is refused
+export const MOUNTED_SECRET_LIMIT = 4 * 1024 * 1024;
+
+const within = (dir, p) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+const realOrSelf = (p) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+
+// the container paths a service of the recipe's own model already mounts
+function modelTargets(service) {
+  const list = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]);
+  const clean = (t) => (typeof t === "string" ? path.posix.normalize(t).replace(/(.)\/+$/, "$1") : null);
+  const out = list(getOwn(service, "volumes")).map((v) => {
+    if (typeof v !== "string") return clean(getOwn(v, "target"));
+    const parts = v.split(":");
+    return clean(parts.length > 1 ? parts[1] : parts[0]);
+  });
+  for (const t of list(getOwn(service, "tmpfs"))) out.push(typeof t === "string" ? clean(t.split(":")[0]) : null);
+  return new Set(out.filter(Boolean));
+}
+
+// why a resolved bind source may not be mounted, or null. `repo` is the checkout: its files reach a container through the
+// snapshot (or `secrets`), so a bind may neither lie in it nor hold it (an ignored .env would ride along).
+function bindRefusal(real, repo) {
+  const home = realOrSelf(os.homedir());
+  if (within(repo, real)) return "is inside the repo (repo files reach a container through the snapshot; a secret file uses host_mounts.secrets)";
+  if (within(real, repo)) return "holds the repo";
+  if (within(real, home)) return "is, or holds, the home directory";
+  let state = null;
+  try { state = stateDirFor(); } catch { /* no state dir to protect */ }
+  if (state && (within(state, real) || within(real, state))) return "overlaps the tracker's state directory";
+  for (const dir of ["/var/run", "/run", path.join(home, ".orbstack"), path.join(home, ".docker")].map(realOrSelf)) {
+    if (within(dir, real) || within(real, dir)) return `overlaps ${dir}, which holds the container engine's sockets`;
+  }
+  return null;
+}
+
+// -> { problems, mounts: [{kind: "bind"|"secret", service, target, source, path, real}] }. `source` is the path as
+// declared, `path` the absolute path it names (spelled, not normalised, so the OS resolves it) and `real` where that is now.
+function resolveHostMounts(root, recipe) {
+  const problems = [];
+  const mounts = [];
+  if (!isObject(recipe) || recipe.host_mounts === undefined) return { problems, mounts };
+  const declared = recipe.host_mounts;
+  if (!isObject(declared) || Object.keys(declared).some((k) => !hasOwn(MOUNT_KEYS, k)) || Object.values(declared).some((v) => !Array.isArray(v))) {
+    return { problems: ["host_mounts must be {binds: [{source, service, target}], secrets: [{file, service, target}]}"], mounts };
+  }
+  const repo = realOrSelf(root);
+  const services = getOwn(recipe.compose, "services");
+  const secretFiles = secretFilesOf(recipe);
+  const taken = new Set();
+  for (const [group, keys] of Object.entries(MOUNT_KEYS)) {
+    for (const [i, entry] of (getOwn(declared, group) ?? []).entries()) {
+      const what = `host_mounts.${group} entry ${i}`;
+      const bad = (why) => problems.push(`${what} ${why}`);
+      const plain = (v) => nonEmptyString(v) && !/[\u0000-\u001f\u007f]/.test(v);
+      if (!isObject(entry) || Object.keys(entry).some((k) => !keys.includes(k)) || !keys.every((k) => plain(getOwn(entry, k)))) {
+        bad(`must hold exactly ${keys.join(", ")} as non-empty strings (every host mount is read-only)`);
+        continue;
+      }
+      const { service, target } = entry;
+      if (!hasOwn(services, service)) { bad(`names service ${service}, which the Compose model does not define`); continue; }
+      if (!target.startsWith("/") || target === "/" || path.posix.normalize(target) !== target || target.endsWith("/")) { bad(`target ${target} must be a normalised absolute container path below /`); continue; }
+      if (within(RESERVED_TARGET, target)) { bad(`target ${target} is under ${RESERVED_TARGET}, which the tracker uses`); continue; }
+      const key = JSON.stringify([service, target]);
+      if (taken.has(key) || modelTargets(services[service]).has(target)) { bad(`target ${target} is already mounted in service ${service}`); continue; }
+      taken.add(key);
+      let source, abs, real, stat = null;
+      if (group === "binds") {
+        source = entry.source;
+        if (source.startsWith("~")) { bad(`source ${source} starts with ~; write a path relative to the repo or an absolute path`); continue; }
+        // never path.resolve on it: a ".." after a symlink would collapse lexically, naming another directory than the OS does
+        abs = path.isAbsolute(source) ? source : `${repo}${path.sep}${source}`;
+        try {
+          real = fs.realpathSync.native(abs);
+          stat = fs.statSync(real);
+        } catch { bad(`source ${source} does not exist`); continue; }
+        if (!stat.isDirectory() && !stat.isFile()) { bad(`source ${source} is not a regular file or a directory`); continue; }
+        const why = bindRefusal(real, repo);
+        if (why) { bad(`source ${source} ${why}`); continue; }
+      } else {
+        source = normalizeRelPath(entry.file, "file").value;
+        if (!secretFiles.includes(source)) { bad(`file ${entry.file} must also be listed in secret_files`); continue; }
+        abs = path.join(repo, source);
+        real = abs;
+        try {
+          real = fs.realpathSync.native(abs);
+          stat = fs.statSync(real);
+        } catch { /* a missing file is reported by the preflight and refuses a deployment */ }
+        if (stat && !stat.isFile()) { bad(`file ${entry.file} is not a regular file`); continue; }
+        if (stat && stat.size > MOUNTED_SECRET_LIMIT) { bad(`file ${entry.file} is over ${MOUNTED_SECRET_LIMIT} bytes, too large to redact`); continue; }
+      }
+      mounts.push({ kind: group === "binds" ? "bind" : "secret", service, target, source, path: abs, real });
+    }
+  }
+  return { problems, mounts };
+}
+
+// What an approval pins beside the recipe's hash: where each declared path resolved. The hash covers the declaration only.
+const pinnedMounts = (mounts = []) => mounts.map(({ kind, service, target, source, real }) => ({ kind, service, target, source, real }));
+const movedMount = (pinned, mounts = []) => mounts.find((m, i) => pinned?.[i]?.real !== m.real) ?? null;
+
+// The warning every approval surface shows for a recipe with host mounts, one line per mount and then the terms.
+export function hostMountWarnings(mounts = []) {
+  if (!mounts.length) return [];
+  return [
+    ...mounts.map((m) => `host mount (read-only, ${m.kind}): ${m.real} -> ${m.service}:${m.target}`),
+    "every deployment of this recipe (trial, build lanes, merge and gate, PR review) can read the host mounts above, and the code in it (a PR review runs the PR author's code) can send them over the network; the approval covers the declaration and where each path resolves, not the contents, which can change later; redaction of a mounted secret file is best-effort (whole text and JSON string values of 8 or more characters)",
+  ];
+}
+
 // the recipe's problems, for already-parsed JSON; root is the repo checkout (secret files are checked against it)
 function validate(root, recipe) {
   if (!isObject(recipe)) return ["the recipe must be a JSON object"];
@@ -439,10 +556,12 @@ export function loadRecipe(repo) {
     return { path: file, root, exists: true, recipe: null, sha256: hash, problems: [`the recipe is not valid JSON: ${e.message}`], secret_files: [] };
   }
   const problems = validate(root, recipe);
+  const hostMounts = resolveHostMounts(root, recipe);
+  problems.push(...hostMounts.problems);
   const secret_files = secretFilesOf(recipe);
   // a valid recipe is handed on with its secret_files already canonical, so no consumer sees the spelling as written
   if (!problems.length && isObject(recipe) && Array.isArray(recipe.secret_files)) recipe.secret_files = secret_files;
-  return { path: file, root, exists: true, recipe, sha256: hash, problems, secret_files };
+  return { path: file, root, exists: true, recipe, sha256: hash, problems, secret_files, ...(!problems.length && hostMounts.mounts.length ? { host_mounts: hostMounts.mounts } : {}) };
 }
 
 // ---- approval record (PD-3)
@@ -590,7 +709,7 @@ export function readApprovalRecord(stateDir, repo, opts) {
 }
 
 // -> { approved: true, recipe, sha256, path } or { approved: false, reason, detail, problems? }
-// reason: "no-file" | "invalid" | "no-record" | "hash-differs"
+// reason: "no-file" | "invalid" | "no-record" | "hash-differs" | "host-mount-moved"
 export function approvedRecipe(stateDir, repo) {
   const loaded = loadRecipe(repo);
   if (!loaded.exists) return { approved: false, reason: "no-file", detail: loaded.problems[0], problems: loaded.problems };
@@ -602,19 +721,27 @@ export function approvedRecipe(stateDir, repo) {
   if (record.sha256 !== loaded.sha256) {
     return { approved: false, reason: "hash-differs", detail: "the recipe changed since it was approved; the operator runs bin/approve-environment.mjs again" };
   }
-  return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
+  const moved = movedMount(record.host_mounts, loaded.host_mounts);
+  if (moved) {
+    return { approved: false, reason: "host-mount-moved", detail: `host mount ${moved.source} no longer resolves where it did when the recipe was approved (now ${moved.real}); the operator approves the recipe again` };
+  }
+  return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files, ...(loaded.host_mounts ? { host_mounts: loaded.host_mounts } : {}) };
 }
 
 // Called only by bin/approve-environment.mjs (an operator at a terminal) and bin/check-environment.mjs --trial --approve (after a
 // trial in which every item passed); never by a tracker tool.
-// expectedSha256, when given, is the hash the operator confirmed; the recipe bytes must still hash to it.
-export function recordApproval(stateDir, repo, expectedSha256) {
+// expectedSha256, when given, is the hash the operator confirmed; the recipe bytes must still hash to it. expectedMounts,
+// when given, are the host mounts the operator or the trial saw; each must still resolve to the same place.
+export function recordApproval(stateDir, repo, expectedSha256, expectedMounts) {
   const loaded = loadRecipe(repo);
   if (expectedSha256 !== undefined && loaded.sha256 !== expectedSha256) {
     throw new Error("the recipe changed while it was being approved; nothing was approved");
   }
   if (loaded.problems.length) throw new Error(`cannot approve an invalid recipe: ${loaded.problems.join("; ")}`);
-  const record = { repo: loaded.root, sha256: loaded.sha256, approved_at: new Date().toISOString() };
+  if (expectedMounts !== undefined && JSON.stringify(pinnedMounts(expectedMounts)) !== JSON.stringify(pinnedMounts(loaded.host_mounts))) {
+    throw new Error("a host mount resolved elsewhere while the recipe was being approved; nothing was approved");
+  }
+  const record = { repo: loaded.root, sha256: loaded.sha256, approved_at: new Date().toISOString(), ...(loaded.host_mounts ? { host_mounts: pinnedMounts(loaded.host_mounts) } : {}) };
   writeJson(approvalFile(stateDir, repo), record);
   return record;
 }
@@ -779,7 +906,7 @@ export function trialRecipe(stateDir, repo) {
   const loaded = loadRecipe(repo);
   if (!loaded.exists) return { approved: false, reason: "no-file", detail: loaded.problems[0], problems: loaded.problems };
   if (loaded.problems.length) return { approved: false, reason: "invalid", detail: `the recipe is invalid: ${loaded.problems.join("; ")}`, problems: loaded.problems };
-  return { approved: true, trial: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
+  return { approved: true, trial: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files, ...(loaded.host_mounts ? { host_mounts: loaded.host_mounts } : {}) };
 }
 
 // ---- preflight pass record (PD-4)
