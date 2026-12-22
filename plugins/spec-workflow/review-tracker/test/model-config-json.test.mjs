@@ -71,11 +71,11 @@ test("shipped server/models.json defines RALPLAN top-tier, RALPH workhorses, Ter
     muse: "muse-wonder-1.0",
     grok: "grok-4.7-build-fast",
   });
-  assert.deepEqual(cat.stages.build.executor, { provider: "claude", model: "claude-sonnet-5-5" });
+  assert.deepEqual(cat.stages.build.executor, { provider: "claude", model: "claude-sonnet-5-6" });
   assert.deepEqual(cat.stages.build.attester, { provider: "codex", model: "gpt-6.2-sol" });
   assert.deepEqual(cat.stages.build.visual, { provider: "codex", model: "gpt-6.1-terra" });
   assert.equal(cat.stages.light.model, "gpt-6-luna");
-  assert.equal(advisorModelFor("claude", {}), "claude-opus-5-5");
+  assert.equal(advisorModelFor("claude", {}), "claude-opus-5-6");
   assert.ok(vendorEfforts({}).codex.includes("max"));
   assert.equal(buildEffortMap({}).claude, "high");
   assert.equal(buildEffortMap({}).codex, "medium");
@@ -87,6 +87,9 @@ test("shipped server/models.json defines RALPLAN top-tier, RALPH workhorses, Ter
   assert.deepEqual(resolveModelForEffort("agy", "gemini-4-neon", "xhigh", {}), { model: "gemini-4-neon-xhigh", effort: "xhigh" });
   assert.ok(modelFamilyEffortError("gemini-4-carbon", "xhigh", {}), "carbon rejects xhigh");
   assert.equal(modelFamilyEffortError("gemini-4-neon", "xhigh", {}), null);
+  // agy lists Helium as gemini-helium-<effort>, without the "4" of the other families.
+  assert.equal(normalizeModelFamily("agy", "gemini-helium-high", {}), "gemini-helium");
+  assert.deepEqual(resolveModelForEffort("agy", "gemini-helium", "xhigh", {}), { model: "gemini-helium-xhigh", effort: "xhigh" });
   assert.equal(modelFamilyEffortError("gpt-6.1-terra", "high", {}), null);
 });
 
@@ -280,7 +283,7 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
 
   // 4. Same-vendor claude light preset keeps cross-vendor build attester (codex) while light gate uses claude preset
   const claudeLightCat = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));
-  claudeLightCat.stages.light = { provider: "claude", model: "claude-sonnet-5-5", effort: "high" };
+  claudeLightCat.stages.light = { provider: "claude", model: "claude-sonnet-5-6", effort: "high" };
   const claudeLightPath = path.join(dir, "claude-light-models.json");
   fs.writeFileSync(claudeLightPath, JSON.stringify(claudeLightCat, null, 2));
   process.env.SPEC_WORKFLOW_MODELS = claudeLightPath;
@@ -326,7 +329,7 @@ test("role-specific executor/attester models, visual CODEX_COMPANION_MODEL isola
   const gateSettings = path.join(dir, "gate-settings.json");
   const setRes = spawnSync(
     process.execPath,
-    [path.join(RT, "bin", "spec-settings.mjs"), "set", "ralph-gate", "codex:verify=gpt-6.2-sol,claude-blind:discover=claude-sonnet-5-5"],
+    [path.join(RT, "bin", "spec-settings.mjs"), "set", "ralph-gate", "codex:verify=gpt-6.2-sol,claude-blind:discover=claude-sonnet-5-6"],
     { env: { ...process.env, SPEC_WORKFLOW_SETTINGS: gateSettings }, encoding: "utf8" },
   );
   assert.equal(setRes.status, 0, setRes.stderr);
@@ -452,9 +455,9 @@ test("malformed settings.json does not break companions or decider while resolve
   // 3. resolveModelConfig respects requested provider for light, decider, and visual
   const cleanEnv = { SPEC_WORKFLOW_SETTINGS: path.join(dir, "none.json"), SPEC_WORKFLOW_VISUAL_MODEL: "gpt-custom-terra-9" };
   assert.equal(resolveModelConfig("light", "codex", {}, cleanEnv).model, "gpt-6-luna");
-  assert.equal(resolveModelConfig("light", "claude", {}, cleanEnv).model, "claude-sonnet-5-5");
+  assert.equal(resolveModelConfig("light", "claude", {}, cleanEnv).model, "claude-sonnet-5-6");
   assert.equal(resolveModelConfig("visual", "codex", {}, cleanEnv).model, "gpt-custom-terra-9");
-  assert.equal(resolveModelConfig("visual", "claude", {}, cleanEnv).model, "claude-sonnet-5-5");
+  assert.equal(resolveModelConfig("visual", "claude", {}, cleanEnv).model, "claude-sonnet-5-6");
 
   // 4. validateModelsCatalog requires stages.light, stages.decider, and decider.provider === "claude"
   const noLight = JSON.parse(fs.readFileSync(MODELS_JSON_PATH, "utf8"));

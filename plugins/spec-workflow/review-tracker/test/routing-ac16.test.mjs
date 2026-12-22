@@ -2,7 +2,7 @@
 // routes each reviewing lane on a menu entry between `standard` and `high`; a lane PD-7 keeps fixed, or that the kill switch, a timeout or
 // low confidence leaves on fixed settings, launches today's command; a gate cycle opened with no open task makes no request. Run it through
 // `node test/routing-pins.mjs AC-16`. Expected values are the plan's `## Pins` P-16.1 to P-16.8 and P-1.1's menu, written out here (not read
-// from the router): claude standard claude-sonnet-5-5/high, high claude-opus-5-5/medium; codex gpt-6.2-sol at medium and high. Builds are
+// from the router): claude standard claude-sonnet-5-6/high, high claude-opus-5-6/medium; codex gpt-6.2-sol at medium and high. Builds are
 // created under old rules, as test/routing-ac06.test.mjs does, in their own temporary git repos; the fake stands in for TypeSafe.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -151,14 +151,14 @@ const launch = (cmd) => ({
 });
 const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, env_model: model, env_effort: effort });
 const NONE = allFour(null, null);
-// effort-only routed pairs for default gate_lanes (gpt-6.2-sol and claude-sonnet-5-5) from server/routing-menu.json
+// effort-only routed pairs for default gate_lanes (gpt-6.2-sol and claude-sonnet-5-6) from server/routing-menu.json
 const MENU = {
   codex: { standard: ["gpt-6.2-sol", "medium"], high: ["gpt-6.2-sol", "high"] },
-  claude: { standard: ["claude-sonnet-5-5", "high"], high: ["claude-sonnet-5-5", "xhigh"] },
+  claude: { standard: ["claude-sonnet-5-6", "high"], high: ["claude-sonnet-5-6", "xhigh"] },
 };
 const FIXED_RAN = {
   codex: { vendor: "codex", model: "gpt-6.2-sol", effort: "medium", tier: null },
-  "claude-blind": { vendor: "claude", model: "claude-sonnet-5-5", effort: "high", tier: null },
+  "claude-blind": { vendor: "claude", model: "claude-sonnet-5-6", effort: "high", tier: null },
 };
 
 // the commands of each gate lane of the off build's second gate, and of `variant`'s, assigned in the same order
@@ -249,13 +249,13 @@ test("P-16.4 gate_lanes with an approved model and effort run that pair under ro
   resetRouting();
   const lanes = [
     { lane: "codex", role: "verify", model: "gpt-6.2-sol", effort: "high" },
-    { lane: "claude-blind", role: "discover", model: "claude-sonnet-5-5", effort: "high" },
+    { lane: "claude-blind", role: "discover", model: "claude-sonnet-5-6", effort: "high" },
   ];
   const b = await build("p164", 2, { routing: "off", gate_lanes: lanes });
   const gate = await wave(b, ["T-1"]);
-  assert.deepEqual(F.stateOf(b).gate_lanes.map((g) => [g.lane, g.model, g.effort]), [["codex", "gpt-6.2-sol", "high"], ["claude-blind", "claude-sonnet-5-5", "high"]]);
+  assert.deepEqual(F.stateOf(b).gate_lanes.map((g) => [g.lane, g.model, g.effort]), [["codex", "gpt-6.2-sol", "high"], ["claude-blind", "claude-sonnet-5-6", "high"]]);
   assert.deepEqual(launch(assignLane(b, gate, "codex").command), allFour("gpt-6.2-sol", "high"));
-  assert.deepEqual(launch(assignLane(b, gate, "claude-blind").command), allFour("claude-sonnet-5-5", "high"));
+  assert.deepEqual(launch(assignLane(b, gate, "claude-blind").command), allFour("claude-sonnet-5-6", "high"));
   await assert.rejects(build("p164n", 2, { routing: "off", gate_lanes: [{ lane: "codex", role: "verify", model: "gpt-6.2-sol" }, lanes[1]] }), /codex/);
   await assert.rejects(build("p164d", 2, { routing: "off", gate_lanes: [lanes[0], { lane: "claude-blind", role: "discover", model: "default", effort: "high" }] }), /claude-blind/);
   pinRan(t, "P-16.4");
@@ -266,12 +266,12 @@ test("P-16.5 the default roster with routing off uses models.json models and def
   const b = await build("p165", 2, { routing: "off" });
   assert.deepEqual(
     F.stateOf(b).gate_lanes.map((g) => [g.lane, g.model, g.effort]),
-    [["codex", "gpt-6.2-sol", "medium"], ["claude-blind", "claude-sonnet-5-5", "high"]],
+    [["codex", "gpt-6.2-sol", "medium"], ["claude-blind", "claude-sonnet-5-6", "high"]],
   );
   const gate = await wave(b, ["T-1"]);
   const shape = {
     codex: ["gpt-6.2-sol", "medium", /codex-companion\.mjs$/],
-    "claude-blind": ["claude-sonnet-5-5", "high", /claude-companion\.mjs$/],
+    "claude-blind": ["claude-sonnet-5-6", "high", /claude-companion\.mjs$/],
   };
   for (const lane of lanesOf(gate)) {
     const cmd = assignLane(b, gate, lane).command;

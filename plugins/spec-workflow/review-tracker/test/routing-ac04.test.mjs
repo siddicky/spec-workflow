@@ -109,13 +109,13 @@ test("P-4.1 on a live run the executor launches with the routed model and effort
   assert.deepEqual(d.ran, d.routed);
   assert.deepEqual(d.ran, { vendor: "claude", model: null, effort: "low", tier: "quick" });
   // with an explicit executor_model, routing keeps that model and uses its model-specific effort ladder
-  const bModel = await build("p41m", { routing: "live", executor_model: "claude-sonnet-5-5" });
+  const bModel = await build("p41m", { routing: "live", executor_model: "claude-sonnet-5-6" });
   await call("route_wave", { run_id: bModel.run.run_id, candidates: [{ task_id: "T-1" }] });
   const laneM = await call("assign_lane_iteration", { run_id: bModel.run.run_id, task_id: "T-1" });
-  assert.deepEqual(settings(laneM.command), { "executor-model": "claude-sonnet-5-5", "executor-effort": "medium" });
+  assert.deepEqual(settings(laneM.command), { "executor-model": "claude-sonnet-5-6", "executor-effort": "medium" });
   const [dM] = decisions(bModel, "executor");
   assert.deepEqual(dM.ran, dM.routed);
-  assert.deepEqual(dM.ran, { vendor: "claude", model: "claude-sonnet-5-5", effort: "medium", tier: "quick" });
+  assert.deepEqual(dM.ran, { vendor: "claude", model: "claude-sonnet-5-6", effort: "medium", tier: "quick" });
   pinRan(t, "P-4.1");
 });
 

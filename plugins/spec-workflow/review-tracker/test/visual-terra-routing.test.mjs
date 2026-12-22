@@ -145,7 +145,7 @@ test("visual-parity task executes on codex:gpt-6.1-terra, uses Terra effort ladd
   const att = tools.assign_lane_attest.run({ run_id: created.run_id, lane_id: assigned.lane_id });
   assert.equal(att.attester, "claude");
   assert.match(att.command, /claude-companion\.mjs/);
-  assert.match(att.command, /--model '?claude-sonnet-5-5'?/);
+  assert.match(att.command, /--model '?claude-sonnet-5-6'?/);
 
   // Dynamically paired alternate attester preserves empty-string opt-out (CLAUDE_COMPANION_MODEL="" -> no --model flag)
   const prevClaudeModel = process.env.CLAUDE_COMPANION_MODEL;

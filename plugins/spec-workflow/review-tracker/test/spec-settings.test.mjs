@@ -100,10 +100,10 @@ test("each set round-trips through args and show, each unset removes it, and the
   assert.equal(normalized.ok, true, normalized.error);
   assert.deepEqual(savedArgs(h), { routing: "live", routing_menu: normalized.menu, routing_ceiling: "high" });
 
-  const r4 = run(h, ["set", "effort-tier", "claude-sonnet-5-5:quick=low,high=high"]);
+  const r4 = run(h, ["set", "effort-tier", "claude-sonnet-5-6:quick=low,high=high"]);
   assert.equal(r4.status, 0, r4.stderr);
   const afterTier = savedArgs(h);
-  assert.deepEqual(afterTier.routing_menu.models["claude-sonnet-5-5"], [
+  assert.deepEqual(afterTier.routing_menu.models["claude-sonnet-5-6"], [
     { tier: "quick", effort: "low" },
     { tier: "standard", effort: "high" },
     { tier: "high", effort: "high" },
@@ -246,9 +246,9 @@ test("set effort-tier and stage role presets keep untouched entries and migrate 
     routing: "live",
     routing_menu: {
       claude: [
-        { tier: "quick", model: "claude-sonnet-5-5", effort: "low" },
-        { tier: "standard", model: "claude-sonnet-5-5", effort: "medium" },
-        { tier: "high", model: "claude-sonnet-5-5", effort: "high" },
+        { tier: "quick", model: "claude-sonnet-5-6", effort: "low" },
+        { tier: "standard", model: "claude-sonnet-5-6", effort: "medium" },
+        { tier: "high", model: "claude-sonnet-5-6", effort: "high" },
       ],
       codex: [
         { tier: "quick", model: "gpt-6.2-sol", effort: "low" },

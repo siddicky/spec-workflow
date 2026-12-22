@@ -31,7 +31,7 @@ const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).
 // ---- fixtures: a plan review of demo.plan.md with the approved spec demo.md beside it (PD-11), review_contract_version 0 so a
 // lane returns with `VERDICT: SHIP`. The lanes carry approved settings that differ from every menu entry.
 const CODEX = { lane: "codex", role: "verify", lens: "plan lens", model: "gpt-6.2-astra", effort: "medium" };
-const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-5", effort: "high" };
+const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-6", effort: "high" };
 const LANES = [CODEX, BLIND];
 const SPEC_STAKES = ["- SPEC_STAKES_MARKER a verifier is never weakened", "- a review lane never runs below standard"];
 const SPEC = `# spec\n\n## Stakes\n\n- Never acceptable:\n${SPEC_STAKES.map((l) => `  ${l}`).join("\n")}\n- Routine scale: small\n\n## Non-goals\n\n- nothing\n`;
@@ -138,7 +138,7 @@ const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, en
 const decisionsOf = (r, lane, cycle) => r.decisions().filter((d) => d.lane === lane && d.cycle === cycle && d.fixed !== "aux task" && d.state?.role !== "attest" && d.state?.role !== "propose");
 const lastDecision = (r, lane, cycle) => decisionsOf(r, lane, cycle).at(-1);
 const FIXED_CODEX = allFour("gpt-6.2-astra", "medium");
-const FIXED_BLIND = allFour("claude-opus-5-5", "high");
+const FIXED_BLIND = allFour("claude-opus-5-6", "high");
 const guards = (d) => d.trace.guards.map((g) => g.guard);
 
 // ---- the pins
@@ -172,7 +172,7 @@ test("P-17.1 review lanes with ADOPTED findings awaiting attestation route effor
   const db = lastDecision(r, "claude-blind", 2);
   assert.equal(db.fixed, undefined);
   assert.equal(db.state.awaiting_attestation, 2);
-  assert.deepEqual(launch(blind.value.command), allFour("claude-opus-5-5", "medium"));
+  assert.deepEqual(launch(blind.value.command), allFour("claude-opus-5-6", "medium"));
   pinRan(t, "P-17.1");
 });
 
@@ -205,24 +205,24 @@ test("P-17.2 aux tasks (attest/propose) route effort-only in live/shadow (attest
   assert.ok(guards(sh.added[1]).includes("review floor"));
   assert.equal(sh.added[1].ran.tier, null);
 
-  // live: launches routed effort while keeping configured model claude-opus-5-5
+  // live: launches routed effort while keeping configured model claude-opus-5-6
   const lv = aux("live");
   assert.equal(lv.added.length, 2, "live: one decision per aux assignment");
   assert.equal(lv.attest.requests, 1);
   assert.equal(lv.propose.requests, 1);
   assert.equal(lv.added[0].state.role, "attest");
   assert.equal(lv.added[0].ran.tier, "quick");
-  assert.deepEqual(launch(lv.attest.value.command), allFour("claude-opus-5-5", "low"));
+  assert.deepEqual(launch(lv.attest.value.command), allFour("claude-opus-5-6", "low"));
   assert.equal(lv.added[1].state.role, "propose");
   assert.equal(lv.added[1].ran.tier, "standard");
   assert.ok(guards(lv.added[1]).includes("review floor"));
-  assert.deepEqual(launch(lv.propose.value.command), allFour("claude-opus-5-5", "medium"));
+  assert.deepEqual(launch(lv.propose.value.command), allFour("claude-opus-5-6", "medium"));
 
   // live attest with high stakes: attester floor lifts quick -> high
   const hiStakes = aux("live", { complexity: 0, capability: 0, stakes: 0.9 });
   assert.equal(hiStakes.added[0].ran.tier, "high");
   assert.ok(guards(hiStakes.added[0]).includes("floor"));
-  assert.deepEqual(launch(hiStakes.attest.value.command), allFour("claude-opus-5-5", "high"));
+  assert.deepEqual(launch(hiStakes.attest.value.command), allFour("claude-opus-5-6", "high"));
 
   // cycle 1: a lane assigned kind=attest to cross-examine a finding also routes effort-only with cycle 1
   const log = begin({ complexity: 0, capability: 0, stakes: 0 });
@@ -238,14 +238,14 @@ test("P-17.2 aux tasks (attest/propose) route effort-only in live/shadow (attest
   assert.equal(added[0].state.role, "attest");
   assert.equal(added[0].cycle, 1);
   assert.equal(added[0].ran.tier, "quick");
-  assert.deepEqual(launch(cross.value.command), allFour("claude-opus-5-5", "low"));
+  assert.deepEqual(launch(cross.value.command), allFour("claude-opus-5-6", "low"));
   pinRan(t, "P-17.2");
 });
 
 test("P-17.3 a fix authored in-session leaves both lanes effort-routed with awaiting_attestation=2 and configured models preserved", (t) => {
   const log = begin({ complexity: 0, capability: 0 });
   const { r } = twoFixedFindings("p173", "live", null);
-  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-5"]]) {
+  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-6"]]) {
     const a = delta(log, () => r.assign(lane));
     assert.equal(a.requests, 1, lane);
     const d = lastDecision(r, lane, 2);

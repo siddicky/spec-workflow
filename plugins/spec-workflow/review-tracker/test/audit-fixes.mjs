@@ -138,7 +138,7 @@ try {
     return repo;
   };
   await test("Claude executor advisor defaults to Opus, with explicit override and disable", async () => {
-    for (const [label, adv, expected] of [["custom", "adv-model-1", "adv-model-1"], ["default", undefined, "claude-opus-5-5"], ["disabled", null, null]]) {
+    for (const [label, adv, expected] of [["custom", "adv-model-1", "adv-model-1"], ["default", undefined, "claude-opus-5-6"], ["disabled", null, null]]) {
       const repo = makeRepo(`advisor-${label}`);
       const plan = path.join(root, `advisor-${label}.plan.md`);
       write(plan, "# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Add newfile.** Files: `NEWFILE`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [new] `test -f NEWFILE` |\n\n## Verification\n\n- `test -f NEWFILE`\n");

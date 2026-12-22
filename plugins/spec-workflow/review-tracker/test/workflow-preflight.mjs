@@ -128,7 +128,7 @@ try {
   fs.mkdirSync(path.dirname(legacy));
   fs.writeFileSync(legacy, "Original");
   const lane = { lane: "codex", role: "verify", effort: "low", model: "gpt-6.2-sol" };
-  const discover = { lane: "claude-blind", role: "discover", effort: "high", model: "claude-opus-5-5" };
+  const discover = { lane: "claude-blind", role: "discover", effort: "high", model: "claude-opus-5-6" };
   const first = tools.create_run.run({ name: "First", base_dir: repo, lanes: [lane, discover], require_skeleton: true });
   const prompt = path.join(root, "prompt.md");
   fs.writeFileSync(prompt, first.lanes.codex.prompt_skeleton.replaceAll(/{{(?!LEDGER)[A-Z_]+}}/g, "fixture"));

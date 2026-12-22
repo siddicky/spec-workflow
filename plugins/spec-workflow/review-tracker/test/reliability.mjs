@@ -204,7 +204,7 @@ try {
     const initial = await call("assign_lane_iteration", args);
     const lane = { run_id: build.run_id, lane_id: initial.lane_id };
     assert.match(initial.command, /'--executor-effort' 'xhigh'/);
-    assert.match(initial.command, /'--executor-advisor-model' 'claude-opus-5-5'/);
+    assert.match(initial.command, /'--executor-advisor-model' 'claude-opus-5-6'/);
     assert.match(initial.command, /'--executor-timeout-sec' '1800'/);
     await assert.rejects(call("assign_lane_iteration", { ...args, executor_timeout_sec: 3600, executor_timeout_reason: "compile" }), /running|already|in flight/);
     await call("reset_lane", lane);

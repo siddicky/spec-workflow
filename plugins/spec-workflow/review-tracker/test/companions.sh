@@ -145,7 +145,7 @@ chmod +x $T/bin/claude-args
 NO_TEST_HOOK="$(node -e 'import(require("node:fs").realpathSync(process.argv[1])).then((m) => process.stdout.write(m.NO_TEST_RUN_HOOK))' $TD/../companions/_shared/no-test-run.mjs)"
 NO_TEST_HOOK_JSON='{"matcher":"Bash","hooks":[{"type":"command","command":"'$NO_TEST_HOOK'"}]}'
 (cd $T/wt && unset CLAUDE_COMPANION_MODEL && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --fresh "review" >/dev/null 2>&1)
-check "the default Claude model reaches the CLI" 'claude-sonnet-5-5' "$(grep -A1 -x -- '--model' $T/claude-args.txt)"
+check "the default Claude model reaches the CLI" 'claude-sonnet-5-6' "$(grep -A1 -x -- '--model' $T/claude-args.txt)"
 check "every Claude lane carries the hook that refuses test-suite commands" '1' "$(grep -A1 -x -- '--settings' $T/claude-args.txt | grep -c 'no-test-run.mjs')"
 for mode in --read-only --full-access ""; do
   rm -f $T/claude-args.txt
