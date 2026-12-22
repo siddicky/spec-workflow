@@ -1,6 +1,6 @@
 {
   "name": "spec-workflow",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "description": "Spec-first pipeline: /spec-interview turns an idea into an approved spec, /spec-ralplan turns it into a plan (dependencies, files, pins) that survives diff-scoped adversarial review, /spec-ralph builds it in gated waves of worktree lanes (rule-based routing, baseline-by-delta checks, tamper stops), /spec-flow drives the stages and /spec-deep-dive traces a problem or a production report into a fix spec; /spec-pr-review reviews someone else's PR with tracker lanes, codex cross-examination and local reproduction; review findings carry a realism rating (EXPECTED holds the gate, EDGE ships as a known issue fixed when production shows it), with property pins (a model-checked rule can settle an acceptance criterion), with a --light path (one codex reviewer, one lane per wave) for trivial tasks and multi-repo builds across a workspace (.spec-workspace.json, one integration branch per repo). Bundles the review-tracker and OrbStack MCP servers.",
   "author": {
     "name": "siddicky"

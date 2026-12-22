@@ -194,7 +194,7 @@ Pass `--lanes` explicitly to spec-ralplan outside light mode. Accept operator-su
 
 Models: all stage, role, and provider model defaults live in `review-tracker/server/models.json` (overridable via `/spec-settings` in `~/.config/spec-workflow/settings.json` and `*_COMPANION_MODEL` env vars). Inspect resolved models with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/model-config.mjs <plan|build|visual|light> [provider]` and `spec-settings.mjs show`:
 - Stage 2 (`plan` / RALPLAN) uses top-tier models (`claude-fable-5-2`, `gpt-6.3-astra`, `gemini-4-carbon`, `muse-wonder-1.0`, `grok-4.7-build-fast`) with per-turn effort routing.
-- Stage 3 (`build` / RALPH) uses build models (`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`, `muse-wonder-1.0`, `grok-4.7-build-fast`), with all browser and visual verification tasks routed to `stages.build.visual` (`codex` → `gpt-6.1-terra`).
+- Stage 3 (`build` / RALPH) uses build models (`claude-sonnet-5-6`, `gpt-6.2-sol`, `gemini-4-neon`, `muse-wonder-1.0`, `grok-4.7-build-fast`), with all browser and visual verification tasks routed to `stages.build.visual` (`codex` → `gpt-6.1-terra`).
 - Light path (`light`) uses `codex` → `gpt-6-luna` at effort `high`. Show only the selected lanes and their resolved models in the `Lanes` (and Stage 3 `Visual`) lines.
 
 ## 5. Carry residue forward

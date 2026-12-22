@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "spec-workflow",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "description": "Interview, plan, review and build in gated worktree waves with the bundled review tracker.",
   "author": {
     "name": "siddicky"

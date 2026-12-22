@@ -367,8 +367,8 @@ checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $T/out/i3/hooks --
   "-c","mcp_servers.playwright.command=\"npx\"","-c","mcp_servers.playwright.args=[\"@playwright/mcp@0.0.41\",\"--headless\"]",
   "-c","mcp_servers.playwright.env.DEBUG=\"pw:api\"",$p]')" \
   "$(argv codex i3 3 --qa-mcp-config $T/mcp.json)"
-checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-5","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
-  "$(argv claude i4 4 --executor-model claude-sonnet-5-5 --executor-effort high)"
+checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-6","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
+  "$(argv claude i4 4 --executor-model claude-sonnet-5-6 --executor-effort high)"
 checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $T/out/i5/hooks --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",$p]')" \

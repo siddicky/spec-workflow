@@ -32,7 +32,7 @@ const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).
 // ---- fixtures: a plan review of demo.plan.md with the approved spec demo.md beside it (PD-11), review_contract_version 0 so a
 // lane returns with `VERDICT: SHIP`. The lanes carry approved settings that differ from every menu entry.
 const CODEX = { lane: "codex", role: "verify", lens: "plan lens", model: "gpt-6.2-astra", effort: "medium" };
-const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-5", effort: "high" };
+const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-6", effort: "high" };
 const LANES = [CODEX, BLIND];
 const SPEC_STAKES = ["- SPEC_STAKES_MARKER a verifier is never weakened", "- a review lane never runs below standard"];
 const SPEC = `# spec\n\n## Stakes\n\n- Never acceptable:\n${SPEC_STAKES.map((l) => `  ${l}`).join("\n")}\n- Routine scale: small\n\n## Non-goals\n\n- nothing\n`;
@@ -139,7 +139,7 @@ const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, en
 const decisionsOf = (r, lane, cycle) => r.decisions().filter((d) => d.lane === lane && d.cycle === cycle && d.fixed !== "aux task");
 const lastDecision = (r, lane, cycle) => decisionsOf(r, lane, cycle).at(-1);
 const FIXED_CODEX = allFour("gpt-6.2-astra", "medium");
-const FIXED_BLIND = allFour("claude-opus-5-5", "high");
+const FIXED_BLIND = allFour("claude-opus-5-6", "high");
 const guards = (d) => d.trace.guards.map((g) => g.guard);
 
 // ---- the pins
@@ -207,19 +207,19 @@ test("P-15.3 live, fake (0, 0): the cycle-2 codex command keeps configured gpt-6
   pinRan(t, "P-15.3");
 });
 
-test("P-15.4 live, fake (4, 4): the cycle-2 claude-blind command keeps claude-opus-5-5 and routes effort to high; companion, lane and role are the off run's; the lane's saved settings are unchanged", (t) => {
+test("P-15.4 live, fake (4, 4): the cycle-2 claude-blind command keeps claude-opus-5-6 and routes effort to high; companion, lane and role are the off run's; the lane's saved settings are unchanged", (t) => {
   begin({ complexity: 4, capability: 4 });
   const lanes = [CODEX, { ...BLIND, effort: "low" }];
   const r = new Review("p154", { routing: "live", lanes }).toCycle(2);
   const off = new Review("p154-off", { routing: "off", lanes }).toCycle(2);
   const a = r.assign("claude-blind");
   const o = off.assign("claude-blind");
-  assert.deepEqual(launch(a.command), allFour("claude-opus-5-5", "high"));
+  assert.deepEqual(launch(a.command), allFour("claude-opus-5-6", "high"));
   assert.equal(lastDecision(r, "claude-blind", 2).ran.tier, "high");
   assert.deepEqual([companionOf(a.command), a.lane, a.role], [companionOf(o.command), o.lane, o.role]);
   const lane = run("status", { run_id: r.id }).lanes["claude-blind"];
-  assert.deepEqual([lane.model, lane.effort], ["claude-opus-5-5", "low"]);
-  assert.deepEqual(launch(o.command), allFour("claude-opus-5-5", "low"));
+  assert.deepEqual([lane.model, lane.effort], ["claude-opus-5-6", "low"]);
+  assert.deepEqual(launch(o.command), allFour("claude-opus-5-6", "low"));
   pinRan(t, "P-15.4");
 });
 
@@ -246,7 +246,7 @@ test("P-15.6 create_run refuses each invalid routing setting naming the entry an
   const cases = [
     ["codex quick effort ultra", (m) => { m.codex.find((e) => e.tier === "quick").effort = "ultra"; }, '"ultra"'],
     ["claude tier list {}", (m) => { m.claude = {}; }, "{}"],
-    ["per-tier model refused", (m) => { m.claude.find((e) => e.tier === "standard").model = "claude-sonnet-5-5"; }, "is not allowed here"],
+    ["per-tier model refused", (m) => { m.claude.find((e) => e.tier === "standard").model = "claude-sonnet-5-6"; }, "is not allowed here"],
     ["models key default", (m) => { m.models.default = m.claude; }, "default"],
     ["models key with a space", (m) => { m.models["bad model"] = m.claude; }, "bad model"],
     ["executor_vendor refused", (m) => { m.executor_vendor = { quick: "run", standard: "run", high: "run" }; }, "executor_vendor"],
@@ -378,7 +378,7 @@ test("P-15.11 live cycle-1 review routes effort-only on whole-plan diffstat whil
   const log = begin({ complexity: 0, capability: 0 });
   const r = new Review("p1511", { routing: "live" });
   const expectedLines = PLAN.split("\n").length;
-  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-5"]]) {
+  for (const [lane, model] of [["codex", "gpt-6.2-astra"], ["claude-blind", "claude-opus-5-6"]]) {
     const a = delta(log, () => r.assign(lane));
     assert.equal(a.requests, 1, lane);
     const d = lastDecision(r, lane, 1);

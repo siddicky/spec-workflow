@@ -330,7 +330,7 @@ const LEGAL_GROK = [
 ];
 const LEGAL_MODELS_MAP = [
   {},
-  { "claude-sonnet-5-5": [entryOf("quick", "medium"), entryOf("standard", "high"), entryOf("high", "xhigh")] },
+  { "claude-sonnet-5-6": [entryOf("quick", "medium"), entryOf("standard", "high"), entryOf("high", "xhigh")] },
   { "gemini-4-carbon": [entryOf("quick", "low"), entryOf("standard", "medium"), entryOf("high", "high")], [LONGEST_MODEL]: [entryOf("quick", "low"), entryOf("standard", "medium"), entryOf("high", "high")] },
 ];
 
@@ -347,7 +347,7 @@ const TABLE = [
   ["facts", "tests_docs_only", true, [true, false, null], ["yes", 1, 0]],
   ["facts", "changed_lines", true, [0, 400, null], ["x", 1.5, -1]],
   ["fixed", "vendor", false, ["claude"], ["gemini", 1, ""]],
-  ["fixed", "model", true, ["claude-sonnet-5-5", null], [5, "", "bad model", "-bad", "default-but-" + "x".repeat(120)]],
+  ["fixed", "model", true, ["claude-sonnet-5-6", null], [5, "", "bad model", "-bad", "default-but-" + "x".repeat(120)]],
   ["fixed", "effort", "review", ["high", "max"], [5, "", "ultra"]],
   ["fixed", "tier", true, [null], ["standard", 1]],
   ["routing_menu", "claude", false, LEGAL_CLAUDE, [{}, [], "x", 5]],
@@ -469,7 +469,7 @@ test("P-5.13 every IC-1, IC-2 and IC-3 field: missing, wrong type and out of ran
   const menu = defaultMenu();
   const modelCases = [
     ["claude", null, { quick: [null, "low"], standard: [null, "medium"], high: [null, "high"] }],
-    ["claude", "claude-sonnet-5-5", { quick: ["claude-sonnet-5-5", "medium"], standard: ["claude-sonnet-5-5", "high"], high: ["claude-sonnet-5-5", "xhigh"] }],
+    ["claude", "claude-sonnet-5-6", { quick: ["claude-sonnet-5-6", "medium"], standard: ["claude-sonnet-5-6", "high"], high: ["claude-sonnet-5-6", "xhigh"] }],
     ["codex", "gpt-6-luna", { quick: ["gpt-6-luna", "medium"], standard: ["gpt-6-luna", "high"], high: ["gpt-6-luna", "xhigh"] }],
     ["agy", "gemini-4-neon", { quick: ["gemini-4-neon-medium", "medium"], standard: ["gemini-4-neon-high", "high"], high: ["gemini-4-neon-xhigh", "xhigh"] }],
   ];

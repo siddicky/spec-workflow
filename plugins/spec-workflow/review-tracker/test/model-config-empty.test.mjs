@@ -20,7 +20,7 @@ test("P-10.1 an empty CODEX_COMPANION_MODEL gives a null codex default; a whites
 
 test("P-10.2 unset variables give the fallbacks", () => {
   assert.equal(modelDefaults({}).codex, "gpt-6.2-sol");
-  assert.equal(modelDefaults({}).claude, "claude-sonnet-5-5");
+  assert.equal(modelDefaults({}).claude, "claude-sonnet-5-6");
 });
 
 test("P-10.3 the build stage resolves an empty variable to null, and an explicit model override still wins", () => {

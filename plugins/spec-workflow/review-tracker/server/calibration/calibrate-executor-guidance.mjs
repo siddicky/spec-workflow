@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const providers = [
   { vendor: "codex", model: "gpt-6.2-sol" },
-  { vendor: "claude", model: "claude-sonnet-5-5" },
+  { vendor: "claude", model: "claude-sonnet-5-6" },
 ];
 const cases = [
   {

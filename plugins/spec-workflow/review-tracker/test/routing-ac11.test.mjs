@@ -139,7 +139,7 @@ test("P-11.5 a live plan-review run: after cycle 1 and cycle 2 status shows rout
   fs.writeFileSync(path.join(base, "demo.md"), "# spec\n\n## Stakes\n\n- Never acceptable:\n  - a verifier is never weakened\n- Routine scale: small\n");
   const lanes = [
     { lane: "codex", role: "verify", lens: "plan lens", model: "gpt-6.2-astra", effort: "medium" },
-    { lane: "claude-blind", role: "discover", model: "claude-opus-5-5", effort: "high" },
+    { lane: "claude-blind", role: "discover", model: "claude-opus-5-6", effort: "high" },
   ];
   const run = E.call("create_run", { name: "p115", lanes, base_dir: base, review_contract_version: 0, snapshot: sha(planFile), artifact_path: planFile, routing: "live" });
   const cycle = (n) => {

@@ -31,7 +31,7 @@ const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).
 // ---- fixtures: a plan review of demo.plan.md with the approved spec demo.md beside it (PD-11), review_contract_version 0 so a
 // lane returns with `VERDICT: SHIP`. The lanes carry approved settings that differ from every menu entry.
 const CODEX = { lane: "codex", role: "verify", lens: "plan lens", model: "gpt-6.2-astra", effort: "medium" };
-const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-5", effort: "high" };
+const BLIND = { lane: "claude-blind", role: "discover", model: "claude-opus-5-6", effort: "high" };
 const LANES = [CODEX, BLIND];
 const SPEC_STAKES = ["- SPEC_STAKES_MARKER a verifier is never weakened", "- a review lane never runs below standard"];
 const SPEC = `# spec\n\n## Stakes\n\n- Never acceptable:\n${SPEC_STAKES.map((l) => `  ${l}`).join("\n")}\n- Routine scale: small\n\n## Non-goals\n\n- nothing\n`;
@@ -138,7 +138,7 @@ const allFour = (model, effort) => ({ flag_model: model, flag_effort: effort, en
 const decisionsOf = (r, lane, cycle) => r.decisions().filter((d) => d.lane === lane && d.cycle === cycle && d.fixed !== "aux task");
 const lastDecision = (r, lane, cycle) => decisionsOf(r, lane, cycle).at(-1);
 const FIXED_CODEX = allFour("gpt-6.2-astra", "medium");
-const FIXED_BLIND = allFour("claude-opus-5-5", "high");
+const FIXED_BLIND = allFour("claude-opus-5-6", "high");
 const guards = (d) => d.trace.guards.map((g) => g.guard);
 
 // ---- the pins

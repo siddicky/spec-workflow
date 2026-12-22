@@ -993,9 +993,9 @@ try {
       const command = expandTemplate(template, vars).replace(/ < \S+$/, "").replace(/^CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 claude /, `${shq(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- `);
       return JSON.parse(spawnSync("/bin/sh", ["-c", command], { encoding: "utf8" }).stdout);
     };
-    assert.match(defaultTemplate(), /^CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 claude -p --model claude-opus-5-5 --effort medium /);
+    assert.match(defaultTemplate(), /^CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 claude -p --model claude-opus-5-6 --effort medium /);
     assert.deepEqual(argvOf(defaultTemplate()), [
-      "-p", "--model", "claude-opus-5-5", "--effort", "medium", "--plugin-dir", "/plugin root", "--permission-mode", "dontAsk", "--permission-prompts", "none",
+      "-p", "--model", "claude-opus-5-6", "--effort", "medium", "--plugin-dir", "/plugin root", "--permission-mode", "dontAsk", "--permission-prompts", "none",
       "--allowedTools", ...ALLOWED_TOOLS, "--disallowedTools", ...DENIED_TOOLS,
       "--add-dir", "/repo/.spec-ralph/abcd1234", "/repo/.claude/specs", "--output-format", "stream-json", "--verbose",
     ]);
@@ -1025,7 +1025,7 @@ try {
     const dry = (args, env = {}) => dispatch(fx, ["--dry-run", ...args], { decider: true, env });
     const byDefault = dry([], { SPEC_RALPH_DECIDER: "" }); // empty: the default command
     assert.equal(byDefault.code, 0, `${byDefault.out}${byDefault.err}`);
-    assert.match(byDefault.out, /^would run the decider for gate: open_wave_gate needs a decision \(.*\) \(session 1 of at most 30\): CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 claude -p --model claude-opus-5-5 --effort medium --plugin-dir /m);
+    assert.match(byDefault.out, /^would run the decider for gate: open_wave_gate needs a decision \(.*\) \(session 1 of at most 30\): CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5 claude -p --model claude-opus-5-6 --effort medium --plugin-dir /m);
     assert.ok(byDefault.out.includes(`--plugin-dir ${path.dirname(rt)} `) || byDefault.out.includes(`--plugin-dir ${shq(path.dirname(rt))} `));
     assert.ok(byDefault.out.includes(`--add-dir ${fx.runDir}`) || byDefault.out.includes(`--add-dir ${shq(fx.runDir)}`));
     assert.ok(byDefault.out.trim().endsWith(`< ${path.join(fx.runDir, "decider-1.prompt.md")}`) || byDefault.out.trim().endsWith(`< ${shq(path.join(fx.runDir, "decider-1.prompt.md"))}`));

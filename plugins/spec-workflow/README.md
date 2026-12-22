@@ -17,6 +17,13 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.38.1 — Opus 5.6 and Sonnet 5.6 defaults, Gemini Helium (review-tracker 1.38.1)
+
+- **Claude defaults.** `server/models.json` now uses `claude-sonnet-5-6` for the build executor, the Claude gate lane, and the Claude defaults of the visual, PR-review and deep-dive stages, and `claude-opus-5-6` for the executor advisor and the unattended decider. Effort settings are unchanged. The Sonnet 5.6 guidance text is copied from Sonnet 5.5 and has not been calibrated on 5.6.
+- **Gemini Helium.** `gemini-helium` (low, medium, high, xhigh) can be picked as an `agy` model. The Gemini defaults stay on Neon and Carbon.
+- **Runs pinned to 5.5.** The 5.5 models keep their routing entries, and Sonnet 5.5 keeps its guidance text.
+- **Saved menus.** A `routing_menu` in your own `settings.json` replaces the shipped one. Add the new model ids to its `models`, or they route on that menu's provider tiers.
+
 ## 0.38.0 — the KI-69 recorder is replayed against its model (review-tracker 1.38.0)
 
 - **Conformance (E4, KI-69).** `spec-guard/scripts/conformance/gen-traces.mjs` generates traces of the guard-integrity model with the pinned TLC, on the host. `spec-guard/scripts/conformance/run.mjs` replays them against the real `guard-record.mjs` step by step, runs six recorder mutants and the broken-configuration control, and writes `conformance.json` and `Conformance.md` to `.claude/specs/guard-integrity.conformance/KI-69/`. Replay needs only Node. The verdict is `conformance tested: <N> traces, <E>/1332 transitions, 0 discrepancies at <sha12>` or `conformance not established: <cause>`.

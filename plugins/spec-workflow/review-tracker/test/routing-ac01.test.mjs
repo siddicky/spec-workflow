@@ -112,7 +112,9 @@ const DEFAULT_MENU = {
   grok: TIER_LMH,
   models: {
     "claude-fable-5-2": TIER_LMH,
+    "claude-opus-5-6": TIER_LMH,
     "claude-opus-5-5": TIER_LMH,
+    "claude-sonnet-5-6": TIER_MHX,
     "claude-sonnet-5-5": TIER_MHX,
     "gpt-6.3-astra": TIER_LMH,
     "gpt-6.2-sol": TIER_LMH,
@@ -121,6 +123,7 @@ const DEFAULT_MENU = {
     "gemini-4-carbon": TIER_LMH,
     "gemini-4-neon": TIER_MHX,
     "gemini-4-hydrogen": TIER_LMH,
+    "gemini-helium": TIER_LMH,
   },
 };
 const menuWith = (mutate) => {

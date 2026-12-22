@@ -30,10 +30,20 @@
       { "tier": "standard", "effort": "medium" },
       { "tier": "high", "effort": "high" }
     ],
+    "claude-opus-5-6": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
     "claude-opus-5-5": [
       { "tier": "quick", "effort": "low" },
       { "tier": "standard", "effort": "medium" },
       { "tier": "high", "effort": "high" }
+    ],
+    "claude-sonnet-5-6": [
+      { "tier": "quick", "effort": "medium" },
+      { "tier": "standard", "effort": "high" },
+      { "tier": "high", "effort": "xhigh" }
     ],
     "claude-sonnet-5-5": [
       { "tier": "quick", "effort": "medium" },
@@ -71,6 +81,11 @@
       { "tier": "high", "effort": "xhigh" }
     ],
     "gemini-4-hydrogen": [
+      { "tier": "quick", "effort": "low" },
+      { "tier": "standard", "effort": "medium" },
+      { "tier": "high", "effort": "high" }
+    ],
+    "gemini-helium": [
       { "tier": "quick", "effort": "low" },
       { "tier": "standard", "effort": "medium" },
       { "tier": "high", "effort": "high" }

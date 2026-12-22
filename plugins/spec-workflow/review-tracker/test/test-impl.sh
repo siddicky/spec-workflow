@@ -614,11 +614,11 @@ check "the attest prompt states the baseline as a harness fact" 'ALREADY PASSED 
 print "== executor model and effort =="
 RTE=$T/rte; mkrepo $RTE
 mkplan $T/plans/exec-tuning.plan.md "APPROVED by user on 2026-11-08"
-OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/exec-tuning.plan.md --arg r $RTE --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,executor_model:"claude-sonnet-5-5",executor_effort:"high"}')")
+OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/exec-tuning.plan.md --arg r $RTE --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,executor_model:"claude-sonnet-5-6",executor_effort:"high"}')")
 RE=$(print -r -- "$OUT" | jq -r .run_id)
 rt route_wave "{\"run_id\":\"$RE\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
 AE=$(rt assign_lane_iteration "{\"run_id\":\"$RE\",\"task_id\":\"T-1\"}")
-check "the lane command passes the executor model" "'--executor-model' 'claude-sonnet-5-5'" "$(print -r -- "$AE" | jq -r .command)"
+check "the lane command passes the executor model" "'--executor-model' 'claude-sonnet-5-6'" "$(print -r -- "$AE" | jq -r .command)"
 rt reset_lane "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}" >/dev/null 2>&1
 rt close_impl_run "{\"run_id\":\"$RE\",\"outcome\":\"aborted\"}" >/dev/null 2>&1
 

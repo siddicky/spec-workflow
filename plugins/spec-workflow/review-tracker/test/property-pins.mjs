@@ -1334,7 +1334,7 @@ try {
 
   await test("review lenses: the plan reviewer checks grounding and gets no property-pin checklist (step 4); the blind discover lane gets neither", async () => {
     const lane = { lane: "codex", role: "verify", effort: "low", model: "gpt-6.2-sol" };
-    const discover = { lane: "claude-blind", role: "discover", effort: "high", model: "claude-opus-5-5" };
+    const discover = { lane: "claude-blind", role: "discover", effort: "high", model: "claude-opus-5-6" };
     const repo = makeRepo(path.join(root, "lens"));
     const run = tools.create_run.run({ name: "lens", base_dir: repo, lanes: [lane, discover], require_skeleton: true });
     const verify = run.lanes.codex.prompt_skeleton;
