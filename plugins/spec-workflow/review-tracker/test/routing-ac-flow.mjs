@@ -2,7 +2,7 @@
 // escalation and attester monotonicity). The environment a test file needs (its own HOME, state dir, companion
 // root) is set by the file itself, before it imports the tracker; everything here is per-fixture state on top of
 // that. Expected tiers and settings are written out in the tests (the plan's P-1.1 menu: claude quick
-// claude-haiku-5-5/high, standard claude-sonnet-5-6/high, high claude-opus-5-6/medium; codex gpt-6.2-sol at low,
+// claude-haiku-5-5/high, standard claude-sonnet-5-5/high, high claude-opus-5-5/medium; codex gpt-6.2-sol at low,
 // medium, high), never read from the router or the menu file.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";

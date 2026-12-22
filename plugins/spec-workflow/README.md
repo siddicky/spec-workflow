@@ -19,10 +19,10 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 ## 0.38.1 — Opus 5.6 and Sonnet 5.6 defaults, Gemini Helium (review-tracker 1.38.1)
 
-- **Claude defaults.** `server/models.json` now uses `claude-sonnet-5-6` for the build executor, the Claude gate lane, and the visual, PR-review and deep-dive stages, and `claude-opus-5-6` for the executor advisor and the unattended decider. Effort settings are unchanged. The Sonnet 5.6 guidance text is copied from Sonnet 5.5 and has not been calibrated on 5.6.
+- **Claude defaults.** `server/models.json` now uses `claude-sonnet-5-6` for the build executor, the Claude gate lane, and the Claude defaults of the visual, PR-review and deep-dive stages, and `claude-opus-5-6` for the executor advisor and the unattended decider. Effort settings are unchanged. The Sonnet 5.6 guidance text is copied from Sonnet 5.5 and has not been calibrated on 5.6.
 - **Gemini Helium.** `gemini-helium` (low, medium, high, xhigh) can be picked as an `agy` model. The Gemini defaults stay on Neon and Carbon.
-- **Runs pinned to 5.5.** The 5.5 models keep their routing efforts and guidance, so a run created with them continues unchanged.
-- **Saved menus.** A `routing_menu.models` in your own `settings.json` replaces the shipped one. Add the new model ids there, or they route on the provider's efforts.
+- **Runs pinned to 5.5.** The 5.5 models keep their routing entries, and Sonnet 5.5 keeps its guidance text.
+- **Saved menus.** A `routing_menu` in your own `settings.json` replaces the shipped one. Add the new model ids to its `models`, or they route on that menu's provider tiers.
 
 ## 0.38.0 — the KI-69 recorder is replayed against its model (review-tracker 1.38.0)
 

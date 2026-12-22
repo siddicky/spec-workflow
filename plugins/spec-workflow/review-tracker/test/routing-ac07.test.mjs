@@ -4,8 +4,8 @@
 // attestation of the task already ran; and, in `live`, an attestation that ran the fixed settings and found a
 // defect locks every later attestation of the task to the fixed settings. Run it through
 // `node test/routing-pins.mjs AC-7`. Expected values are the plan's `## Pins` P-7.1 to P-7.11 and P-1.1's menu,
-// written out here (not read from the router): claude quick claude-haiku-5-5/high, standard claude-sonnet-5-6/high,
-// high claude-opus-5-6/medium; codex gpt-6.2-sol at low, medium, high. Builds are created under old rules, as
+// written out here (not read from the router): claude quick claude-haiku-5-5/high, standard claude-sonnet-5-5/high,
+// high claude-opus-5-5/medium; codex gpt-6.2-sol at low, medium, high. Builds are created under old rules, as
 // test/repro-handover.test.mjs does, in their own temporary git repos; the fake stands in for TypeSafe.
 import test from "node:test";
 import assert from "node:assert/strict";
