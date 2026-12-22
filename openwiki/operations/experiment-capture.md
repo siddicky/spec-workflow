@@ -5,7 +5,7 @@ description: Enroll workflow runs in opt-in capture, repair interrupted archival
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -69,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 # Experiment Capture
@@ -202,7 +202,7 @@ The capture walker does not discover provider session files or copy entire trans
 | Adapter | What can reach the export |
 |---|---|
 | Claude | Headless runs can emit aggregate usage, per-model usage and provider-reported cost from the CLI response. Do not add aggregate and per-model counters together. In Rex, the Stop hook supplies the answer and transcript path; the adapter sums assistant usage once per message ID across that transcript and reports no cost. A resumed transcript can include earlier turns. |
-| Codex | Headless runs emit an array of usage records from `turn.completed` events. In Rex, the notify hook supplies the answer, with the rollout as a fallback, and usage comes from the latest `total_token_usage` found in the rollout. The adapter checks the tail first and may scan the full rollout if the tail has no usage. That cumulative thread total is wrapped in a one-element array; it is not a per-turn delta. Codex does not report cost here. |
+| Codex | Headless runs emit an array of usage records from `turn.completed` events. In Rex, the notify hook supplies the answer, with the rollout as a fallback, and usage comes from the latest `total_token_usage` found in the rollout. The adapter checks the tail first and may scan the full rollout if the tail has no usage. The usage lookup is not restricted to events from the current turn: on resume it can return a total from an earlier turn. When available, that cumulative thread total is wrapped in a one-element array; it is not a per-turn delta. Codex does not report cost here. |
 | Antigravity (`agy`) | The Rex Stop hook supplies usage when present; otherwise the adapter reads usage from the transcript and can also use it as an answer fallback. The adapter emits normalized usage when available, without cost. |
 | Grok and Muse | Their Rex hooks supply the answer or failure status. Neither companion emits `SPEC_FLOW_TELEMETRY` in Rex or headless mode, so model metadata or a completed call does not imply measured tokens or cost. |
 

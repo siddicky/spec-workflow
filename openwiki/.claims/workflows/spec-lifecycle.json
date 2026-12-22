@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:92559abbb4cb62abdb24213c1504d1399e1f8a047b6bbc16ad6581c75c2f8a42",
+  "pageVersion": "sha256:a58bdf301e08f04d7e83517579c9ca6857c5ef4982ec6931e81831a209fcde99",
   "claims": [
     {
       "id": "claim_79e438399a114cc48615d9d89d9f523c",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -108,7 +108,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -202,7 +202,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -216,7 +216,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
@@ -230,11 +230,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:adad6712627c0109b218fcb6fbbd7bb027ea3c3d094b722c6e67e1d37c85fbb0"
+          "version": "repo-file-v1:sha256:31efa1621b4e79b60e5037a5052ef5eb24c2b457ebc0307af622dc3cb7efdb30"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -262,11 +262,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:bb7f64596c7404de46b6a731de6e128498089555429766bd9e1b802d9933b6f2"
+          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
         }
       ]
     },
@@ -276,7 +276,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:bb7f64596c7404de46b6a731de6e128498089555429766bd9e1b802d9933b6f2"
+          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
         }
       ]
     },
@@ -286,7 +286,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:bb7f64596c7404de46b6a731de6e128498089555429766bd9e1b802d9933b6f2"
+          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
         }
       ]
     },
@@ -296,7 +296,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:bb7f64596c7404de46b6a731de6e128498089555429766bd9e1b802d9933b6f2"
+          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
         }
       ]
     },
@@ -348,7 +348,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -376,7 +376,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -390,11 +390,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md",
-          "version": "repo-file-v1:sha256:c740824839678d7b10323e2a127ee3a1d31d33b0f0a83ce420729af83b9a2e3c"
+          "version": "repo-file-v1:sha256:2595ae2561be0fab9010855313fc01f6aeac64c70a8295b2da76fb7d4748c5fa"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -407,8 +407,8 @@
           "version": "repo-lines-v1:sha256:6fd1a65c709f970ab20a218a11b6bb7ce77b93b7d283d346b2c99b9d76bd573b:eyJzZWxlY3RlZExpbmVDb3VudCI6NjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlYTdkN2RjNDNlMjI5NzJiNWYzNGFlMzE0ZGRmZmQ5OTQwNTI4MjcwNGE5ZjE3Mjk2MGI2MTY5YTc4NjNiMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxOTA4YjRkMDg2OTU0YjJmOTFlNWUyNTdmOTM1NGQxNTMzZGZjNjk0NWZlZDhiNGY1OTY1MTlkNjQ4MTE3N2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2YTZjMTg4ZDIwZmYwMzQxMGY0MTJmMjUwM2E0ZGI1MWQ3YjU3ZWZiMzk5YzlmZDE4NGIzNzYxODlhMGQ5OTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmODI3MDVkZWMzYmMyYTQ4ZTIyOWYzZDc2ZjE1MzVlZjk2OTA2ZTE2MDhkMWNjZDE0M2MzOGYxMDE5MmZiOTYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L21-L48",
-          "version": "repo-lines-v1:sha256:ee943fad5eecda891ff27a52e040b60b66205ef4d54af9bca9137b0ce5ce49f7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5YTQ3NTZkMzU3ZWQ5ZDRkMDY4M2NjZGZmZmFjYTE3M2RmNTdiNTcwYzk4MjViMjk5ZTM3NDZhZjZiNTUzYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyNGIwODdjNGMwNDIyZmE4NDQ1MTQ2ODA4OWE4YWM3M2MwZmIxYWM0Y2E4NzhmZTJlNDM1MDlmNDg2YWJiNjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyMWExNzcwNjgzZjZjMzAwODlhYWE3NzE1NzEyMDc0ZGZiM2U2MzQ4ODYzNWE1NjJjYTQzNzYzZmQxNzUyMTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzNjQ4MDM4Yjc2YjI5M2IyYmMxMTFkNTQ0MjliMjQ4MzczNzc3Zjg5NTA1ZDk1NzgxODAyMTNkYjFiOWU4N2YifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L21-L49",
+          "version": "repo-lines-v1:sha256:e377b1b16898d69227358d695637cd7480a8c16bdd17af19125173d88daac6a8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5YTQ3NTZkMzU3ZWQ5ZDRkMDY4M2NjZGZmZmFjYTE3M2RmNTdiNTcwYzk4MjViMjk5ZTM3NDZhZjZiNTUzYjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyNGIwODdjNGMwNDIyZmE4NDQ1MTQ2ODA4OWE4YWM3M2MwZmIxYWM0Y2E4NzhmZTJlNDM1MDlmNDg2YWJiNjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyMWExNzcwNjgzZjZjMzAwODlhYWE3NzE1NzEyMDc0ZGZiM2U2MzQ4ODYzNWE1NjJjYTQzNzYzZmQxNzUyMTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzNjQ4MDM4Yjc2YjI5M2IyYmMxMTFkNTQ0MjliMjQ4MzczNzc3Zjg5NTA1ZDk1NzgxODAyMTNkYjFiOWU4N2YifQ"
         }
       ]
     },
@@ -418,7 +418,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L25-L33",
-          "version": "repo-lines-v1:sha256:72e8cf9e33331f467e5431274b589bcf983967c97ea5a3deb9e4af9a36341d63:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzUzY2I0ODE5ZDBjNGE0MjUyZmE2MGU1ZjNlYzRkN2IxYjIzODU5MDIzMGZhZDU0Y2ZhYjZkOWM5NmE3YTBlNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTY4YWI0ODU1MmNhMjZhMjUyMTM0OWU1Zjg4YzgwMDliZTk3MTk2NzQzOTdkNzFkZjgwYTIyN2UxYzJlZWZiYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTUyZmYzM2RiMDdmZGMxNDhlMTYxZDA0NTM2MmE1ZTI0YjEyNDQ2NDMyMjFlOWUwMTg5YzNkYzkwZmZhZjljNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzEzYTQ0NzJiZWQ5Yzc5YmZjYTMzMGU0Zjc3ZmFhZjI1NTMxYWEwY2UzN2JmMzJlNjNlMTkxMmEwZWI5ZTJhNyJ9"
+          "version": "repo-lines-v1:sha256:d808e23a9e209eeac4509d3e4ac51119bb08dbf3e974ee626900f415a3abd8cc:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzUzY2I0ODE5ZDBjNGE0MjUyZmE2MGU1ZjNlYzRkN2IxYjIzODU5MDIzMGZhZDU0Y2ZhYjZkOWM5NmE3YTBlNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTY4YWI0ODU1MmNhMjZhMjUyMTM0OWU1Zjg4YzgwMDliZTk3MTk2NzQzOTdkNzFkZjgwYTIyN2UxYzJlZWZiYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTUyZmYzM2RiMDdmZGMxNDhlMTYxZDA0NTM2MmE1ZTI0YjEyNDQ2NDMyMjFlOWUwMTg5YzNkYzkwZmZhZjljNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzEzYTQ0NzJiZWQ5Yzc5YmZjYTMzMGU0Zjc3ZmFhZjI1NTMxYWEwY2UzN2JmMzJlNjNlMTkxMmEwZWI5ZTJhNyJ9"
         }
       ]
     },
@@ -428,7 +428,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:adad6712627c0109b218fcb6fbbd7bb027ea3c3d094b722c6e67e1d37c85fbb0"
+          "version": "repo-file-v1:sha256:31efa1621b4e79b60e5037a5052ef5eb24c2b457ebc0307af622dc3cb7efdb30"
         }
       ]
     },
@@ -452,7 +452,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -462,7 +462,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -476,7 +476,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:22b7da3355db6dc7ad0d57505ea582e5c6a1d98f9566d51ee5465b437f190066"
+          "version": "repo-file-v1:sha256:442c17e1f7c108e2eb3238c78e888e7a89464a69885fa8c5df7738a03b1ddba7"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
@@ -500,7 +500,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -510,7 +510,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -562,7 +562,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -572,11 +572,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:adad6712627c0109b218fcb6fbbd7bb027ea3c3d094b722c6e67e1d37c85fbb0"
+          "version": "repo-file-v1:sha256:31efa1621b4e79b60e5037a5052ef5eb24c2b457ebc0307af622dc3cb7efdb30"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -590,11 +590,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:adad6712627c0109b218fcb6fbbd7bb027ea3c3d094b722c6e67e1d37c85fbb0"
+          "version": "repo-file-v1:sha256:31efa1621b4e79b60e5037a5052ef5eb24c2b457ebc0307af622dc3cb7efdb30"
         }
       ]
     },
@@ -618,7 +618,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -734,15 +734,15 @@
     },
     {
       "id": "claim_a31916a8f0d64207819fd0d31ac038eb",
-      "statement": "Workspace recipe trial approval is all or nothing across the repos being trialled, and recipe approval does not produce the separate build preflight pass.",
+      "statement": "Spec-environment approves all recipes in the workspace trial together or approves none; its recipe approval does not replace the build's separate preflight pass.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L204-L254",
-          "version": "repo-lines-v1:sha256:a7a07b40f39ac41dda3d2a93d704125073c77399e8e03868dbdbaeede346d5b2:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiMGZiZDA4ZDNlNjEyZGY3Njc2Mzc2NDQxYmI1YTVkZWZmNDViNTEzN2Y5NTAyNzc3ZGMyOTkzNzdhZGU3YzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM0NTA0ZWI3ZmQzNDYxMTI4ZGUyMGVkNmNlMDBiOWY0YmY1NTU1Y2JiODYyZmI2MjA0ZjgyMjUwNTdiZDQzZGYifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L45-L50",
+          "version": "repo-lines-v1:sha256:74fb7b90573c753599fd25248df30595a106ea0be927f520c789f2065b0e2065:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWQ5NWVjOTE1MmZlNDQ5NTNiZDJjNjU0ODgyZmRhYTYzOGExYWU5YzYwZWRiZGIxMTdiMjNiOTg3NWRkODcyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZiYzJmNWRiMjE2MTRjMDkxNWM2YTNjNzBkMjAxZDdhNDFhYjU4NGIwMzk3NjE5ODRkZmQ1Y2UyNGE1NjBlZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGFhMjc2ODc4YjEyNjQ2ZDgwMDU0Y2JmN2U2MTg0Y2NhYmEyMTBlYzE2ZjZmODU4MzFhNTcyNzBlOGI1ZGFjZCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L45-L46",
-          "version": "repo-lines-v1:sha256:5fb45d3b2176fc483c285c7cea77c9dd9f450183b65efa94ed35fafd5a9ce6fc:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmQ4OTgyMDhlOGNiNTZmZTBiNzdlYjUyNjk3ZTVhZjk1MTFiMzQyZTAyM2M4ZGZiY2U4MmVkN2QwNThiMWJkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTNlZjU0MmVkMGUxZjdiYzdmN2M1MmFlMDE1Y2QyNWZkYWM0NzY0NzMyMmZmYWI4MDkyN2VhY2M1YjA4MjdiZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWE4MzU3Mjk4YTQyMTAwZjJkODhlODFiMmUwZmJjNThiNTQ4MzkyZWZlZjM2NjVjNjEwNmM0ZjA2ZGJiZDAzZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmUwMmI4ODM4NDljNjc4YTZhNjYxNWMwNmZjYjE5OGRkNGFjOWFjMTBhNDI5YTY5YzljMjRiMjgwNjFkZTc0MCJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L35-L42",
+          "version": "repo-lines-v1:sha256:f84156b4498afbbe3ee7dd294b50f38760bfd4761d32398fc2b34221d576afef:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzVmYzk4NmFmMDhjYzgyNWZmMDI2MWM3NzgwOTg2ZDhhZmRjZDE3MzE1NjE3ZTQ1ZWNlZTc1Mjg1NGFlY2NlOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQwMzE2OWFjMGI5OWY0MjUwZTJlYTYzM2YxZDNkNDBmYTM1NWFmNGU3YjNlOWJjNzU3MmMxODhmYTg1NmJjNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzUxNDJmMDAxMzA3MjA2MWNhMDQ2YjI0NTgzMDQyMWU3ZWQxMjEzNWU1NTA1ZDQ4Y2I1MGY5MzMwZTM1NDUyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjYwOTBjMzE5NTYyMTdiYTExNTVhMTlkY2ZlZTdhYzc0YzgzYjYyNDBjMzU1MTdhNWUwN2I4N2Q2MWFhNDAyMyJ9"
         }
       ]
     },
@@ -818,7 +818,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -933,10 +933,24 @@
           "version": "repo-lines-v1:sha256:f52c4ab55a8b46a516308d1b01a4e05ef880f8ab7c2d77ff11cd3a2987133887:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjUyYzRhYjU1YThiNDZhNTE2MzA4ZDFiMDFhNGUwNWVmODgwZjhhYjdjMmQ3N2ZmMTFjZDNhMjk4NzEzMzg4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjUyYzRhYjU1YThiNDZhNTE2MzA4ZDFiMDFhNGUwNWVmODgwZjhhYjdjMmQ3N2ZmMTFjZDNhMjk4NzEzMzg4NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWE5ZjBkNDIyYzVhM2RjOWZhMmY2MDQ2NDNjZWQ5Mjg4NmI4ZTM5YWNiMGMwM2M5NThlYTNhY2M0YzJmYmFiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2M0OGI3YTBlNmI0MDRkM2Y1MDFkMWY5MTZmOTMyY2Y0ZjliOGRhNDc2NmI1OGI0MWRkZDdhNzM2ODBlYmQ5OSJ9"
         }
       ]
+    },
+    {
+      "id": "claim_5ee9fbff65b94002b99f74f236834536",
+      "statement": "Environment recipes with host mounts require explicit operator consent even in auto mode, before writing and approving the recipe.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L20-L25",
+          "version": "repo-lines-v1:sha256:d0582e0a3d9b9d860ac61646513c6b62f1ff7767f99995a098c47f01ee1921be:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNGMwYTk3NjlhMjE5MTk0ODJjZjc2OTI0ZjE3MGExMmRmNWQzOGExOTFhOWU2OTM0ZjdlZmI3MGJmNDI2OGU2OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGY1NDMyYmJlYmUwYmVkODY2NjA0NzQwYTYyYzBiYjliMmExZTU0Yzk1YWM2ZTZkMTFmOTE1MmU0ZmQ2ZjJjYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjk2NjcwZTRlY2IyYzZkOGMxODg3NjgyMDhmNTVmZDE2MTQxYWRkNTgzZTFiM2JjODQxMWI3OWU2MjA5MjY1NCJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-environment/SKILL.md#L44-L47",
+          "version": "repo-lines-v1:sha256:8aad59afe1fda5c92d63799fe43929383646e9ebcdbbd208ed48346b0e82bfe4:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDIyZjQ0NDNjOTdjODdiZDE5OWUxYTg5OWVjZWQwOGRmNjFhNjU3Nzk5YWM2MTQ5NDM2ZThjMmQ0YjE1Yzc0YyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjU5MjVkYmJlMTQyNDk0NDQ0YjJhNzI2ZjRiZTAyYzY5NTc1YWMwMmNkNjlhNzNiMjIzYzhkNDQwNTM1NWNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMThkZjAxMmUxMTVlNWYxZWUzYTMxYWQwZmI2ZWNiZjI5Y2VhZWUwNzVkOWYyZjZiODEwYzEyM2ZkZDQ0Y2VmMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmUwMmI4ODM4NDljNjc4YTZhNjYxNWMwNmZjYjE5OGRkNGFjOWFjMTBhNDI5YTY5YzljMjRiMjgwNjFkZTc0MCJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-21T08:14:08.306Z"
+    "at": "2026-12-22T08:12:00.896Z"
   }
 }

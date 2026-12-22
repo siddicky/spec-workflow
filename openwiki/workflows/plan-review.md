@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format and Review Gate
+title: Plan Format and Review
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -17,8 +17,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
   - id: openwiki-source-3d740f1a6105c92219473f2b
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
-  - id: openwiki-source-e579b167d76480c324eee9e3
-    resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -53,8 +51,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-static-refusal.test.mjs
   - id: openwiki-source-43f21f2b71d74e4e08a0ed9f
     resource: repo://plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs
-  - id: openwiki-source-4090646be7d9c0a50b3633d5
-    resource: repo://plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs
   - id: openwiki-source-47224a85eb8b042f0a1dd7ea
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-deferred-lifecycle.test.mjs
   - id: openwiki-source-49a8721f6b11baddc0bb0c39
@@ -69,10 +65,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
-# Plan Format and Review Gate
+# Plan Format and Review
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -88,15 +84,15 @@ Number the top-level steps under `## Steps` (the parser also accepts `### Step n
 |---|---|
 | `Depends on: step 2, step 4` or `Depends on: none` | `route_wave` waits for dependencies to land (or be skipped). Ranges such as `steps 3-5` parse; unknown step numbers and cycles block creation. A plan with no dependency lines at all warns and routes by plan order and file overlap rather than inferred dependencies. |
 | `Files:` with backticked repo-relative paths to create or edit | Use this explicit write declaration, including continuation bullets if useful. `route_wave` keeps two tasks with overlapping stored paths in the same repo out of one wave, subject also to `max_lanes`. A step with no recognized path warns: routing cannot infer its overlap. |
-| `Builds on:` with backticked repo-relative paths, or `Builds on: nothing (new)` | Cite what the step relies on, not what it writes. Put line ranges or symbol notes **outside** the path's backticks. Each citation must be in the step repo's base commit tree or on the `Files:` line of a direct or transitive dependency in that repo. Untracked or checkout-only files, another repo's tree, and unrelated steps' declarations do not count. |
+| `Builds on:` with backticked repo-relative paths, or `Builds on: nothing (new)` | Cite what the step relies on, not what it writes. Put line ranges or symbol notes **outside** the path's backticks. Each citation must be in the step repo's base commit tree or on the `Files:` line of a direct or transitive dependency in that repo. Untracked or checkout-only files, another repo's tree, and unrelated steps' declarations do not count. Matching is literal: a directory can match an exact tree entry, but a citation is not a glob or a path prefix. The parser strips surrounding plain spaces and one leading `./`; it rejects absolute paths, trailing slashes, control characters, and empty, `.` or `..` segments rather than cleaning them up. |
 
 **Make design choices explicit.** In each step, name the functions, mechanisms, and files the implementation should use. In each pin, state the expected observable values rather than asking the executor to infer them from its own code. The [build's plan-adherence attestation](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#plan-holds) compares the diff against both. `PLAN: DEVIATES`, or a second missing `PLAN` line after re-attestation, holds the lane even if the verdict says `FIXED`. Only the operator can send it back to the plan, accept the deviation, or return the task to routing.
 
 A missing `Builds on:` line is a parser **warning**, not a creation error; a malformed or unresolved citation is a **problem** that blocks creation. The [authoring rule](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#1-draft-the-plan) is stricter: fix either diagnostic, rerun the preview, and show a clean `Builds on:` result before offering approval. Preview checks the recipe's `base_branch` tip, or the checked-out commit without a readable recipe, and reports the commit it used. Creation checks the build head, which new builds require to be that branch tip.
 
-[Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except for a change that only records the plan and optionally its matching spec. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
+[Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except when the changed paths include the plan and are otherwise limited to its matching spec and known-issues file. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L481-L532) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1579-L1618) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1628-L1665) fails an iteration that edits a protected path or modifies or deletes a check's program script unless `names_text` names the path or basename, or the path has an applicable approved edit. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L533-L584) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1579-L1618) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1628-L1665) fails an iteration that edits a protected path or modifies or deletes a check's program script unless the path has an applicable approved edit or `names_text` names the path or basename. The naming exception does not apply to strictly protected paths. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 ## Checks, pins, and proof
 
@@ -114,7 +110,7 @@ node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/spe
 
 It does not start a build or deploy an environment, but it is not a sandbox for untrusted plans: AC lint can execute a selected `grep`, `rg`, or `egrep` command in the repo to see whether it already passes. The preview uses the build's `parsePlan` and reports checks, task dependencies, coverage pins, `warnings`, `problems`, and `builds_on_checked_in` (commit and source per repo). Preview and live routing share `selectWave`: `wave_1` shows the tasks picked after dependency, same-repo file overlap, and lane-limit checks, and `wave_1_reasons` explains why each task was picked or deferred. Use `--max-lanes=N` to preview a different capacity; this is not a reservation or a schedule for subsequent waves. If the recipe names a branch that cannot be resolved, preview reports a problem instead of silently checking `HEAD`. Read the diagnostics in the JSON: producing a preview does not mean the plan passed.
 
-Run the separate [contract checker](../../plugins/spec-workflow/review-tracker/bin/contract-check.mjs) with the absolute spec and plan paths. Unlike preview, it reads both files. Missing or invalid contracts, uncovered obligations, unknown clause citations, and malformed assumption registries block approval. Undefined assumption IDs warn and belong in the approval brief. New-build admission repeats the blocking checks when it finds the companion spec.
+Run the separate [contract checker](../../plugins/spec-workflow/review-tracker/bin/contract-check.mjs) with the absolute spec and plan paths. Run it again on the exact files immediately before offering approval, including automatic approval, a HELD override, and approval after requested edits. Unlike preview, it reads both files. Missing or invalid contracts, uncovered obligations, unknown clause citations, and malformed assumption registries block approval. Undefined assumption IDs warn and belong in the approval brief. New-build admission repeats the blocking checks when it finds the companion spec.
 
 ### Reference oracles
 
@@ -166,12 +162,13 @@ flowchart TD
     Fix --> Gate
     Gate -->|Unresolved evidence or fix| Decision
     Gate -->|Confirmation needed under cap| Review
-    Gate -->|Open| Approval{"Operator decision"}
-    Gate -->|Cap reached with unresolved residue| Approval
+    Gate -->|Open or capped with residue| Contracts{"Contract check passes on current files"}
+    Contracts -->|No| Blocked["Do not offer approval"]
+    Contracts -->|Yes| Approval{"Approve or explicitly override HELD"}
     Approval -->|Approve or explicitly override| Finalize["Close against expected hash and gate"]
-    Finalize -->|Hash or gate changed| Approval
+    Finalize -->|Hash or gate changed| Gate
     Finalize -->|Close succeeds| Handoff["Write approval status and Review record"]
-    Approval -->|Small edits disclosed as unreviewed| Approval
+    Approval -->|Small edits disclosed as unreviewed| Contracts
     Approval -->|Material changes if cap allows| Review
     Approval -->|Cancel| Stop["No build"]
     Handoff -->|Separate build go-ahead| Build["Validate plan and collect build proof"]

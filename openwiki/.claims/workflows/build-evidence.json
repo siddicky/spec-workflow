@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f5b620166aff20c9e437fff127577e4c157fcc3df56888c3c87534e1419026de",
+  "pageVersion": "sha256:6023b6ef863b0ec8806742003f181620c9e1c9208e9fe817c135c1aec308f303",
   "claims": [
     {
       "id": "claim_30fcfc6bbff5422096a8667e4302304e",
@@ -225,10 +225,34 @@
           "version": "repo-lines-v1:sha256:637c310f3b3116cae7f0ee3df4e84cdf96355ae42a986610f922a1769ecc1e48:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzUzNTJjYmQ2YmM1NGExYjU5YzIwMDIzZjlhM2Q3NDM5MDU2M2RjMDBiMjYxNGI3Mzg2MWFkMTU5MjNjNDc2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjdhNzhjOGM2YzFlZDhlZTI3Y2Y0MGJkMzYyZjZkMGE2NTg1ZGQ5Yzg4Y2M2MzdlN2FjNjIzMmIxMTNhNjQ1MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTNmNzBiNGFiNWE0NTkyMDk5NmQ3YWEwYTIyZmU4ZDYyMzRkNWYwY2NkMjhmZTNlMGViNGNkMDJiMTFmMjQyOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzJhYjgzYmM3MTdiZDcwNDhjMzZkOTRkMjc2NmI3OTZiNWViMTNhNDQ0ZDA4OGE0YTIyYWVjOGZjOWZkMzliZCJ9"
         }
       ]
+    },
+    {
+      "id": "claim_4debb686fa5749f1b798d24f15f3686d",
+      "statement": "Runtime-build completion requires a receipt for each claim with an automatic check or manual procedure; an operator-supplied unprovable reason declares that a claim cannot be shown locally and requires no receipt.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md#L267-L281",
+          "version": "repo-lines-v1:sha256:1f01d4fac646c80a19a16ac92cf07397717f759f213cb50ca5a335d9c7b7ba53:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmMWRlZGZkOGZiYzc5N2FlZTczMzQzNGRmNDYzOWRiYTczNmFlYzFkYzUwYmUzMDg2ZDczMmYyMTEwNmE1OGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyOTMyMWNjMGVlZjMyNTViZTIzODIzN2I5N2RmZWM4YTFhZTVmNjE4MTNmY2ZmZDg2NzFjN2VjYTRlMzk0OWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyYjE1M2ZlZmM0Y2ZlMDUzYjI3MjhmYjYwOTYyYzNhMjQ5NTcxNWQ1YTAzMzYyNDMxMDE0ZDI0NzZlMDE4YmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0YzVmNjdkMGFkYjdjMjE4MzZmZTZjYjVmM2FjYWRlODY2NmFkYjM2MDM4YmMyOWU1MWRlNTZiZjFlNWFlYzUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_93cee6c0389e4a9480f970c222bdf5c2",
+      "statement": "The rules-2 report opens with a Proof section that lists claims not shown locally and then acceptance criteria in plan order. It reports latest-merge runtime receipts with final manual receipts taking precedence, names the merged revision (alias and head per repository in a workspace), and distinguishes an explicit not-shown-locally reason from no proof recorded.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md#L269-L281",
+          "version": "repo-lines-v1:sha256:fd86b13f3314a3340bcfd680f7a9871e7edfb902d1cceb5234b5994933aaf18c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MDIyODllMWY5MzVjMDQ3Mzg3NzI1ZjIxNjBjZmM4YmUwZDM3NDM5YzMzMmQ1YWU4Y2VjODY1MDdiYzg5Y2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyOTMyMWNjMGVlZjMyNTViZTIzODIzN2I5N2RmZWM4YTFhZTVmNjE4MTNmY2ZmZDg2NzFjN2VjYTRlMzk0OWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ1NzhjMWM3NmVhYmMzMDAxMjJjZjcxOWYzY2NiMjI0MzIwMGQzNjcxZjU3OTg1ZjA0NjA1M2NlMDBhMzJjNzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0YzVmNjdkMGFkYjdjMjE4MzZmZTZjYjVmM2FjYWRlODY2NmFkYjM2MDM4YmMyOWU1MWRlNTZiZjFlNWFlYzUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L12223-L12254",
+          "version": "repo-lines-v1:sha256:ffe50dad20a8307a3a7447009b5c2893acda13ffed4fab9e3642d5d07931f5b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlMWRlMDVlZWQyMzU2YTE2ZGY4N2Q4Mjk2YjE1NGQ2MDQ1YmIyNjk0NDEwM2E4YWNkODMzN2ZjNmUyZWEzMTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzZTQ3MDUwNzc5MDk3ZDA4ZGY4Y2QyMTY1N2NlNGZlMjY5MTkzMWYwNTU4YWU1NWZmZmRiMjgxYWM0NTdlMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4NzZiNDE0MzE5Yjg3ZGE3YzA1ZDliZjFmMGM1Mjc0N2JhODU0NjEwNWNhZDZlMjFmNDIwNWJkZmIxMDQ2YzkifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-21T08:14:08.306Z"
+    "at": "2026-12-22T08:12:00.896Z"
   }
 }

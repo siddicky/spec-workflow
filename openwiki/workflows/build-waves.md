@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves
+title: Gated Build Waves
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -83,7 +83,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -114,8 +114,9 @@ sequenceDiagram
             L-->>O: Iteration result
             O->>T: Record iteration and collect applicable proof
             Note over O,T: Replay eligible cited checks on the current target
-            opt First receipt or manual procedure required
-                O->>T: Check deployed lane snapshot and retry record
+            opt Recording refused for missing or unqualified proof
+                O->>T: Collect qualifying receipts on the lane snapshot
+                O->>T: Retry record without relaunching executor
             end
             alt No new commit on a non-conflict lane with an existing diff
                 Note over O,T: Fail iteration even if checks are green
@@ -172,7 +173,11 @@ sequenceDiagram
         end
     end
     O->>T: Close with outcome
-    T-->>O: Local branch and report
+    alt Complete requested but blockers remain
+        T-->>O: Refuse complete and report blockers
+    else Close accepted
+        T-->>O: Local branch and report
+    end
 ```
 *Figure: The orchestrator launches workers and submits evidence; the tracker decides what may proceed.*
 
@@ -183,6 +188,7 @@ Start from a plan marked `APPROVED by user`, with no tracked checkout changes. P
 1. **Approve each repo's recipe outside the build.** For a hand-written `<repo>/.spec-ralph/environment.json`, the operator runs the exact command the tracker prints. [approve-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs) prints what will run, requires terminal input and the first eight SHA-256 characters, and records approval for the full hash. This is an operator checkpoint, not authentication of the typist or a trial of the environment. Alternatively, [/spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) shows the recipe to the operator before writing it and uses `check-environment.mjs --trial --expect <sha8> --approve` to approve the exact recipe hash after a full trial pass. Neither path grants a build preflight pass. The build neither edits nor approves recipes. See [Approved Environments](../architecture/approved-environments.md) for the recipe and approval model. Each checkout's `HEAD` must be at the tip of its recipe's `base_branch`. Setup commands, ignored secret files, tool probes, and the inline Compose model come from the recipe; `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` are not overrides. A changed recipe needs fresh approval. To use the new hash, start a fresh build rather than resuming one pinned to the old hash.
 2. **Define the local proof at creation.** In [impl.mjs](../../plugins/spec-workflow/review-tracker/server/impl.mjs), `newRulesProblems` enforces the recipe and reason rules; `runtimeProblems` checks the coverage set from `requiredClaims`. Supply `runtime.checks`, `runtime.manual_checks`, or an operator-provided `unprovable` reason for **every** acceptance criterion (AC), pin, approved Verification command, and plan step with no local check of its own (use its task ID). That includes a step with no AC and one covered only by a shared AC delivered by several steps. Rules 2 enforces coverage even without the coverage flag. The tracker rejects an automatic check paired with a structured manual procedure for the same claim. It also accepts legacy nonempty text procedures, which are exempt from that overlap validation. A Verification item marked `[manual:name]` must have a manual procedure and cannot have an automatic check or use `unprovable` in place of the procedure. For other eligible claims, an `unprovable` reason excludes both check types and removes the receipt obligation; pass the operator's words unchanged and never invent a reason to unblock a run.
    For Vitest or Encore-backed Vitest proof, Spec Ralph uses structured `runtime.checks` with `runner: "vitest"` or `"encore-vitest"`, `service`, `files`, `expected`, and `observation`; add `pins` when the named tests must prove specific pins. The generated check prints the expected line only after exit zero and a JSON report with at least one passed test in every named file and no failed, skipped, todo or pending tests in those files. Each specified pin must appear in a matching test title, and all matching tests must pass. A top-level `success: true` or a count of file records alone does not prove any test ran. Stop before creation if the tracker lacks `strict_structured_checks` for this workflow.
+   If the tracker finds a backing spec, rules-2 validation also requires a valid acceptance contract for each spec AC, validates the assumptions block, and rejects unmapped contract obligations or pin citations to unknown clauses. Fresh Spec Ralph runs require the tracker's `acceptance_contracts` capability.
 3. **Pass `preflight_impl_run` before `create_impl_run`.** Use the proposed creation arguments, including `require_runtime_coverage: true`, in both calls. Preflight validates the request, then uses detached worktrees at the approved base commits: it copies secrets for host commands, runs setup and probes tools, then starts a deployment to check each listed service is running and healthy if it has a health check. It removes the temporary worktrees and attempts to stop the deployment; failed teardown blocks the pass and retains the deployment identifiers for a managed retry. Fix failed `environment` items before proceeding. `passProblems` matches the current pass generation, recipe hashes, base commits, `path_env`, repo set, and probing policy. With probing enabled, or when runtime checks or manual procedures declare prerequisites, it also checks a digest of the plan, Verification obligations, proof configuration, and timeouts. With probing enabled the digest includes the saved container baselines. Successful creation consumes the pass and copies the container baselines into the run, so a later preflight cannot replace them. See [Recovery](../operations/recovery.md) for preflight diagnostics and cleanup.
 
 Verification probing is on by default. Read the `verification` rows separately from environment readiness:
@@ -286,7 +292,7 @@ The locked reviewer checks carried fixes and regressions in the fix diff. New MA
 
 See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6069-L6140) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6069-L6140) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

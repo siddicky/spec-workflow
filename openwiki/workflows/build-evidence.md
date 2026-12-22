@@ -1,11 +1,11 @@
 ---
 type: workflow concept
 title: Acceptance Contracts, Evidence Ledger, and Reference Oracles
-description: How acceptance clauses become build obligations, how the tracker judges evidence at a revision, and what the completion report establishes.
+description: How acceptance clauses become revision-bound build obligations and how to read the Proof table alongside the evidence ledger.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -17,6 +17,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/contract.mjs
   - id: openwiki-source-eb9640afef6c6f7b340210e5
     resource: repo://plugins/spec-workflow/review-tracker/server/evidence-report.mjs
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-a30734f4e7a86e92bdb913fb
     resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
   - id: openwiki-source-b6ec4c483ee9899aa11111e5
@@ -25,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs
   - id: openwiki-source-6a14de18ad39e16e617b740f
     resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 # Acceptance Contracts, Evidence Ledger, and Reference Oracles
@@ -68,4 +70,9 @@ For evidence eligible to carry, the tracker compares the obligation's dependency
 
 A hold or a violated linked assumption blocks an obligation even when check evidence is present. Before requesting `close_impl_run` with `outcome: complete`, consult `impl_status` for completion blockers. A failing merge can leave clauses violated and prevent completion; a passing repair wave can clear the blocker. The outstanding-contract hint is diagnostic, not itself a runnable next action. See the [completion tests](../../plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs#L104-L147) and [Build Waves](build-waves.md).
 
-The [evidence report](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs) separates satisfied machine obligations from satisfied reviewer judgments; other obligations go under **Not established** with their status and reason. Unverified environmental assumptions are listed separately. Waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries report the case count, seed, and a reference digest prefix. This is evidence about a finite run, not a general proof. Post-build bounded modeling belongs to [Property Guards](property-guards.md); spec-guard evidence is not included in the build report's bounded-model bucket.
+For a runtime build, the [plan format](../../docs/plan-format.md#L267-L281) distinguishes claims with automatic checks or manual procedures from claims with an operator-supplied `unprovable` reason. Completion requires a receipt for each claim with a check or manual procedure; a reason explains why a claim is not shown locally and does not count as evidence.
+
+- **Proof** is the criterion-level view in a rules-2 report. The [tracker](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12223-L12254) lists reasons for claims not shown locally, then lists acceptance criteria in plan order. Each row shows the receipt from the latest merge, with final manual receipts taking precedence, and the merged revision (repository aliases and heads in a workspace). Without a receipt, the row says `not shown locally` if there is a reason, or `no proof recorded` otherwise.
+- **Evidence by class** is the clause-level view. The [evidence report](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs) separates satisfied machine obligations from satisfied reviewer judgments; other obligations go under **Not established** with their status and reason. Unverified environmental assumptions are listed separately. Waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show the case count, seed, and a reference digest prefix: evidence about a finite run, not a general proof.
+
+Model conformance is separate from build acceptance. See [Property Guards](property-guards.md) for bounded modeling; spec-guard evidence is not included in the build report's bounded-model bucket.

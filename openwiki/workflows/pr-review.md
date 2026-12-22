@@ -5,7 +5,7 @@ description: Review someone else's pull request with read-only lanes pinned to t
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -53,7 +53,8 @@ sequenceDiagram
     participant Q as Draft queue
     S->>G: Read PR metadata and optional ticket
     S->>S: Prepare brief and detached head worktree
-    S->>O: Show lanes, cost, checks and delivery
+    S->>S: Check what the proposed deployment exposes to PR code
+    S->>O: Show lanes, cost, deployment, checks and delivery
     O-->>S: Go for this brief
     S->>T: Create PR run pinned to head SHA
     T-->>S: Return role-specific PR skeletons and lane commands
@@ -61,10 +62,17 @@ sequenceDiagram
     L-->>S: Return findings bound to the head
     S->>T: Record results for validation against the assigned snapshot
     S->>T: Record original findings and map lane-local IDs
-    alt Runtime review
+    alt Runtime review approved in the brief
         S->>T: start_deployment for the pinned worktree
-        T->>D: Start Compose from the copied source and wait for readiness
-        T-->>S: Return readiness or report startup failure
+        T->>T: Resolve existing recipe approval for target repositories
+        alt Approved recipe set is usable and no override was supplied
+            T->>D: Start approved Compose model with copied PR source
+        else No target repository has an approved recipe
+            T->>D: Start explicit or discovered Compose with copied PR source
+        else Approved source cannot be used
+            Note over T,D: Refuse startup without falling back
+        end
+        T-->>S: Return readiness or report startup refusal or failure
         opt Deployment ready
             Note over S,T: Claim checks use a deployment owned by this run
             S->>T: run_claim_check under each runnable claim ID
@@ -141,12 +149,16 @@ In a runtime run, mapping a report as new or duplicate in `reconcile_review` is 
 
 `start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash. Only the linked gate can use a parent-build finding receipt as fix evidence: the receipt must be recorded for that finding by a wave merge, be `verified`, and match the source the gate is reviewing. That exception does not let an independent PR review borrow build proof.
 
-The operator’s Go authorizes the deployment described in the brief. It does not approve an environment recipe: the tracker separately looks up existing recipe approval when selecting the Compose model, and the review does not change that approval. For an independent review, deployment source selection works as follows:
+The operator’s Go authorizes the deployment described in the brief. It does not approve an environment recipe: the tracker separately looks up existing recipe approval at startup, and the review does not change that approval. Recipe approval selects the Compose model; it does not make the PR code trusted.
+
+**Check what the PR code can access before asking for Go.** An approved recipe can bring setup commands, secret files and explicitly approved read-only host mounts into the deployment. Read-only protects a mount from writes, not from being read by the reviewed code. Check the effective recipe and its inputs, not just the PR's Compose diff. Use disposable fixtures and dummy credentials, and keep production credentials and sensitive host files away from the deployment. If the approved recipe would expose them, do not try to bypass it with an inline recipe; ask for a new Go with `--no-deploy` or stop. Treat deployment output as untrusted review data too.
+
+For an independent review, deployment source selection works as follows:
 
 - **Approved recipe:** The linked worktree uses the main checkout's [approved environment recipe](../architecture/approved-environments.md), but Compose builds or mounts the copied PR source. Leave `recipe` and `compose_file` out of both `runtime` and the `start_deployment` call. The approved model is the only source, not a default that falls back to discovery if it fails. For a workspace review target, even one approved repo rules out fallback: if the recipe set is incomplete or cannot be merged, startup is refused.
 - **No approved recipe:** Use the disposable test-only recipe from the brief, a snapshot-relative `compose_file`, or discovery in the copied source. Without an approved recipe, an explicit source on the call takes precedence over the run's configured source. Use fixtures and dummy values for anything the app needs to boot, never production credentials. Compose bind sources must resolve inside the deployment copy and are mounted read-only; an external fixtures directory cannot be bound directly.
 
-OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --wait`. It adds `--build` when a build service has no reusable image, and retries with a build if a cached image disappears during startup. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` without a `deployment_id` to list deployments and their claim receipts, or pass the ID to inspect one deployment and its live service readiness when ready.
+OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --wait`. It adds `--build` when a build service has no reusable image, and retries with a build if a cached image disappears during startup. With an approved recipe it also checks that every listed service has at least one container and that all of its containers are running and healthy if they report a health status. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` without a `deployment_id` to list deployments and their claim receipts, or pass the ID to inspect one deployment and its live service readiness when ready.
 
 Use a deployment owned by the run named in `run_claim_check`. An ID from another run is refused before the check executes, even if that run is the gate's parent build. The refusal names the owner if found; for a foreign or unknown ID, `next_action` points to `start_deployment` for the requested run. Use one of that run's ready deployments if it already has one. This is separate from the limited ability of a linked gate to cite an existing parent-build fix receipt.
 

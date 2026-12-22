@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,7 +118,7 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.36.1"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.36.1**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+**Expect `server_version: "1.39.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.39.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
@@ -171,7 +171,7 @@ In Codex, the same checkpoint uses structured input when available. Otherwise, t
 
 **Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`, and its checked-out commit must match the tip of the recipe’s local `base_branch`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git.
 
-**Recipe trial and approval.** The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking. The trial reruns passing setup commands in the same worktree to check that they are safe to repeat. A `setup_rerun` failure blocks approval even when the first invocation passed. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a workspace trial, all selected repos must pass before any are approved. The trial does not create a build-preflight pass. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
+**Recipe trial and approval.** The skill shows the draft inline Compose recipe before writing. In interactive mode, **Write it** authorizes writing and trialing host setup, tools, and a local deployment; in auto mode the skill logs its selection of **Write it** instead of asking, except that host mounts always require explicit operator approval. The trial reruns passing setup commands in the same worktree to check that they are safe to repeat. A `setup_rerun` failure blocks approval even when the first invocation passed. A failed trial does not approve the recipe. Approval covers only the exact hash that passed; edits invalidate it. For a workspace trial, all selected repos must pass before any are approved. The trial does not create a build-preflight pass. For a hand-written recipe, the operator can run the approval command the tracker prints. The build never writes or approves a recipe.
 
 **Build preflight is separate from recipe approval.** Before creating a build, `spec-ralph` calls `preflight_impl_run` with the proposed `create_impl_run` arguments, including `require_runtime_coverage: true` in both calls. The tracker trials setup, tools, and deployment in temporary worktrees at the base commits. Proceed only with `ready: true`; fix every `ok: false` item first. A pass covers only one build and must match the approved recipe, base commit, login PATH, affected repos, and probing policy.
 
@@ -186,6 +186,7 @@ Verification probing is on by default. A `ready` item needs no action; `baseline
 - **Spec and plan:** `.claude/specs/<slug>.md` and `.claude/specs/<slug>.plan.md` are the operator-approved contracts. Look beside them for `<slug>.trace.md` if there was an investigation and `<slug>.known-issues.md` for deferred issues. Single-repo plan review state lives in `review-run/tracker.json`; workspace plan review state lives under `<workspace>/.spec-ralph/reviews/<slug>/review-run/`.
 - **Build:** `spec-ralph` routes worktree tasks in waves, checks their merges, and runs gate review. In one repo, look for `<repo>/.spec-ralph/tracker.json`, `.spec-ralph/report.md`, and lane, wave, and gate output under `.spec-ralph/<run8>/`. For a workspace build, use `<workspace>/.spec-ralph/runs/<run8>/` and the `state.json` index under the workspace’s `.spec-ralph/`.
 - **Proof and delivery:** Before creation, account for every acceptance criterion, pin, approved Verification command, and step with no criterion of its own (including steps covered only by a shared criterion). Give each an automatic check, a manual procedure, or an operator-supplied reason why it cannot be shown locally. A Verification item marked `[manual:name]` requires a manual procedure, not an automatic check. For Vitest files, use structured runtime checks (`runner`, `files`, and `pins` for pins named in test titles): every named file must have a passed test and no failed, skipped, todo, or pending tests, and each named pin must have its own passing titled test. `complete` requires a verified receipt from an approved-recipe deployment for each check-backed claim on the merged revision, including the latest wave’s merge evidence. A later failed receipt supersedes an earlier pass. Claims with an operator reason are reported as **not shown locally** and do not also carry checks. The final brief gives the outcome, integration branch logs, report, receipts, and open work. Inspect the **local** `spec-ralph/<slug>-<run8>/integration` branch and report. In a workspace, merge the coordinated branches in dependency order. Delivery merges, pushes, and opening a PR are the operator’s steps.
+- **Self-test before review or QA:** Run the plan’s `## Receipts` hand checks and exercise each changed real-app flow. Record the outcome and evidence, such as terminal output or screenshots, in the handoff. Keep the PR in draft until each receipt has passed or has a documented reason it cannot run.
 - **Optional guard:** After a build closes `complete`, the final brief can offer `spec-guard` for the known issues the operator picks. It writes `<slug>.guards.md` beside the spec and updates the chosen entries’ statuses. It is not required for delivery.
 
 ## Go straight to the guide for your task

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Runtime Verification Maps
+title: Verification Maps and Deployment Checks
 description: Map plan claims to automated checks, manual receipts, or operator-approved reasons they cannot be proved locally. Distinguish build proof on a merged revision from credit for a reusable feature procedure.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -63,7 +63,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -106,25 +106,39 @@ Invoke `node plugins/spec-workflow/review-tracker/bin/verify-map.mjs` with one o
 | `cleanup <repo> --execution <id>` | Retry cleanup of one recorded execution. |
 
 ```mermaid
-flowchart TD
-    A[Load map and check recipe approval] -->|Approved| B[Record worktree path and create detached checkout]
-    B --> S[Copy secret files and run setup then start deployment]
-    A -->|Not approved| H[Finish as environment blocked without deployment]
-    S -->|Launch succeeds| C[Doctor checks instance and readiness]
-    C -->|Doctor succeeds| D[Before evidence then Drive then after evidence]
-    D --> E[Classify results]
-    B -->|Checkout fails| E
-    S -->|Launch fails| E
-    C -->|Doctor fails| E
-    E -->|Action or evidence failure with prior credit| F[Run current procedure at credited revision]
-    F --> G[Finish execution record]
-    E -->|No control needed| G
-    G --> I[Clean up owned resources]
-    I --> J{Pass and clean and approval requested?}
-    J -->|Yes| K[Recheck map and feature identity before writing credit]
-    J -->|No| L[No new credit]
+sequenceDiagram
+    participant CLI as verify-map
+    participant Runner as Feature runner
+    participant Deploy as Deployment store
+    participant Records as Verification state
+    CLI->>Runner: Run selected feature at requested revision
+    Runner->>Runner: Validate map and check recipe approval
+    alt Recipe not approved
+        Runner->>Records: Save environment_blocked without deployment
+    else Recipe approved
+        Runner->>Records: Save running record with worktree path
+        Runner->>Runner: Create detached checkout and prepare it
+        Runner->>Deploy: Start approved recipe if preparation succeeds
+        opt Launch succeeds
+            Runner->>Runner: Doctor verifies identity and helpers
+            Runner->>Deploy: Doctor checks readiness
+            opt Doctor succeeds
+                Runner->>Deploy: Before evidence, then Drive, then after evidence as allowed
+            end
+        end
+        opt Action or evidence failure with prior credit
+            Runner->>Runner: Run current procedure at credited revision
+        end
+        Runner->>Records: Save final candidate classification
+        Runner->>Deploy: Clean up candidate and any control
+        opt Clean pass with approval requested
+            Runner->>Runner: Recheck map and feature identity
+            Runner->>Records: Record credit if checks still match
+        end
+    end
+    Runner-->>CLI: Return result
 ```
-The flow shows how the runner classifies a candidate, cleans up the candidate and any control, and considers credit only after a clean, explicitly approved pass.
+The runner records the classified result before cleanup and considers credit only after a clean pass with approval requested.
 
 Launch resolves the requested revision to a commit and creates a fresh detached worktree; uncommitted changes in the operator's checkout are not the revision under test. It copies the declared secret files before running the approved host `setup_cmds` in order. Missing secrets or a failed setup command block deployment. Setup steps are recorded as `setup:1`, `setup:2`, and so on, with outcome, exit code, and timeout flag, not command text or output. Normally, setup runs once per execution: the deployment snapshot copies the inventoried setup output from that fresh worktree. If output inventory fails, the snapshot machinery falls back to its normal setup-output path. A control has its own worktree and Launch.
 
@@ -186,8 +200,8 @@ Provide coverage for every acceptance criterion, pin, approved `## Verification`
 | Proof path | What to supply |
 |---|---|
 | Automatic | Put the assertion in `runtime.checks` to run it in the approved deployment. |
-| Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. |
-| Not shown locally | At creation, put the operator's reason in `unprovable` instead of supplying a check or procedure. It is not a pass or a receipt. For a Verification command, its host check must still pass for the obligation to be waived. Do not invent a reason or start an unattended build that needs one. |
+| Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. Ordinary claims may have both an automatic check and a manual procedure. |
+| Not shown locally | At creation, put the operator's reason in `unprovable`. Do not also define an automatic check or manual procedure for that claim. It is not a pass or a receipt. For a Verification command, its host check must still pass for the obligation to be waived. Do not invent a reason or start an unattended build that needs one. |
 
 ### Qualify the checks at the base revision
 

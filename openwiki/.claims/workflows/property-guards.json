@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:e12a1cf96d81cc179e93c15f5ebb5ce129e4c79a041d9ff00b828a1bbd4669c4",
+  "pageVersion": "sha256:eeee639d8e49f9a23570e303d29331c1b0885d5605ff1c1c29e1b98bd4c3d693",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
@@ -185,8 +185,8 @@
           "version": "repo-lines-v1:sha256:5b5e0a9535d768e1088045a43e6d423c0815d8f107d92b1dfc4821aaf72748c4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI1ZTBhOTUzNWQ3NjhlMTA4ODA0NWE0M2U2ZDQyM2MwODE1ZDhmMTA3ZDkyYjFkZmM0ODIxYWFmNzI3NDhjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI1ZTBhOTUzNWQ3NjhlMTA4ODA0NWE0M2U2ZDQyM2MwODE1ZDhmMTA3ZDkyYjFkZmM0ODIxYWFmNzI3NDhjNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGYyOTRmODFmNGM4YTNkZDMxNmE0MTcwMzdkNDljNGUwYzJjMTkwNWE2ZjhkOTk4YWM1ODgzYWE0ZjI2NTUxOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWU4ZmVkMWNmZDdlNDM0ZmI5ZjY2MTIxMzI3NTc0MjQ4ODE5NDIyY2EwMmU4NTlkOGVjOWYwY2M5ZjI1M2M5NiJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L60-L97",
-          "version": "repo-lines-v1:sha256:572870afb579dd898db08515a3124a937a03de251ff41627d7a06552657ad49c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhNjVlNTBkZGM1NjgwN2ExODM5ZDllYjE5ZWEwMTUzNmE0NGFmODliZTQ2ZDA0ZjZjMWI4OWRhNTgzNjA1NDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlOWNhYzNkZmM3ZDVmODIyYzk3OGViMGZmOTZlMzI3MjVjOTVmOTFmMWMyZjMxYzQzMjM0MGVlMzZjYmEyZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyMWQxOTBkZWUwYzkwNDE1MmMwMmNlNWViMDUxOTk0ZjJkMTc0M2ExNmE3ZTZlMTMzYTE3NzM2MGI5YjUzZDAifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L60-L108",
+          "version": "repo-lines-v1:sha256:ce31eda86f38cd62a0c47b0ea5e0ffa25e35b206d3bc6242663d7d3fd7af43d3:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhNjVlNTBkZGM1NjgwN2ExODM5ZDllYjE5ZWEwMTUzNmE0NGFmODliZTQ2ZDA0ZjZjMWI4OWRhNTgzNjA1NDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlOWNhYzNkZmM3ZDVmODIyYzk3OGViMGZmOTZlMzI3MjVjOTVmOTFmMWMyZjMxYzQzMjM0MGVlMzZjYmEyZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyMWQxOTBkZWUwYzkwNDE1MmMwMmNlNWViMDUxOTk0ZjJkMTc0M2ExNmE3ZTZlMTMzYTE3NzM2MGI5YjUzZDAifQ"
         }
       ]
     },
@@ -411,10 +411,104 @@
           "version": "repo-lines-v1:sha256:315e9dbd5a9f9b60857dbe75ce965b5acf44df74c5a6cebdff13ba79f4330eae:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhYWJhZDBhMTIwYjQ1NWY1NmM0NTI3YTQ5ZDg4MzhhNTdkYzk0M2YzNjU0M2I3MzQ5MWNmMDMxODI2NTQ3NjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVkODIyMTE3OWJkNDEzOGM0ZTk2OGFhMzdmZGMyNWZiZjIwMzVjNDJhMmMyM2Q1ZDk2NjIzZDFjNWQzYmM0MGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkMjkzZjc1NzVhMmI3OTAxMTUzNjNmODE2NDQ5MDg2ZGZlYWRkOGFlZGIxM2VkOGY1MjAxN2E0Njk5ODczMDgifQ"
         }
       ]
+    },
+    {
+      "id": "claim_e0506722a54f4e1faac9fe7b940a5887",
+      "statement": "KI-69 generates normal and broken fixtures with pinned TLC on the host, then uses a Java-free Node harness to replay model steps against the real guard recorder and compare its files with model state; this is not an implementation verifier.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L91-L102",
+          "version": "repo-lines-v1:sha256:a1f2fca11d682eb1f82c56865abae5477f4359bd874b4c4ddae0caa4c881a782:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliODViYjM5MjliM2MyODJlNDc3YzcwZTg5ZDIyOWJiODJkNjU0MDdiY2Y5YjY2NTAwNjY4N2E1MDFjZjMwNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjZDcwNTE2M2RjMDQ2OTE3Y2RhNDI2MjUzOTBjOWRhM2MzNTgwMWI1YzZhM2IyNGI0Nzg4YWI2NTlhNzc4N2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ0ZTQ3NzA2OTMyMWE3ZThiZTQ4YTYyNWU3ZTAxZWNlYTg3NWNhZjJjODFlZDNkNGJjNzQ0NGJhYWM4OWIwMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc4M2Y2YjVlM2I5NDZlZjVhN2JkOTg2MTRhNmExMTU1YjcwNjEzZDRkZTgwZjIxZTI3ODM2YTMwMmU1NWEwOWYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3a8b30a1468e4fc1984d759803261f61",
+      "statement": "KI-69 compares projected attempts, section, Status and lock; it admits narrowly scoped non-pass publication delays, no-op demotions and lingering crashed-holder locks, but does not admit a divergence that advertises a pass without a latest persisted pass.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/abstraction.mjs#L149-L173",
+          "version": "repo-lines-v1:sha256:5f0d6aa68fbde74a558973c9cc3efb2f3ac99ecc73083977d4dde8215c35139d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4ZDAzNWNmYzgwYzA4YTI2OTIxYWEwYjI1N2RiNWI1ZjcxYmFjNzliNmJjZjhiOTEzMWRkNDExNWEzNWVlZDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1NzNlYmRjMTI1ZDE3ODNlMjYyMDBiM2E0ZTYyNmQyMzhjZjBkMmNmMDBhNDBlNWMyMmM3OTY5NWM2NTUwYmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/abstraction.mjs#L95-L118",
+          "version": "repo-lines-v1:sha256:f0af877d2ca0e2074dc33232e5affa7613bdb80a94faa5b26ec69103d775323b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyODdiNmFiZGE1ZmU4NjAzMjBkNjc5NzVhODU2MWJmYTM5YzAyMjYxYzM3NThmZTM5ZTlmYjI1NDBmZjUwZjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1ODdkYjIxYmUzY2IzNjYwOWQ3ODQ0ZDUwZTA2MDk3ODk0MWNmNzUyNDBhZWEyMWIyNjMwYmM0MTYyYmYyM2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkyMDQwZTA5NWE5NGUyYWRhNzRlNDIxZjM3MTg3NTFhOTFhODEwYmZkNjZmNDhmNGU5MzljN2I3NDgwZWI2NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1NjA0YjIyYzlkZmE5MWM0Mjc5YjlmMjI4NzlmZTc0ZjUxZDYwZDc0M2I1NTBmYzhlMmY1MzIzODU4OTNlZTkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5f1606d49c4e4d66824d5dc9448d9b22",
+      "statement": "The checked-in KI-69 report binds its results to recorder, model and fixtures and records 322 normal traces classified as admitted, 1332/1332 non-stutter transitions and zero discrepancies at recorder digest prefix c851a3b62f91.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md#L1-L41",
+          "version": "repo-lines-v1:sha256:7f7ad32d8a03b283032dbcf376bacaad47aa4912d8e51637acc35f6e9043a7b8:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1MmM0NzVjZDEwNTcwOGJmNWQxOThhMzdiNWM0Y2VhODU4MzVkYzgwMTkyNDE0NTFkZTVmY2I0NGM4MjI2ZWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjViYTQzOGFjODQyMTFjYjI1YTIxNzg5NDgzNjY3OTE0YTU5YmM5NDUyNmNiYmQ3MTkyMjUyMjY3ZTAyNjYwOWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_08ad9d8a338f4d7ab56b72c20f37e7b8",
+      "statement": "The KI-69 report records detection of five of six synthetic mutants and a masquerade in the separate M1 Broken.cfg positive control.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md#L58-L79",
+          "version": "repo-lines-v1:sha256:4896489094ea4270214845b3a95f6b3387adf816d3dedb03bea6dee1e7a4b0e2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJlMjA0NjY1Y2Q1NmFhNWJjNDU2ZjQ1MmJhYTNiNzAyYTYzMTk4ODIwNThkNWIwYTAyNDJjZWYyMTM4ZTYyMzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE1ODkzNjYyNjYzZTI0OWQ4NDRkNTMyNTE3OTdiYzMxOGViMWU2NWQwNTc4NzZhYzczZTA2MWY3NzdmMDAyZjYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e53b88ec01f84dc4b3c30ba7cf36f8f1",
+      "statement": "The KI-69 base verdict needs complete transition coverage and a conforming base, which can include admitted divergences but not discrepancies, truncated or inconclusive traces.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md#L20-L40",
+          "version": "repo-lines-v1:sha256:bdcb28456a2e5606518540d38db6114f5236956b43f847fcc267733dfe38462a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5ZWQ2MTdhYWNjMTk1ZTA1MzBhODJlZTAzODBiN2U1YzcwYjBiMGM3OTRkNTI3NzllNzA4ZWEzZDEzODYyNjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4ZDg5MDljOWFhZjk1MjFiMDNiZmU5MzEwYjlhNjM3MzkzYWZlZWUxYTk4NDAzYTQ2NTU1Yjk1MTFlNGI0NWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ1ZWFhNWZlMWI2Yjc1MzNjNGYzN2RiMjEzODU3MTI1MzlmZjUwMGJhN2Y1MmY3ODk3MWFiNTc1ZGYyYjE2OTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs#L160-L200",
+          "version": "repo-lines-v1:sha256:202e2b60da61fe76c807c0a0abe7f462118b175efc5bf117a7d43107324c8c60:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg2ZGI1YjgzNGJkNDNiMGVjMjEzOGYyNmEzZGZlNTFiZDdjMzRhMjRmNTlmZmUyYzRjMmI0NGQ4ODAxYTE2YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyNWJmZTczMWNmZTE5ZDQ4Zjg1NjQ0MDFkNjdhZWQzN2Y5NmMxMmZlZDk2NWM2OGIwZWYxNWJmNWQ4OGViYjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5MTE3NGE0OTNiY2FhNDE3ZDJiNGUxOWZmODBkZjc3YzhmYWVlYTQwMWM5NzVmMTU5NjY5ZmQ2OTA2M2M1YmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE3MjY2ZTgwMmNiMmE3MTY1MDg2NTdkOWI5N2FkZTQ3YTA3ZDY4ZmRkNjFjYjQ5NGVjNjFmY2RjNWNlMGE0MGUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/report.mjs#L156-L165",
+          "version": "repo-lines-v1:sha256:f719c38bbb798589553ea6d623058b06a5ef78d08be587ae7f2aea4b307ed03c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5ZGQ1MDA0ZjNhMDEzZGM4M2M5MjJmZmRhNTNjZmUwNzBmYzg3YjY5YmNhYmZlOTY4ZWNkNWI1MTdhMzRkYjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxMGZjMDFkZmJjY2Y4YWE3MTMwMTY1NDIzMGM1NmMwZjIxZDU5ZTRhNmIyMGE4Y2UwMGU3OTIxYzQ4MWQ0ZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM3OTI5ZTkxZTBmOTljM2U4MjVkZTY5YjQzNWZiNjQ4NGQxYjBhMWRmMmY0NjU2MWFiZjFhMjlmMDQxODhiODgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a8c2c0ce23d4089b5409ccdd7b1e571",
+      "statement": "Conformance verification checks shared fields and replays one deterministic report part (base, one mutant, or control) against expected JSON, reports the first mismatch and leaves committed artifacts unchanged; it excludes timing.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs#L215-L250",
+          "version": "repo-lines-v1:sha256:e82867995e7d2310c45d4c97318bc388e230db2ab0fab9296e902051985b95b2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4M2M4NTE5MWQ0ZTlmYWFlYzdlMmRhZGE1NzgwMjA1YmM0NGI0YzYxMTQ4Yzg1YTBiYWI0YTNiZWJhZGIzNDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhMzEyM2EyZTUyNjI4MGU4OTcyZDVlNmE2ZTc3ZDM5ZGVkNmNlNTMwYzQ2MDEyMzBhMTczNGIwMDI0NGFjMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2Yzc3MWE4NzYxNGNlODQxNDIwMGM3ODYwNTYwMjlmMjA3NTlkNzdhYjBjMzdhODM1NDcyOTgwM2Q4NDhlMzUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs#L264-L293",
+          "version": "repo-lines-v1:sha256:2d02f2a190370268fa3590fdcf6121d9d19b608fb076555cd6e68e2e9e448087:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0ZDc0MTc1ZDc2MDk5NjVlMjBlNzA1NDFiOTI4YmFkOTk1MWY4ZDVlZjI0YjBiNTNiZTVlNGUxOTliOTA1ZWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNThlZWYyYjQyYzdhNDVhMTgwMjNhODZhZTc4ZjNhY2U3MDA5Njk0ZGIwN2YwNzFiOGNkNTg0ZGNhYzk4YmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRiYjk2YzA1YWRiMmY2YTM0MjdhNTUwZTBkYmEwODUxZjkyZDQ3YmYxZmMxNTJhN2I4YzY2NzVjNzQyOGE3NWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJiODQ3ODBjNzJiNWE3ZjE2Y2E0ZDNkZDcyNDNjYTFhNGUxZTBjYzZjOTBjNDFkMTIzYTdmMzlkMDAwYzM1OTkifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs#L29-L53",
+          "version": "repo-lines-v1:sha256:5e5d72233701821159ef61c1a3a3dd21751e7cfda4892110506f2f8f45839764:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2MjE4MDZjMDhjMDc2ZDBlNjI3MmI0YTUzNjE4ZjFmZjQyMGI4YjkyNzk4MDM2ZmMzNjEyYTM4Yjc5ZjY0MmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2OWU0YTExZGM3ZGNjYzBkNTNlODZjZjU5OGVlNDAwMDgwNjFiZjc1YjE5ZWVhMTMzZTgyYTk2YTYyNmM4OWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljYTlmOGM0NTdhY2QyZTE3MjZmZjY1MmNlODBlYjBiYzFjOTUwYmM2OGZjMjg0N2IzNWM3MzNiZjE4MGM0ZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU5MzJkOTJkNzI5YzJlYzQyMGI0YjgyMjIxN2I3NmUzNzZhMmI4NDlhODMyZWUwMDcwYzgxYjdjYWNkNjk1MWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_08b3ae4005e74365bd9b8d0cca7b6ef0",
+      "statement": "Timing is a separate unpaused replay whose measurements require matching exits and final projected states against the stepped replay.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs#L257-L280",
+          "version": "repo-lines-v1:sha256:8ce495127e89ed55750b39d001a0ac7952fb0d5f49eeece9950fbe56900d912b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhYmZiYzEyOGI2MDBjZWYyNmQxNzgwMTA3NDg0ODZjZDVhYWQ4ZTc3MmU5ODg4ZWQ1MzlmMmFjY2IyMzA3OWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllMGVhMzY1MGJiZDVkMTM5OTA5OTY2ZmEzMTBkNGEwZGU5OWEwMGRiNmFiZmY4ZjZlZDlmM2YxNGZjYjYxNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwODY2MzQwMmY2OGI1MmE3ZTE2ZjVlMzdjYzE0NjVkZTU5YzY5MWMxNzUzYjM2ZWU1ZjllMWVmNTAwM2MyZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjYWM2ZDU0MmJkZWQ3ZDZkZGZmYzFjYmU2NTc4YTI5M2U1YjFmODgxMzMyMDNlOWY5ZmIwNTlmZDk2ZjE2MWEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs#L235-L260",
+          "version": "repo-lines-v1:sha256:ba76f53ba4abd8e80a9cd465e8da9ff8020d02bc3f57215fd223ce2e78b1e93f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyYWRlMzUxNjNiMGViMzk5MDlhMGY0ODkyYmJjYjBjNjdiYzAzNzBhOWE2YTUyNmQ1N2RhNjJiZmIzMmQ3M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE0NDVmOWM1NDQ4N2U4NmU4OTM3NzVmMzMxN2M4ZmY3ZGI3NDY0ZGZlZDc1YjI1MDhmNzYwZTFkYjM0N2FjMDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiYjk2YzA1YWRiMmY2YTM0MjdhNTUwZTBkYmEwODUxZjkyZDQ3YmYxZmMxNTJhN2I4YzY2NzVjNzQyOGE3NWYifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-21T08:14:08.306Z"
+    "at": "2026-12-22T08:12:00.896Z"
   }
 }

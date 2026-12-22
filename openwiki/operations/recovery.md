@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery and Operator Holds
+title: Diagnosing and Recovering Runs
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -151,7 +151,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -165,7 +165,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.36.1** bundles tracker **1.36.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.39.0** bundles tracker **1.39.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -182,9 +182,11 @@ A rules-2 build needs an approved `<repo>/.spec-ralph/environment.json` for **ev
 | Path | What it actually does |
 | --- | --- |
 | **Hand-written recipe** | The operator runs `node plugins/spec-workflow/review-tracker/bin/approve-environment.mjs <repo>` in a terminal. The command validates the file, lists services, host commands, secret **paths** and the SHA-256, then requires TTY stdin and exactly the first eight hex characters as printed, with no surrounding spaces. It rechecks the bytes before recording the full hash. It does not run setup, tools, or a deployment. Check that the recipe is untracked and ignored (KI-12). |
-| **`/spec-environment`** | Run only on the operator's request or checkpoint answer, never from a build or review. Stop if a build owns any target repo; warn about affected open reviews. With OrbStack available, survey and show the entire draft and what it will execute. Write only on **Write it** (logged as the recommended selection under `--auto`), in the main checkout; never stage it, and stop if Git tracks it. Use `--revise` to change an already approved recipe. |
+| **`/spec-environment`** | Run only on the operator's request or checkpoint answer, never from a build or review. Stop if a build owns any target repo; warn about affected open reviews. With OrbStack available, survey and show the entire draft and what it will execute. Write only on **Write it** (logged as the recommended selection under `--auto` only when there are no host mounts), in the main checkout; never stage it, and stop if Git tracks it. Use `--revise` to change an already approved recipe. |
 
-After **Write it**, the skill runs [the static checker](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs), which reports existence, approval and hash, validates `base_branch`/HEAD and the resolved Compose model against a temporary HEAD snapshot, and reports workspace collisions and image-only service warnings. It runs no recipe command and starts no container. Then it uses `--trial --expect <sha8>` (workspace: `--expect alias:sha8,alias:sha8`). The checker compares the supplied prefixes to the static result before running host setup/tools and a temporary deployment. Keep the files stable throughout; the trial loads them separately. **Write it** covers repairs and retry without another Go: read only the tail of the named failure log, summarize changes without copying output, and repeat validation and trial. Stop and ask after five failed rounds, if a repair would drop a service, setup command or tool or add a secret file, or if the repo's code cannot be built from the snapshot.
+After **Write it**, the skill runs [the static checker](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs), which reports existence, approval and hash, validates `base_branch`/HEAD and the resolved Compose model against a temporary HEAD snapshot, and reports workspace collisions and image-only service warnings. It runs no recipe command and starts no container. Then it uses `--trial --expect <sha8>` (workspace: `--expect alias:sha8,alias:sha8`). The checker compares the supplied prefixes to the static result before running host setup/tools and a temporary deployment. Keep the files stable throughout; the trial loads them separately. **Write it** covers repairs and retry without another Go: read only the tail of the named failure log, summarize changes without copying output, and repeat validation and trial. Stop and ask after five failed rounds, if a repair would drop a service, setup command or tool or add a secret file or add or change a host mount, or if the repo's code cannot be built from the snapshot.
+
+**Host mounts need an explicit operator decision, even under `--auto`.** If a recipe declares `host_mounts`, review the reported source, resolved path, service and target before writing or approving it. For trial approval, use `--allow-host-mounts` only after the operator agrees to the warnings. Approval pins the resolved paths, not their contents. If an approved source resolves somewhere else or a `host_mount` preflight row fails, inspect the declared source without reading secret contents; restore the intended source or have the operator review and approve the change outside the build, then rerun preflight for the intended build.
 
 A trial also reruns a passing setup sequence in the same worktree. A failing `setup_rerun` means setup is not safe to repeat; inspect the named command. If it delegates to a repo script or package task, ask the operator to fix it there rather than rewriting it in the recipe. See [Approved Environments](../architecture/approved-environments.md).
 
@@ -252,6 +254,9 @@ flowchart TD
     Status["Read tracker status and assigned artifacts"] --> Triage{"Which operation needs recovery?"}
     Triage -->|Review reconciliation refused| Reconcile["Correct resolutions and retry the whole batch"]
     Triage -->|Gate deployment refused for stale snapshot| GateHead["Check wave and choose the correct target"]
+    Triage -->|Stale preflight pass| Preflight["Rerun preflight with the intended build inputs"]
+    Triage -->|Verification probe blocked| Probe["Fix the reported blocker before creation"]
+    Triage -->|Lane branch moved before merge| Drift["Preserve changes and recover the recorded head"]
     Triage -->|Build worker or recording| Job{"Merge recording pending?"}
     Job -->|Yes| Poll["Poll record_wave_merge on the same tracker"]
     Job -->|No| Result{"Assigned result present?"}
@@ -279,6 +284,10 @@ flowchart TD
     Returned -->|No| Continue["Follow the next tracker action"]
 ```
 *Recovery triage: correct review mappings or select the current gate target before retrying; for build work, distinguish worker interruption, recording refusal, and a recorded failed iteration.*
+
+**If a lane branch moved after recording, preserve the newer work before restoring anything.** `assign_wave_merge` refuses a branch whose tip differs from its recorded head. Restore the recorded head, or follow the `reset_lane` hint if the tracker permits a reset for that lane. A moved tip alone does not make a `done` lane eligible for reset. For operator-accepted lanes, the refusal specifically requires restoring `accepted_head` before retrying merge assignment. Do not edit the saved head to match the branch.
+
+**If the tracker reports stale or invalid divergent diff evidence, follow the lane recovery hint rather than forcing a merge.** `reset_lane` can return an unmerged `done` lane to routing in this case, preserving its branch and clearing any pending unrecorded merge assignment. It also restores reproductions retired by a revoked operator acceptance. Check `impl_status` again before routing or assigning another merge.
 
 Pause, reset, retry, abort and cleanup are different operations: none grants missing evidence. Check `impl_status.completion_blockers` before attempting `close_impl_run` with `complete`; a non-complete close is an explicit operator decision, not a way to satisfy verification.
 
@@ -362,6 +371,8 @@ The [tracker's release notes on limits](../../plugins/spec-workflow/review-track
 ## Verification map runs: diagnose the first failed phase
 
 For [verification maps](../workflows/verification-maps.md), use the execution record and evidence bundle returned by `verify-map.mjs run`, not a build lane's status. An unapproved environment can produce `environment_blocked` without a worktree or deployment. Once Launch starts a deployment, Doctor checks ownership, revision and source digest, the current approved recipe hash, helper digests, then readiness receipts. A Doctor failure stops before Drive: fix the reported mismatch and start a fresh execution rather than reusing a suspect deployment or editing its record.
+
+After Doctor passes, a failed Drive precondition is `procedure_drift`. For other action or evidence failures, compare the control execution if present: it runs the current procedure at the previously credited revision. A passing control supports `product_defect`; a control that reaches the procedure but fails it supports `procedure_drift`. A missing control leaves the failure `unclassified`; a control blocked by its environment does not establish a product defect.
 
 A passing execution and feature credit are separate. Even with `--approve`, a pass is not credited if its cleanup leaves residue or the map changed during the run. If cleanup fails or the runner is interrupted, run `node plugins/spec-workflow/review-tracker/bin/verify-map.mjs cleanup <repo> --execution <id>` using that execution ID and the same state directory. Check the cleanup result; it does not rewrite the execution verdict. Do not use a build or gate ID or remove unrelated deployments.
 

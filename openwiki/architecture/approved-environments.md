@@ -1,11 +1,11 @@
 ---
 type: architecture
 title: Approved Environments and Local Deployments
-description: How spec-workflow approves exact recipe bytes, qualifies them in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and the boundary between a deployment and source-bound runtime proof.
+description: How spec-workflow approves exact recipe bytes and opt-in read-only host mounts, qualifies recipes in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and source-bound runtime proof.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -43,6 +43,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
+  - id: openwiki-source-686b584176e27c42c6ccdde8
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs
   - id: openwiki-source-b360f423ed7a5c92997530d1
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
   - id: openwiki-source-abe1bee3581ba6d068c63c8f
@@ -55,7 +57,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 # Approved Environments and Local Deployments
@@ -68,9 +70,17 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 
 | Entry point | What it does |
 | --- | --- |
-| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model and take an `alias:prefix` for each member. A failing trial or a hash mismatch at the post-trial recheck prevents any approval writes. The subsequent writes are sequential, not transactional: if a later write fails, the result lists the members already approved. |
+| `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode if there are no host mounts). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model and take an `alias:prefix` for each member. A failing trial or a hash mismatch at the post-trial recheck prevents any approval writes. The subsequent writes are sequential, not transactional: if a later write fails, the result lists the members already approved. |
 | `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
 | `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. Supply missing secret files separately on the target before trialling. |
+
+### Opt in to read-only host mounts
+
+By default, containers use the snapshot, not live host files. At the operator’s request, `host_mounts.binds` can name a `source`, `service`, and `target`; `host_mounts.secrets` instead names a `file` already listed in `secret_files`, plus its `service` and `target`. The Compose model itself names neither source. A bind source must be an existing regular file or directory, absolute or relative to the main checkout (no `~`). It cannot be inside or contain the repo, contain the home directory, or overlap tracker state or protected container-engine paths. Targets must be normalized absolute paths below `/`, outside `/spec-ralph`, and cannot duplicate a mount target in that service. Mounted secrets must be regular files no larger than 4 MiB when present.
+
+The skill shows each resolved path and what it exposes and asks before writing or approving a mount, even in auto mode. Ask again before adding or changing a mount during repairs. Trial approval requires `--allow-host-mounts` after the operator agrees to the warnings; without it, `--trial --approve` stops before running. A plain trial can still mount the files. Manual approval displays the same warnings before asking for the hash prefix. Import refuses recipes with a `host_mounts` key; author the target recipe separately.
+
+Approval pins the exact recipe bytes **and where each mount resolves**, not the contents. Approval recording rechecks the resolved paths, and later approval lookup refuses a path that resolves elsewhere even if the bytes did not change. Every deployment using the recipe, including trial, lanes, merge, gate, and PR review, can read the mounted files for its services. Read-only does not prevent code, including reviewed PR code, from sending the contents over the network. Do not treat live mounted contents as part of the approved snapshot.
 
 A recipe trial tests whether setup can be repeated, not just whether it works in a fresh checkout. If all setup commands pass on the first run in a repo, the trial reruns them in order in that same detached worktree, before running tools. A failed `setup_rerun` row names the command and blocks trial approval. Build preflight does not perform this second run. Lanes rerun setup after a failed iteration, so fix the command to tolerate outputs that already exist. If the command calls a repo-owned script or package task, flag it for the operator rather than rewriting it during recipe repair.
 
@@ -101,7 +111,10 @@ sequenceDiagram
     participant Store as Deployment store
     participant Docker as OrbStack Compose
     alt Trial approval
-        Op->>Check: Validate recipe and trial the expected hash
+        Op->>Check: Validate recipe and supply expected hash
+        opt Trial approval with host mounts
+            Op->>Check: Explicitly consent with allow-host-mounts
+        end
         Check->>PF: Trial without requiring approval
         PF->>PF: Run setup in detached worktrees
         opt All first-run setup commands pass in a repo
@@ -110,10 +123,10 @@ sequenceDiagram
         PF->>Store: Start from temporary worktrees
         Store->>Docker: Build if needed and wait for services
         PF->>Store: Stop the trial deployment
-        Check->>Check: With approve and full pass, recheck and record exact hash
+        Check->>Check: With approve and full pass, recheck and record hash and resolved paths
     else Manual CLI approval
         Op->>Check: Confirm the displayed hash prefix on a terminal
-        Check->>Check: Recheck and record exact hash without trial
+        Check->>Check: Recheck and record hash and resolved paths without trial
     end
     Op->>Tracker: preflight_impl_run
     Tracker->>Tracker: Reserve generations and validate build inputs
@@ -139,9 +152,14 @@ sequenceDiagram
         Op->>Tracker: create_impl_run
         Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
         Tracker->>Tracker: Consume pass on successful creation
-        Tracker->>Tracker: Resolve approved recipe at build checkout and match pinned hash
+        Tracker->>Tracker: Check approval and mount resolution at build checkout
+        Tracker->>Tracker: Match pinned recipe hash
         Note over Tracker: A wave gate inherits the parent's recipe pin, not its deployment
         Tracker->>Store: Start under the requesting run ID from that run's source target
+        Store->>Store: Validate Compose against snapshot
+        opt Declared host mounts
+            Store->>Store: Recheck paths and inject read-only binds
+        end
         Store->>Docker: Start isolated project from snapshot
         Op->>Tracker: run_claim_check on the ready deployment
         Tracker->>Store: Look up the deployment under the requested run
@@ -170,7 +188,9 @@ The deployment store copies the selected target's files and verifies the snapsho
 
 The tracker’s `setup-cache` is best effort. Reuse requires a recognized lockfile, a known approved environment digest, and readable in-repo secret-file inputs. The key includes recipe and command inputs, secret names and content digests, effective PATH, platform and Node version, target HEAD, and snapshot content. A miss runs setup in scratch; the cache stores generated outputs, not the declared secret files.
 
-`secret_files` are Git-ignored, repo-relative inputs to host commands, not container provisioning inputs. A missing declared file fails its preflight check. Declared paths are excluded from snapshots and cannot be referenced by the approved Compose model. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with literal test values. The tracker rejects paths that escape the snapshot and external Compose resources, forces bind mounts read-only, and allows named volumes or tmpfs for container writes. Compose runs in the `orbstack` context with `--env-file /dev/null` rather than loading the checkout's `.env`. The tracker clears fixed host port numbers and binds published ports to `127.0.0.1`.
+`secret_files` are Git-ignored, repo-relative inputs to host commands by default. A missing declared file fails its preflight check. Declared paths are excluded from snapshots and cannot be referenced by the approved Compose model. The explicit exception is `host_mounts.secrets`: the tracker injects the live file as a read-only bind after validating Compose. Trial and build preflight report a `host_mount` row per source. At deployment start the tracker checks existence and resolution again before injecting the binds, without asking Docker to create missing sources. The [build regression](../../plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs) covers read-only lane mounts and refusal before startup when a source is repointed.
+
+Mounted-secret redaction is best effort: the tracker masks whole text and JSON string values of at least eight characters. For deployment output it considers current file values and, while available in memory, the values read at startup. Ordinary host binds do not receive this content masking. Keep logs private even with redaction enabled. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with literal test values. The tracker rejects snapshot-escaping paths in the Compose model and external Compose resources, forces bind mounts read-only, and allows named volumes or tmpfs for container writes. Compose runs in the `orbstack` context with `--env-file /dev/null` rather than loading the checkout's `.env`. The tracker clears fixed host port numbers and binds published ports to `127.0.0.1`.
 
 ## Readiness, ownership, and recovery
 

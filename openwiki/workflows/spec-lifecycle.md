@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle
+title: Spec Workflow Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -51,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -64,58 +64,45 @@ generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
 | 1 · `spec-interview` | Idea, optionally informed by a trace | `.claude/specs/<slug>.md`, marked `APPROVED by user` after explicit approval. |
 | 2 · `spec-ralplan` | Approved spec | `.claude/specs/<slug>.plan.md` with `## Service status`, per-step `Builds on:`, `Depends on:`, and `Files:` and a `## Pins` section; `APPROVED by user`, `review-run/` artifacts, and `.claude/specs/<slug>.known-issues.md`. See [Plan Review](plan-review.md). |
 | 3 · `spec-ralph` | Approved plan | Local `spec-ralph/<slug>-<run8>/integration` branch, `<repo>/.spec-ralph/report.md`, and per-run output in `<repo>/.spec-ralph/<run8>/`. A workspace build has one integration branch per repo and keeps its run artifacts in `<workspace>/.spec-ralph/runs/<run8>/`. See [Build Waves](build-waves.md). |
-| 4 · `spec-guard` (optional) | Build closed `complete` and operator-selected known issues | `.claude/specs/<slug>.guards.md`, one model directory per chosen issue under `<slug>.guards/`, and updates to the selected known-issue Status cells for conclusive outcomes. |
+| 4 · `spec-guard` (optional) | Build closed `complete` and operator-selected known issues | `.claude/specs/<slug>.guards.md`, one model directory per chosen issue under `<slug>.guards/`, and updates to the selected known-issue Status cells where the recorder's outcome rules allow them. |
 
 `spec-environment` is an unnumbered offer to clear a recipe blocker before stage 3, not part of a build. The operator can also request it directly. `spec-pr-review` is a separate route, not a lifecycle stage.
 
 ```mermaid
 flowchart TD
-    Target["Resolve target and repo scope"] --> Options["Confirm options or log auto flags"]
-    Options -->|New idea and Go| Interview["1 · Spec interview"]
-    Options -->|Unexplained problem or production report and Go| Trace["0 · Optional deep dive"]
-    Options -->|Existing artifacts| Resume["Read artifacts and run tracker"]
-    Resume -->|Approved spec| PlanCheckpoint
+    Target["Resolve target and repo scope"] -->|Another author's PR to review| PRReview["Separate PR review brief and Go"]
+    PRReview -->|Follow-up fix idea| Target
+    Target --> Options["Ask about options or log auto flags"]
+    Options -->|Problem and operator Go| Trace["0 · Optional deep dive"]
+    Options -->|Idea and operator Go| Interview["1 · Interview"]
+    Options -->|Existing artifacts| Resume["Read artifacts and live tracker"]
+    Trace -->|Change needed| Interview
+    Resume -->|Draft spec| InterviewGo["Interview brief and operator Go"]
+    InterviewGo --> Interview
+    Resume -->|Approved spec or draft plan| PlanBrief
     Resume -->|Approved plan without an open build| Preview
-    Resume -->|Matching open build| BuildResume["Brief and checkpoint for resume"]
+    Resume -->|Matching open build| BuildResume["Resume brief and checkpoint"]
     BuildResume -->|Go and live tracker actions| Build
     Resume -->|Closed build and report| Brief
-    Trace -->|Change needed| Interview
-    Interview -->|Empty Project state| Interview
-    Interview -->|Human spec approval| PlanCheckpoint["Planning checkpoint"]
-    PlanCheckpoint -->|Go or eligible auto Go| Plan["2 · Plan review"]
-    Plan -->|Finalize gated revision and record approval| Preview["Read-only build preview"]
-    Preview -->|Builds on warning or problem| Plan
-    Preview -->|Missing or unapproved recipe| Env["Optional environment setup outside build"]
-    Env -->|Trial passes and recipe is approved| Preview
-    Preview -->|Proof setup missing| Wait["Resolve before creating build"]
-    Wait -->|Proof setup ready| Preview
-    Preview -->|Residue and operator chooses patch| Patch["Approve exact plan edits"]
-    Patch --> Preview
-    Preview -->|Go or eligible auto Go| Trial["Stage 3 preflight: trial recipe and probe Verification"]
-    Trial -->|Research base drift| Plan
-    Trial -->|Other preflight blockers| Repair["Resolve failed items and rerun preflight"]
+    Interview -->|Project state unresolved| Interview
+    Interview -->|Human spec approval| PlanBrief["Planning brief and checkpoint"]
+    PlanBrief -->|Operator Go or eligible auto Go| Plan["2 · Plan and review"]
+    Plan -->|Reviewed revision finalized and approved| Preview["Read-only build preview and checkpoint"]
+    Preview -->|Builds on warning or problem| PlanBrief
+    Preview -->|Missing recipe approval| Env["Separate environment setup if authorized"]
+    Env -->|Recipe trial passes and approval recorded| Preview
+    Preview -->|Operator approves exact patch| Preview
+    Preview -->|Operator Go or eligible auto Go| Trial["Build preflight trials recipe and probes checks"]
+    Trial -->|Research base drift| PlanBrief
+    Trial -->|Other blockers| Repair["Resolve blockers before creation"]
     Repair --> Trial
-    Trial -->|Matching unused pass| Build["Create or resume build and run waves"]
-    Build -->|Plan hold under ask| PlanHold["Operator answers plan hold"]
-    Build -->|Plan hold under auto_policy| Policy["Tracker applies the selected policy"]
-    Policy --> Build
-    PlanHold -->|Decision recorded and run unpaused if needed| Build
-    Plan -->|Deferred findings| Issues["Known issues"]
-    Build -->|Deferred wave findings| Issues
+    Trial -->|Matching unused pass| Build["3 · Build in waves"]
     Build -->|Any closed outcome| Brief["Final build brief"]
-    Issues --> Brief
-    Brief -->|Local result| Delivery["Delivery is the operator's decision"]
-    Brief -->|Complete and Go on selected issues| Guard["4 · Optional post-build guard"]
-    Guard -->|Recorded attempt| Record["Update selected guard record and eligible status"]
-    Guard -->|Refused| NoRecord["No result recorded"]
-    Record -->|Failure| Fix["Offer a new fix spec"]
-    Record -->|Stale| Maintain["Offer guard maintenance"]
-    Issues -->|Matching production report| Trace
-    Fix -->|Operator Go| Trace
-    PullRequest["Another author's PR to review"] -->|Separate brief and Go| PRReview["PR review"]
-    PRReview -->|Follow-up fix idea| Target
+    Brief -->|Local result| Delivery["Operator decides delivery"]
+    Brief -->|Complete and operator Go on selected issues| Guard["4 · Optional guard"]
+    Guard -->|Failure and operator Go on fix| Trace
 ```
-*Spec-flow resolves scope and options before a stage checkpoint, resumes from persisted state, and keeps build Go separate from operator-only plan holds, delivery, and optional guards.*
+*Spec-flow routes from persisted state, separates stage Go from artifact approval, and offers environment setup and PR review outside the numbered lifecycle.*
 
 ## Find the next stage and ask for Go
 
@@ -201,7 +188,7 @@ The same parser preview runs during planning, before paid review. Planning also 
 Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the build brief and again after any patch. This read-only preview uses the build's own parser to show first-wave candidates and dependencies, per-task checks, verification run on every wave merge, required pin coverage and unpinned acceptance criteria, and warnings or parse problems. Treat warnings as open items; they can reveal a check that passes without testing the required behavior. `wave_1` shows the parser's predicted picks after applying dependencies, overlapping `Files:`, and the lane cap; it does not reserve lanes. Read `wave_1_reasons` for why each task was picked or deferred, and pass `--max-lanes=N` if the brief proposes a cap override. The preview also flags clipped step text, which can hide requirements from executors and attesters.
 
 - **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. These are read dependencies: a shared citation alone does not keep two steps out of the same wave. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
-- **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Later edits invalidate approval. For a workspace trial, approval is all or nothing across the repos being trialled. Recipe approval does not produce the build's preflight pass. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
+- **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Host mounts always require explicit operator consent, even in auto mode. Later edits invalidate approval. For a workspace trial, approval is all or nothing across the repos being trialled. Recipe approval does not produce the build's preflight pass. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
 - **Local proof setup.** Before creation, provide coverage for every acceptance criterion, pin, approved Verification command, and step without its own criterion, including steps covered only by a shared criterion. Use `runtime.checks`, `runtime.manual_checks`, or an `unprovable` reason in the operator's own words at creation. A `[manual:name]` Verification item requires a manual procedure and cannot use an automatic check. An `unprovable` claim cannot also have a check, and an unattended build cannot start with one. Missing coverage blocks creation.
 - **Local proof at close.** `complete` requires the latest receipt for each checked claim on the merged revision to be verified and to come from an approved-recipe deployment. An older pass cannot substitute for a later failure. The report lists `unprovable` claims as not shown locally, with their reasons. An open run created before 1.26.0 resumes under its original rules, without the recipe or local proof gate. See [Build Waves](build-waves.md) for receipt collection and runtime details.
 

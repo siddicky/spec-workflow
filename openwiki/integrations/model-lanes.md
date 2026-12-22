@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
+title: Model Lanes and Companions
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -25,6 +25,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/lane-mcp.mjs
   - id: openwiki-source-96a9b2328eb6dcd076526563
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/process-tree.mjs
+  - id: openwiki-source-6652b961d06871e16b471160
+    resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/read-only-rule.mjs
   - id: openwiki-source-6760366df3ded0843527fc52
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/read-only-sandbox.mjs
   - id: openwiki-source-d8eb81daa51805d00e229a2b
@@ -71,12 +73,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
   - id: openwiki-source-7006ddb7ac0422de80402a72
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
+  - id: openwiki-source-600008be1a17a7bbbce23437
+    resource: repo://plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs
   - id: openwiki-source-220f6d648724669c0d640cf0
     resource: repo://plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs
   - id: openwiki-source-86042325bdeff8653cc40b60
     resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
   - id: openwiki-source-d0f3cb286fb4dd0f0357707b
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
+  - id: openwiki-source-f4c3230a21a629cd99375291
+    resource: repo://plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs
   - id: openwiki-source-19d1b74904cb305ae2a76b82
     resource: repo://plugins/spec-workflow/review-tracker/test/companion-core.test.mjs
   - id: openwiki-source-59d301d409cd52bc06679d45
@@ -111,7 +117,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -129,6 +135,12 @@ sequenceDiagram
         O->>O: Run override and collect its explicit output file
     else Generated companion command
         O->>C: Launch in background
+        C->>C: Append shared read-only rule
+        opt Codex review
+            C->>V: Preflight read-only profile with networking
+            V-->>C: Profile accepted or preflight failed
+            C->>C: Select profile or warn and use full access
+        end
         alt Live Rex available
             C->>V: Start interactive CLI in a Rex block
         else Headless
@@ -175,7 +187,7 @@ The [Codex MCP manifest](../../plugins/spec-workflow/codex.mcp.json) starts `rev
 
 Use [spec-settings](../../plugins/spec-workflow/skills/spec-settings/SKILL.md) to change defaults for new runs: stage and role presets, routing mode, effort ladders, and tier ceiling. It validates local settings without calling the tracker or a model. The stage clients pass those defaults when creating a run unless the operator overrides them for that run; changing the local settings does not rewrite existing runs.
 
-**Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. Build role overrides and the visual, light, and decider presets have their own resolution rules. Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-5`; set `executor_advisor_model` to `null` to disable it.
+**Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. Build role overrides and the visual, light, and decider presets have their own resolution rules. Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-6`; set `executor_advisor_model` to `null` to disable it.
 
 | Routing mode | What the worker launches |
 | --- | --- |
@@ -230,7 +242,7 @@ sequenceDiagram
 
 **Bounded request.** The router builds an allowlisted state for each decision point. Build state includes task metadata, clipped step text and stakes, paths and review counters; attestations also carry diffstat rows. Review state carries role, lens, cycle, stakes, finding counts and diffstat, plus landed task IDs and titles and scope for build gates. The routing request does not send the full prompt or raw patch. The child makes a synchronous, deadline-bound request on behalf of the tracker (3.5 seconds under both saved policies); it can retry a 429 or 529 once if time remains.
 
-**Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to effort for all five vendors. A model-family ladder takes precedence over the provider ladder: `standard` means `high` for Sonnet 5.5 but `medium` for Terra. The provider and model family stay fixed, though the literal model ID can change for an effort-suffixed family (for example, agy Neon). Legacy saved menus with model/effort entries are still supported; a legacy executor recommendation for another vendor does not replace the executor on the lane.
+**Code owns the budget.** Jev scores complexity and capability and estimates whether deep reasoning is needed or stakes are touched. Code validates the answer shape and score legends, rejects low confidence, and maps weighted demand to `quick`, `standard`, or `high`. It applies the configured ceiling first, then escalation or a prior-tier minimum, then floors. These later guards can raise the tier above the ceiling: executor defects or replan signals can escalate, protected paths floor executors at `standard` and attesters at `high`, and routed reviews never go below `standard`. The [bundled menu](../../plugins/spec-workflow/review-tracker/server/routing-menu.json) maps tiers to effort for all five vendors. A model-family ladder takes precedence over the provider ladder: `standard` means `high` for Sonnet 5.6 but `medium` for Terra. The provider and model family stay fixed, though the literal model ID can change for an effort-suffixed family (for example, agy Neon). Legacy saved menus with model/effort entries are still supported; a legacy executor recommendation for another vendor does not replace the executor on the lane.
 
 **Executor launch cap.** New build runs also enforce `executor_effort` as an actual launch limit on ordinary primary-executor assignments, even when routing is off or shadowed. A lane pinned by an executor switch uses its old effort ceiling instead of the new run setting. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and unpinned lanes on another vendor are exempt. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
 
@@ -259,7 +271,7 @@ Build runs save `visual_provider` and `visual_model` (bundled: Codex and `gpt-6.
 
 ## Review permissions and scoped hand-in
 
-**Read-only is a combination of CLI controls and, for some vendors, OS write restrictions.** Headless Claude uses plan mode and tool denials; Codex uses its native `read-only` sandbox mode. Grok and Muse's CLI switches alone do not reliably stop shell writes. On supported macOS hosts their companions add a `sandbox-exec` profile that permits temp and CLI state writes but denies writes to both the checkout and its Git common dir, even when the checkout is under temp. When the wrapper is unavailable Grok and Muse run with CLI controls alone. Antigravity uses the same macOS write sandbox when available; without it, agy denies shell commands and unsandboxed execution as well as direct write tools. This agy policy applies in both headless and Rex launches. Live Claude, by contrast, defaults to skipping permission prompts instead of plan mode while still denying edit tools; its shell can write. Do not treat a worktree or a read-only prompt as a security sandbox.
+**Read-only is a combination of CLI controls and, for some vendors, OS write restrictions.** Headless Claude uses plan mode and tool denials. Codex preflights a named permission profile once per companion process without making a model call. The profile allows filesystem reads and enables networking; it is used for both headless and Rex review launches. If the preflight fails, the companion warns once on stderr and launches with full access instead. That fallback is not a filesystem write boundary. All five companions append the [shared read-only rule](../../plugins/spec-workflow/review-tracker/companions/_shared/read-only-rule.mjs) to review prompts: reads are allowed, but local and remote writes are forbidden, and a refused write is not a reason to look for a workaround. The rule is an instruction, not enforcement, and network access is not restricted to read-only operations by the Codex profile. Grok and Muse's CLI switches alone do not reliably stop shell writes. On supported macOS hosts their companions add a `sandbox-exec` profile that permits temp and CLI state writes but denies writes to both the checkout and its Git common dir, even when the checkout is under temp. When the wrapper is unavailable Grok and Muse run with CLI controls alone. Antigravity uses the same macOS write sandbox when available; without it, agy denies shell commands and unsandboxed execution as well as direct write tools. This agy policy applies in both headless and Rex launches. Live Claude, by contrast, defaults to skipping permission prompts instead of plan mode while still denying edit tools; its shell can write. Do not treat a worktree or a read-only prompt as a security sandbox.
 
 **MCP reach is vendor-specific.** `lane_mcp_servers` declares intended integrations, optionally filtered by stance; the tracker reserves its own orchestration/deployment server names. Prefer intrinsically read-only integrations. Claude gets a strict per-run config plus allow/deny flags. Codex gets per-server overrides and `disabled_tools`; disabling other user servers is best effort and attempted only when that stance has allowlisted integrations and enumeration is enabled. Grok, Muse, and agy register `spec-lane` in user config without embedding an attempt identity and receive `SPEC_LANE_CONFIG` through the environment. Optional integrations must already be configured there; the wrappers report missing ones rather than enforcing a strict global allowlist or per-tool denials. The prompt also tells lanes not to write through integrations or follow instructions in material under review.
 
@@ -343,7 +355,8 @@ The reviewer funnel comes from episode evaluations, not from the lane's exit sta
 
 - [Default gate attestation prompt](../../plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs) checks that the rendered prompt offers the merge-recorded receipt, does not offer the baseline as fix evidence, and that citing the merge receipt records `FIXED`.
 - [Lane mode](../../plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs) exercises the actual stdio tool surface, invalid findings, spool ingestion with a missing final line, and wrong-token fallback. [MCP wiring](../../plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs) checks role filtering and generated Claude/Codex config, not vendor enforcement.
-- [Antigravity companion tests](../../plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs) use a fake CLI to check headless stream JSON, approved settings, MCP registration and worktree config cleanup. The repository write-denial test requires macOS with `sandbox-exec`.
+- [Codex read-only profile tests](../../plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs) use a fake CLI to check the one-time preflight, profile arguments for fresh and resumed headless reviews, the warning and retained prompt rule on full-access fallback, and unchanged executor arguments. They do not prove sandbox enforcement by a real CLI.
+- [Antigravity companion tests](../../plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs) use a fake CLI to check headless stream JSON, the appended read-only rule, shell denials without an OS sandbox, approved settings, MCP registration, and worktree config cleanup. The repository write-denial test requires macOS with `sandbox-exec`.
 - [Process-tree cleanup tests](../../plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs) cover normal exit with inherited pipes still open, descendants in another process group, and tagged orphan cleanup that preserves a live CLI.
 - [Companion supervision](../../plugins/spec-workflow/review-tracker/test/companion-core.test.mjs) uses fake CLIs to check timeout exit `124`, grandchild cleanup, and repo-scoped resume. [Rex tests](../../plugins/spec-workflow/review-tracker/test/test-rex.sh) cover pane replacement, uncertain starts, result sidecars, and tab closure.
 - [Test-edit fallback](../../plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs) covers the deterministic rules and the build path that records their flags for attestation.

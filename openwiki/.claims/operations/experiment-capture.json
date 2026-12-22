@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:65fb50710635a6dc0ec82ddbcd9624570a00be3bc1bd85c3e26783a3f05d069f",
+  "pageVersion": "sha256:9c003681d608c2f48e8bc71da7c8833d4355546ec0f2a200be1bac818c1ffd54",
   "claims": [
     {
       "id": "claim_545d21673b74488c8cfe568706bcf4ad",
@@ -12,7 +12,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -58,7 +58,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L52-L71",
-          "version": "repo-lines-v1:sha256:a17c4b353071d93456da320ffb55d2acefa9f83ee73844252d37841f25834d33:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgxZWFjNWYxNmIzZWY0YTJjMWJhOGI2Yzg0YTk5YjcyZjI2N2RhYTFlZTRkOTZhNDAzODIxZmMwNDlhZTk0MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkNGI3ZWM0NGJkNDM1MjUzZjJjMmVmMDkxNzI1OWI3NDJmMjVlMjIzOGExODIwM2U2ZDNlMDAyOWFlN2Q3MGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4MmM1Y2I2ZTU3ZjYzODQwY2FmYzgyZTBiODYwYzA0OTBiY2RiN2QyZTQ5NTU4NDMwMjAxNThhOTQ2MDAxZWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkNTk3N2M5MTZjMDI3ODdiZTc4N2I4MzM1MjRlM2JiZWQzZjExYTVhN2U3MzZkMGE3Zjc1MzdhNjI3MDE1M2QifQ"
+          "version": "repo-lines-v1:sha256:c06fa3b8985a45fba8aa0c32addba74238616ed3a30ce175cdda9e0b45865313:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgxZWFjNWYxNmIzZWY0YTJjMWJhOGI2Yzg0YTk5YjcyZjI2N2RhYTFlZTRkOTZhNDAzODIxZmMwNDlhZTk0MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkNGI3ZWM0NGJkNDM1MjUzZjJjMmVmMDkxNzI1OWI3NDJmMjVlMjIzOGExODIwM2U2ZDNlMDAyOWFlN2Q3MGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4MmM1Y2I2ZTU3ZjYzODQwY2FmYzgyZTBiODYwYzA0OTBiY2RiN2QyZTQ5NTU4NDMwMjAxNThhOTQ2MDAxZWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRkNTk3N2M5MTZjMDI3ODdiZTc4N2I4MzM1MjRlM2JiZWQzZjExYTVhN2U3MzZkMGE3Zjc1MzdhNjI3MDE1M2QifQ"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L234-L237",
@@ -186,11 +186,11 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:d72e25001aaa0e617bf0f3dfaebf6d5b5f88819cbeea01bf782c5c50773dc497"
+          "version": "repo-file-v1:sha256:c11ecf125341f127dcb79574741cde4ea8624f6d2aee109c7083f58e26be0163"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -226,7 +226,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:c29c8c12440770a1c1ae356af37c17e6933d06392a0a0f2dc8bf7b9399f2bfe6"
+          "version": "repo-file-v1:sha256:48fbfe66d0c8af5e63d11abb4aa7894790a84c3148397a06d28e8117d2416aac"
         }
       ]
     },
@@ -568,7 +568,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:d72e25001aaa0e617bf0f3dfaebf6d5b5f88819cbeea01bf782c5c50773dc497"
+          "version": "repo-file-v1:sha256:c11ecf125341f127dcb79574741cde4ea8624f6d2aee109c7083f58e26be0163"
         }
       ]
     },
@@ -577,30 +577,30 @@
       "statement": "Claude headless telemetry can contain aggregate and per-model counters and provider-reported cost; the counters must not be added together. Rex Claude gets the answer and transcript path from Stop and sums assistant usage by message ID across the transcript without reporting cost.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L380-L396",
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L381-L397",
           "version": "repo-lines-v1:sha256:fb87397de64b4d4c28c45374ed3cfd317471f832669358b43503c352cf7f994f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4NGVmZmY5MzAyMmQ3NGFmZTM2ZWFmNDAxYTg5NjEzMThjNWYxNTMzOTY0ZWIzNmE3NWI4OTI4NzUyMTlmMWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc1NjUwZjliMGIwM2Y5ZmY2NGVhOGJkZTA1ZmU4YTVjYjg1ZDg3MDRlYzU3MzU5YTVhZDIzYmFiMGU5NjJlNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVkY2VmZjdkZDY0NGFhZDk1NjNjMDkwNGNlOGUwMmJhOGVhNzg4YmYzNDhjMzQyMDA5ZTdmNjc3M2M2ZTAzYzQifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L473-L504",
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L474-L505",
           "version": "repo-lines-v1:sha256:ffc0f3208ea628f46b43e05492d6639f30492eb2a0f13166c491c1c8680d075b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczZTE3ODZmMmIwYTNlNzc4OGViZjg1NjllMThjNDkyMWQwNmYyMjZkZmI3MWE2MzgzODZkMjZlOWZjMjQxYzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwZTdlYzA5MzRjNDAxOTQ4NWQzMTA5MWRiYzVhYmNmNjMxZGY1NWFhMjQzNjIwNmNhNjQzYWIwOGNmZDYwMWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5YzZjMDA5MGMzMDRiZjZiM2IyNGY0MWMwYTkyMWU4YWE2MDdjNDk3MzE4OTE0MjExNzE4NTVlZmI5OTEwOTAifQ"
         }
       ]
     },
     {
       "id": "claim_e212d132734b408894a40f4a90989e8b",
-      "statement": "Codex headless usage is an array of completed-turn records. Rex gets its answer from notify or the rollout and wraps the latest available cumulative thread usage in a one-element array, reading the rollout tail first and falling back to a full scan when needed. Neither reports cost. Version 2 sums counters as supplied, so resumed-session totals can double-count earlier tokens.",
+      "statement": "Codex headless usage is an array of completed-turn records. Rex gets its answer from notify or the rollout and wraps the latest available cumulative thread usage in a one-element array, reading the rollout tail first and falling back to a full scan when needed. The usage lookup has no current-turn cutoff, so it can return an earlier turn's total. Neither reports cost. Version 2 sums counters as supplied, so resumed-session totals can double-count earlier tokens.",
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs#L95-L108",
           "version": "repo-lines-v1:sha256:d24ce85edba8a03019ba052742bc06bc64d2817bf31a828868862e9a989f0e86:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3NGM2YTZhYjdkOTYxNDI0NzFmYzk4NTdhMjBlYWY2NmQwNTMzMTY1Mjc3MDhmNWZjNjVkOTE2ZjU3MzlkNzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkyMDQwZTA5NWE5NGUyYWRhNzRlNDIxZjM3MTg3NTFhOTFhODEwYmZkNjZmNDhmNGU5MzljN2I3NDgwZWI2NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg0MGI4YzM1ZmUwOWEyNzBlM2I3N2M1MTFiNTJmYTMyZDgzZThkNTg3NTM2YWVjN2M3MjY4YjY1NDc3MGJmYjYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs#L219-L239",
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs#L231-L251",
           "version": "repo-lines-v1:sha256:cccdbc647554881d71cfda77ddfba754edf2795cfdae22f99385956ad12be8b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3Yjg2ZDI3NTY1M2Y0YTgzMmQ2MTg4MzllYzQxZjQ2ZGI1ZGQ4YjExY2M0ODE3MzkwOWZhYzZjMjNkZTdmOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY0NzlmZjU1ZDdiMzNhOWIzZWM3NjY0ZjBiODBmNGYwMGVhZjFlZmFjNWZiYmUxNWRiZDZhZDNkYTJhMzM3N2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2ODM3N2Q0YzU0MDVlMDAzOGNjMDYzMGJjMzlhMTQ2MjhmMTIwOTFiMTM3YTc3YjA5NGZlZGJjZTg4YWFiNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU2Y2FhNDc3NDg3NDljZjQ0ODc1MzVhZjJiMTkxZTRiOWE2OTczMmRkNDljMTljNDRmNzBhMTkwNjFiNWNjNGMifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs#L431-L541",
-          "version": "repo-lines-v1:sha256:361798097e6482fa1c93edee95e5cc554a214debe03e1d146cac0d297a437af3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMzM2OGQ0MWM4ZmRiNWU3ZjI5NjExMjRiZWNjYmY0YTA4ODFiOThhMDY2MTMyNTQwM2Q2YjQzMjY3ZTg1ZDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZmMzYjUyOGQ1MDhkYjEwNTZkZTZmZmZlOGY5NTVmMzQzMzYyYmYxOGVhMGFhZmEyNmYwZjYyMmRkODIxNmFjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlOWYxYmZjYmRlMjM3YTEyMTQxMjA1MjQ0YTljYTQwMzNiODhlZGMwMDU5ZjZkNWMwMzNlNDE3MTJkYWExMjFiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZjMzMzFlM2Q3MjFiMjNmMDZiNGUwYWY1MDZiNTk3NGIyMjA1MjkwNmU2YTliZmYyNjM4OTk0NTUxNmNkMGNiIn0"
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs#L482-L576",
+          "version": "repo-lines-v1:sha256:021ebbd6e72dde1fbeb150f060c9eddc4858c4b5af4b48067da4c9f891627a1a:eyJzZWxlY3RlZExpbmVDb3VudCI6OTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhZTE5NTg3YzM4ZGFkZWFkMDEyZWU0ZTNiNjA3OTQ1YzAwOTEwZjUwZDM1MWM2MjQ3MDdkMzk0Zjg3NzRmZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmYzNiNTI4ZDUwOGRiMTA1NmRlNmZmZmU4Zjk1NWYzNDMzNjJiZjE4ZWEwYWFmYTI2ZjBmNjIyZGQ4MjE2YWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5YzhlZjk2NzkwODQzNmViMjI1NzI4NTY1Mjk2ZmViZTZkZDkxYzllMzUxZDRjYmQzYmU1MTg5YzE2ZWI4NjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVmMzMzMWUzZDcyMWIyM2YwNmI0ZTBhZjUwNmI1OTc0YjIyMDUyOTA2ZTZhOWJmZjI2Mzg5OTQ1NTE2Y2QwY2IifQ"
         }
       ]
     },
@@ -609,11 +609,11 @@
       "statement": "Antigravity emits usage without cost when available; its Rex adapter prefers Stop-hook usage and falls back to the transcript, which can also supply the final answer.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/agy/0.1.0/scripts/agy-companion.mjs#L395-L420",
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/agy/0.1.0/scripts/agy-companion.mjs#L396-L421",
           "version": "repo-lines-v1:sha256:b2ff71b286e8ee13b8b9ed477d7bd35604bfabacace3d4585ec4e932cf19a061:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzNzRiZTJjZWVjNTg0Nzk2NDdmODdhNjUzMDFjNDY0OWU3MTBjNTlkZjNlNDFjNjdiNzQ2YmY0NGQ1YjA0YmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc3N2M3YzNmOTE3ZjEwMTkyYjE0NTI3ZTMzMjM3NjE2ZDJmZTFjMWIxYzg3YTI4ZTFhNTkzYzQzNjNiZjQzZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhNGZlMWFlYmVlODVjNmYxOTZiOTgzNTQzOWUwOTg1MjhmMDEzZGY4YzJmMGNhMjMxNzNlN2U4MzUzODg0YmUifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/companions/agy/0.1.0/scripts/agy-companion.mjs#L570-L577",
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/agy/0.1.0/scripts/agy-companion.mjs#L571-L578",
           "version": "repo-lines-v1:sha256:d8318fcb96bcf99f2394b9e3ed2e3c160b64273aeccd6dc1455674488bdb0d03:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjdlNTc4OGQ1ZDlkNzNkMjRhODFkYmMwYTVhNzRiZmE4MmM5YzNiM2FmOTllNTJhZjc5NmU5MGI0NjhhOGEzZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOGJmOWU0ZjJkZTJkNGM5MDhiZDVkNmRlYjI1YjI0Njg1N2Y1Njk4MmM5Y2VhMTFjN2JlOTIzMDkyNzdiMDk5OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmMxMTA4ZWM2MjgzMjExMzBlODVhY2ZjZmU3MWVlNGFlOGM5MzY1NDdiOGJlNmI1MDMxMWYyZTM2NGRhNDI3OSJ9"
         }
       ]
@@ -624,11 +624,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/companions/grok/0.3.0/scripts/grok-companion.mjs",
-          "version": "repo-file-v1:sha256:f0c062a25c546afc8ed3376e21a7b764d1b94c1fd631cb090ccb496050b50899"
+          "version": "repo-file-v1:sha256:74d43c951da19c2196ec279935ce6be8ef063f7db34e9ab674f7d8e4d429f5b6"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/companions/muse/0.3.0/scripts/muse-companion.mjs",
-          "version": "repo-file-v1:sha256:ac9939e6893d857aada1639746a314ceeecc055bf3f69726f70ebc4bfdf81b05"
+          "version": "repo-file-v1:sha256:665357ae7c33c1af19eb3f67d2c5231671b4d38c8771133453dfcf6319029694"
         }
       ]
     },
@@ -1025,6 +1025,6 @@
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-21T08:14:08.306Z"
+    "at": "2026-12-22T08:12:00.896Z"
   }
 }

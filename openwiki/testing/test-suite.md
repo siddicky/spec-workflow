@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Regression Fixtures
+title: Test Suite and Regression Boundaries
 description: Choose focused regressions for skill instructions, release packaging, lane holds, gates, and runtime proof. Distinguish offline fixture coverage from checks that need an installed CLI or live services.
 tags: [testing, release-contracts, review-tracker, orca, performance]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-21T08:14:08.306Z
+    at: 2026-12-22T08:12:00.896Z
 sources:
   - id: openwiki-source-8e7150eb410f39fb723ea62d
     resource: repo://.agents/plugins/marketplace.json
@@ -43,6 +43,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs
   - id: openwiki-source-d0f3cb286fb4dd0f0357707b
     resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
+  - id: openwiki-source-f4c3230a21a629cd99375291
+    resource: repo://plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs
+  - id: openwiki-source-27c5227e791aea95da0dc9d4
+    resource: repo://plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs
   - id: openwiki-source-348929899511cf1b9dd24937
     resource: repo://plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs
   - id: openwiki-source-2b73277f46a9c312a9428270
@@ -73,6 +77,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-approval-update.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
+  - id: openwiki-source-686b584176e27c42c6ccdde8
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs
   - id: openwiki-source-84210b604dd07a1d963145fe
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-env-file-symlink.test.mjs
   - id: openwiki-source-69e7c164ca116ce427fc07c4
@@ -237,10 +243,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-42413c42bb921c514a2b73df
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace-info-concurrent-status.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-21T08:14:08.306Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 ---
 
-# Test Suite and Regression Fixtures
+# Test Suite and Regression Boundaries
 
 Start with the boundary that changed. A parser or refusal test can prove a specific rule; it cannot prove that MCP exposes it correctly or that a runner executes it. Add a broader test when the change crosses one of those boundaries. The lifecycle decisions belong in the tracker and deterministic runners, not just in skill instructions. See the [tracker runtime](../architecture/tracker-runtime.md) for those ownership boundaries.
 
@@ -414,6 +420,16 @@ flowchart TD
 
 The [freeze fixture](../../plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs) also checks that naming a frozen file in step prose is not approval. For corpus changes, compare adding a new file with modifying, deleting, renaming, or replacing an existing file with a symlink: the latter fail the append-only check.
 
+## Focused checks for execution boundaries
+
+Run these from the repository root with Node 22. They need no paid model calls or running Compose service.
+
+| Boundary | Command and what it proves |
+|---|---|
+| Codex read-only launch | `node plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs` runs the real companion in a temporary Git repo against a fake `codex`. Fresh tasks, reviews, and resumed tasks use the read-only filesystem and network-enabled profile when supported. A rejected profile takes the full-access fallback with one diagnostic; the fresh fallback still carries the write-nothing prompt rule. Executor launches retain their existing arguments and skip the profile probe. This checks arguments and prompt text, not enforcement by an installed Codex. See [Model Lanes](../integrations/model-lanes.md). |
+| Approved host mounts | `node plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs` uses temporary Git and tracker state with fake Docker. After preflight and rules-2 creation, lane deployment passes the resolved host bind and declared secret to Compose as read-only mounts. After stop, repointing the bind symlink refuses the next deployment before another Compose `up`. This checks the approved source identity and generated mounts, not container access. See [Approved Environments](../architecture/approved-environments.md). |
+| Guard conformance report | `node plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs` needs the committed KI-69 model, trace fixtures and report. It checks JSON provenance and exact Markdown rendering, then uses synthetic ledgers to distinguish full coverage from a missing transition, a discrepancy, or an inconclusive trace. The fixture also runs real recorder replay subprocesses: `--verify` names the first differing field for the selected part, ignores timing-only differences and leaves the committed report unchanged. Timing replay compares exits and end state; shifting the crash ordinal makes timing unavailable. This replays saved traces, not live TLC exploration. See [Property Guards](../workflows/property-guards.md). |
+
 ## Release contracts and end-to-end fixtures
 
 Use [`build-loop-e2e.test.mjs`](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) for the bounded build review loop: two dependent tasks reach `complete` following `impl_status.next[0]`, with one operator ruling. A kept reproduction runs as a merge check in the merge-only wave; the report records the edge note and the operator's reason. The lane and merge runners are real; the executor is scripted and attestation is hand-written.
@@ -442,7 +458,7 @@ Run `node plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs` to che
 
 P-25 uses real tracker/runner paths and Git, scripted executors, canned attestation and review output, and fake `docker` on `PATH`. It proves that the build lifecycle enforces and reports the simulated deployment evidence, not that a real service started or that a model found the right defects.
 
-[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. Run it directly with `node plugins/spec-workflow/review-tracker/test/release.test.mjs`. P-24.5 pins the Claude and Antigravity manifests and the Claude marketplace entry to package version `0.36.1`, and separately pins the tracker’s `SERVER_VERSION` to `1.36.1`. [The same assertion](../../plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99) requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. The README text assertion still targets the **0.22.0** local-proof notes, alongside the updated known-issue wording. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
+[`release.test.mjs`](../../plugins/spec-workflow/review-tracker/test/release.test.mjs) is **P-24**. Run it directly with `node plugins/spec-workflow/review-tracker/test/release.test.mjs`. P-24.5 pins the Claude and Antigravity manifests and the Claude marketplace entry to package version `0.39.0`, and separately reads `SERVER_VERSION` from the [tracker source](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L112) and expects `1.39.0`. [The same assertion](../../plugins/spec-workflow/review-tracker/test/release.test.mjs#L87-L99) requires the Codex root manifest and `.codex-plugin` overlay to match the Claude marketplace version, and checks that the `spec-workflow-local` Codex marketplace resolves the entry to the same plugin directory. These are packaging assertions, not an install test. The stated skill floors are checked separately: they remain `1.29.0`, not the current server release. P-24.7 still checks the historical **0.22.0** local-proof notes and known-issue wording. A separate README pin checks the **0.37.0** notes for the permission profile, network access, full-access fallback, and write-nothing rule. The fixture also checks underscore aliases, the preview's one-line stderr and nonzero exit outside Git, absence of `red_first` in tool descriptions and schemas, and exclusion of `error.log`. It runs the `tlc-check` contract shard under a long temp path and checks the live OrbStack test's source for the second-wave receipt path with no direct build-state writes. A source check is not a live deployment.
 
 For a runtime packaging check, the [`launcher` shard](../../plugins/spec-workflow/review-tracker/test/launcher.sh) starts the commands from `.mcp.json`, checks tool discovery and clean startup, and compares the initialization version to `SERVER_VERSION` read from source. The opt-in Codex smoke test uses an installed `codex` CLI and temporary homes, not just manifest reads:
 
