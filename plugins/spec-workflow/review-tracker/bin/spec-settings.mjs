@@ -16,6 +16,7 @@ import {
 } from "../server/model-config.mjs";
 import { effortError } from "../server/prompts.mjs";
 import { MODEL_ID_RE, REVIEW_VENDORS, VENDORS, show } from "../server/router-schema.mjs";
+import { HOLD_POLICIES, HOLD_TIMEOUT_DEFAULT_SEC, holdPolicyError, holdPolicyLabel } from "../server/hold-policy.mjs";
 import { MODES, TIERS, defaultMenu, effectiveMode, migrateLegacyMenu, resolveMode, validateMenu } from "../server/router.mjs";
 
 const SETTINGS = {
@@ -26,8 +27,13 @@ const SETTINGS = {
   "stage-models": "stage_models",
   "hold-policy": "hold_policy",
 };
-const KEYS = ["auto", "routing", "routing_menu", "routing_ceiling", "stage_models", "hold_policy"];
-const HOLD_POLICIES = ["ask", "auto_policy"];
+const KEYS = ["auto", "routing", "routing_menu", "routing_ceiling", "stage_models", "hold_policy", "hold_timeout_sec"];
+const HOLD_POLICY_TEXT = {
+  ask: () => "the operator answers each plan hold",
+  ask_timeout: (sec) => `the operator has ${sec} s to answer a plan hold, then it goes back to the plan`,
+  auto_policy: () => "a new build answers a plan hold by rule, never stops for it",
+  always_back: () => "a new build always sends a deviation back to the plan, never asks and never accepts one",
+};
 const RUN_ARG_KEYS = ["auto", "routing", "routing_menu", "routing_ceiling"];
 const STAGES = ["flow", "environment", "plan", "build"];
 const GATE_ROLES = ["verify", "discover", "attack"];
@@ -47,7 +53,7 @@ const USAGE = `usage: node spec-settings.mjs <command>
   set ralph-visual <provider>[:<model>]        set RALPH browser/visual verification provider and model
   set ralph-gate <lane>:<role>=<model>[,...]   set RALPH wave-gate lanes (at least two)
   set stage-models <file.json|->               replace stage_models JSON object whole
-  set hold-policy <ask|auto_policy>            who answers a spec-ralph plan hold on a new build (ask: the operator)
+  set hold-policy <ask|ask_timeout[:<seconds>]|auto_policy|always_back>  who answers a spec-ralph plan hold on a new build (ask: the operator; ask_timeout: back to the plan after 15 s, or <seconds>, with no answer; auto_policy: by rule; always_back: always back to the plan, never asks)
   unset <auto|routing|routing-ceiling|routing-menu|stage-models|hold-policy>  remove one saved setting
   migrate                                      migrate legacy routing_menu / executor_vendor in settings.json to effort-only
   key set <file|->                             save the TypeSafe API key from a file or from stdin (never printed)
@@ -164,6 +170,8 @@ function checkSettings(raw, { allowMigrate = false } = {}) {
   }
   if (s.auto !== undefined && typeof s.auto !== "boolean") throw new Error(`auto: ${show(s.auto)} must be a boolean`);
   if (s.hold_policy !== undefined && !HOLD_POLICIES.includes(s.hold_policy)) throw new Error(`hold_policy: ${show(s.hold_policy)} must be one of ${HOLD_POLICIES.join("|")}`);
+  const holdError = holdPolicyError(s);
+  if (holdError) throw new Error(holdError);
   if (s.routing !== undefined && !MODES.includes(s.routing)) throw new Error(`routing ${show(s.routing)} must be one of ${MODES.join("|")}`);
   if (s.routing_ceiling !== undefined && !TIERS.includes(s.routing_ceiling)) throw new Error(`routing_ceiling: ${show(s.routing_ceiling)} must be one of ${TIERS.join("|")}`);
   if (s.routing_menu !== undefined) {
@@ -336,6 +344,7 @@ function stageArgs(settings, stage) {
   const base = Object.fromEntries(RUN_ARG_KEYS.filter((k) => settings[k] !== undefined).map((k) => [k, settings[k]]));
   if (stage === "build") {
     if (settings.hold_policy !== undefined) base.hold_policy = settings.hold_policy;
+    if (settings.hold_timeout_sec !== undefined) base.hold_timeout_sec = settings.hold_timeout_sec;
     const r = settings.stage_models?.ralph;
     if (r?.executor) {
       base.executor = r.executor.provider;
@@ -405,7 +414,7 @@ function view() {
     typesafe: keyState(),
     kill_switch: dflt.mode_reason === "kill switch",
     auto: { value: autoEffective, saved: settings.auto ?? null, source: settings.auto === undefined ? "default" : "saved" },
-    hold_policy: { value: settings.hold_policy ?? "ask", source: settings.hold_policy === undefined ? "default" : "saved" },
+    hold_policy: { value: settings.hold_policy ?? "ask", source: settings.hold_policy === undefined ? "default" : "saved", ...(settings.hold_policy === "ask_timeout" ? { timeout_sec: settings.hold_timeout_sec ?? HOLD_TIMEOUT_DEFAULT_SEC } : {}) },
     routing: { mode: eff.mode, mode_reason: eff.mode_reason, saved: savedMode ?? null, source: savedMode === undefined ? "default" : "saved" },
     routing_ceiling: { value: settings.routing_ceiling ?? null, source: settings.routing_ceiling === undefined ? "none" : "saved" },
     routing_menu: { menu: settings.routing_menu ?? defaultMenu(), source: settings.routing_menu === undefined ? "shipped default" : "saved" },
@@ -432,7 +441,7 @@ function render(s) {
     row("TypeSafe SDK", s.typesafe.sdk_installed ? "installed" : "missing"),
     row("Kill switch", s.kill_switch ? "ON (SPEC_ROUTING=off is set in this shell: every run here routes off)" : "not set"),
     row("Auto mode", `${a.value ? "on" : "off"} (${a.source === "saved" ? "saved" : "default"})`),
-    row("Plan holds", `${s.hold_policy.value} (${s.hold_policy.source}; ${s.hold_policy.value === "auto_policy" ? "a new build answers a plan hold by rule, never stops for it" : "the operator answers each plan hold"})`),
+    row("Plan holds", `${s.hold_policy.value} (${s.hold_policy.source}; ${HOLD_POLICY_TEXT[s.hold_policy.value](s.hold_policy.timeout_sec)})`),
     row("Routing mode", `${r.mode} (${r.saved !== null ? `saved "${r.saved}"` : `not saved: a new run takes ${r.mode}${r.mode_reason ? `: ${r.mode_reason}` : ""}`})`),
     row("Routing ceiling", c.value === null ? "none" : `${c.value} (saved)`),
     row("RALPLAN models", Object.entries(sm.effective.ralplan).map(([p, mod]) => `${p}=${mod}`).join("  ")),
@@ -544,6 +553,13 @@ function main(argv) {
         out(`ralph-gate: saved ${r.after.stage_models.ralph.gate_lanes.map((g) => `${g.lane}:${g.role}=${g.model ?? "default"}`).join(" ")}; settings file ${savedIn(r)}\n`);
         return 0;
       }
+      if (sub === "hold-policy") {
+        const [policy, seconds, ...more] = arg.split(":");
+        if (more.length || (seconds !== undefined && !/^[1-9]\d*$/.test(seconds))) throw new Error(`hold-policy: ${show(arg)} must be ${HOLD_POLICIES.join("|")}, with whole seconds after a colon for ask_timeout only`);
+        const r = save(({ hold_timeout_sec: _dropped, ...s }) => ({ ...s, hold_policy: policy, ...(seconds !== undefined ? { hold_timeout_sec: Number(seconds) } : {}) }));
+        out(`hold-policy: saved "${holdPolicyLabel(r.after.hold_policy, r.after.hold_timeout_sec)}"; settings file ${savedIn(r)}\n`);
+        return 0;
+      }
       const key = SETTINGS[sub];
       if (key === undefined) return usageError(`unknown setting ${show(sub)}`);
       const value = sub === "routing-menu"
@@ -567,6 +583,7 @@ function main(argv) {
       const r = save((s) => {
         const next = { ...s };
         delete next[key];
+        if (key === "hold_policy") delete next.hold_timeout_sec;
         return next;
       });
       out(`unset ${sub}: ${r.before[key] === undefined ? "nothing was saved for it" : "removed"}; settings file ${savedIn(r)}\n`);
