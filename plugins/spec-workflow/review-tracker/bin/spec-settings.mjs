@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { jevAvailability } from "../server/jev.mjs";
 import {
   MODELS_JSON_PATH,
+  checkExecutorHigh,
   loadModelsCatalog,
   modelFamilyEffortError,
   resolveStageRoleDefaults,
@@ -49,6 +50,7 @@ const USAGE = `usage: node spec-settings.mjs <command>
   set effort-tier <cli-or-model>:<tier>=<effort>[,...]  edit effort tiers for a provider or normalized model family
   set ralplan-model <provider>=<model>[,...]   set RALPLAN stage model per provider
   set ralph-executor <provider>[:<model>]      set RALPH executor provider and model
+  set ralph-executor-high <model>[@<effort>]|off  the executor's model for work routing puts in the high tier (same provider; effort default high; needs routing live)
   set ralph-attester <provider>[:<model>]      set RALPH attester provider and model
   set ralph-visual <provider>[:<model>]        set RALPH browser/visual verification provider and model
   set ralph-gate <lane>:<role>=<model>[,...]   set RALPH wave-gate lanes (at least two)
@@ -349,6 +351,7 @@ function stageArgs(settings, stage) {
     if (r?.executor) {
       base.executor = r.executor.provider;
       if (r.executor.model) base.executor_model = r.executor.model;
+      if (r.executor.high) Object.assign(base, { executor_high_model: r.executor.high.model, executor_high_effort: r.executor.high.effort });
     }
     if (r?.attester) {
       base.attester = r.attester.provider;
@@ -432,6 +435,8 @@ function keyText(k) {
   return `absent: ${k.reason}${k.configure ? `; fix: ${k.configure}` : ""}`;
 }
 
+const highText = (high, mode) => (high ? ` (high tier: ${high.model}@${high.effort}${mode === "live" ? "" : `; not used while routing is ${mode}`})` : "");
+
 function render(s) {
   const { settings_file: f, auto: a, routing: r, routing_ceiling: c, routing_menu: m, stage_models: sm } = s;
   const lines = [
@@ -445,7 +450,7 @@ function render(s) {
     row("Routing mode", `${r.mode} (${r.saved !== null ? `saved "${r.saved}"` : `not saved: a new run takes ${r.mode}${r.mode_reason ? `: ${r.mode_reason}` : ""}`})`),
     row("Routing ceiling", c.value === null ? "none" : `${c.value} (saved)`),
     row("RALPLAN models", Object.entries(sm.effective.ralplan).map(([p, mod]) => `${p}=${mod}`).join("  ")),
-    row("RALPH roles", `executor=${sm.effective.ralph.executor.provider}:${sm.effective.ralph.executor.model}  attester=${sm.effective.ralph.attester.provider}:${sm.effective.ralph.attester.model}  visual=${sm.effective.ralph.visual.provider}:${sm.effective.ralph.visual.model}`),
+    row("RALPH roles", `executor=${sm.effective.ralph.executor.provider}:${sm.effective.ralph.executor.model}${highText(sm.effective.ralph.executor.high, r.mode)}  attester=${sm.effective.ralph.attester.provider}:${sm.effective.ralph.attester.model}  visual=${sm.effective.ralph.visual.provider}:${sm.effective.ralph.visual.model}`),
     row("RALPH gate", sm.effective.ralph.gate_lanes.map((g) => `${g.lane}(${g.role})=${g.model ?? sm.effective.ralph.providers[laneBase(g.lane)]}`).join("  ")),
     row("Routing menu", m.source === "saved" ? "saved (effort-only)" : `shipped default (${SHIPPED_MENU})`),
   ];
@@ -540,12 +545,35 @@ function main(argv) {
       if (sub === "ralph-executor" || sub === "ralph-attester" || sub === "ralph-visual") {
         const role = sub.replace("ralph-", "");
         const parsed = parseProviderModelPair(arg, sub);
+        let droppedHigh = null;
         const r = save((s) => {
           const sm = structuredClone(s.stage_models ?? {});
-          sm.ralph = { ...(sm.ralph ?? {}), [role]: parsed };
+          // the high-tier model belongs to its provider: another one drops it
+          const high = role === "executor" && sm.ralph?.executor?.provider === parsed.provider ? sm.ralph.executor.high : undefined;
+          droppedHigh = role === "executor" && sm.ralph?.executor?.high && !high ? sm.ralph.executor.high : null;
+          sm.ralph = { ...(sm.ralph ?? {}), [role]: { ...parsed, ...(high ? { high } : {}) } };
           return { ...s, stage_models: sm };
         });
-        out(`${sub}: saved ${parsed.provider}:${parsed.model}; settings file ${savedIn(r)}\n`);
+        out(`${sub}: saved ${parsed.provider}:${parsed.model}${droppedHigh ? ` (dropped the high-tier model ${droppedHigh.model})` : ""}; settings file ${savedIn(r)}\n`);
+        return 0;
+      }
+      if (sub === "ralph-executor-high") {
+        let high = null;
+        if (arg !== "off") {
+          const [model, effort, extra] = arg.split("@");
+          if (extra !== undefined || !model || effort === "") throw new Error(`${sub}: expected <model>[@<effort>] or off, got ${show(arg)}`);
+          high = { model: validModelId(model, sub), effort: effort ?? "high" };
+        }
+        const r = save((s) => {
+          const sm = structuredClone(s.stage_models ?? {});
+          const eff = resolveStageRoleDefaults(process.env).ralph.executor;
+          const { high: _dropped, ...own } = sm.ralph?.executor ?? { provider: eff.provider, model: eff.model };
+          if (high) high = checkExecutorHigh(high, own.provider, sub);
+          else if (!sm.ralph?.executor) return s;
+          sm.ralph = { ...(sm.ralph ?? {}), executor: { ...own, ...(high ? { high } : {}) } };
+          return { ...s, stage_models: sm };
+        });
+        out(`${sub}: ${high ? `saved ${high.model}@${high.effort} for high-tier work` : "off"}; settings file ${savedIn(r)}\n`);
         return 0;
       }
       if (sub === "ralph-gate") {

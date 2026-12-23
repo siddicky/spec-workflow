@@ -118,6 +118,7 @@ Auto:   <on (flag|saved) | off>
 Repos:  <single-repo: the repo path; multi-repo: alias (path: steps) per repo, see 1a>
 Lanes:  <one line per paid lane: lane · role · model id · effort · backup (its model); "none" for stage 1>
 Visual: <stage 3 only: configured browser/visual verification target from server/models.json or settings.json, e.g. codex · gpt-6.1-terra>
+Builder: <stage 3 only: executor model @ effort; with executor_high_model set, also "high tier: <model> @ <effort>", or "not used: routing is not live">
 Routing: <stages 2 and 3: "off" | "shadow: effort-only menu <tiers per CLI/model>, review floor standard" | "live: effort-only menu <tiers per CLI/model>, review floor standard">
 Test-edit review: <stage 3 only: "TypeSafe on" | "heuristic only (TypeSafe not configured: <configure>)">
 Repro handoff: <stage 3 only: "on" | "off">
@@ -128,7 +129,7 @@ Cost:   <what gets paid for: lanes × cycles, or "no paid lanes">
 Blocks: <failed preconditions; "none">
 ```
 
-**`Routing` (stages 2 and 3).** Its values are the saved settings as `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs show` prints them (effort-only mode, provider/model effort ladders, ceiling, and JSON stage/role presets from `server/models.json` + `/spec-settings`; `--json` to read them in), unless the operator set routing differently for this run. Providers and models stay fixed to the JSON configuration; routing dynamically sets effort per turn.
+**`Routing` (stages 2 and 3).** Its values are the saved settings as `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs show` prints them (effort-only mode, provider/model effort ladders, ceiling, and JSON stage/role presets from `server/models.json` + `/spec-settings`; `--json` to read them in), unless the operator set routing differently for this run. Providers and models stay fixed to the JSON configuration; routing dynamically sets effort per turn. One exception, stage 3 only: with `executor_high_model` set, an executor pass in the high tier runs that model.
 
 **`Auto` (`--auto | --no-auto`, or saved `auto` in `/spec-settings`).** Resolve effective auto mode once per invocation: `--auto` forces `on`, `--no-auto` forces `off`, otherwise read `auto` from `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs args --stage flow` (default `false`). **Always forward the resolved flag (`--auto` when `Auto: on`, `--no-auto` when `Auto: off`) on every child stage invocation** (`spec-ralplan`, `spec-environment` including `--verification` / `--maintain`, `spec-ralph`, and resumes) so an explicit `--no-auto` is never overridden by a saved `auto: true` in `settings.json`.
 - **Stage 0 (`spec-deep-dive`) and Stage 1 (`spec-interview`) are always interactive with the human.** Never auto-answer any interview question or initial spec approval.

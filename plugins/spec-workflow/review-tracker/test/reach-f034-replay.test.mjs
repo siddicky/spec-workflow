@@ -260,11 +260,11 @@ test("P-7.4 flagged build: the static adoption is refused, D1's NOTE is listed, 
   assert.deepEqual(f.attest.notes.map((x) => x.id), ["N-1"]);
 });
 
-test("P-7.5 the release test passes and sees 0.40.0 in both manifests and the marketplace entry, and SERVER_VERSION 1.40.0", () => {
-  assert.equal(read(path.join(PLUGIN, ".claude-plugin", "plugin.json")).version, "0.40.0");
-  assert.equal(read(path.join(PLUGIN, ".antigravity-plugin", "plugin.json")).version, "0.40.0");
-  assert.equal(read(path.join(REPO, ".claude-plugin", "marketplace.json")).plugins.find((p) => p.name === "spec-workflow").version, "0.40.0");
-  assert.equal(fs.readFileSync(SERVER, "utf8").match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.40.0");
+test("P-7.5 the release test passes and sees 0.41.0 in both manifests and the marketplace entry, and SERVER_VERSION 1.41.0", () => {
+  assert.equal(read(path.join(PLUGIN, ".claude-plugin", "plugin.json")).version, "0.41.0");
+  assert.equal(read(path.join(PLUGIN, ".antigravity-plugin", "plugin.json")).version, "0.41.0");
+  assert.equal(read(path.join(REPO, ".claude-plugin", "marketplace.json")).plugins.find((p) => p.name === "spec-workflow").version, "0.41.0");
+  assert.equal(fs.readFileSync(SERVER, "utf8").match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.41.0");
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(NODE_TEST_CONTEXT|REVIEW_TRACKER_|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE)/.test(k)) delete env[k];
   const ran = spawnSync(process.execPath, ["--test", path.join(HERE, "release.test.mjs")], { encoding: "utf8", env, timeout: 600000 });

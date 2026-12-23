@@ -793,6 +793,14 @@ export function capExecutorEffort(choice, ceiling) {
   throw new Error(`${choice.vendor} cannot run ${choice.model ?? "its default model"} at or below executor effort ${ceiling}`);
 }
 
+// The one model change routing can make (1.41.0): an executor assignment routed to the high tier runs the operator's `executor_high`
+// ({vendor, model, effort}) instead of the run's executor model. Same vendor only, so the attester rule never moves. The operator
+// chose this effort for this model, so the executor effort cap does not apply to it. Any other choice is returned as it is.
+export function executorHighChoice(choice, high) {
+  if (!isObj(high) || !high.model || choice?.tier !== "high" || choice.vendor !== high.vendor) return choice;
+  return { ...choice, ...resolveModelForEffort(high.vendor, high.model, high.effort) };
+}
+
 // Recomputes trace, fallback, routed and ran from a stored decision with no client and no child process. `ctx` is
 // {menu, ceiling}: the run's stored routing.menu and routing.ceiling (a decision does not hold them). A decision with
 // `answers: null` is recomputed with routed (and ran) equal to its fixed_choice, except that a `fallback` (never a `fixed`
@@ -803,7 +811,10 @@ export function replayDecision(decision, policy = null, ctx = {}) {
   const fixedChoice = { vendor: fixed.vendor ?? null, model: fixed.model ?? null, effort: fixed.effort ?? null, tier: null };
   try {
     const replayed = replayInner(decision, policy ?? policyOfDecision(decision), ctx, fixedChoice);
-    if (rd(decision, "point") === "executor" && rd(decision, "effort_ceiling")) {
+    const high = rd(decision, "point") === "executor" ? executorHighChoice(replayed.ran, rd(decision, "executor_high")) : replayed.ran;
+    if (high !== replayed.ran) {
+      replayed.ran = high;
+    } else if (rd(decision, "point") === "executor" && rd(decision, "effort_ceiling")) {
       const capped = capExecutorEffort(replayed.ran, rd(decision, "effort_ceiling"));
       replayed.ran = capped.choice;
       if (capped.clamp) replayed.effort_clamp = capped.clamp;

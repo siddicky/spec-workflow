@@ -182,6 +182,20 @@ export function validateModelsCatalog(parsed, file) {
   return parsed;
 }
 
+// The model a high-tier executor assignment runs (executor_high): {model, effort}, of the executor's own vendor, at an effort that
+// model takes. Throws with the reason; `where` names the setting.
+export function checkExecutorHigh(raw, provider, where, env = process.env) {
+  if (!isObj(raw)) throw new Error(`${where} must be { model, effort }`);
+  for (const k of Object.keys(raw)) if (k !== "model" && k !== "effort") throw new Error(`${where}.${k}: is not allowed`);
+  const model = assertModelId(raw.model, `${where}.model`);
+  const effort = raw.effort ?? "high";
+  const vendor = inferVendorForModel(model, env);
+  if (vendor && vendor !== provider) throw new Error(`${where}.model: ${model} is a ${vendor} model; it must be of the executor's vendor (${provider})`);
+  const err = modelFamilyEffortError(normalizeModelFamily(provider, model, env) ?? model, effort, env, provider);
+  if (err) throw new Error(`${where}.effort: ${JSON.stringify(effort)} ${err}`);
+  return { model, effort };
+}
+
 export function validateStageModels(raw, cat) {
   if (!isObj(raw)) throw new Error("stage_models must be a JSON object");
   const knownProviders = Object.keys(cat.providers);
@@ -218,7 +232,7 @@ export function validateStageModels(raw, cat) {
       const spec = raw.ralph[role];
       if (!isObj(spec)) throw new Error(`stage_models.ralph.${role} must be { provider, model }`);
       for (const k of Object.keys(spec)) {
-        if (k !== "provider" && k !== "model") throw new Error(`stage_models.ralph.${role}.${k}: is not allowed`);
+        if (k !== "provider" && k !== "model" && !(role === "executor" && k === "high")) throw new Error(`stage_models.ralph.${role}.${k}: is not allowed`);
       }
       if (!EXECUTOR_PROVIDERS.includes(spec.provider)) {
         throw new Error(`stage_models.ralph.${role}.provider: ${JSON.stringify(spec.provider)} must be one of ${EXECUTOR_PROVIDERS.join("|")}`);
@@ -228,6 +242,7 @@ export function validateStageModels(raw, cat) {
         : (cat.stages?.build?.providers?.[spec.provider] ?? cat.providers[spec.provider]?.default_model);
       const model = spec.model !== undefined ? assertModelId(spec.model, `stage_models.ralph.${role}.model`) : fallbackModel;
       r[role] = { provider: spec.provider, model };
+      if (role === "executor" && spec.high !== undefined) r[role].high = checkExecutorHigh(spec.high, spec.provider, "stage_models.ralph.executor.high");
     }
     if (raw.ralph.gate_lanes !== undefined) {
       r.gate_lanes = validateGateLanesList(raw.ralph.gate_lanes, cat, "stage_models.ralph.gate_lanes");
@@ -576,6 +591,7 @@ export function resolveStageRoleDefaults(env = process.env) {
     explicit_model: Boolean(buildOp.executor?.model)
       || (exeEnv.set ? exeEnv.value !== null : Boolean(buildOp.providers?.[exeProvider]))
       || (!exeEnv.set && !buildOp.executor?.provider && baseExeDiffersFromBaseProv),
+    ...(buildOp.executor?.high ? { high: buildOp.executor.high } : {}),
   };
   const attProvider = buildOp.attester?.provider ?? buildBase.attester?.provider;
   const attEnv = envModelFor(attProvider);

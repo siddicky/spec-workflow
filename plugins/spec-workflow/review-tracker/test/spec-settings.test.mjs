@@ -405,6 +405,7 @@ test("--help prints the usage, no command is a usage error, and the skill names 
     "set effort-tier",
     "set ralplan-model",
     "set ralph-executor",
+    "set ralph-executor-high",
     "set ralph-attester",
     "set ralph-visual",
     "set ralph-gate",
