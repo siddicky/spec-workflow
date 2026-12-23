@@ -17,6 +17,10 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.42.1 — `failed=0` after another count is not a failure (review-tracker 1.42.1)
+
+- **False failure in labelled counts.** A check that exited 0 and printed `passed=205 failed=0` was blocked with "runner reported a test failure", because the pattern read "205 failed". A number that belongs to the label before it no longer counts when the failure label is followed by 0. `passed=200 failed=5` is still reported, and so are ordinary summaries such as `2 failed, 3 passed`.
+
 ## 0.42.0 — replace an out-of-date finding check before retrying a failed merge (review-tracker 1.42.0)
 
 - **Base-commit deployments.** `start_deployment` on an implementation run now accepts `base_sha`, and optionally `task_id` to include the base of any wave that task's lane ran in. It checks out only accepted base commits (never an arbitrary commit) in a detached worktree under the run's `base-worktrees/` directory, leaves integration and lane worktrees untouched, refuses `lane_id` together with `base_sha` or `task_id`, supports multi-repo runs, and keeps the approved environment, secret-file exclusion, and source fingerprint rules. `stop_deployment` and `close_impl_run` remove the detached worktree.
