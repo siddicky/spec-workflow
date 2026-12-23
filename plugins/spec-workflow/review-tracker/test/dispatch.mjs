@@ -824,6 +824,25 @@ try {
     assert.ok(ALLOWED_TOOLS.includes("mcp__plugin_spec-workflow_review-tracker__*"), "the tracker wildcard is what the denial has to beat");
   });
 
+  await test("plan hold under ask_timeout: the dispatcher waits the time, sends the lane back to the plan and never pauses", async () => {
+    const deviates = "packet counting instead of masterBox()";
+    const fx = await scenario("plan-hold-timeout", { create: { plan_adherence: true, hold_policy: "ask_timeout", hold_timeout_sec: 5, lane_iter_cap: 1 }, planLine: `PLAN: DEVIATES — ${deviates}` });
+    await fx.route(["T-1"]);
+    const r = withDecider(fx, ["noop", "noop"]);
+    const lane = fx.state().lanes[0];
+    assert.equal(lane.plan_hold, undefined, `${r.out}${r.err}`);
+    const answer = lane.history.find((h) => h.plan_hold_answer);
+    assert.equal(answer.plan_hold_answer, "back_to_plan");
+    assert.equal(answer.decision_ref, "hold_policy ask_timeout, no operator answer in 5 s");
+    const held = lane.history.find((h) => h.plan_hold);
+    assert.ok(held, "it was held first");
+    const rows = r.log.filter((x) => x.tool === "answer_plan_hold");
+    assert.equal(rows.length, 1, JSON.stringify(rows));
+    assert.deepEqual(rows[0].args, { lane_id: lane.id, timed_out: true });
+    assert.ok(!r.log.some((x) => x.tool === "pause_impl_run" && /plan hold/.test(x.args?.reason ?? "")), "no pause for the hold");
+    assert.equal(fx.state().tasks[0].accepted_deviations, undefined);
+  });
+
   await test("two sessions in a row that leave the same decision pending pause the run and exit 2 (a failing session counts as a try)", async () => {
     const fx = await scenario("no-progress");
     await fx.route(["T-1"]);

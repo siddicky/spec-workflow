@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "spec-workflow",
   "displayName": "Spec Workflow",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "description": "Spec-first pipeline: /spec-interview, /spec-ralplan, /spec-ralph, /spec-flow, /spec-deep-dive, /spec-pr-review, /spec-guard, /spec-environment, and /spec-settings. Bundles the review-tracker and OrbStack MCP servers.",
   "author": {
     "name": "siddicky"

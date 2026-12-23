@@ -17,6 +17,14 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.40.0 — a plan deviation no longer has to stop a build (review-tracker 1.40.0)
+
+- **`ask_timeout`.** `--hold-policy ask_timeout` asks you about a plan deviation and sends the task back to the plan when you do not answer in 15 seconds (`ask_timeout:<seconds>` for 5 to 3600). The question is printed as text instead of a form, because a form waits until someone answers it. The answer is recorded as the policy's, never as your words.
+- **`always_back`.** `--hold-policy always_back` never asks: every deviation goes back to the plan, and a task that still deviates on its last iteration is returned and filed as a known issue. Unlike `auto_policy`, it never accepts a deviation.
+- **Settings.** `/spec-settings` saves either for new builds (`set hold-policy ask_timeout:30`); `set_hold_policy` changes a running build. The default stays `ask`. An older plugin copy refuses a settings file that holds the new values, so update every copy first.
+- **Unattended builds.** The dispatcher waits the same time and goes on instead of pausing.
+- **Not covered.** Other questions a build asks (a check replacement, a split, a contract change) still wait for you.
+
 ## 0.39.0 — opt-in host mounts in the environment recipe (review-tracker 1.39.0)
 
 - **`host_mounts`.** `.spec-ralph/environment.json` can bind a host directory or file (`binds`) or one of its `secret_files` (`secrets`) read-only into a named service. Without the key nothing changes. The mounts reach every deployment of the recipe, lanes included.

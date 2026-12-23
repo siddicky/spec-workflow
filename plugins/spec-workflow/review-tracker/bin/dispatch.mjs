@@ -68,6 +68,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { holdTimeoutOf } from "../server/hold-policy.mjs";
 import { isLive, readRecord } from "./lane-iter.mjs";
 import { buildPrompt, defaultTemplate, expandTemplate, runSession, sessionResult } from "./decider.mjs";
 
@@ -586,6 +587,26 @@ async function main() {
       return undefined;
     };
 
+    // hold_policy ask_timeout: give the operator their time, then send the lane back to the plan and go on. The tracker measures the
+    // time itself and refuses an early answer; anything it refuses for another reason falls back to the pause.
+    const timeOutPlanHold = async (stop) => {
+      const lane_id = stop.action.args?.lane_id;
+      const seconds = holdTimeoutOf(ctx.last);
+      const until = Date.now() + (seconds + 1) * 1000;
+      while (Date.now() < until && !ctx.shutdown) await sleep(Math.min(500, Math.max(1, until - Date.now())));
+      if (ctx.shutdown) return undefined; // the loop ends on it
+      try {
+        await tracker.call("answer_plan_hold", { run_id: opts.run, lane_id, timed_out: true });
+      } catch (e) {
+        if (/is not held$/.test(e.message)) return undefined; // the operator answered meanwhile
+        log({ tool: "answer_plan_hold", args: { lane_id, timed_out: true }, outcome: `error: ${trim(e.message)}` });
+        return pauseForPlanHold(stop);
+      }
+      ctx.lastAction = { tool: "answer_plan_hold", args: { lane_id, timed_out: true }, outcome: "ok", at: nowIso() };
+      log({ tool: "answer_plan_hold", args: { lane_id, timed_out: true }, outcome: `ok: no operator answer in ${seconds} s, back to the plan` });
+      return undefined;
+    };
+
     const pauseForPlanHold = async (stop) => {
       const a = stop.action;
       const reason = `plan hold on ${a.args?.lane_id ?? "a lane"}: ${trim(a.why, 300)}`;
@@ -605,7 +626,7 @@ async function main() {
     };
 
     // a stop that is not the end of the run: the decider takes it when there is one and it is not the operator's, else the dispatcher ends
-    const stopOrDecide = async (stop) => (deciderOn && stop.decide ? decision(stop) : stop.kind === "plan_hold" ? pauseForPlanHold(stop) : finish(stop.code, stop.reason));
+    const stopOrDecide = async (stop) => (deciderOn && stop.decide ? decision(stop) : stop.kind === "plan_hold" ? (holdTimeoutOf(ctx.last) !== null && stop.action.args?.lane_id ? timeOutPlanHold(stop) : pauseForPlanHold(stop)) : finish(stop.code, stop.reason));
 
     for (;;) {
       if (ctx.shutdown) return finish(0, `signal: ${ctx.shutdown}`);

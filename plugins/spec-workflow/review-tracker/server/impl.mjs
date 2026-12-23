@@ -37,6 +37,7 @@ import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
+import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
@@ -434,8 +435,7 @@ const matchRated = (line) => {
   const m = line.match(PLAN_RATED_RE);
   return m ? [m[0], m[1], m[2] ?? m[3]] : null;
 };
-export const HOLD_POLICIES = ["ask", "auto_policy"];
-export const holdPolicyOf = (s) => (s?.hold_policy === "auto_policy" ? "auto_policy" : "ask");
+export { HOLD_POLICIES, holdPolicyOf };
 // What the tracker measured that a FAILS-CLOSED rating cannot outweigh (hold_policy auto_policy reads it as rule 3).
 // hold_policy auto_policy: ONE fail-safe rule for the attester's spelling instead of a case per spelling. `text` is the whole
 // attester output (REPRO blocks included); `planHit` is the stock parser's PLAN match (last bare PLAN line), or null.
@@ -475,6 +475,7 @@ export function unsafeHold({ plan, problems = [], unanswered = [], contradiction
     ...(contradiction ? [`verdict contradicted: ${String(contradiction).slice(0, 200)}`] : []),
   ];
 }
+const holdTimeoutHint = (s) => (holdTimeoutOf(s) === null ? "" : `, or timed_out: true after ${holdTimeoutOf(s)} s with no answer`);
 const heldRefusal = (lane) => `lane ${lane.id} is held for an operator decision: answer_plan_hold`;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
@@ -4622,7 +4623,7 @@ export function registerImplTools(tools, H) {
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     plan_adherence: s.plan_adherence === true,
-    hold_policy: holdPolicyOf(s),
+    ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
     ...extra,
   });
 
@@ -4630,8 +4631,8 @@ export function registerImplTools(tools, H) {
   // arguments are compared with the run's (and refused when they differ) by the caller.
   // A resume keeps the hold_policy the run has: a saved or passed value never changes a running build (set_hold_policy does).
   const holdPolicyResumeNote = (s, params) =>
-    params.hold_policy !== undefined && params.hold_policy !== holdPolicyOf(s)
-      ? { hold_policy_note: `hold_policy ${params.hold_policy} was not applied: this run keeps ${holdPolicyOf(s)}; set_hold_policy changes it` }
+    params.hold_policy !== undefined && (params.hold_policy !== holdPolicyOf(s) || (params.hold_timeout_sec ?? holdTimeoutOf(s)) !== holdTimeoutOf(s))
+      ? { hold_policy_note: `hold_policy ${holdPolicyLabel(params.hold_policy, params.hold_timeout_sec)} was not applied: this run keeps ${holdPolicyLabel(holdPolicyOf(s), holdTimeoutOf(s))}; set_hold_policy changes it` }
       : {};
 
   const resumeSettings = (s, params, replanAfter, unattended) => {
@@ -5205,7 +5206,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
-    ...(cfg.holdPolicy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
+    ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -5512,7 +5513,8 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
           type: "integer",
@@ -5598,7 +5600,8 @@ export function registerImplTools(tools, H) {
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
-      if (params.hold_policy !== undefined && !HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
+      const holdError = holdPolicyError(params);
+      if (holdError) throw new ToolError(holdError);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -5680,7 +5683,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", holdTimeoutSec: params.hold_timeout_sec, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -5833,7 +5836,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
-          ...(params.hold_policy === "auto_policy" ? { hold_policy: "auto_policy", hold_policy_note: { at: H.nowIso(), set: "auto_policy", by: "create_impl_run", reason: null } } : {}),
+          ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           ...(cfg.engineeringProfile?.profile ? { engineering_profile: cfg.engineeringProfile.profile } : {}),
@@ -8835,9 +8838,9 @@ export function registerImplTools(tools, H) {
         let autoAnswer = null;
         if (holdReason) {
           lane.status = "held";
-          if (holdPolicyOf(s) === "ask") note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
-          next = `answer_plan_hold ${lane.id} (operator decision)`;
-          if (holdPolicyOf(s) === "auto_policy") {
+          if (holdAsks(s)) note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
+          next = `answer_plan_hold ${lane.id} (operator decision${holdTimeoutHint(s)})`;
+          if (!holdAsks(s)) {
             autoAnswer = answerHoldByPolicy(s, lane, task);
             next = autoAnswer.next;
           }
@@ -8877,6 +8880,7 @@ export function registerImplTools(tools, H) {
           ...(unconfirmedPartial && !holdReason ? { accepted_on_unconfirmed: true, accepted_on_notes: lane.attest.accepted_on_notes } : {}),
           ...(plan ? { plan } : {}),
           ...(holdReason && !autoAnswer ? { plan_hold: lane.plan_hold } : {}),
+          ...(holdReason && holdTimeoutOf(s) !== null ? { hold_timeout: holdTimeoutSteps(s, lane) } : {}),
           ...(autoAnswer ? { plan_hold_answer: autoAnswer.answered } : {}),
           ...(streak.streak ? { review_streak: streak.streak } : {}),
           ...(replan ? { replan: [replan] } : {}),
@@ -10586,7 +10590,7 @@ export function registerImplTools(tools, H) {
       if (!l && (t.status === "done" || t.status === "skipped")) continue; // resolved before it got a lane
       if (!l) out.push(`assign_lane_iteration ${id}`);
       else if (l.status === "checking") out.push(`assign_lane_iteration ${id}`);
-      else if (l.status === "held") out.push(`answer_plan_hold ${l.id} (operator decision: ${l.plan_hold?.reason ?? "plan hold"})`);
+      else if (l.status === "held") out.push(`answer_plan_hold ${l.id} (operator decision${holdTimeoutHint(s)}: ${l.plan_hold?.reason ?? "plan hold"})`);
       else if (l.status === "attesting") {
         // an attestation left from an earlier iteration (already recorded, or assigned on an older head) is not in
         // flight: record_lane_attest would refuse it as stale, so the call is a fresh assignment
@@ -10931,7 +10935,7 @@ export function registerImplTools(tools, H) {
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
         ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
         plan_adherence: s.plan_adherence === true,
-        hold_policy: holdPolicyOf(s),
+        ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
         ...(s.hold_policy_note ? { hold_policy_note: s.hold_policy_note } : {}),
         ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         visual_provider: s.visual_provider ?? null,
@@ -11070,7 +11074,7 @@ export function registerImplTools(tools, H) {
       H.requireString(params.reason, "reason", { max: 2000 });
       if (params.plan_hold_lane !== undefined) {
         const held = s.lanes.find((l) => l.id === params.plan_hold_lane);
-        if (holdPolicyOf(s) !== "ask" || held?.status !== "held")
+        if (!holdAsks(s) || held?.status !== "held")
           return { run_id: s.run_id, paused: Boolean(s.pause), skipped: `lane ${params.plan_hold_lane} is no longer held for the operator (hold_policy ${holdPolicyOf(s)}, lane ${held?.status ?? "unknown"})`, next: nextWithPause(s) };
       }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
@@ -11118,43 +11122,47 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2 and 3 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
       properties: {
         run_id: { type: "string" },
         hold_policy: { type: "string", enum: HOLD_POLICIES },
+        hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         by: { type: "string", maxLength: 200, description: "who set it (the operator's name or where they said it)" },
         reason: { type: "string", maxLength: 2000, description: "the operator's words" },
       },
     },
     run(params) {
-      if (!HOLD_POLICIES.includes(params.hold_policy)) throw new ToolError(`hold_policy must be one of ${HOLD_POLICIES.join("|")}`);
+      const holdError = holdPolicyError({ hold_policy: params.hold_policy ?? null, hold_timeout_sec: params.hold_timeout_sec });
+      if (holdError) throw new ToolError(holdError);
       H.requireString(params.by, "by", { max: 200 });
       H.requireString(params.reason, "reason", { max: 2000 });
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      const before = holdPolicyOf(s);
-      s.hold_policy = params.hold_policy;
-      s.hold_policy_note = { at: H.nowIso(), set: params.hold_policy, from: before, by: params.by.trim(), reason: params.reason.trim() };
-      H.pushEvent(s, `hold policy set to ${params.hold_policy} (was ${before}) by ${params.by.trim()}: ${params.reason.trim()}`);
+      const before = holdPolicyLabel(holdPolicyOf(s), holdTimeoutOf(s));
+      delete s.hold_timeout_sec;
+      Object.assign(s, holdPolicyFields(params.hold_policy, params.hold_timeout_sec));
+      const label = holdPolicyLabel(params.hold_policy, s.hold_timeout_sec);
+      s.hold_policy_note = { at: H.nowIso(), set: label, from: before, by: params.by.trim(), reason: params.reason.trim() };
+      H.pushEvent(s, `hold policy set to ${label} (was ${before}) by ${params.by.trim()}: ${params.reason.trim()}`);
       const answered = [];
-      if (params.hold_policy === "auto_policy")
+      if (!holdAsks(s))
         for (const lane of s.lanes.filter((l) => l.status === "held" && l.plan_hold)) answered.push(answerHoldByPolicy(s, lane, taskOf(s, lane.task_id)).answered);
       // a pause taken for a plan hold (the dispatcher's or spec-ralph's "plan hold on <lane>: ...") ends once no lane is held under the
       // new policy, whoever answered that hold; any other pause stays
       let unpaused = false;
       const holdPause = s.pause?.plan_hold_lane ?? /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "")?.[1] ?? null;
-      if (params.hold_policy === "auto_policy" && holdPause && !s.lanes.some((l) => l.status === "held")) {
+      if (holdPause && (params.hold_policy === "ask_timeout" || (!holdAsks(s) && !s.lanes.some((l) => l.status === "held")))) {
         const window = RT.clearPause(s, H.nowIso());
-        H.pushEvent(s, `run unpaused by set_hold_policy auto_policy: no lane is held (paused for: ${window.reason})`);
+        H.pushEvent(s, `run unpaused by set_hold_policy ${params.hold_policy} (paused for: ${window.reason})`);
         unpaused = true;
       }
       H.saveRun(s);
       return {
         run_id: s.run_id,
-        hold_policy: s.hold_policy,
+        ...holdPolicyFields(s.hold_policy, s.hold_timeout_sec),
         hold_policy_note: s.hold_policy_note,
         ...(answered.length ? { answered } : {}),
         ...(unpaused ? { unpaused: true, ...(s.unattended === true ? { next: [`a dispatcher that paused for this hold has stopped: start it again (bin/dispatch.mjs --run ${s.run_id}) or drive the run from this session`] } : {}) } : {}),
@@ -11684,18 +11692,21 @@ export function registerImplTools(tools, H) {
       "The operator's answer to a lane held for a plan decision (a PLAN: DEVIATES line, or no PLAN line twice). back_to_plan: task.plan_guidance gets {from_lane, head, deviates, reason, decision_ref, at}, the lane goes 'checking' ('returned' with its task, last_branch kept, at lane_iter_cap) and every later iteration prompt of the task gets a '## Return to the plan' section. accept_deviation: task.accepted_deviations gets {lane, head, deviates, reason, decision_ref, at} and the lane takes plan_hold.would ('done': task done, regression checks added and the close the hold kept back written; 'checking'; 'returned'); a later DEVIATES holds again. return_task: lane and task 'returned', last_branch kept. Each answer goes to lane.history and the task's notes, clears plan_hold, and is listed in the report's Plan holds section and close_impl_run's plan_holds. Works on a paused run without unpausing it (next then names unpause_impl_run). Refused for a lane that is not held, an unknown answer, a closed run, and auto: true (an operator answers, never --auto).",
     schema: {
       type: "object",
-      required: ["run_id", "lane_id", "answer", "reason", "decision_ref"],
+      required: ["run_id", "lane_id"],
       properties: {
         run_id: { type: "string" },
         lane_id: { type: "string" },
-        answer: { type: "string", enum: PLAN_HOLD_ANSWERS },
-        reason: { type: "string", description: "the operator's words" },
-        decision_ref: { type: "string", description: "where the operator gave the answer" },
+        answer: { type: "string", enum: PLAN_HOLD_ANSWERS, description: "required unless timed_out" },
+        reason: { type: "string", description: "the operator's words (required unless timed_out)" },
+        decision_ref: { type: "string", description: "where the operator gave the answer (required unless timed_out)" },
+        timed_out: { type: "boolean", description: "hold_policy ask_timeout only: the operator was asked and did not answer within hold_timeout_sec, so back_to_plan is taken. Pass no answer, reason or decision_ref with it. Refused before the time is up, on a paused run and under any other hold_policy" },
         auto: { type: "boolean", description: "refused when true: a plan hold is answered by the operator, never under --auto" },
       },
     },
     run(params) {
       if (params.auto === true) throw new ToolError("a plan hold is answered by the operator, never under --auto");
+      if (params.timed_out !== undefined && typeof params.timed_out !== "boolean") throw new ToolError("timed_out must be a boolean");
+      if (params.timed_out === true) return answerTimedOutHold(params);
       H.requireString(params.reason, "reason", { max: 2000 });
       H.requireString(params.decision_ref, "decision_ref", { max: 500 });
       if (!PLAN_HOLD_ANSWERS.includes(params.answer)) throw new ToolError(`answer must be one of ${PLAN_HOLD_ANSWERS.join("|")}`);
@@ -11709,6 +11720,36 @@ export function registerImplTools(tools, H) {
       return { ...out, next: s.pause ? `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} once the answer is in (the run is paused), then ${out.next}` : out.next };
     },
   };
+
+  // What an orchestrator does with a hold under ask_timeout: show it, run the wait, then answer. The question is text, never a
+  // blocking form: a form the operator is away from is what stops the build.
+  function holdTimeoutSteps(s, lane) {
+    const seconds = holdTimeoutOf(s);
+    return {
+      seconds,
+      wait_command: `node ${H.shq(path.join(SERVER_ROOT, "bin", "hold-wait.mjs"))} --state ${H.shq(s.tracker_file)} --lane ${H.shq(lane.id)}`,
+      then: `answer_plan_hold ${JSON.stringify({ run_id: s.run_id, lane_id: lane.id, timed_out: true })} when the operator said nothing; their answer otherwise`,
+    };
+  }
+
+  // hold_policy ask_timeout: nobody answered in time, so the recommended answer is taken. The tracker measures the time itself.
+  function answerTimedOutHold(params) {
+    for (const k of ["answer", "reason", "decision_ref"]) if (params[k] !== undefined) throw new ToolError(`timed_out takes no ${k}: it always sends the lane back to the plan`);
+    const s = loadImpl(params.run_id);
+    H.requireOpen(s);
+    const seconds = holdTimeoutOf(s);
+    if (seconds === null) throw new ToolError(`timed_out needs hold_policy ask_timeout: this run has ${holdPolicyOf(s)}`);
+    const lane = laneOf(s, params.lane_id);
+    if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
+    if (s.pause) throw new ToolError(`the run is paused: a plan hold does not time out on a paused run (unpause_impl_run first)`);
+    const left = Math.ceil((Date.parse(lane.plan_hold.at) + seconds * 1000 - Date.parse(H.nowIso())) / 1000);
+    if (left > 0) throw new ToolError(`lane ${lane.id}: the operator has ${left} s left to answer (hold_timeout_sec ${seconds})`);
+    const hold = { ...lane.plan_hold };
+    const decision_ref = `hold_policy ask_timeout, no operator answer in ${seconds} s`;
+    const out = applyPlanHoldAnswer(s, lane, taskOf(s, lane.task_id), "back_to_plan", { reason: backToPlanReason(hold), decision_ref }, { policy: "ask_timeout", rule: 1 });
+    H.saveRun(s);
+    return { ...out, decision_ref, hold };
+  }
 
   // One answer to a held lane, by the operator (answer_plan_hold) or by the run's hold_policy (auto: {rule, policy}).
   // Changes the run in memory; the caller saves it.
@@ -11792,14 +11833,18 @@ export function registerImplTools(tools, H) {
   //      contradicts it -> accept_deviation, filed as a known issue;
   //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem) -> return_task, filed as a
   //      known issue. What cannot be judged is rule 3, never a stop.
+  // hold_policy always_back: rule 1, and on the last iteration rule 4: return_task, filed as a known issue. Never rule 2.
   const HOLD_RULES = {
     1: { answer: "back_to_plan", name: "iterations left" },
     2: { answer: "accept_deviation", name: "last iteration, fails closed" },
     3: { answer: "return_task", name: "last iteration, may fail open" },
+    4: { answer: "return_task", name: "last iteration, never accepted" },
   };
+  const backToPlanReason = (hold) => `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`;
   function holdRuleFor(s, lane) {
     const hold = lane.plan_hold;
     if (lane.iterations < s.lane_iter_cap) return 1;
+    if (holdPolicyOf(s) === "always_back") return 4;
     // a hold recorded before this policy existed carries no severity of its own: read the attestation's
     const severity = hold.severity ?? lane.attest?.plan?.severity ?? null;
     const unsafe = hold.unsafe ?? (hold.severity === undefined ? unsafeHold({ plan: lane.attest?.plan, problems: (lane.attest?.flags ?? []).filter((f) => f.answer === "PROBLEM"), unanswered: lane.attest?.unanswered_flags ?? [], contradiction: null }) : []);
@@ -11809,9 +11854,12 @@ export function registerImplTools(tools, H) {
     const hold = lane.plan_hold;
     const rule = holdRuleFor(s, lane);
     const { answer, name } = HOLD_RULES[rule];
-    const decision_ref = `hold_policy auto_policy, rule ${rule} (${name})`;
+    const policy = holdPolicyOf(s);
+    const decision_ref = `hold_policy ${policy}, rule ${rule} (${name})`;
     const reason = rule === 1
-      ? `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`
+      ? backToPlanReason(hold)
+      : rule === 4
+        ? `Last iteration: this run never accepts a deviation, so the task is returned to routing and filed as a known issue: ${hold.reason}`
       : rule === 2
         ? `Last iteration: the attester rated the deviation and its defects FAILS-CLOSED (too strict, never a false pass, false score or data loss), so it is accepted, the task is closed done whatever the verdict and its remaining findings are filed as known issues: ${hold.reason}`
         : `Last iteration: ${hold.severity === "FAILS-OPEN" ? "the attester rated it FAILS-OPEN" : "it cannot be shown to fail closed"}${(hold.unsafe ?? []).length ? ` (${hold.unsafe.join("; ")})` : ""}, so the task is returned to routing and filed as a known issue: ${hold.reason}`;
@@ -11822,7 +11870,7 @@ export function registerImplTools(tools, H) {
       list.push({ id: known_issue, lane: lane.id, task: task.id, head: hold.head, rule, answer, severity: hold.severity ?? null, ...(hold.unsafe ? { unsafe: hold.unsafe } : {}), deviates: hold.reason, stance: hold.stance, at: H.nowIso() });
     }
     const snapshot = { ...hold };
-    const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy: "auto_policy", rule, known_issue });
+    const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy, rule, known_issue });
     if (known_issue && answered.accepted_on_notes) s.plan_hold_known_issues.at(-1).filed = answered.accepted_on_notes;
     return { answered: { ...answered, rule, decision_ref, ...(known_issue ? { known_issue } : {}), hold: snapshot }, next: answered.next };
   }
@@ -12257,7 +12305,7 @@ export function registerImplTools(tools, H) {
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (s.auto !== undefined) md.push(`- auto: ${s.auto ? "true" : "false"}`);
     md.push(`- plan_adherence: ${s.plan_adherence === true ? "true" : "false"}`);
-    if (holdPolicyOf(s) !== "ask" || s.hold_policy_note) md.push(`- hold_policy: ${holdPolicyOf(s)}${s.hold_policy_note?.by ? ` (set by ${mdCell(s.hold_policy_note.by)})` : ""}`);
+    if (holdPolicyOf(s) !== "ask" || s.hold_policy_note) md.push(`- hold_policy: ${holdPolicyLabel(holdPolicyOf(s), holdTimeoutOf(s))}${s.hold_policy_note?.by ? ` (set by ${mdCell(s.hold_policy_note.by)})` : ""}`);
     if (s.visual_provider) md.push(`- visual verification: ${s.visual_provider}${s.visual_model ? ` (${s.visual_model})` : ""}`);
     if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
@@ -12400,7 +12448,7 @@ export function registerImplTools(tools, H) {
     if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
       ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
     if (s.plan_hold_known_issues?.length)
-      md.push("", "## Plan hold known issues", "", "Answered by hold_policy auto_policy on a lane's last iteration: write each into the known-issues file beside the spec.", "",
+      md.push("", "## Plan hold known issues", "", "Answered by the hold policy on a lane's last iteration: write each into the known-issues file beside the spec.", "",
         "| id | task | lane | head | rule | answer | severity | DEVIATES |", "|---|---|---|---|---|---|---|---|",
         ...s.plan_hold_known_issues.map((k) => `| ${k.id} | ${k.task} | ${k.lane} | ${k.head} | ${k.rule} | ${k.answer} | ${k.severity ?? "unrated"}${k.unsafe ? ` (${mdCell(k.unsafe.join("; "))})` : ""} | ${mdCell(k.deviates)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
@@ -12523,7 +12571,7 @@ export function registerImplTools(tools, H) {
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
         plan_holds: planHoldRows(s),
-        hold_policy: holdPolicyOf(s),
+        ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
         ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
