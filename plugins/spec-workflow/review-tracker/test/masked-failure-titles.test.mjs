@@ -35,6 +35,9 @@ test("a labelled count list with failed=0 reports no failure", () => {
     "passed: 205 failed: 0",
     "ok=12 failures=0",
     "PASS=3 failed = 0\nexit:0",
+    "passed: 205 failed: 0 skipped: 3",
+    "passed: 205 failed: 0\nDone",
+    "passed=205 failed=0 in 3.5s",
   ]) assert.equal(reportedTestFailure(out), false, out);
 });
 
@@ -45,6 +48,8 @@ test("a labelled count list with failures, or one next to a real summary, is sti
     "passed=9 failed=0.5",
     "passed=9 failed=01",
     "2 failed: 0 skipped",
+    "Tests: 2 failed: 0 skipped",
+    "Tests: 2 failed: 0 skipped, 3 passed",
     "total=205 passed=205 failed=0\n1 failed, 4 passed in 0.12s",
     "Tests: 2 failed, 3 passed",
   ]) assert.equal(reportedTestFailure(out), true, out);

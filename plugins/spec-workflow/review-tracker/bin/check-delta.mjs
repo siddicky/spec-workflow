@@ -1026,9 +1026,11 @@ export function reportedTestFailure(output) {
   // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
   // "✔ P-4.3 failed startup ..." does not report 3 failures. A count must not continue a version-like token either.
   // In a list of labelled counts the number before "failed" belongs to the label before it: "passed=205 failed=0" reports
-  // no failure. Only a zero count is let through; "passed=200 failed=5" is still a failure.
+  // no failure. Only a zero count is let through; "passed=200 failed=5" is still a failure, and so is "Tests: 2 failed: 0
+  // skipped", where the zero belongs to the word after it.
+  const labelledZero = /(?:(?<==\s*)[1-9]\d* (?:failed|failing|failures?)\s*=\s*0(?![\d.])|(?<=:\s*)[1-9]\d* (?:failed|failing|failures?)\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))/;
   const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
-  const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!(?<=[=:]\s*)[1-9]\d* (?:failed|failing|failures?)\s*[=:]\s*0(?![\d.]))(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
+  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b`, "m");
   if (failedSummary.test(text)) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
