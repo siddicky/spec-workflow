@@ -204,7 +204,17 @@ pass `runtime: {}` to enable the contract when creating a run.
 
 1. Call `start_deployment` with the tracker run ID. For a build iteration, also
    pass its `lane_id` after the iteration runner has written its result. A build
-   deployment without `lane_id` uses the current wave's merged worktree.
+   deployment without `lane_id` uses the current wave's merged worktree. To
+   capture a baseline receipt for `replace_finding_check` (1.42.0, capability
+   `"replace_finding_check_on_base"`), pass `base_sha` (the run's base, or with
+   `task_id` also the base of a wave that task's lane ran in) on an
+   implementation run. It refuses `lane_id` with `base_sha`/`task_id`, refuses
+   `task_id` without `base_sha`, refuses non-implement runs, and refuses
+   arbitrary commits. Base deployments check out a detached worktree under the
+   run's `base-worktrees/` directory (multi-repo supported), leave integration
+   and lane worktrees alone, keep the approved environment, secret-file
+   exclusion, and source fingerprint rules, and are removed by `stop_deployment`
+   and `close_impl_run`.
 2. The runner discovers a root Compose file, uses a snapshot-relative
    `compose_file`, or accepts an inline Compose `recipe` object. When the repo has an
    approved environment recipe (`.spec-ralph/environment.json`), the deployment starts from it and takes no inline recipe or `compose_file`;
@@ -240,6 +250,17 @@ pass `runtime: {}` to enable the contract when creating a run.
    `adjudicate` `rebaseline: true` and a two-sided verified receipt. On a
    spec-ralph gate run, FIXED may instead cite the merge's finding-check
    receipt for the finding (`runtime_evidence[F-NNN]` from `record_wave_merge`).
+   When a recorded wave merge fails before `open_wave_gate` only because an
+   adopted finding check is out of date, `replace_finding_check` (1.42.0,
+   capability `"replace_finding_check_on_base"`) accepts a verified baseline
+   receipt taken on an original base (via `start_deployment` with `base_sha` and
+   optional `task_id`) and a verified fixed receipt on the current merged head,
+   provided that finding's own non-deferred check failed in that merge. It
+   updates the matching merge check and clears the deterministic failure marker
+   so `retry_wave_verification` runs the new check (when retries remain and the
+   merge had no conflicts or errors), leaving all other replacement rules
+   unchanged (verified receipts, matching `claim`/`service`/`argv`, different
+   expected lines, same approved environment, and the decision fields).
 
 Pin IDs (`P-n.n`) and acceptance IDs (`AC-n`) get separate evidence. A scenario
 can cover several IDs when it prints a distinct expected assertion for each.

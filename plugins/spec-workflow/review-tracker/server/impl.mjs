@@ -2568,6 +2568,135 @@ export function registerImplTools(tools, H) {
     };
   };
 
+  const allowedTaskBases = (s, task, id = SOLO) => {
+    const waves = task ? uniq(s.lanes.filter((l) => l.task_id === task.id).map((l) => l.wave)) : [];
+    return uniq([
+      multi(s) ? repoOf(s, id).base_sha : s.base_sha,
+      ...waves.map((n) => waveBase(s, s.waves.find((w) => w.n === n), id)),
+    ].filter(Boolean));
+  };
+  const cleanGitEnv = () => {
+    const env = { ...process.env };
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete env[name];
+    return env;
+  };
+  const removeEphemeralWorktrees = (items) => {
+    if (!Array.isArray(items) || !items.length) return;
+    const env = cleanGitEnv();
+    const parents = new Set();
+    for (const { repo, dir, root } of items) {
+      if (repo && dir) git(repo, ["worktree", "remove", "--force", "--force", dir], { allowFail: true, env });
+      if (dir) try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+      if (root) {
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+        parents.add(path.dirname(root));
+      }
+      if (repo) git(repo, ["worktree", "prune"], { allowFail: true, env });
+    }
+    for (const parent of parents) {
+      try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch {}
+    }
+  };
+  const cleanupRunBaseWorktrees = (s) => {
+    const baseRoot = od(s, "base-worktrees");
+    if (!fs.existsSync(baseRoot)) return;
+    const kept = new Set(
+      (s.runtime ? H.runtimeStore.list(s.run_id) : [])
+        .filter((item) => item.status !== "stopped")
+        .flatMap((item) => {
+          try {
+            const file = path.join(stateDirFor(process.env), "orbstack", s.run_id, item.deployment_id, "worktrees.json");
+            return JSON.parse(fs.readFileSync(file, "utf8")).flatMap((w) => [w.root, w.dir].filter(Boolean));
+          } catch { return []; }
+        }),
+    );
+    const env = cleanGitEnv();
+    let entries = [];
+    try { entries = fs.readdirSync(baseRoot).map((name) => path.join(baseRoot, name)); } catch {}
+    for (const entry of entries) {
+      if ([...kept].some((k) => k === entry || k.startsWith(entry + path.sep))) continue;
+      for (const id of repoIds(s)) {
+        const wtDir = multi(s) ? path.join(entry, repoOf(s, id).rel) : entry;
+        git(repoPath(s, id), ["worktree", "remove", "--force", "--force", wtDir], { allowFail: true, env });
+      }
+      try { fs.rmSync(entry, { recursive: true, force: true }); } catch {}
+    }
+    for (const id of repoIds(s)) git(repoPath(s, id), ["worktree", "prune"], { allowFail: true, env });
+    try { if (fs.readdirSync(baseRoot).length === 0) fs.rmdirSync(baseRoot); } catch {}
+  };
+  const implBaseRuntimeTarget = (s0, baseSha, taskId) => {
+    const s = normalise(s0);
+    H.requireString(baseSha, "base_sha");
+    if (taskId !== undefined) H.requireString(taskId, "task_id");
+    const task = taskId !== undefined ? taskOf(s, taskId) : null;
+    const keyOf = (headsById) => (multi(s) ? headsSnapshot(headsById) : headsById[SOLO]);
+    const candidates = new Map();
+    const addCandidate = (headsById) => {
+      if (!repoIds(s).every((id) => Boolean(headsById[id]))) return;
+      const k = keyOf(headsById);
+      if (k && !candidates.has(k)) candidates.set(k, headsById);
+    };
+    addCandidate(Object.fromEntries(repoIds(s).map((id) => [id, multi(s) ? repoOf(s, id).base_sha : s.base_sha])));
+    if (task) {
+      for (const n of uniq(s.lanes.filter((l) => l.task_id === task.id).map((l) => l.wave))) {
+        const w = s.waves.find((x) => x.n === n);
+        if (w) addCandidate(Object.fromEntries(repoIds(s).map((id) => [id, waveBase(s, w, id)])));
+      }
+    }
+    const chosen = candidates.get(baseSha);
+    if (!chosen) {
+      const accepted = [...candidates.keys()];
+      if (!task) {
+        throw new ToolError(
+          `base_sha ${baseSha} is not the run's base (${accepted[0] ?? "none"}); pass base_sha ${JSON.stringify(accepted[0] ?? "")} for the run's base, or pass task_id alongside base_sha to deploy the base of a wave that task's lane ran in`,
+          accepted[0] ? [{ tool: "start_deployment", args: { run_id: s.run_id, base_sha: accepted[0] } }] : undefined,
+        );
+      }
+      throw new ToolError(
+        `base_sha ${baseSha} is not an original base of ${task.id} (accepted: ${accepted.join(" or ")}); pass one of ${task.id}'s accepted base_sha values with task_id ${JSON.stringify(task.id)}`,
+        accepted.map((b) => ({ tool: "start_deployment", args: { run_id: s.run_id, task_id: task.id, base_sha: b } })),
+      );
+    }
+    const token = `${String(baseSha).replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 16)}-${crypto.randomBytes(6).toString("hex")}`;
+    const checkoutRoot = od(s, "base-worktrees", `base-${token}`);
+    const ephemeral_worktrees = [];
+    const repos = repoIds(s).map((id) => {
+      const rel = multi(s) ? repoOf(s, id).rel : ".";
+      const dir = multi(s) ? path.join(checkoutRoot, rel) : checkoutRoot;
+      const head = chosen[id];
+      ephemeral_worktrees.push({ repo: repoPath(s, id), dir, root: checkoutRoot });
+      return { alias: aliasOf(s, id), rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
+    });
+    const materialize = async () => {
+      const { copySecretFiles } = await import("../bin/lane-iter.mjs");
+      const env = cleanGitEnv();
+      const created = [];
+      try {
+        for (const id of repoIds(s)) {
+          const repo = repoPath(s, id);
+          const rel = multi(s) ? repoOf(s, id).rel : ".";
+          const dir = multi(s) ? path.join(checkoutRoot, rel) : checkoutRoot;
+          fs.mkdirSync(path.dirname(dir), { recursive: true });
+          git(repo, ["worktree", "prune"], { allowFail: true, env });
+          git(repo, ["worktree", "add", "--detach", dir, chosen[id]], { env });
+          created.push({ repo, dir, root: checkoutRoot });
+          const secrets = secretFilesOf(s, id);
+          if (secrets.length) copySecretFiles(repo, dir, secrets);
+        }
+      } catch (err) {
+        removeEphemeralWorktrees(created.length ? created : ephemeral_worktrees);
+        throw err;
+      }
+    };
+    return {
+      key: `base:${baseSha}`,
+      repos,
+      heads: Object.fromEntries(repos.map((r) => [r.rel, r.head])),
+      ephemeral_worktrees,
+      materialize,
+    };
+  };
+
   // A reproduction the operator retired or replaced no longer needs a receipt: its row stays in the iteration's result (the
   // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
   // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
@@ -2885,10 +3014,16 @@ export function registerImplTools(tools, H) {
       const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
       decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
     } catch (err) { throw new ToolError(err.message); }
-    const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
-    if (decision.source === "discover") return legacy(changed_files);
-    const environment = decision.environment;
-    return H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
+    if (typeof target.materialize === "function") await target.materialize();
+    try {
+      const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
+      if (decision.source === "discover") return await legacy(changed_files);
+      const environment = decision.environment;
+      return await H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
+    } catch (err) {
+      removeEphemeralWorktrees(target.ephemeral_worktrees);
+      throw err;
+    }
   };
   // Each repo's paths changed from the build's base to the target's head, by the repo's alias in the target.
   const deploymentChangedFiles = async (s, target) => {
@@ -11992,10 +12127,12 @@ export function registerImplTools(tools, H) {
 
   // replace_finding_check's second accepted shape: the new procedure shows the defect on the original base (the run's
   // base, or the base of the wave the task's lane was routed in) and the fix on the current merged head or on the task's
-  // own lane head. A broken finding check blocks its own fix from merging (AC-14 F-018), and a done task's check may have
-  // no receipt on the source it was adopted on (F-030), so neither needs a receipt on the adoption source.
-  function baseReplacementProblem(s, task, baseline, fixed, mergedSource) {
-    if (!baseline || !fixed) return "both receipts must exist (in the gate run or this build run)";
+  // own lane head. A broken finding check blocks its own fix from merging (AC-14 F-018), a done task's check may have
+  // no receipt on the source it was adopted on (F-030), and an obsolete finding check that fails a recorded wave merge
+  // before the wave gate opens can be replaced on the merged head so retry_wave_verification runs the new check.
+  function baseReplacementProblem(s, task, baseline, fixed, mergedSource, { currentMergedSource = null, mergedRefusal = null } = {}) {
+    if (!baseline || !fixed)
+      return `both receipts must exist (in the gate run or this build run); take the baseline receipt via start_deployment with run_id ${s.run_id}, task_id ${task.id} and base_sha, and the fixed receipt on the current merged head or ${task.id}'s lane head`;
     if (baseline.outcome !== "verified") return `${baseline.evidence_id} is ${baseline.outcome}: the baseline receipt must be verified (its expected line shows the defect)`;
     if (fixed.outcome !== "verified") return `${fixed.evidence_id} is ${fixed.outcome}: the fixed receipt must be verified (the new check passes there)`;
     if (baseline.claim !== fixed.claim || baseline.service !== fixed.service || !isDeepStrictEqual(baseline.argv, fixed.argv))
@@ -12003,20 +12140,21 @@ export function registerImplTools(tools, H) {
     if (baseline.expected === fixed.expected) return "the two receipts must observe different lines (defect vs fixed)";
     if (baseline.environment_sha256 !== fixed.environment_sha256) return "the two receipts ran in different environments";
     const lanes = s.lanes.filter((l) => l.task_id === task.id);
-    const waves = uniq(lanes.map((l) => l.wave));
-    const bases = (id) => uniq([multi(s) ? repoOf(s, id).base_sha : s.base_sha, ...waves.map((n) => waveBase(s, s.waves.find((w) => w.n === n), id))].filter(Boolean));
+    const bases = (id) => allowedTaskBases(s, task, id);
     const heads = baseline.source?.heads ?? {};
     const onBase = repoIds(s).every((id) => bases(id).includes(heads[multi(s) ? repoOf(s, id).rel : "."]));
-    if (!onBase) return `${baseline.evidence_id} was not taken on the original base (${repoIds(s).map((id) => `${repoTag(s, id)}${bases(id).map((b) => b.slice(0, 12)).join(" or ")}`).join(", ")})`;
+    if (!onBase)
+      return `${baseline.evidence_id} was not taken on the original base (${repoIds(s).map((id) => `${repoTag(s, id)}${bases(id).map((b) => b.slice(0, 12)).join(" or ")}`).join(", ")}); deploy one with start_deployment (run_id ${s.run_id}, task_id ${task.id}, base_sha) and run_claim_check there`;
     if (mergedSource && isDeepStrictEqual(fixed.source, mergedSource)) return null;
     // the task's latest lane only: an older lane's head is not the fix that would land
     const lane = lanes.at(-1);
     if (lane && String(fixed.target ?? "").startsWith(`lane:${lane.id}:`) && fixed.source?.heads?.[multi(s) ? repoOf(s, laneRepo(s, lane)).rel : "."] === lane.last_head_sha) return null;
-    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of ${task.id}'s latest lane${lane ? ` ${lane.id}` : ""}`;
+    if (!mergedSource && currentMergedSource && isDeepStrictEqual(fixed.source, currentMergedSource) && mergedRefusal) return mergedRefusal;
+    return `${fixed.evidence_id} was taken neither on the current merged head nor on the last head of ${task.id}'s latest lane${lane ? ` ${lane.id}` : ""} (take fixed_receipt via start_deployment with run_id ${s.run_id}${lane ? `, or with lane_id ${lane.id}` : ""})`;
   }
 
   tools.replace_finding_check = {
-    description: "Replace an adopted finding check using two receipts for the same procedure. Either: a verified baseline on the original defective (adoption) source and a receipt on the current merged source with a different observation. Or: a verified baseline on the original base (the run's base, or the base of the wave the task's lane ran in) that shows the defect, and a verified receipt that passes on the current merged head or on the last head of this task's own lane; that shape needs no receipt on the adoption source (a done task's check), and with a lane receipt it is allowed mid-wave while the lane is not running its executor or attesting (a broken check that blocks its own fix). Receipts are looked up in the gate run, then this build run.",
+    description: "Replace an adopted finding check using two receipts for the same procedure. Either: a verified baseline on the original defective (adoption) source and a receipt on the current merged source with a different observation. Or: a verified baseline on the original base (the run's base, or the base of the wave the task's lane ran in — deployable via start_deployment with base_sha and task_id) that shows the defect, and a verified receipt that passes on the current merged head (once the wave gate settles, or after a recorded failed merge whose gate has not opened when this finding's own check failed in that merge — followed by retry_wave_verification) or on the last head of this task's own lane; that shape needs no receipt on the adoption source (a done task's check), and with a lane receipt it is allowed mid-wave while the lane is not running its executor or attesting (a broken check that blocks its own fix). Receipts are looked up in the gate run, then this build run.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "finding_id", "baseline_receipt", "fixed_receipt"],
@@ -12045,13 +12183,23 @@ export function registerImplTools(tools, H) {
       const baseline = receiptOf(params.baseline_receipt);
       const fixed = receiptOf(params.fixed_receipt);
       const wave = curWave(s);
-      if (wave?.merge_assigned && !wave.merge) throw new ToolError("a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones)");
+      if (wave?.merge_assigned && !wave.merge) throw new ToolError("a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones); if this finding's check fails in that merge, replace_finding_check and retry_wave_verification");
+      const gateOpened = Boolean(wave?.gate || wave?.gate_cycle != null || wave?.gate_scope != null);
       const settled = Boolean(wave?.merge && wave.gate);
+      const deferredKeys = new Set((wave?.merge?.deferred_merge_checks ?? []).map((d) => `${d.ac ?? ""}\0${d.cmd}`));
+      const mergeFailed = Boolean(wave?.merge && !gateOpened && wave.merge.all_checks_passed === false);
+      const findingFailedInMerge = mergeFailed && [...(wave.merge.merge_checks ?? []), ...(wave.merge.local_checks ?? [])]
+        .some((c) => (c.ac === view.id || c.regression_for === view.id) && !checkOk(c) && !deferredKeys.has(`${c.ac ?? ""}\0${c.cmd}`));
+      const mergedHeadAllowed = settled || findingFailedInMerge;
       const source = wave?.merge ? Orb.fingerprint(implRuntimeTarget(s)) : null;
+      const mergedRefusal = !wave?.merge ? null
+        : mergeFailed
+          ? `${view.id}'s check did not fail in wave ${wave.n}'s merge; before the wave gate settles, a receipt on the current merged head can replace only a finding whose own check failed in that merge (settle the merge and wave gate first, or use a receipt on ${task.id}'s latest lane head)`
+          : `wave ${wave.n}'s gate has not settled yet: before record_wave_gate, a receipt on the current merged head is accepted only when wave ${wave.n}'s merge failed on ${view.id}'s own check before the gate opened (open_wave_gate and record_wave_gate first)`;
       const adoptionShape = settled && findingCheckReplacementMatches(original, baseline, fixed, source);
-      const baseProblem = adoptionShape ? null : baseReplacementProblem(s, task, baseline, fixed, settled ? source : null);
+      const baseProblem = adoptionShape ? null : baseReplacementProblem(s, task, baseline, fixed, mergedHeadAllowed ? source : null, { currentMergedSource: source, mergedRefusal });
       if ((!adoptionShape && baseProblem) || fixed?.claim !== view.id) {
-        throw new ToolError(`replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the current merged source, or a baseline on the original base and a receipt on the current merged head or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
+        throw new ToolError(`replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the settled merged source, or a baseline on the original base (via start_deployment with base_sha and task_id ${task.id}) and a receipt on the current merged head (settled gate, or a recorded failed merge whose gate has not opened where ${view.id}'s check failed — then retry_wave_verification) or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
       }
       const env = s.rules === 2 ? requiredEnvironment(s) : null;
       if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
@@ -12067,7 +12215,20 @@ export function registerImplTools(tools, H) {
       task.local_checks = [...task.local_checks.filter(({ ac }) => ac !== view.id), replacement];
       task.regression_checks = [...(task.regression_checks ?? []).filter(({ ac }) => ac !== view.id), replacement];
       if (task.regression_check?.ac === view.id) delete task.regression_check;
-      if (task.status === "done") s.merge_checks = [...s.merge_checks.filter(({ ac }) => ac !== view.id), replacement];
+      const hadMergeCheck = s.merge_checks.some(({ ac, regression_for }) => ac === view.id || regression_for === view.id);
+      if (task.status === "done" || hadMergeCheck) {
+        s.merge_checks = [
+          ...s.merge_checks.filter(({ ac, regression_for }) => ac !== view.id && regression_for !== view.id),
+          { ...replacement, regression_for: view.id },
+        ];
+      }
+      if (findingFailedInMerge) {
+        delete wave.merge.deterministic_failure;
+        delete wave.merge.failure_signature;
+        if ((wave.verification_attempts?.length ?? 0) < 2 && !wave.merge.conflicts?.length && !(wave.merge.errors ?? []).length) {
+          wave.verification_retry = s.review_contract_version !== 0 && wave.merge.check_contract_version === 1;
+        }
+      }
       s.runtime.checks ??= {};
       const oldDefinition = s.runtime.checks[view.id];
       s.runtime.checks[view.id] = definition;
@@ -12617,6 +12778,7 @@ export function registerImplTools(tools, H) {
       H.saveRun(s);
       syncWorkspace(s);
       const runtimeCleanup = s.runtime ? (await Promise.all([s.run_id, ...(s.gate_run_id ? [s.gate_run_id] : [])].map((id) => H.runtimeStore.cleanup(id)))).flat() : [];
+      cleanupRunBaseWorktrees(s);
       return {
         run_id: s.run_id,
         status: "closed",
@@ -12643,7 +12805,7 @@ export function registerImplTools(tools, H) {
       };
     },
   };
-  return { implRuntimeTarget, startDeployment };
+  return { implRuntimeTarget, implBaseRuntimeTarget, startDeployment };
 }
 
 // ---------- Verification obligations (preflight-lifecycle step 2) ----------

@@ -17,6 +17,11 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.42.0 — replace an out-of-date finding check before retrying a failed merge (review-tracker 1.42.0)
+
+- **Base-commit deployments.** `start_deployment` on an implementation run now accepts `base_sha`, and optionally `task_id` to include the base of any wave that task's lane ran in. It checks out only accepted base commits (never an arbitrary commit) in a detached worktree under the run's `base-worktrees/` directory, leaves integration and lane worktrees untouched, refuses `lane_id` together with `base_sha` or `task_id`, supports multi-repo runs, and keeps the approved environment, secret-file exclusion, and source fingerprint rules. `stop_deployment` and `close_impl_run` remove the detached worktree.
+- **Replacing a finding check after a failed merge.** Before the wave gate opens, `replace_finding_check` now accepts a verified fixed receipt on the current merged head when the wave's merge is recorded with failing checks and the finding's own non-deferred check failed in that merge. It updates the matching merge check and clears the deterministic failure marker so `retry_wave_verification` runs the new check (subject to the wave's retry budget). Every existing rule still applies: verified receipts, matching procedure (`claim`, `service`, `argv`), different expected lines, same approved environment, and the decision fields.
+
 ## 0.41.0 — another model for the hardest build work (review-tracker 1.41.0)
 
 - **What it does.** `/spec-settings` saves a second executor model for work that routing puts in the high tier (`set ralph-executor-high claude-opus-5-6@high`). Every other pass keeps the executor's own model. A task that turns out harder moves up on its next pass.
