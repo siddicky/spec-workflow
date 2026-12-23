@@ -1102,6 +1102,28 @@ export function deploymentStore(stateDir) {
   const composeModel = (dir) => { try { return withValues(withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")), secretMountValues(dir)); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
+  const dropWorktrees = (dir) => {
+    const file = path.join(dir, "worktrees.json");
+    if (!fs.existsSync(file)) return;
+    let items = [];
+    try { items = json(file); } catch { return; }
+    const cleanEnv = { ...process.env };
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"]) delete cleanEnv[name];
+    const parents = new Set();
+    for (const { repo, dir: wtDir, root: wtRoot } of Array.isArray(items) ? items : []) {
+      if (repo && wtDir) try { execFileSync("git", ["-C", repo, "worktree", "remove", "--force", "--force", wtDir], { env: cleanEnv, stdio: "ignore" }); } catch {}
+      if (wtDir) try { fs.rmSync(wtDir, { recursive: true, force: true }); } catch {}
+      if (wtRoot) {
+        try { fs.rmSync(wtRoot, { recursive: true, force: true }); } catch {}
+        parents.add(path.dirname(wtRoot));
+      }
+      if (repo) try { execFileSync("git", ["-C", repo, "worktree", "prune"], { env: cleanEnv, stdio: "ignore" }); } catch {}
+    }
+    for (const parent of parents) {
+      try { if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent); } catch {}
+    }
+    try { fs.rmSync(file, { force: true }); } catch {}
+  };
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
   const docker = (args, cwd, seconds) => exec("docker", ["--context", "orbstack", ...args], {
     cwd, env: env(), timeout: seconds * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
@@ -1145,6 +1167,7 @@ export function deploymentStore(stateDir) {
     const info = metadata(dir);
     if (info.status === "stopped") {
       dropSource(dir); // a stop from before this cleanup, or one whose delete failed
+      dropWorktrees(dir);
       return info;
     }
     if (!duringStart && ["preparing", "starting"].includes(info.status)) {
@@ -1164,6 +1187,7 @@ export function deploymentStore(stateDir) {
     // Saved before the delete: a retried stop must never run Compose without its project directory.
     save(dir, { ...info, status: "stopped" });
     dropSource(dir);
+    dropWorktrees(dir);
     return metadata(dir);
   };
   const list = (run) => {
@@ -1199,6 +1223,9 @@ export function deploymentStore(stateDir) {
     const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString(),
       ...(approved ? { environment_sha256: approved.environment_sha256 } : {}) };
     save(dir, info);
+    if (Array.isArray(target.ephemeral_worktrees) && target.ephemeral_worktrees.length) {
+      write(path.join(dir, "worktrees.json"), target.ephemeral_worktrees);
+    }
     let phase = "snapshot";
     try {
       // a deployment of an approved recipe also holds the recipe's setup output, as the tree preflight probes does
@@ -2086,8 +2113,8 @@ export function outputTail({ stdout = "", stderr = "" } = {}, scrub = (value) =>
 export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, requireFormat, ToolError }) {
   const string = { type: "string" };
   const definitions = {
-    start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
-      { lane_id: string, compose_file: string, recipe: { type: "object" } }, [],
+    start_deployment: ["Snapshot a review baseline, build lane, merged wave or original base commit (base_sha, optionally with task_id for a wave base of that task's lanes) and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
+      { lane_id: string, base_sha: string, task_id: string, compose_file: string, recipe: { type: "object" } }, [],
       (p) => startDeployment(p)],
     run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`. A check that does not verify (blocked or contradicted) also answers with `output_tail` {stdout, stderr, truncated}: the last 4000 characters of each stream, redacted; it is not stored in the receipt.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,

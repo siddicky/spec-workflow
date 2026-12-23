@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.41.0";
+const SERVER_VERSION = "1.42.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1338,6 +1338,10 @@ function reviewDeploymentTarget(state) {
           [{ tool: "start_deployment", args: { run_id: build.run_id }, needs: "the lane_id of the lane to deploy" }]);
       }
       if (latest && latest.gate_cycle == null) {
+        if (latest.merge?.all_checks_passed === false) {
+          throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} with failing checks (${where}). To take receipts on the merged head or an original base for replace_finding_check before retry_wave_verification, call start_deployment with run_id ${build.run_id} (and base_sha / task_id for the base); open_wave_gate moves the gate run once the merge passes`,
+            [{ tool: "start_deployment", args: { run_id: build.run_id } }]);
+        }
         throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} after this run's cycle was opened (${where}). open_wave_gate with run_id ${build.run_id} moves the gate run to the merged head; then make this call again`,
           [{ tool: "open_wave_gate", args: { run_id: build.run_id } }]);
       }
@@ -5583,6 +5587,8 @@ const SERVER_CAPABILITIES = Object.freeze([
   "effort_only_routing",
   // executor_high_model / executor_high_effort: high-tier executor assignments run another model of the same vendor
   "executor_high",
+  // start_deployment base_sha/task_id and replace_finding_check on a recorded failed merge before open_wave_gate
+  "replace_finding_check_on_base",
   "visual_verification_routing",
   "auto_mode_audit",
   // structured Vitest runtime checks ({runner, files, pins?}) generate the strict per-file and per-pin predicate
@@ -6477,7 +6483,7 @@ export function setLegacyRules(on) {
   legacyRulesAllowed = on === true;
 }
 
-const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
+const { implRuntimeTarget, implBaseRuntimeTarget, startDeployment } = registerImplTools(tools, {
   ToolError,
   loadRun,
   saveRun,
@@ -6556,7 +6562,21 @@ const deploymentToolNames = Orb.registerDeploymentTools(tools, {
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     requireOpen(state);
     if (!state.runtime) throw new ToolError(`this run has no OrbStack evidence contract${state.runtime_skipped ? `: create_run skipped the runtime path (${state.runtime_skipped.reason})` : ""}`);
-    const target = entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state);
+    if (params.lane_id !== undefined && (params.base_sha !== undefined || params.task_id !== undefined)) {
+      throw new ToolError("start_deployment accepts either lane_id (a lane's head) or base_sha (an original base commit, optionally with task_id), not both");
+    }
+    if (params.task_id !== undefined && params.base_sha === undefined) {
+      throw new ToolError("task_id on start_deployment requires base_sha: pass base_sha with the run's base or the base of a wave that task's lane ran in");
+    }
+    if (entry.kind !== "implement" && (params.base_sha !== undefined || params.task_id !== undefined)) {
+      throw new ToolError(
+        `base_sha deployments apply only to an implementation run${state.gate_for ? `: call start_deployment with run_id ${state.gate_for} and base_sha${params.task_id !== undefined ? " / task_id" : ""}` : ""}`,
+        state.gate_for ? [{ tool: "start_deployment", args: { run_id: state.gate_for, ...(params.base_sha !== undefined ? { base_sha: params.base_sha } : {}), ...(params.task_id !== undefined ? { task_id: params.task_id } : {}) } }] : undefined,
+      );
+    }
+    const target = entry.kind === "implement"
+      ? (params.base_sha !== undefined ? implBaseRuntimeTarget(state, params.base_sha, params.task_id) : implRuntimeTarget(state, params.lane_id))
+      : reviewDeploymentTarget(state);
     return startDeployment(state, target, params);
   },
 });
