@@ -18,7 +18,7 @@ import * as Orb from "./orbstack.mjs";
 import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import * as RE from "./repro-container.mjs";
-import { advisorModelFor, buildEffortMap, lightConfig, loadModelsCatalog, modelDefaults, resolveModelForEffort, resolveStageRoleDefaults, validateGateLanesList } from "./model-config.mjs";
+import { advisorModelFor, buildEffortMap, checkExecutorHigh, lightConfig, loadModelsCatalog, modelDefaults, resolveModelForEffort, resolveStageRoleDefaults, validateGateLanesList } from "./model-config.mjs";
 import { guidancePolicy, guidanceText, launchConfiguration } from "./executor-guidance.mjs";
 import { adaptiveReviewReason, engineeringProfiles, verificationTier } from "./verification-tier.mjs";
 import os from "node:os";
@@ -4609,6 +4609,7 @@ export function registerImplTools(tools, H) {
     executor_model: s.executor_model ?? null,
     executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
+    ...executorHighView(s),
     executor_timeout_sec: s.executor_timeout_sec ?? 1800, ...(s.executor_changes?.length ? { executor_changes: s.executor_changes } : {}),
     repro_handoff: s.repro_handoff !== false,
     repro_cite: s.repro_cite === true,
@@ -4634,6 +4635,37 @@ export function registerImplTools(tools, H) {
     params.hold_policy !== undefined && (params.hold_policy !== holdPolicyOf(s) || (params.hold_timeout_sec ?? holdTimeoutOf(s)) !== holdTimeoutOf(s))
       ? { hold_policy_note: `hold_policy ${holdPolicyLabel(params.hold_policy, params.hold_timeout_sec)} was not applied: this run keeps ${holdPolicyLabel(holdPolicyOf(s), holdTimeoutOf(s))}; set_hold_policy changes it` }
       : {};
+
+  // ---------- the model of high-tier executor work (executor_high, 1.41.0) ----------
+  const executorHighSchema = () => ({
+    executor_high_model: { type: ["string", "null"], description: "the model an executor iteration runs when live routing puts it in the high tier (same vendor as the executor); every other iteration keeps executor_model. Needs routing live to have any effect. null: none (default: the operator's saved one when the run's executor and model are the saved ones, else none)" },
+    executor_high_effort: { type: "string", description: "effort for executor_high_model (default high); the executor_effort cap does not apply to it. Only with executor_high_model" },
+  });
+  // {model, effort} or null, refused when the vendor cannot run it. `saved` is used only when neither argument was passed.
+  const executorHighOf = (params, executor, saved = null) => {
+    const given = params.executor_high_model;
+    if (given === undefined && params.executor_high_effort !== undefined) throw new ToolError("executor_high_effort needs executor_high_model");
+    if (given === null) {
+      if (params.executor_high_effort !== undefined) throw new ToolError("executor_high_effort needs executor_high_model");
+      return null;
+    }
+    const raw = given !== undefined ? { model: given, effort: params.executor_high_effort ?? "high" } : saved;
+    if (!raw) return null;
+    try {
+      return checkExecutorHigh(raw, executor, "executor_high");
+    } catch (err) {
+      throw new ToolError(err.message);
+    }
+  };
+  const executorHighView = (s) => (s.executor_high
+    ? { executor_high: s.executor_high, ...(ROUTER.effectiveMode(s.routing).mode === "live" ? {} : { executor_high_note: "not used: high-tier work is only recognised with routing live" }) }
+    : {});
+  // a resume keeps the run's own value, as it keeps its hold_policy
+  const executorHighResumeNote = (s, params) => {
+    if (params.executor_high_model === undefined) return {};
+    const asked = params.executor_high_model === null ? null : { model: params.executor_high_model, effort: params.executor_high_effort ?? "high" };
+    return isDeepStrictEqual(asked, s.executor_high ?? null) ? {} : { executor_high_note: "executor_high_model was not applied: a resumed run keeps the one it was created with; set_run_executor changes it for new lanes" };
+  };
 
   const resumeSettings = (s, params, replanAfter, unattended) => {
     if (params.replan_after !== undefined) s.replan_after = replanAfter;
@@ -5221,6 +5253,7 @@ export function registerImplTools(tools, H) {
     executor_model: cfg.executorModel ?? null,
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
+    ...(cfg.executorHigh ? { executor_high: cfg.executorHigh } : {}),
     executor_timeout_sec: cfg.executorTimeout,
     check_timeout_sec: cfg.checkTimeout,
     claim_check_ceiling_sec: cfg.claimCheckCeiling,
@@ -5374,6 +5407,7 @@ export function registerImplTools(tools, H) {
         return summary(s, {
           resumed: true,
           ...holdPolicyResumeNote(s, params),
+          ...executorHighResumeNote(s, params),
           ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
           note: "call impl_status for the board, then continue from its next[] hints",
         });
@@ -5528,6 +5562,7 @@ export function registerImplTools(tools, H) {
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
         executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to providers.claude.advisor_model in server/models.json. Pass null to disable. Attesters and gate reviewers never get an advisor" },
         executor_effort: { type: "string", description: "companion --effort for the executor (defaults from server/models.json)" },
+        ...executorHighSchema(),
         attester_effort: { type: "string", description: "companion --effort for the attester (defaults from server/models.json)" }, ...routingSchema(),
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
         gate_lanes: {
@@ -5646,6 +5681,7 @@ export function registerImplTools(tools, H) {
         : params.executor_advisor_model;
       if (executorAdvisorModel !== null && (typeof executorAdvisorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorAdvisorModel)))
         throw new ToolError("executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
+      const executorHigh = executorHighOf(params, executor, executor === roles.ralph.executor?.provider && executorModel === roles.ralph.executor.model ? roles.ralph.executor.high : null);
       const cmdList = (v) => Array.isArray(v) && v.every((c) => typeof c === "string" && c.trim());
       if (params.setup_cmds !== undefined) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
@@ -5683,7 +5719,7 @@ export function registerImplTools(tools, H) {
         ...(visualModel ? [{ vendor: visualProvider, model: visualModel }] : []),
         ...gateLanes.filter((g) => g.model).map((g) => ({ vendor: H.laneBase(g.lane), model: g.model })),
       ];
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", holdTimeoutSec: params.hold_timeout_sec, attesterModel, routingIn };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorHigh, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", holdTimeoutSec: params.hold_timeout_sec, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
       catch (err) { throw new ToolError(err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
@@ -5749,6 +5785,7 @@ export function registerImplTools(tools, H) {
         return summary(s, {
           resumed: true,
           ...holdPolicyResumeNote(s, params),
+          ...executorHighResumeNote(s, params),
           ...(s.contract ? { contract_changes: (s.contract_changes ?? []).map((c) => ({ ...c })) } : {}),
           note: "call impl_status for the board, then continue from its next[] hints",
         });
@@ -5851,6 +5888,7 @@ export function registerImplTools(tools, H) {
           executor_model: executorModel ?? null,
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
+          ...(cfg.executorHigh ? { executor_high: cfg.executorHigh } : {}),
           executor_timeout_sec: executorTimeout,
           claim_check_ceiling_sec: claimCheckCeiling,
           ...(cfg.modelDefaults ? { model_defaults: cfg.modelDefaults } : {}),
@@ -7525,7 +7563,11 @@ export function registerImplTools(tools, H) {
         point: a.point, role: a.role, lane: a.lane.id, task_id: a.task.id, iteration: a.iteration,
       });
       if (hook === "after_facts") throw new Error("test hook: the routing block threw after its decision");
-      if (a.mode === "live" && a.effortCeiling) {
+      const high = a.mode === "live" && a.executorHigh ? ROUTER.executorHighChoice(decision.ran, a.executorHigh) : decision.ran;
+      if (a.mode === "live" && a.executorHigh) decision.executor_high = a.executorHigh;
+      if (high !== decision.ran) {
+        decision.ran = high;
+      } else if (a.mode === "live" && a.effortCeiling) {
         const capped = ROUTER.capExecutorEffort(decision.ran, a.effortCeiling);
         decision.effort_ceiling = a.effortCeiling;
         decision.ran = capped.choice;
@@ -7606,6 +7648,16 @@ export function registerImplTools(tools, H) {
     if (!s.routing?.cap_executor_effort || lane.visual) return null;
     if (lane.executor_pinned) return lane.executor === lane.executor_pinned.executor ? (lane.executor_pinned.executor_effort ?? null) : null;
     return lane.executor === s.executor ? (s.executor_effort ?? null) : null;
+  };
+
+  // The model high-tier iterations of an ordinary lane run (executor_high), or null. A lane created before set_run_executor
+  // keeps the one it was pinned with; visual and reference lanes have their own settings and never use it.
+  const laneExecutorHigh = (s, lane) => {
+    if (lane.visual || lane.reference_oracle) return null;
+    const own = lane.executor_pinned
+      ? (lane.executor === lane.executor_pinned.executor ? lane.executor_pinned : null)
+      : (lane.executor === s.executor ? s : null);
+    return own?.executor_high ? { vendor: lane.executor, ...own.executor_high } : null;
   };
 
   tools.assign_lane_iteration = {
@@ -7814,6 +7866,7 @@ export function registerImplTools(tools, H) {
         const fixedReason = routingFixedReason(s, "executor", routeMode);
         const decision = routeAssignment(s, {
           point: "executor", role: "executor", task, lane, iteration: k, mode: routeMode, fixedReason, minTier: null, effortCeiling,
+          executorHigh: laneExecutorHigh(s, lane),
           fixed: { vendor: lane.executor, model: fixedExe.model, effort: fixedExe.effort, tier: null },
           inputs: () => {
             // the previous iteration's numstat (its recorded base and head); the first iteration reads the step's own paths
@@ -7847,6 +7900,8 @@ export function registerImplTools(tools, H) {
         if (decision?.ran?.vendor === lane.executor) {
           effortClamp = decision.effort_clamp ?? (decision.ran.effort === fixedExe.effort ? cappedFixed.clamp : undefined);
           launchExe = { ...fixedExe, model: decision.ran.model ?? null, effort: decision.ran.effort ?? null };
+          // a high-tier model that is the run's advisor does not advise itself
+          if (decision.executor_high && launchExe.advisor && launchExe.advisor === launchExe.model) launchExe.advisor = null;
           if (ROUTER.TIERS.includes(decision.ran.tier)) launchTier = decision.ran.tier;
         }
       }
@@ -11179,6 +11234,7 @@ export function registerImplTools(tools, H) {
     executor_model: s.executor_model ?? null,
     executor_effort: s.executor_effort ?? null,
     executor_advisor_model: s.executor_advisor_model ?? null,
+    ...(s.executor_high ? { executor_high: s.executor_high } : {}),
     attester: s.attester,
     attester_model: s.attester_model ?? null,
     attester_effort: s.attester_effort ?? null,
@@ -11362,6 +11418,8 @@ export function registerImplTools(tools, H) {
         executor_model: { type: "string", description: "companion --model for the new executor (default: the operator's preset for that vendor, else the companion's own)" },
         executor_effort: { type: "string", description: "effort for the new executor (default: the build effort for that vendor in server/models.json or the operator's settings)" },
         executor_advisor_model: { type: ["string", "null"], description: "claude executor advisor model; null for none (default: claude's advisor model for claude, else none)" },
+        executor_high_model: { type: ["string", "null"], description: "the model high-tier work runs on lanes created from now on (create_impl_run executor_high_model); null for none (default: kept when the executor and its model are unchanged, else none)" },
+        executor_high_effort: { type: "string", description: "effort for executor_high_model (default high)" },
         attester: { type: "string", enum: ATTESTERS, description: "default: the run's attester; must be a different vendor from executor" },
         attester_model: { type: "string", description: "default: kept when the attester is unchanged, else the companion's own" },
         attester_effort: { type: "string", description: "default: kept when the attester is unchanged, else the build effort for that vendor" },
@@ -11415,7 +11473,8 @@ export function registerImplTools(tools, H) {
           : ROUTER.validateMenu(s.routing.menu, { effortError, vendors: [executor, attester, s.visual_provider].filter(Boolean), ceiling: s.routing.ceiling ?? null, modelBindings: bindings });
         if (!v.ok) throw new ToolError(`the run's saved routing menu does not fit the new settings: ${v.error}`);
       }
-      const to = { executor, executor_model: executorModel, executor_effort: executorEffort, executor_advisor_model: advisor, attester, attester_model: attesterModel, attester_effort: attesterEffort };
+      const executorHigh = executorHighOf(params, executor, sameExecutor && executorModel === (s.executor_model ?? null) ? (s.executor_high ?? null) : null);
+      const to = { executor, executor_model: executorModel, executor_effort: executorEffort, executor_advisor_model: advisor, ...(executorHigh ? { executor_high: executorHigh } : {}), attester, attester_model: attesterModel, attester_effort: attesterEffort };
       // the effort cap must accept the new executor's settings, so a later assignment cannot be refused for them
       if (s.routing?.cap_executor_effort && executorEffort) {
         const fixed = executorFixedSettings({ ...s, ...to }, executor);
@@ -11457,7 +11516,7 @@ export function registerImplTools(tools, H) {
         }
         return moved;
       };
-      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
+      const show = (x) => `${x.executor}${x.executor_model ? `:${x.executor_model}` : ""}${x.executor_effort ? `@${x.executor_effort}` : ""}${x.executor_high ? `, high tier ${x.executor_high.model}@${x.executor_high.effort}` : ""} (attester ${x.attester}${x.attester_model ? `:${x.attester_model}` : ""}${x.attester_effort ? `@${x.attester_effort}` : ""})`;
       if (isDeepStrictEqual(from, to)) {
         const at = H.nowIso();
         const repinned = repin(at);
@@ -11470,16 +11529,17 @@ export function registerImplTools(tools, H) {
         return { run_id: s.run_id, changed: false, settings: to, ...(params.repin_lanes === true ? { repinned_lanes: repinned } : {}), old_executor_lanes: activeOld(s.lanes), executor_changes: s.executor_changes ?? [] };
       }
       const at = H.nowIso();
-      const executorMoved = ["executor", "executor_model", "executor_effort", "executor_advisor_model"].some((k) => from[k] !== to[k]);
+      const executorMoved = ["executor", "executor_model", "executor_effort", "executor_advisor_model", "executor_high"].some((k) => !isDeepStrictEqual(from[k], to[k]));
       const pinned = [];
       if (executorMoved) {
         for (const l of s.lanes) {
           if (l.visual || l.reference_oracle || l.executor_pinned || l.executor !== from.executor) continue;
-          l.executor_pinned = { executor: from.executor, executor_model: from.executor_model, executor_effort: from.executor_effort, executor_advisor_model: from.executor_advisor_model, at };
+          l.executor_pinned = { executor: from.executor, executor_model: from.executor_model, executor_effort: from.executor_effort, executor_advisor_model: from.executor_advisor_model, ...(from.executor_high ? { executor_high: from.executor_high } : {}), at };
           pinned.push(l.id);
         }
       }
       Object.assign(s, to);
+      if (!to.executor_high) delete s.executor_high;
       const repinned = repin(at);
       const kept = pinned.filter((id) => !repinned.some((l) => l.lane_id === id));
       const change = { at, by: params.by?.trim() || "operator", reason: params.reason.trim(), from, to, pinned_lanes: kept, ...(repinned.length ? { repinned_lanes: repinned.map((l) => l.lane_id) } : {}) };

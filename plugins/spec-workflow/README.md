@@ -17,6 +17,13 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.41.0 — another model for the hardest build work (review-tracker 1.41.0)
+
+- **What it does.** `/spec-settings` saves a second executor model for work that routing puts in the high tier (`set ralph-executor-high claude-opus-5-6@high`). Every other pass keeps the executor's own model. A task that turns out harder moves up on its next pass.
+- **Only the executor.** Attesters, gate reviewers and visual lanes keep their models. The model must be of the executor's provider, so the attester is always another vendor.
+- **Needs routing live.** Routing is what rates the work. With routing off or shadow, or when a rating fails, the executor's own model runs, and the run says the setting is not used.
+- **Off by default.** An older plugin copy refuses a settings file that holds it, so update every copy first.
+
 ## 0.40.0 — a plan deviation no longer has to stop a build (review-tracker 1.40.0)
 
 - **`ask_timeout`.** `--hold-policy ask_timeout` asks you about a plan deviation and sends the task back to the plan when you do not answer in 15 seconds (`ask_timeout:<seconds>` for 5 to 3600). The question is printed as text instead of a form, because a form waits until someone answers it. The answer is recorded as the policy's, never as your words.
