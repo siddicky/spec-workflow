@@ -1373,6 +1373,16 @@ function planObligation(state, id, memo) {
   return (memo ? memo.pins ??= gatedPlanPins(state) : gatedPlanPins(state)).has(id);
 }
 
+function pinDeclarationLine(plan, id) {
+  let probe = id;
+  while (plan.pins.has(probe)) probe += "0";
+  const lines = plan.text.split("\n");
+  const mention = new RegExp(`${id.replace(".", "\\.")}(?!\\d)`, "i");
+  const declares = (line, i) => mention.test(line) &&
+    planRuntimePins([...lines.slice(0, i), line.replace(mention, probe), ...lines.slice(i + 1)].join("\n")).some((pin) => pin.id === probe);
+  return lines.findIndex(declares) + 1;
+}
+
 function planLineCount(text) {
   return text.replace(/\n$/, "").split("\n").length;
 }
@@ -2685,8 +2695,13 @@ function renderAuxPrompt(state, kind, findings) {
     : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
   if (kind === "attest" && state.runtime_skipped)
     out.push(`This plan review has no deployment (${state.runtime_skipped.reason}). Check each finding against the plan text and cite the plan lines you read; for an adopted finding, FIXED means the plan as it stands now resolves the original claim. No OrbStack receipt is needed or possible.`);
-  if (kind === "attest" && state.runtime)
-    out.push("This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
+  const plan = kind === "attest" && state.runtime ? gatedPlan(state) : null;
+  const planMemo = { pins: plan?.pins ?? new Set() };
+  const isPinned = (f) => G.defectOf(state, f.id).disposition === "ADOPTED" && planObligation(state, f.runtime_obligation, planMemo);
+  const pinned = new Set(findings.filter(isPinned).map((f) => f.id));
+  const unpinned = findings.map((f) => f.id).filter((id) => !pinned.has(id));
+  if (kind === "attest" && state.runtime && unpinned.length)
+    out.push((pinned.size ? `For ${unpinned.join(", ")}: ` : "") + "This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
   for (const f of findings) {
     const d = G.defectOf(state, f.id);
     const fix = d.disposition === "ADOPTED";
@@ -2699,7 +2714,9 @@ function renderAuxPrompt(state, kind, findings) {
       lines.push("", fix
         ? `Answer \`ATTEST ${f.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` (its fix has landed: does the original claim still hold?).`
         : `Answer \`ATTEST ${f.id}: CONFIRM|REFUTE|CANNOT-VERIFY — evidence\` (is the claim true?).`);
-      if (state.runtime && fix) {
+      if (pinned.has(f.id)) {
+        lines.push(`This finding is bound to pin ${f.runtime_obligation} of the plan. No receipt is needed or possible: the plan is not in the container. Read the plan as it stands now and cite its lines in every verdict, as plan:<line>, e.g. "ATTEST ${f.id}: PARTIAL — plan:${pinDeclarationLine(plan, f.runtime_obligation)} <what the line says>".`);
+      } else if (state.runtime && fix) {
         // only receipts the tracker will take: a merge-recorded finding check valid on this head; otherwise a fresh replay
         let usable = [];
         try { usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt); } catch {}
@@ -4425,7 +4442,7 @@ function nextActions(state) {
   const res = nextActionsCore(state);
   let source;
   let receipts;
-  let pins;
+  const planMemo = {};
   const choices = (claim, verdicts) => {
     if (!source) {
       try {
@@ -4443,19 +4460,28 @@ function nextActions(state) {
   for (const action of res.now) {
     if (state.runtime && action.tool === "adjudicate") {
       action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
-      action.runtime_obligation_pins = [...(pins ??= gatedPlanPins(state))];
+      action.runtime_obligation_pins = [...(planMemo.pins ??= gatedPlanPins(state))];
       action.needs = "For an existing behavior, resolve the applicable runtime_evidence entry before adjudication. For a proposed behavior, bind a pin in the gated plan.";
     }
     if (state.runtime && action.tool === "assign_task" && action.args.kind === "attest") {
       action.runtime_evidence = (action.args.finding_ids ?? []).flatMap((id) => {
         const defect = G.defectOf(state, id);
-        if (!defect || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation))) return [];
+        if (!defect || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation, planMemo))) return [];
         if (state.skeleton_stage === "pr" && !defect.fix_landed) return [];
         const verdicts = defect.fix_landed ? ["contradicted", "verified"] : ["verified", "contradicted"];
         return [{ finding_id: id, choices: choices(id, verdicts) }];
       });
-      if (action.runtime_evidence.length) action.evidence_guidance =
-        "Before recording an attestation, use a current receipt for the chosen stance. FIXED needs a contradicted replay of the baseline assertion or the build's verified finding-check receipt.";
+      const pinned = (action.args.finding_ids ?? []).flatMap((id) => {
+        const defect = G.defectOf(state, id);
+        return defect?.disposition === "ADOPTED" && planObligation(state, defect.root.runtime_obligation, planMemo) ? [`${id} (${defect.root.runtime_obligation})`] : [];
+      });
+      const guidance = [];
+      if (pinned.length) guidance.push(
+        `Bound to a pin of the plan: ${pinned.join(", ")}; no receipt is needed or possible, because the plan is not in the container, so read the plan as it stands now and cite its lines in every verdict, as plan:<line>.`);
+      if (action.runtime_evidence.length) guidance.push(
+        (pinned.length ? `For ${action.runtime_evidence.map((entry) => entry.finding_id).join(", ")}: ` : "") +
+        "Before recording an attestation, use a current receipt for the chosen stance. FIXED needs a contradicted replay of the baseline assertion or the build's verified finding-check receipt.");
+      if (guidance.length) action.evidence_guidance = guidance.join(" ");
     }
     if (action.tool === "reconcile_review") {
       const { lane } = action.args;
