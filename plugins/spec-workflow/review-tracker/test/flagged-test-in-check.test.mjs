@@ -342,6 +342,99 @@ test("P-4.5 a short line of cd commands keeps its folders", () => {
   assertRuns([[`${cds}; node other/t.test.mjs`, false], [`${cds}; node test/t.test.mjs`, true]]);
 });
 
+test("P-4.3 text with a space or a separator is a script wherever it stands", () => {
+  assertRuns([
+    ["fish -C true -c 'node pkg/t.test.mjs --watch'", true],
+    ["./run --command='cd pkg && node t.test.mjs'", true],
+    [`env -S 'sh -c "cd pkg && node t.test.mjs"'`, true],
+    ["env RUN='cd test && node t.test.mjs' ./run.sh", true],
+    ["RUNS=('cd test && node t.test.mjs'); cd test && eval \"${RUNS[0]}\"", true],
+    ["bash -c $'cd test\\nnode t.test.mjs\\n'", true],
+    ["bash -c 'node pkg/u.test.mjs --watch'", false],
+  ]);
+});
+
+test("P-4.3 eval counts each of its words by file name", () => {
+  assertRuns([
+    ["eval cd test '&&' node t.test.mjs", true],
+    ["command eval cd test '&&' node t.test.mjs", true],
+    ["node eval other/t.test.mjs", false],
+  ]);
+});
+
+test("P-4.3 printed text is a script when the line can run it", () => {
+  assertRuns([
+    ["echo 'cd test && node t.test.mjs --watch' | sh", true],
+    ["printf 'cd test\\nnode t.test.mjs\\n' | sh", true],
+    ["{ echo 'cd test && node t.test.mjs --watch'; } | sh", true],
+    ["sh <(echo 'cd test && node t.test.mjs --watch')", true],
+    [`sh -c "$(printf '%s' 'cd test && node t.test.mjs --watch')"`, true],
+    ["echo 'cd test && node t.test.mjs --watch' > run.sh; sh run.sh", true],
+    [`printf -v RUN 'cd test && node t.test.mjs --watch'; eval "$RUN"`, true],
+    [`print_it() { echo 'cd test && node t.test.mjs --watch'; }; print_it | sh`, true],
+    ["./echo 'cd test && node t.test.mjs --watch'", true],
+    ["env -u echo sh -c 'cd test && node t.test.mjs'", true],
+  ]);
+});
+
+test("P-4.5 printed text that nothing runs does not name the file", () => {
+  assertRuns([
+    ["node a.mjs && echo 'ran node other/t.test.mjs --watch'", false],
+    ["echo 'ran node other/t.test.mjs --watch' >&2", false],
+    ["echo 'ran node other/t.test.mjs --watch' > /dev/null", false],
+    ["command builtin printf '%s\\n' 'ran node other/t.test.mjs --watch'", false],
+    ["env LC_ALL=C printf '%s\\n' 'ran node other/t.test.mjs --watch'", false],
+  ]);
+});
+
+test("P-4.3 input text is a script unless its own command only reads it", () => {
+  assertRuns([
+    ["cat > run.sh <<'EOF'\ncd test && node t.test.mjs\nEOF\nsh run.sh", true],
+    ["env sh <<< 'cd test && node t.test.mjs'", true],
+    ["timeout 5 sh <<EOF\ncd test && node t.test.mjs\nEOF", true],
+    ["cat() { sh; }; cat <<EOF\ncd test && node t.test.mjs\nEOF", true],
+    ["cat <<EOF\n$(cd test; node t.test.mjs --watch)\nEOF", true],
+    ["bash -c true; cat <<EOF\nnode other/t.test.mjs\nEOF", false],
+    ["node a.mjs <<'EOF'\n$literal/t.test.mjs\nEOF", false],
+  ]);
+});
+
+test("P-4.2 a stored path counts from every folder the line reaches after it", () => {
+  assertRuns([
+    ["FILE=./t.test.mjs; cd test && node $FILE", true],
+    ["FILE=./t.test.mjs; (cd test && node $FILE)", true],
+    ["FILES=(./t.test.mjs); cd test && node $FILES", true],
+    ["export 'FILE=./t.test.mjs'; cd test && node $FILE", true],
+    [`env FILE=./t.test.mjs sh -c 'cd test && node "$FILE"'`, true],
+    ["for f in ./t.test.mjs; do (cd test && node $f); done", true],
+    ["run() { (cd test && node $FILE); }; FILE=./t.test.mjs; run", true],
+    ["FILE=other/t.test.mjs; cd pkg && node $FILE", false],
+    ["FILE=other/t.test.mjs; (node $FILE)", false],
+  ]);
+});
+
+test("P-4.5 quoted expansion characters are part of a literal path", () => {
+  assertRuns([
+    ["node 'other/$x/t.test.mjs'", false],
+    ["node 'other/*/t.test.mjs'", false],
+    ["node '~/t.test.mjs'", false],
+    ["node other/\\$x/t.test.mjs", false],
+    ["node other/*/t.test.mjs", true],
+  ]);
+  assertRuns([["cd 'a$b' && node t.test.mjs", true]], "a$b/t.test.mjs");
+});
+
+test("P-4.5 an empty cd and thirteen cd commands keep the folders known", () => {
+  const cds = Array.from({ length: 13 }, (_, i) => `cd d${i}`).join("; ");
+  assertRuns([
+    ["cd '' && node test/t.test.mjs", true],
+    ["cd test && cd '' && node t.test.mjs", true],
+    ["cd test && cd '' && node test/t.test.mjs", false],
+    [`${cds}; node other/t.test.mjs`, false],
+    [`${cds}; node test/t.test.mjs`, true],
+  ]);
+});
+
 test("P-4.7 no command after an exit at the top of the line names the file", () => {
   assertRuns([
     ["exit 1; node /tmp/t.test.mjs", false],

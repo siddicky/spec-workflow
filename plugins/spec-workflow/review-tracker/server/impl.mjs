@@ -2346,8 +2346,11 @@ function commandNamesFile(cmd, normFile) {
   if (!cmd || !normFile) return false;
   if (commandRunsFile) return commandRunsFile(cmd, normFile);
   const fileNames = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean).map((piece) => piece.slice(piece.lastIndexOf("/") + 1));
-  const named = fileNames(cmd), wanted = fileNames(path.posix.basename(normFile));
-  return named.some((_, start) => wanted.every((piece, i) => named[start + i] === piece));
+  const wanted = fileNames(path.posix.basename(normFile));
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+    const named = fileNames(reading);
+    return named.some((_, start) => wanted.every((piece, i) => named[start + i] === piece));
+  });
 }
 
 const NO_SPEC_WARNING = "no spec beside the plan: no contract obligations";
