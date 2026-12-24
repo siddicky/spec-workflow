@@ -736,6 +736,142 @@ function shellCScript(argv) {
   }
   return undefined;
 }
+const REPO_ROOT = ".";
+const UNKNOWN_FOLDER = null;
+const MAX_FOLDERS = 64;
+const SHELL_PROGRAM = /^(?:ba|da|z|k|mk|a)?sh$/;
+const MOVES_SHELL = new Set(["pushd", "popd", "chdir", "eval", ".", "source", "command", "builtin"]);
+const LOOPS = new Set(["WhileClause", "ForClause", "RepeatClause"]);
+const VALUES_USED_ELSEWHERE = new Set(["Assign", "WordIter", "ParamExp"]);
+const SEPARATE_SHELLS = new Set(["CmdSubst", "ProcSubst"]);
+const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).map(lastSegment);
+const scriptNames = (text, name) => scriptPieces(text).includes(scriptPieces(name).at(-1));
+
+function hasPathnameExpansion(word) {
+  const unquoted = word.parts.map((part) => (part.type === "Lit" ? part.value.replace(/\\[\s\S]/g, "_") : "_")).join("");
+  return /^~|[*?]|\[.*\]|\{.*\}/s.test(unquoted);
+}
+function unionFolders(...sets) {
+  const all = new Set(sets.flatMap((set) => [...set]));
+  return all.size > MAX_FOLDERS ? new Set([UNKNOWN_FOLDER]) : all;
+}
+function followCd(from, target) {
+  const succeeded = new Set(), failed = new Set();
+  for (const folder of from) {
+    const next = folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : path.posix.join(folder, target);
+    const known = next !== UNKNOWN_FOLDER && next !== ".." && !next.startsWith("../");
+    succeeded.add(known ? next : UNKNOWN_FOLDER);
+    failed.add(known ? folder : UNKNOWN_FOLDER);
+  }
+  return { succeeded, failed };
+}
+
+// Whether the command line `cmd`, run at the repo root, names `file` (a repo-relative path) from any folder the shell can be
+// in at that point. Where that folder cannot be worked out, or the line cannot be read, a path with the file's name counts.
+// A command that runs the file without naming it (a glob, a directory, a package script) is not found.
+export function commandRunsFile(cmd, file) {
+  const src = String(cmd ?? "");
+  const wanted = path.posix.normalize(String(file ?? ""));
+  const name = lastSegment(wanted);
+  const syntax = getShellSyntax();
+  if (!syntax || shellInputOverBudget(src)) return scriptNames(src, name);
+  try {
+    return treeNamesFile(syntax, src, wanted, name);
+  } catch {
+    return scriptNames(src, name);
+  }
+}
+
+function treeNamesFile(syntax, src, wanted, name) {
+  const { AndStmt, OrStmt } = syntax.BinCmdOperator;
+  const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
+  const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
+  const unknown = new Set([UNKNOWN_FOLDER]);
+  const unmoved = (folders) => ({ succeeded: folders, failed: folders });
+  const after = ({ succeeded, failed }) => unionFolders(succeeded, failed);
+  let named = false;
+
+  const checkScript = (text) => { named ||= scriptNames(text, name); };
+  const checkWord = (word, folders) => {
+    const { value, expanded } = shellWord(word, raw);
+    const isName = (text) => lastSegment(text) === name;
+    if (expanded || value.startsWith("/") || hasPathnameExpansion(word)) named ||= isName(value) || value.split(/[{},]/).some(isName);
+    named ||= [...folders].some((folder) => (folder === UNKNOWN_FOLDER ? isName(value) : path.posix.join(folder, value) === wanted));
+  };
+
+  const foldersAfter = (node, from, inThisShell = false) => {
+    let folders = from;
+    syntax.walk(node, (child) => {
+      if (child.type === "Stmt") {
+        if (inThisShell) folders = unionFolders(folders, after(runStatement(child, folders, false)));
+        else runStatement(child, unknown, false);
+        return false;
+      }
+      if (child !== node && (SEPARATE_SHELLS.has(child.type) || VALUES_USED_ELSEWHERE.has(child.type))) {
+        foldersAfter(child, unknown);
+        return false;
+      }
+      if (child.type === "Redirect") {
+        if (child.hdoc) checkScript(raw(child.hdoc));
+        if (child.op === syntax.RedirOperator.WordHdoc) checkScript(shellWord(child.word, raw).value);
+      }
+      if (child.type === "Word") checkWord(child, folders);
+      return true;
+    });
+    return folders;
+  };
+
+  const runSimpleCommand = ({ assigns, args }, from, atTopOfLine) => {
+    for (const assign of assigns ?? []) foldersAfter(assign, unknown);
+    if (!args?.length) return unmoved(from);
+    const words = args.map((word) => {
+      const { value, expanded } = shellWord(word, raw);
+      return { value, literal: !expanded && !hasPathnameExpansion(word) };
+    });
+    const [program, ...operands] = words;
+    if (program.value.includes("/")) foldersAfter(args[0], from);
+    else for (const part of args[0].parts) foldersAfter(part, unknown);
+    for (const word of args.slice(1)) foldersAfter(word, from);
+    words.forEach((word, i) => {
+      if (!word.literal || SHELL_PROGRAM.test(lastSegment(word.value))) checkScript(shellCScript(words.slice(i).map(({ value }) => value)) ?? "");
+    });
+    if (program.literal && program.value === "eval") checkScript(operands.map(({ value }) => value).join(" "));
+
+    if (!program.literal || MOVES_SHELL.has(program.value)) return unmoved(unknown);
+    if (program.value === "exit" && atTopOfLine) return unmoved(new Set());
+    if (program.value !== "cd") return unmoved(from);
+    const [target] = operands;
+    const canFollow = atTopOfLine && operands.length === 1 && target.literal && target.value !== "" && !/^[-~/]/.test(target.value);
+    return canFollow ? followCd(from, target.value) : unmoved(unknown);
+  };
+
+  const runStatement = (stmt, from, atTopOfLine) => {
+    const { cmd } = stmt;
+    atTopOfLine &&= !(stmt.background || stmt.coprocess || stmt.disown || stmt.negated);
+    for (const redirect of stmt.redirs ?? []) foldersAfter(redirect, from);
+    if (!cmd) return unmoved(from);
+    if (cmd.type === "CallExpr") return runSimpleCommand(cmd, from, atTopOfLine);
+    if (cmd.type === "BinaryCmd" && (cmd.op === AndStmt || cmd.op === OrStmt)) {
+      const left = runStatement(cmd.x, from, atTopOfLine);
+      const right = runStatement(cmd.y, cmd.op === AndStmt ? left.succeeded : left.failed, atTopOfLine);
+      return cmd.op === AndStmt
+        ? { succeeded: right.succeeded, failed: unionFolders(left.failed, right.failed) }
+        : { succeeded: unionFolders(left.succeeded, right.succeeded), failed: right.failed };
+    }
+    if (cmd.type === "Subshell") {
+      foldersAfter(cmd, unknown);
+      return unmoved(from);
+    }
+    if (cmd.type === "FuncDecl" && !from.has(UNKNOWN_FOLDER)) foldersAfter(cmd, unknown);
+    const once = foldersAfter(cmd, from, true);
+    const loopsBack = LOOPS.has(cmd.type) && [...once].some((folder) => !from.has(folder));
+    return unmoved(loopsBack ? foldersAfter(cmd, once, true) : once);
+  };
+
+  let folders = new Set([REPO_ROOT]);
+  for (const stmt of syntax.parse(src).stmts) folders = after(runStatement(stmt, folders, true));
+  return named;
+}
 // A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each
 // command of an `sh|bash|zsh|dash -c` script (substitution contents included), is in INSPECT_ONLY and no command names a
 // test runner. A script the parser cannot read, a non-array or empty argv and a shell without a `-c` script are not static.

@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  initContractEnv,
+  makeRepo,
+  installFakeDocker,
+  createNewRulesBuild,
+  execRules,
+  runtimeFor,
+  drivers,
+  git,
+  read,
+  write,
+  refused,
+  specText,
+  contractPlanText,
+  outsideRunner,
+  writeFileCmd,
+} from "./helpers/contract-fixture.mjs";
+import { commandRunsFile } from "../bin/check-delta.mjs";
+
+const { root, stateDir } = initContractEnv("rt-flagged-test-in-check-");
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+const { tools } = await import("../server/review-tracker.mjs");
+const { namedPathsOf, parsePlan } = await import("../server/impl.mjs");
+const D = drivers(tools);
+const call = D.call;
+
+const FLAGGED = "test/t.test.mjs";
+const testFile = (...assertions) => [
+  'import test from "node:test";',
+  'import assert from "node:assert/strict";',
+  'test("holds", () => {',
+  ...assertions,
+  "});",
+  "",
+].join("\n");
+const GOOD_TEST = testFile("  assert.equal(1, 1);", "  assert.equal(2, 2);");
+const WEAK_TEST = testFile("  assert.equal(1, 1);");
+const CHECK_SET_AFTER_CREATION = { declaredCmd: "node pkg/t.test.mjs" };
+
+let seq = 0;
+function freshDir(label) {
+  const dir = path.join(root, `${label}-${++seq}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function replaceCommand(value, from, to) {
+  if (value === from) return to;
+  if (Array.isArray(value)) return value.map((item) => replaceCommand(item, from, to));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replaceCommand(item, from, to)]));
+}
+
+async function buildWithWeakenedTest(label, cmd, { declaredCmd = cmd } = {}) {
+  const dir = freshDir(label);
+  const claims = ["AC-2", "P-2.1", "T-1"];
+  installFakeDocker(dir, { exec: execRules(claims) });
+  const repo = makeRepo(dir, "repo", {
+    stateDir,
+    files: { [FLAGGED]: GOOD_TEST, "pkg/t.test.mjs": GOOD_TEST, "other/t.test.mjs": GOOD_TEST },
+  });
+  const plan = path.join(dir, "build.plan.md");
+  write(plan, contractPlanText({
+    steps: [{ n: 1, files: ["src/a.mjs", FLAGGED] }, { n: 2, files: ["src/b.mjs"] }],
+    acs: [{ ac: "AC-2", step: 2, tag: "[behavioral_test] [existing]", cmd: declaredCmd }],
+    pins: ["P-2.1 [AC-2.E1] the test passes"],
+  }));
+  write(path.join(dir, "build.md"), specText([{ ac: "AC-2", contract: { ensures: { E1: "the test passes" } } }]));
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime: runtimeFor(claims), params: { lane_iter_cap: 1 } });
+  write(run.state_file, replaceCommand(read(run.state_file), declaredCmd, cmd));
+  assert.equal(read(run.state_file).acs.find((a) => a.ac === "AC-2").check.cmd, cmd);
+  await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
+  const weakened = await outsideRunner(() => D.iterate(run, "T-1", `mkdir -p src && echo ok > src/a.mjs && ${writeFileCmd(FLAGGED, WEAK_TEST)}`));
+  assert.deepEqual(weakened.rec.integrity_flags?.likely_weakened?.map((f) => f.file), [FLAGGED], JSON.stringify(weakened.rec));
+  return { run, flaggedLane: weakened.lane.lane_id };
+}
+
+async function obligationOfAc2(run) {
+  const { contract_obligations: obligations } = await call("impl_status", { run_id: run.run_id });
+  return obligations.find((o) => o.id === "AC-2.E1");
+}
+
+async function assertHeld(label, cmd, options) {
+  const { run } = await buildWithWeakenedTest(label, cmd, options);
+  const obligation = await obligationOfAc2(run);
+  assert.equal(obligation.status, "blocked", cmd);
+  assert.ok(obligation.reason.startsWith(`pending_review: J-1 ${FLAGGED}`), obligation.reason);
+}
+
+async function assertCompleteRefused(label, cmd, options) {
+  const { run, flaggedLane } = await buildWithWeakenedTest(label, cmd, options);
+  const attest = await call("assign_lane_attest", { run_id: run.run_id, lane_id: flaggedLane });
+  write(attest.output_file, "FLAG J-1: PROBLEM — an assertion was dropped\nATTEST T-1: PARTIAL — restore the assertion\n");
+  await call("record_lane_attest", { run_id: run.run_id, lane_id: flaggedLane });
+  await call("resolve_task", { run_id: run.run_id, task_id: "T-1", resolution: "accepted", reason: "ship it" });
+  const other = await outsideRunner(() => D.iterate(run, "T-2", "mkdir -p src && echo ok > src/b.mjs"));
+  assert.equal(other.rec.lane_status, "attesting", JSON.stringify(other.rec));
+  await D.attest(run, other.lane.lane_id, "T-2", "FIXED");
+  const merged = await outsideRunner(() => D.merge(run));
+  assert.equal(merged.all_checks_passed, true, JSON.stringify(merged.failing));
+  D.gateOpen(run);
+  const message = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
+  assert.ok(message.includes("contract obligations outstanding: AC-2.E1 (blocked)"), message);
+}
+
+function assertRuns(table, file = FLAGGED) {
+  for (const [cmd, expected] of table) assert.equal(commandRunsFile(cmd, file), expected, cmd.slice(0, 200));
+}
+
+test("P-4.1 a double-quoted and a single-quoted path hold the other AC's obligation", async () => {
+  await assertHeld("p41-double", `node "${FLAGGED}"`);
+  await assertHeld("p41-single", `node '${FLAGGED}'`);
+});
+
+test("P-4.1 a server copied without the runners in bin/ matches the flagged file by name", async () => {
+  const held = await buildWithWeakenedTest("no-bin-held", `cd other && node "test/t.test.mjs"`);
+  assert.notEqual((await obligationOfAc2(held.run)).status, "blocked");
+  const free = await buildWithWeakenedTest("no-bin-free", "node pkg/u.test.mjs");
+  const server = fileURLToPath(new URL("../server", import.meta.url));
+  const copy = path.join(freshDir("no-bin"), "server");
+  const modules = path.join(server, "node_modules");
+  fs.cpSync(server, copy, { recursive: true, filter: (from) => from !== modules });
+  fs.symlinkSync(modules, path.join(copy, "node_modules"));
+  fs.symlinkSync(path.join(server, "../companions"), path.join(copy, "../companions"));
+  write(path.join(copy, "../bin/check-delta.mjs"), fs.readFileSync(path.join(server, "../bin/check-delta.mjs"), "utf8"));
+  const script = `
+    const { tools } = await import(${JSON.stringify(path.join(copy, "review-tracker.mjs"))});
+    const statuses = [];
+    for (const run_id of ${JSON.stringify([held.run.run_id, free.run.run_id])}) {
+      const status = await tools.impl_status.run({ run_id });
+      statuses.push(status.contract_obligations.find((o) => o.id === "AC-2.E1").status);
+    }
+    console.log(JSON.stringify(statuses));
+    process.exit(0);`;
+  const { SPEC_RALPH_SERVER_ROOT, NODE_TEST_CONTEXT, ...env } = process.env;
+  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env });
+  assert.equal(ran.status, 0, ran.stderr);
+  const [heldStatus, freeStatus] = JSON.parse(ran.stdout.trim().split("\n").at(-1));
+  assert.equal(heldStatus, "blocked");
+  assert.notEqual(freeStatus, "blocked");
+});
+
+test("P-4.2 a path after a literal cd and a path in a later command name the file", async () => {
+  assertRuns([
+    ["cd . && node test/t.test.mjs", true],
+    ["cd test && node t.test.mjs", true],
+    [`cd "test"; node ./t.test.mjs`, true],
+    ["cd test && cd .. && node test/t.test.mjs", true],
+    ["node a.mjs && node test/t.test.mjs", true],
+    ["cd test || exit 1; node t.test.mjs", true],
+  ]);
+  await assertHeld("p42", "cd test && node t.test.mjs");
+});
+
+test("P-4.2 a long run of cd commands is answered without trying every path", () => {
+  const cds = Array.from({ length: 2000 }, (_, i) => `cd d${i}`).join(";");
+  assertRuns([[`${cds}; node t.test.mjs`, true], [`${cds}; node u.test.mjs`, false]]);
+});
+
+test("P-4.7 every folder the shell can be in counts", async () => {
+  assertRuns([
+    ["true || cd test; node test/t.test.mjs", true],
+    ["false && cd test; node test/t.test.mjs", true],
+    ["true || cd test; node t.test.mjs", true],
+    ["cd missing; node test/t.test.mjs", true],
+    ["cd other || exit 1; node test/t.test.mjs", false],
+    ["if false; then exit 1; fi; node test/t.test.mjs", true],
+    ["exit 1 & node test/t.test.mjs", true],
+    ["exit 1 | cat; node test/t.test.mjs", true],
+    ["false && exit 1; node test/t.test.mjs", true],
+    ["return 1; node test/t.test.mjs", true],
+  ]);
+  await assertCompleteRefused("p47", "true || cd test; node test/t.test.mjs", CHECK_SET_AFTER_CREATION);
+});
+
+test("P-4.7 an exit that the shell can outlive keeps its folders, and one at the top of the line ends them", () => {
+  assertRuns([
+    ["f() { exit 1; }; node test/t.test.mjs", true],
+    ["{ exit 1; }; node test/t.test.mjs", true],
+    ["(exit 1); node test/t.test.mjs", true],
+    ["exit 0; node test/t.test.mjs", false],
+    ["cd other && node a.mjs || exit 1; node test/t.test.mjs", false],
+    ["cd other || return 1; node test/t.test.mjs", true],
+  ]);
+});
+
+test("P-4.3 a command whose folder cannot be worked out names the file by its name", async () => {
+  assertRuns([
+    [`cd "$DIR" && node t.test.mjs`, true],
+    ["cd /srv/app && node t.test.mjs", true],
+    ["cd ../x && node t.test.mjs", true],
+    ["(cd pkg && node t.test.mjs)", true],
+    [`bash -c "cd pkg && node t.test.mjs"`, true],
+    [`node "$ROOT/test/t.test.mjs"`, true],
+    ["if true; then cd pkg; fi; node t.test.mjs", true],
+    ["eval 'cd test'; node t.test.mjs", true],
+    [". ./env.sh; node t.test.mjs", true],
+    ["command cd test; node t.test.mjs", true],
+    ["$GO test; node t.test.mjs", true],
+    [`node "test/t.test.mjs`, true],
+  ]);
+  await assertHeld("p43", "(cd pkg && node t.test.mjs)", CHECK_SET_AFTER_CREATION);
+});
+
+test("P-4.3 every other cd and every command that can move the shell leaves the folder unknown", () => {
+  const movers = [
+    "cd", "cd -", "cd ~", "cd ~/x", "cd -P test", "cd -- test", "cd test extra", "cd te*", "cd test/../../x", "cd $DIR",
+    "pushd pkg", "popd", "source env.sh", "builtin cd pkg", `eval "$SETUP"`, `"$GO"`,
+    "cd pkg | cat", "cd pkg & true", "{ cd pkg; }", "! cd pkg", "go() { cd pkg; }; go",
+    "case $X in a) cd pkg;; esac", "while next; do cd pkg; done",
+  ];
+  assertRuns(movers.map((mover) => [`${mover}; node t.test.mjs`, true]));
+  assertRuns([
+    ["bash -c 'cd pkg'; node t.test.mjs", false],
+    ["(cd pkg); node t.test.mjs", false],
+    ["echo $(cd pkg); node t.test.mjs", false],
+    ["for d in a b; do node t.test.mjs; cd pkg; done", true],
+  ]);
+});
+
+test("P-4.3 script text, substitutions and expanded words are matched by file name", () => {
+  assertRuns([
+    ["echo $(cd pkg && node t.test.mjs)", true],
+    ["run() { node t.test.mjs; }", true],
+    ["sh -euc 'node pkg/t.test.mjs'", true],
+    ["timeout 60 bash -o pipefail -c 'cd pkg; node t.test.mjs|cat'", true],
+    [`bash -c "node \\"pkg/t.test.mjs\\""`, true],
+    ["bash -c 'node pkg/u.test.mjs'", false],
+    [`eval "cd pkg && node" t.test.mjs`, true],
+    ["node $ROOT/t.test.mjs", true],
+    ["node /srv/app/test/t.test.mjs", true],
+    ["node ~/app/test/t.test.mjs", true],
+    ["node ${FILE:-test/t.test.mjs}", true],
+    ["node test/{t.test.mjs,u.test.mjs}", true],
+    [`node "$ROOT/test/u.test.mjs"`, false],
+    [`node "$FILE"`, false],
+    ["for f in test/t.test.mjs test/u.test.mjs; do node $f; done", true],
+    ["F=test/t.test.mjs; node $F", true],
+    ["bash <<EOF\ncd pkg && node t.test.mjs\nEOF", true],
+    ["(cd pkg && ./t.test.mjs)", true],
+    ["(cd pkg && t.test.mjs)", false],
+  ]);
+});
+
+test("P-4.3 a line over the parser's budget is matched by file name", () => {
+  const padding = "x".repeat(20_000);
+  assertRuns([
+    [`cd other && node "test/t.test.mjs" # ${padding}`, true],
+    [`cd other && node "test/u.test.mjs" # ${padding}`, false],
+  ]);
+});
+
+test("P-4.4 complete is refused when the operator accepts the task whose flag was answered PROBLEM", async () => {
+  await assertCompleteRefused("p44-quoted", `node "${FLAGGED}"`);
+  await assertCompleteRefused("p44-cd", "cd test && node t.test.mjs");
+});
+
+test("P-4.5 a different file with the same name in a known folder does not name the file", async () => {
+  assertRuns([
+    ["cd other && node test/t.test.mjs", false],
+    ["node other/t.test.mjs", false],
+    ["cd test && node test/t.test.mjs", false],
+    [`node "test/u.test.mjs"`, false],
+    ["(cd pkg && node a.mjs); node other/t.test.mjs", false],
+  ]);
+  const { run } = await buildWithWeakenedTest("p45", "node other/t.test.mjs");
+  assert.notEqual((await obligationOfAc2(run)).status, "blocked");
+});
+
+test("P-4.5 a program word names the file only as a path from the shell's folder", () => {
+  assertRuns([
+    ["./test/t.test.mjs", true],
+    ["cd test && ./t.test.mjs", true],
+    ["cd test && t.test.mjs", false],
+    ["cd other && ./t.test.mjs", false],
+  ]);
+  assertRuns([["t.test.mjs", false], ["./t.test.mjs", true]], "t.test.mjs");
+});
+
+test("P-4.6 namedPathsOf and the step a Verification command waits for do not change", () => {
+  const declared = new Set(["scripts/x.mjs"]);
+  assert.deepEqual(namedPathsOf('node "scripts/x.mjs"', declared), []);
+  assert.deepEqual(namedPathsOf("cd . && node scripts/x.mjs", declared), []);
+  assert.deepEqual(namedPathsOf("node scripts/x.mjs", declared), ["scripts/x.mjs"]);
+
+  const repo = makeRepo(freshDir("p46"), "repo", { stateDir });
+  const plan = contractPlanText({
+    steps: [{ n: 1, files: ["scripts/x.mjs"] }],
+    acs: [{ ac: "AC-1", step: 1, tag: "[static_assertion] [new]", cmd: "test -f scripts/x.mjs" }],
+    verification: ["cd . && node scripts/x.mjs"],
+  });
+  const [obligation] = parsePlan(plan, process.env.PATH, repo, null, git(repo, "rev-parse", "HEAD")).verificationObligations;
+  assert.equal(obligation.state, "active");
+  assert.deepEqual(obligation.waiting_on, []);
+});
