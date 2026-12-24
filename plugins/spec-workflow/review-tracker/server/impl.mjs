@@ -3746,8 +3746,9 @@ export function registerImplTools(tools, H) {
       if (memo) memo.contractStatuses = out;
       return out;
     }
+    const SETTLED_OBLIGATION = new Set(["satisfied", "operator_accepted"]);
     const contractBlocker = (s) => {
-      const outstanding = contractStatuses(s).filter((o) => o.status !== "satisfied");
+      const outstanding = contractStatuses(s).filter((o) => !SETTLED_OBLIGATION.has(o.status));
       if (!outstanding.length) return null;
       return `${CONTRACT_BLOCKER_PREFIX}${outstanding.map((o) => `${o.id} (${o.status})`).join(", ")}`;
     };

@@ -27,9 +27,10 @@ const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
 const call = D.call;
 
-const S2_TITLES = [
+const CLASS_TITLES = [
   "### Established by tracker-run checks",
   "### Supported by reviewer judgment",
+  "### Accepted by the operator",
   "### Checked within bounded models",
   "### Environmental assumptions still unverified",
   "### Outside verification scope",
@@ -56,14 +57,14 @@ const sectionOf = (lines, title) => {
   return lines.slice(at + 1, next < 0 ? undefined : next).filter((line) => line.startsWith("- "));
 };
 
-test("P-6.1 a property-tested obligation names its cases, seed and reference; a plain one is unchanged; the six titles keep S2's order", () => {
+test("P-6.1 a property-tested obligation names its cases, seed and reference; a plain one is unchanged; the seven titles keep their order", () => {
   const { lines, buckets } = evidenceByClass({ obligations: [propertyTested(), plain()] });
   assert.deepEqual(sectionOf(lines, "### Established by tracker-run checks"), [
     "- AC-4.E1 (revision h1, property tested: 200 cases, seed 42, reference abcdef012345)",
     "- AC-1.E1 (revision h1)",
   ]);
-  assert.deepEqual(lines.filter((line) => line.startsWith("### ")), S2_TITLES);
-  assert.deepEqual(Object.keys(buckets), ["machine", "reviewer_judgment", "bounded_models", "unverified_assumptions", "outside_scope", "not_established"]);
+  assert.deepEqual(lines.filter((line) => line.startsWith("### ")), CLASS_TITLES);
+  assert.deepEqual(Object.keys(buckets), ["machine", "reviewer_judgment", "operator_accepted", "bounded_models", "unverified_assumptions", "outside_scope", "not_established"]);
 });
 
 test("P-6.1 lines of obligations without evidence_method are byte-identical to S2's", () => {
@@ -197,5 +198,5 @@ test("P-6.2 the closed build's report names the property-tested facts on AC-4.E1
 
   const classes = report.slice(report.indexOf("## Evidence by class")).split(/\n## /)[0].split("\n");
   assert.ok(classes.includes(`- AC-4.E1 (revision ${head}, property tested: 200 cases, seed 42, reference ${frozen.slice(0, 12)})`), classes.join("\n"));
-  assert.deepEqual(classes.filter((line) => line.startsWith("### ")), S2_TITLES);
+  assert.deepEqual(classes.filter((line) => line.startsWith("### ")), CLASS_TITLES);
 });
