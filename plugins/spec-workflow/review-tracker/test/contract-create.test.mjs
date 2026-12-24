@@ -613,7 +613,7 @@ test("P-4.6 verify:review obligation stays pending on PARTIAL and becomes review
   const partialStatus = await call("impl_status", { run_id: run.run_id });
   const e2Partial = partialStatus.contract_obligations.find((o) => o.id === "AC-1.E2");
   assert.equal(e2Partial.status, "pending");
-  assert.equal(e2Partial.reason, "awaiting an accepted attestation");
+  assert.equal(e2Partial.reason, "awaiting an accepted attestation: T-1 (active)");
 
   await iterateOutside(run, "T-1", "echo v2 > src/a.mjs");
   await D.attest(run, lane.lane_id, "T-1", "FIXED");

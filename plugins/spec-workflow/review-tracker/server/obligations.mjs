@@ -118,9 +118,13 @@ export function carries(fromHead, depSet, merges, currentHead) {
     };
   }
 
+  return carriesPast(finals.slice(fromIndex + 1), deps, finals.at(-1).head_sha, currentHead);
+}
+
+function carriesPast(laterFinals, deps, lastHead, currentHead) {
   const invalidatedBy = [];
   let unrecordedWave;
-  for (const merge of finals.slice(fromIndex + 1)) {
+  for (const merge of laterFinals) {
     if (!Array.isArray(merge.changed_paths)) {
       if (unrecordedWave === undefined) unrecordedWave = merge.wave;
       continue;
@@ -133,10 +137,16 @@ export function carries(fromHead, depSet, merges, currentHead) {
   if (unrecordedWave !== undefined) {
     return { ok: false, fallback: `merge at wave ${unrecordedWave} recorded no changed paths` };
   }
-  if (finals.at(-1).head_sha !== currentHead) {
-    return { ok: false, fallback: "current head is not the last merge head" };
-  }
+  if (lastHead !== currentHead) return { ok: false, fallback: "current head is not the last merge head" };
   return { ok: true };
+}
+
+function carriesSinceRuling({ ruling_seq, base_head }, depSet, mergeList, currentHead) {
+  const finals = mergeList.filter((merge) => merge && merge.final !== false);
+  const boundary = finals.findLastIndex((merge) => (merge.seq ?? 0) < (ruling_seq ?? 0));
+  const ruledHead = (boundary === -1 ? base_head : finals[boundary].head_sha) ?? null;
+  if (ruledHead && ruledHead === currentHead) return { ok: true };
+  return carriesPast(finals.slice(boundary + 1), stringEntries(depSet), finals.at(-1)?.head_sha ?? ruledHead, currentHead);
 }
 
 function unionInvalidations(lists) {
@@ -166,41 +176,60 @@ function violatedAssumptions(def, assumptionStatus) {
   return ids.filter((id) => mapGet(assumptionStatus, id) === "violated").sort(compareAssumptionIds);
 }
 
-function reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence }) {
+const AWAITING_ATTESTATION = { state: "pending", reason: "awaiting an accepted attestation" };
+const AWAITING_LANDING = { state: "pending", reason: "awaiting the merge that lands the attested lane" };
+
+function reviewStateFromHeads(ac, accepted, reviewHeads, head) {
+  if (!accepted.has(ac)) return AWAITING_ATTESTATION;
+  const revision = reviewHeads ? mapGet(reviewHeads, ac) ?? null : head;
+  return reviewHeads && revision === null ? AWAITING_LANDING : { state: "satisfied", revision };
+}
+
+function reviewStatus(def, { accepted, reviewHeads, reviewStates, head, mergeList, evidence }) {
   const ac = def.acceptance_criterion;
   const base = { ...def, evidence };
-  if (!accepted.has(ac)) {
-    return { ...base, status: "pending", evidence_class: null, revision: null, reason: "awaiting an accepted attestation" };
-  }
-  if (!reviewHeads) {
-    return { ...base, status: "satisfied", evidence_class: "reviewer_judgment", revision: head, reason: null };
-  }
-  const landed = mapGet(reviewHeads, ac) ?? null;
-  if (landed === null) {
+  const review = reviewStates
+    ? mapGet(reviewStates, ac) ?? AWAITING_ATTESTATION
+    : reviewStateFromHeads(ac, accepted, reviewHeads, head);
+  if (review.state === "pending") {
     return {
       ...base,
       status: "pending",
       evidence_class: null,
       revision: null,
-      reason: "awaiting the merge that lands the attested lane",
+      reason: review.reason,
+      ...(review.needs_rejudge ? { needs_rejudge: true } : {}),
     };
   }
-  const judged = { ...base, evidence_class: "reviewer_judgment", revision: landed };
-  if (head && landed === head) return { ...judged, status: "satisfied", reason: null };
-  const carry = carries(landed, dependencySetOf(def), mergeList, head);
-  if (carry.ok) return { ...judged, status: "satisfied", reason: null, carried: true };
+  const ruled = review.state === "operator_accepted";
+  const revision = review.revision ?? null;
+  const standing = {
+    ...base,
+    status: review.state,
+    evidence_class: ruled ? null : "reviewer_judgment",
+    revision,
+    reason: ruled ? review.reason : null,
+  };
+  if (revision === head && (head || !ruled)) return standing;
+  const carry = ruled && revision === null
+    ? carriesSinceRuling(review, dependencySetOf(def), mergeList, head)
+    : carries(revision, dependencySetOf(def), mergeList, head);
+  if (carry.ok) return revision ? { ...standing, carried: true } : standing;
+  const rulingText = ruled ? `${review.reason}; ` : "";
+  const rejudgeText = `; route a new task for ${ac} to re-judge it`;
   if (carry.invalidated_by) {
     return {
-      ...judged,
+      ...standing,
       status: "stale",
-      reason: `${invalidationText(carry.invalidated_by)}; route a new task for ${ac} to re-judge it`,
+      reason: `${rulingText}${invalidationText(carry.invalidated_by)}${rejudgeText}`,
       invalidated_by: carry.invalidated_by,
     };
   }
+  const judgedAt = `${ruled ? "accepted" : "judged"} at ${revision ?? "the operator's ruling"}`;
   return {
-    ...judged,
+    ...standing,
     status: "stale",
-    reason: head ? `judged at ${landed}, current head is ${head}` : `judged at ${landed}`,
+    reason: `${rulingText}${judgedAt}${head ? `, current head is ${head}` : ""}${ruled ? rejudgeText : ""}`,
     head_rule: carry.fallback,
   };
 }
@@ -414,6 +443,13 @@ function machineCredit(def, results, { evidence, mergeList, head, ledger }) {
   return { ...legacyStale, head_rule: uncarried[0].fallback };
 }
 
+/**
+ * One status per obligation. `reviewStates` (`{[ac]: {state, reason, revision, needs_rejudge?, ruling_seq?, base_head?}}`,
+ * state `pending`, `operator_accepted` or `satisfied`) decides `verify: review` clauses when given and changes no other
+ * obligation; without it they follow `reviewAccepted` and `reviewHeads`. An `operator_accepted` state with a null
+ * revision is carried from the head of the last final merge whose `seq` is below `ruling_seq`, or from `base_head`
+ * when there is none.
+ */
 export function obligationStatuses({
   obligations = [],
   merges = [],
@@ -422,6 +458,7 @@ export function obligationStatuses({
   holds = null,
   receipts = null,
   reviewHeads = null,
+  reviewStates = null,
   assumptionStatus = null,
   oracles = null,
 } = {}) {
@@ -458,7 +495,7 @@ export function obligationStatuses({
     }
 
     if ((def.verify ?? "machine") === "review") {
-      return reviewStatus(def, { accepted, reviewHeads, head, mergeList, evidence });
+      return reviewStatus(def, { accepted, reviewHeads, reviewStates, head, mergeList, evidence });
     }
 
     if (def.oracle && !oracle?.frozen) {

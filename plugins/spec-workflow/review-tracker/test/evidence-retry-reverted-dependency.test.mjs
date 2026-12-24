@@ -13,13 +13,13 @@ for (const verify of ["review", "machine"]) {
     const state = {
       run_id: "i-fixture", kind: "implement", layout: 2, run8: "fixture",
       status: "closed", repo: process.cwd(), integration_branch: "fixture", wave: 2,
-      acs: [], verification: [], merge_checks: [],
+      acs: [{ ac: "AC-1", steps: [1] }], verification: [], merge_checks: [],
       contract: { snapshot: {}, assumptions: {} },
       contract_obligations: [{
         id: "AC-1.E1", acceptance_criterion: "AC-1", verify,
         dependencies: [dependency], checker: verify === "machine" ? [cmd] : [],
       }],
-      tasks: [{ id: "T-1", status: "done", ac_refs: ["AC-1"], files_line: [dependency] }],
+      tasks: [{ id: "T-1", source: "plan", plan_step: "1", status: "done", ac_refs: ["AC-1"], files_line: [dependency] }],
       lanes: [{
         id: "L-1", task_id: "T-1", status: "done", merged: true, last_head_sha: landed,
         history: [{ iter: 1, head_sha: landed }, { attest: "FIXED", snapshot: landed }],
