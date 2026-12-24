@@ -55,6 +55,8 @@ Three independent fixes in the review tracker, all left open by stage 5:
 | D9 | A check that reaches the flagged file through a relative path that leaves its repo counts like one through `$SPEC_RALPH_WS`. | 3 | Operator's answer. |
 | D10 | The new rules also apply to a review or build that is already open when the plugin is updated. | approval | Stated in the approval question; the operator approved. |
 | D11 | One release for all three fixes: a minor version bump of the plugin and the tracker. | approval | Stated in the approval question; the operator approved. |
+| D12 | A finding adopted on a plan line holds the gate only when it is CRITICAL or MAJOR. A MINOR or NOTE does not, as with a receipt or a pin. | plan | Operator's answer while planning: "Only CRITICAL and MAJOR hold". |
+| D13 | A FIXED by plan citation counts while the lines it cites stand in the gated plan. A change elsewhere in the plan that undoes the fix is not noticed (known issue). | plan | Operator's answer during the plan review: "While cited lines stand". |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
@@ -85,7 +87,7 @@ requires:
 ensures:
   E1: "FIXED, PARTIAL and NOT-FIXED citing a line of the current plan are recorded with no receipt, through attest and through record_result"
   E2: "each of the three with no plan citation and no receipt, or with a line past the end of the plan, is refused, stores nothing, and the message says how to cite"
-  E3: "after a recorded FIXED the finding no longer holds the gate, and after a recorded PARTIAL or NOT-FIXED it does"
+  E3: "after a recorded FIXED the finding no longer holds the gate, and after a recorded PARTIAL or NOT-FIXED it does; a FIXED by plan citation stops counting when a line it cites is edited or removed in a later gated revision, and another verdict is then needed"
   E4: "a finding whose pin is no longer in the gated plan follows the same rule"
   E5: "a fix verdict that cites a valid receipt, as accepted today, is still recorded"
 invariants:
@@ -104,7 +106,7 @@ requires:
 ensures:
   E1: "adjudicate ADOPTED on a finding with the coverage mark and evidence citing a line of the current plan is recorded with no receipt"
   E2: "the same call with no valid plan citation, receipt or pin is refused and the message names the ways to adopt"
-  E3: "a finding adopted this way holds the gate until a fix lands and another lane judges it FIXED or the operator accepts it"
+  E3: "a CRITICAL or MAJOR finding adopted this way holds the gate until a fix lands and another lane judges it FIXED or the operator accepts it; a MINOR or NOTE does not hold it, as with a receipt or a pin today"
 invariants:
   I1: "a finding without the coverage mark is not adopted on a plan citation alone"
   I2: "ADJUDICATED-INVALID still needs a contradicted receipt or the operator's quoted ruling"
