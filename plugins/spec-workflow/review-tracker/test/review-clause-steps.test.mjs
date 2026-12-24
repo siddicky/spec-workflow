@@ -229,6 +229,11 @@ const closedTask = (n, kind, reason, { minute, seq, ...fields }) => planTask(n, 
   resolution: { kind, by_task: null, reason, at: at(minute), seq, handed: { to: kind === "waived" ? "waived" : "run", checks: [], findings: [], acs: ["AC-1"] }, held_by: kind === "waived" ? "waived" : "run" },
   ...fields,
 });
+const supersededTask = (n, by, { minute, seq, ...fields }) => planTask(n, {
+  status: "skipped", ac_refs: [],
+  resolution: { kind: "superseded_by", by_task: by, reason: `${by} does it`, at: at(minute), seq, handed: { to: by, checks: [], findings: [], acs: ["AC-1"] }, held_by: by },
+  ...fields,
+});
 const doneLane = (task, wave, stance, fields = {}) => {
   const head = `${task.at(-1)}${String(wave)}`.repeat(20);
   return {
@@ -466,42 +471,134 @@ test("when every task was waived only a merge after the ruling can make the clau
   assert.deepEqual([stale.status, stale.invalidated_by], ["stale", [{ wave: 2, paths: ["src/b.mjs"] }]]);
 });
 
-test("a workspace review clause keeps the files of a waived task in its dependency set", async () => {
-  const heads = (n) => ({ api: String(n).repeat(40), web: String(n + 4).repeat(40) });
-  const workspaceClause = async (changed) => {
-    const wave = (n, lanes, paths, options) => {
-      const w = landedWave(n, lanes, paths, options);
-      return { ...w, merge: { ...w.merge, heads: heads(n), head_sha: headsSnapshot(heads(n)) } };
-    };
-    const state = {
-      run_id: "i-ws", kind: "implement", layout: 3, run8: "ws", status: "closed", handover: 1, proposal_gate: 1,
-      workspace: root, state_root: path.join(root, ".spec-ralph"), wave: 2, final_heads: heads(2), integration_heads: heads(2),
-      repos: Object.fromEntries(["api", "web"].map((id) => [id, { rel: id, path: path.join(root, id), integration_branch: "ws" }])),
-      acs: [{ ac: "AC-1", steps: [1, 2] }], verification: [], merge_checks: [],
-      contract: { snapshot: {}, assumptions: {} },
-      contract_obligations: [
-        { id: "AC-1.E2", acceptance_criterion: "AC-1", verify: "review", dependencies: ["src/a.mjs", "src/b.mjs"], checker: [] },
-        { id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs", "src/b.mjs"], checker: ["true"] },
-      ],
-      tasks: [
-        planTask(1, { repo: "api" }),
-        closedTask(2, "waived", "dropped: not needed", { minute: 10, seq: 1, repo: "web" }),
-      ],
-      lanes: [doneLane("T-1", 1, "FIXED", { repo: "api" })],
-      waves: [wave(1, ["L-1"], ["api:src/a.mjs"], { minute: 1 }), wave(2, [], changed, { minute: 20, seq: 1 })],
-    };
-    const stored = {};
-    registerImplTools(stored, {
-      loadRun: () => state,
-      git: (repo) => heads(2)[path.basename(repo)],
-      nowIso: () => at(59),
-    });
-    return (await stored.impl_status.run({ run_id: state.run_id })).contract_obligations;
+const workspaceHeads = (n) => ({ api: String(n).repeat(40), web: String(n + 4).repeat(40) });
+const workspaceWave = (n, lanes, changed, options) => {
+  const wave = landedWave(n, lanes, changed, options);
+  return { ...wave, merge: { ...wave.merge, heads: workspaceHeads(n), head_sha: headsSnapshot(workspaceHeads(n)) } };
+};
+async function workspaceClauses({ tasks, lanes, changed }) {
+  const head = workspaceHeads(2);
+  const state = {
+    run_id: "i-ws", kind: "implement", layout: 3, run8: "ws", status: "closed", handover: 1, proposal_gate: 1,
+    workspace: root, state_root: path.join(root, ".spec-ralph"), wave: 2, final_heads: head, integration_heads: head,
+    repos: Object.fromEntries(["api", "web"].map((id) => [id, { rel: id, path: path.join(root, id), integration_branch: "ws" }])),
+    acs: [{ ac: "AC-1", steps: [1, 2] }], verification: [], merge_checks: [],
+    contract: { snapshot: {}, assumptions: {} },
+    contract_obligations: [
+      { id: "AC-1.E2", acceptance_criterion: "AC-1", verify: "review", dependencies: ["src/a.mjs", "src/b.mjs"], checker: [] },
+      { id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs", "src/b.mjs"], checker: ["true"] },
+    ],
+    tasks, lanes,
+    waves: [workspaceWave(1, lanes.map((l) => l.id), ["api:src/a.mjs"], { minute: 1 }), workspaceWave(2, [], changed, { minute: 20, seq: 1 })],
   };
-  const [untouched, machine] = await workspaceClause(["api:docs/x.md"]);
+  const stored = {};
+  registerImplTools(stored, { loadRun: () => state, git: (repo) => head[path.basename(repo)], nowIso: () => at(59) });
+  return (await stored.impl_status.run({ run_id: state.run_id })).contract_obligations;
+}
+
+test("a workspace review clause keeps the files of a waived task in its dependency set", async () => {
+  const waivedSecond = (changed) => workspaceClauses({
+    tasks: [planTask(1, { repo: "api" }), closedTask(2, "waived", "dropped: not needed", { minute: 10, seq: 1, repo: "web" })],
+    lanes: [doneLane("T-1", 1, "FIXED", { repo: "api" })],
+    changed,
+  });
+  const [untouched, machine] = await waivedSecond(["api:docs/x.md"]);
   assert.deepEqual(untouched.dependency_set, ["api:src/a.mjs", "web:src/b.mjs"]);
-  assertAccepted(untouched, headsSnapshot(heads(1)), DROPPED);
+  assertAccepted(untouched, headsSnapshot(workspaceHeads(1)), DROPPED);
   assert.deepEqual(machine.dependency_set, []);
-  const [touched] = await workspaceClause(["web:src/b.mjs"]);
+  const [touched] = await waivedSecond(["web:src/b.mjs"]);
   assert.deepEqual([touched.status, touched.invalidated_by], ["stale", [{ wave: 2, paths: ["web:src/b.mjs"] }]]);
+});
+
+test("a workspace review clause does not read the files of a task that another task replaced", async () => {
+  const [clause] = await workspaceClauses({
+    tasks: [
+      planTask(1, { repo: "api" }),
+      supersededTask(2, "T-3", { minute: 1, seq: 0, repo: "web" }),
+      proposedTask(3, { repo: "web" }),
+    ],
+    lanes: [doneLane("T-1", 1, "FIXED", { repo: "api" }), doneLane("T-3", 1, "FIXED", { repo: "web" })],
+    changed: ["api:docs/x.md"],
+  });
+  assert.deepEqual(clause.dependency_set, []);
+});
+
+const proposalFor = (ac, fields = {}) => ({ title: `re-judge ${ac}`, ac_refs: [ac], operator_decision: { decision_ref: `op-${ac}`, reason: "check again" }, ...fields });
+
+test("a task routed for another AC that takes over a re-judge task does not settle a waived task", async () => {
+  const clause = await storedClause({
+    tasks: [
+      planTask(1),
+      closedTask(2, "waived", "dropped: not needed", { minute: 10, seq: 1 }),
+      supersededTask(3, "T-4", { minute: 15, seq: 2, source: "proposed", plan_step: null, proposal: proposalFor("AC-1") }),
+      proposedTask(4, { ac_refs: ["AC-2"], delivers_acs: ["AC-1"], proposal: proposalFor("AC-2") }),
+    ],
+    lanes: [doneLane("T-1", 1, "FIXED"), doneLane("T-4", 2, "FIXED")],
+    waves: [landedWave(1, ["L-1"], ["src/a.mjs"], { minute: 1 }), landedWave(2, ["L-4"], ["src/a.mjs"], { minute: 20, seq: 2 })],
+  });
+  assertAccepted(clause, HEADS[1], DROPPED);
+});
+
+test("a closed proposal that only inherited the AC from a finding's task does not count", async () => {
+  const clause = await storedClause({
+    tasks: [
+      planTask(1), planTask(2),
+      supersededTask(3, "T-4", { minute: 10, seq: 1, source: "proposed", plan_step: null, proposal: { title: "fix", ac_refs: ["AC-1"], covers_findings: ["F-1"] } }),
+      closedTask(4, "waived", "not wanted", { minute: 11, seq: 2, source: "proposed", plan_step: null, proposal: proposalFor("AC-2") }),
+    ],
+    lanes: [doneLane("T-1", 1, "FIXED"), doneLane("T-2", 1, "FIXED")],
+    waves: [landedWave(1, ["L-1", "L-2"], ["src/a.mjs"], { minute: 1 })],
+  });
+  assertReviewed(clause, HEADS[0]);
+});
+
+test("a done task with no lane has no later re-judge task", async () => {
+  const clause = await storedClause({
+    tasks: [
+      planTask(1),
+      supersededTask(2, "T-4", { minute: 5, seq: 1 }),
+      proposedTask(3),
+      proposedTask(4, {
+        source: "gate-finding", proposal: undefined, ac_refs: [], delivers_acs: ["AC-1"], gate_closed: { wave: 1 },
+        resolution: { kind: "landed_by", auto: true, reason: "the gate closed it", at: at(10) },
+      }),
+    ],
+    lanes: [doneLane("T-1", 1, "FIXED"), doneLane("T-3", 2, "FIXED")],
+    waves: [landedWave(1, ["L-1"], ["src/a.mjs"], { minute: 1 }), landedWave(2, ["L-3"], [], { minute: 20, seq: 1 })],
+  });
+  assertPending(clause, "T-4 is done with no FIXED judgment of its final head: route a new task for AC-1 to re-judge it");
+});
+
+test("a verification retry at the ruling's head keeps an all-waived clause accepted", async () => {
+  const first = landedWave(1, [], ["src/a.mjs"], { minute: 1, seq: 0 });
+  const clause = await storedClause({
+    tasks: [
+      closedTask(1, "waived", "first dropped", { minute: 10, seq: 1 }),
+      closedTask(2, "waived", "second dropped", { minute: 11, seq: 2 }),
+    ],
+    lanes: [],
+    waves: [{ ...first, verification_attempts: [{ merge: first.merge }], merge: { ...first.merge, seq: 2 } }],
+  });
+  assertAccepted(clause, null, "accepted by the operator: T-1 waived: first dropped; T-2 waived: second dropped");
+});
+
+test("reviewStates leaves a machine obligation's result as it is", () => {
+  const cmd = "node check.mjs";
+  const machine = { id: "AC-1.E1", acceptance_criterion: "AC-1", verify: "machine", dependencies: ["src/a.mjs"], checker: [cmd] };
+  const review = { id: "AC-1.E2", acceptance_criterion: "AC-1", verify: "review", checker: [] };
+  const inputs = {
+    obligations: [machine, review],
+    merges: [{ wave: 1, head_sha: HEADS[0], rows: [{ cmd, exit: 0 }] }, { wave: 2, head_sha: HEADS[1], rows: [] }],
+    currentHead: HEADS[1],
+  };
+  const expected = {
+    ...machine, status: "stale", evidence_class: "machine", revision: HEADS[0],
+    evidence: [{ wave: 1, head_sha: HEADS[0], cmd, exit: 0 }],
+    reason: `last verified at ${HEADS[0]}, current head is ${HEADS[1]}`,
+  };
+  const reason = "awaiting an accepted attestation: T-2 (pending)";
+  const [machineResult, reviewResult] = obligationStatuses({ ...inputs, reviewStates: { "AC-1": { state: "pending", reason } } });
+  assert.equal(reviewResult.reason, reason);
+  assert.deepEqual(obligationStatuses(inputs)[0], expected);
+  assert.deepEqual(machineResult, expected);
 });

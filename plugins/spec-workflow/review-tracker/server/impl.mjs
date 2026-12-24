@@ -3463,7 +3463,7 @@ export function registerImplTools(tools, H) {
       wave: w.n,
       head_sha,
       final: Boolean(w.merge) && attempts.at(-1) === w.merge,
-      seq: attempts.at(-1).seq ?? 0,
+      seq: attempts[0].seq ?? 0,
       rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
       changed_paths: attempts.at(-1).changed_paths,
       assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
@@ -3498,6 +3498,9 @@ export function registerImplTools(tools, H) {
       for (const m of (s.waves ?? []).flatMap(mergesOf)) if (landsLane(m, laneIds)) head = m.head_sha ?? head;
       return head;
     };
+    const runBaseHead = (s) => (multi(s)
+      ? headsSnapshot(Object.fromEntries(repoIds(s).map((id) => [id, repoOf(s, id).base_sha])))
+      : s.base_sha ?? null);
     const landingWave = (s, lane) => {
       if (!lane) return null;
       const laneIds = new Set([lane.id]);
@@ -3520,15 +3523,19 @@ export function registerImplTools(tools, H) {
       if (s.proposal_gate) return Boolean(t.proposal) && t.proposal.covers_findings === undefined && t.proposal.failed_check === undefined;
       return !taskFindings(t).length && !t.resolution?.handed?.findings?.length;
     };
+    const routedAcs = (s, t) => {
+      if (!isClosed(t)) return t.ac_refs ?? [];
+      if (Array.isArray(t.proposal?.ac_refs)) return t.proposal.ac_refs;
+      const inherited = new Set(s.tasks.filter((x) => isClosed(x) && x.resolution?.handed?.to === t.id).flatMap((x) => x.resolution.handed.acs ?? []));
+      return (t.resolution?.handed?.acs ?? []).filter((ac) => !inherited.has(ac));
+    };
     const reviewClauseTasks = (s, ac) => {
       const tasks = s.tasks ?? [];
       const steps = new Set((s.acs ?? []).filter((a) => a.ac === ac).flatMap((a) => a.steps ?? []).map(String));
       const planned = tasks.filter((t) => t.source === "plan" && steps.has(String(t.plan_step)));
-      const proposed = tasks.filter((t) => canRejudge(s, t) && ((isClosed(t) ? t.resolution?.handed?.acs : t.ac_refs) ?? []).includes(ac));
-      const rejudges = new Set(proposed.map((t) => workHolder(s, t)).filter((t) => canRejudge(s, t)));
+      const proposed = tasks.filter((t) => canRejudge(s, t) && routedAcs(s, t).includes(ac));
       const holders = new Set([...planned, ...proposed].map((t) => workHolder(s, t)));
-      const assigned = new Set([...planned, ...proposed, ...holders]);
-      return { assigned: tasks.filter((t) => assigned.has(t)), counting: tasks.filter((t) => holders.has(t)), rejudges };
+      return { counting: tasks.filter((t) => holders.has(t)), rejudges: new Set(proposed.filter((t) => holders.has(t))) };
     };
     const reviewStanding = (s, task) => {
       if (OPEN_TASK.has(task.status)) return { task, kind: "open", lane: null, landed: null };
@@ -3540,8 +3547,7 @@ export function registerImplTools(tools, H) {
     const startedAfter = (s, rejudge, { task, landed }) => {
       const first = (s.lanes ?? []).find((l) => l.task_id === rejudge.task.id);
       if (!first) return false;
-      const neverLands = isClosed(task) || (task.gate_closed && landed === null);
-      if (!neverLands) return landed !== null && first.wave > landed;
+      if (!isClosed(task)) return landed !== null && first.wave > landed;
       const wave = (s.waves ?? []).find((w) => w.n === first.wave);
       return Date.parse(wave?.started_at) > Date.parse(task.resolution?.at);
     };
@@ -3584,6 +3590,7 @@ export function registerImplTools(tools, H) {
           reason: `accepted by the operator: ${words.join("; ")}`,
           revision: landingHead(s, laneIds),
           ruling_seq: Math.max(...ruled.map(({ task }) => task.resolution.seq ?? 0)),
+          base_head: runBaseHead(s),
         };
       }
       for (const t of s.tasks) {
@@ -3652,7 +3659,7 @@ export function registerImplTools(tools, H) {
     };
     const dependencySetOf = (s, def, reviewTasks = null) => {
       const ac = def.acceptance_criterion;
-      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac) || (isClosed(t) && reviewTasks?.assigned.includes(t)));
+      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac) || (isClosed(t) && reviewTasks?.counting.includes(t)));
       const entries = [];
       const add = (repo, p) => {
         const entry = repo ? `${repo}:${p}` : p;

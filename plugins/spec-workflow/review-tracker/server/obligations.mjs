@@ -141,13 +141,12 @@ function carriesPast(laterFinals, deps, lastHead, currentHead) {
   return { ok: true };
 }
 
-function carriesSinceRuling(rulingSeq, depSet, mergeList, currentHead) {
-  const mergedBefore = (merge) => merge.final !== false && (merge.seq ?? 0) < (rulingSeq ?? 0);
-  const recorded = mergeList.filter(Boolean);
-  const later = recorded.slice(recorded.findLastIndex(mergedBefore) + 1);
-  if (!later.length) return { ok: true };
-  const finals = later.filter((merge) => merge.final !== false);
-  return carriesPast(finals, stringEntries(depSet), finals.at(-1)?.head_sha ?? null, currentHead);
+function carriesSinceRuling({ ruling_seq, base_head }, depSet, mergeList, currentHead) {
+  const finals = mergeList.filter((merge) => merge && merge.final !== false);
+  const boundary = finals.findLastIndex((merge) => (merge.seq ?? 0) < (ruling_seq ?? 0));
+  const ruledHead = (boundary === -1 ? base_head : finals[boundary].head_sha) ?? null;
+  if (ruledHead && ruledHead === currentHead) return { ok: true };
+  return carriesPast(finals.slice(boundary + 1), stringEntries(depSet), finals.at(-1)?.head_sha ?? ruledHead, currentHead);
 }
 
 function unionInvalidations(lists) {
@@ -213,7 +212,7 @@ function reviewStatus(def, { accepted, reviewHeads, reviewStates, head, mergeLis
   };
   if (revision === head && (head || !ruled)) return standing;
   const carry = ruled && revision === null
-    ? carriesSinceRuling(review.ruling_seq, dependencySetOf(def), mergeList, head)
+    ? carriesSinceRuling(review, dependencySetOf(def), mergeList, head)
     : carries(revision, dependencySetOf(def), mergeList, head);
   if (carry.ok) return revision ? { ...standing, carried: true } : standing;
   const rulingText = ruled ? `${review.reason}; ` : "";
@@ -445,10 +444,11 @@ function machineCredit(def, results, { evidence, mergeList, head, ledger }) {
 }
 
 /**
- * One status per obligation. `reviewStates` (`{[ac]: {state, reason, revision, needs_rejudge?, ruling_seq?}}`, state
- * `pending`, `operator_accepted` or `satisfied`) decides `verify: review` clauses when given; without it they follow
- * `reviewAccepted` and `reviewHeads`. An `operator_accepted` state with a null revision is carried from the last
- * final merge whose `seq` is below `ruling_seq`.
+ * One status per obligation. `reviewStates` (`{[ac]: {state, reason, revision, needs_rejudge?, ruling_seq?, base_head?}}`,
+ * state `pending`, `operator_accepted` or `satisfied`) decides `verify: review` clauses when given and changes no other
+ * obligation; without it they follow `reviewAccepted` and `reviewHeads`. An `operator_accepted` state with a null
+ * revision is carried from the head of the last final merge whose `seq` is below `ruling_seq`, or from `base_head`
+ * when there is none.
  */
 export function obligationStatuses({
   obligations = [],
@@ -466,7 +466,7 @@ export function obligationStatuses({
   const head = currentHead ?? null;
   const accepted = reviewAccepted instanceof Set ? reviewAccepted : new Set(reviewAccepted ?? []);
   const ledgerInputsGiven =
-    reviewHeads != null || reviewStates != null || assumptionStatus != null || mergeList.some((merge) => Array.isArray(merge?.changed_paths));
+    reviewHeads != null || assumptionStatus != null || mergeList.some((merge) => Array.isArray(merge?.changed_paths));
   const headRank = new Map();
   for (let i = 0; i < mergeList.length; i++) {
     const sha = mergeList[i]?.head_sha;
