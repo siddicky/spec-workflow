@@ -1353,20 +1353,36 @@ function reviewDeploymentTarget(state) {
   return { ...state.runtime_baseline, key };
 }
 
-// `memo` (optional, one per call) holds the plan's pin ids so a loop over defects reads and parses the plan once.
-function gatedPlanPins(state) {
-  if (state.gate_for || !state.artifact_path) return new Set();
+function gatedPlan(state) {
+  if (state.gate_for || !state.artifact_path) return null;
   try {
     const text = fs.readFileSync(state.artifact_path, "utf8");
     if (crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state))
-      return new Set(planRuntimePins(text).map((pin) => pin.id));
+      return { text, pins: new Set(planRuntimePins(text).map((pin) => pin.id)) };
   } catch {}
-  return new Set();
+  return null;
 }
 
+function gatedPlanPins(state) {
+  return gatedPlan(state)?.pins ?? new Set();
+}
+
+// `memo` (optional, one per call) holds the plan's pin ids so a loop over defects reads and parses the plan once.
 function planObligation(state, id, memo) {
   if (!/^P-\d+\.\d+$/.test(id ?? "")) return false;
   return (memo ? memo.pins ??= gatedPlanPins(state) : gatedPlanPins(state)).has(id);
+}
+
+function planLineCount(text) {
+  return text.replace(/\n$/, "").split("\n").length;
+}
+
+function citesPlanLine(evidence, planPath, lineCount) {
+  const folders = planPath.split("/");
+  const names = ["plan", planPath, ...folders.slice(1).map((_, i) => folders.slice(i + 1).join("/"))]
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const citations = new RegExp(`(?<![\\p{L}\\p{N}._/-])(?:${names.join("|")}):(\\d+)`, "gu");
+  return [...String(evidence ?? "").matchAll(citations)].some(([, line]) => Number(line) >= 1 && Number(line) <= lineCount);
 }
 
 // The review target and its source fingerprint (hashes every file). gate_status passes one memo for the whole call.
@@ -2968,7 +2984,9 @@ function applyAttestation(state, laneName, att, source, force) {
   const d = G.defectOf(state, f.id);
   if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
   const isFix = FIX_STANCES.has(att.stance);
-  if (isFix && state.review_contract_version === 1) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
+  const plan = state.runtime && (att.stance === "PARTIAL" || att.stance === "NOT-FIXED") && f.runtime_obligation ? gatedPlan(state) : null;
+  const rejectsPinnedFix = Boolean(plan?.pins.has(f.runtime_obligation));
+  if (isFix && state.review_contract_version === 1 && !(rejectsPinnedFix && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
   if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
@@ -2981,7 +2999,11 @@ function applyAttestation(state, laneName, att, source, force) {
     Orb.runtimeAssertion(att.evidence) === undefined;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
     if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
-    if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
+    if (rejectsPinnedFix) {
+      const lineCount = planLineCount(plan.text);
+      if (!citesPlanLine(att.evidence, state.artifact_path, lineCount))
+        throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
+    } else if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
       const gateCheck = att.stance === "FIXED" ? gateFindingCheck(state, f.id, att.evidence) : {};
       // A FIXED on a gate run citing an id the gate run never recorded can only be meant as a build finding-check
       // receipt: say why it did not qualify instead of the generic "needs contradicted evidence".
