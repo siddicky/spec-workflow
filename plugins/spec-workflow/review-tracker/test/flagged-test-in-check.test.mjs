@@ -233,6 +233,21 @@ test("P-4.3 script text, substitutions and expanded words are matched by file na
     ["timeout 60 bash -o pipefail -c 'cd pkg; node t.test.mjs|cat'", true],
     [`bash -c "node \\"pkg/t.test.mjs\\""`, true],
     ["bash -c 'node pkg/u.test.mjs'", false],
+    [`env sh -c "node test/t.test.mjs"`, true],
+    [`timeout 60 bash -c "node test/t.test.mjs"`, true],
+    ["sudo -u ci sh -c 'node test/t.test.mjs'", true],
+    ["nice -n 5 sh -c 'node test/t.test.mjs'", true],
+    ["echo a | xargs -I{} sh -c 'node test/t.test.mjs'", true],
+    ["find . -name '*.mjs' -exec sh -c 'node test/t.test.mjs' \\;", true],
+    ["./retry.mjs 3 sh -c 'node test/t.test.mjs'", true],
+    [`"$SHELL" -c 'node test/t.test.mjs'`, true],
+    ["command eval 'node test/t.test.mjs'", true],
+    ["builtin eval 'node test/t.test.mjs'", true],
+    ["command builtin eval 'cd pkg && node t.test.mjs'", true],
+    ["./retry.mjs 3 eval 'node test/t.test.mjs'", true],
+    ["fish -c 'node test/t.test.mjs'", true],
+    ["ksh93 -c 'node test/t.test.mjs'", true],
+    ["echo $(sh -c 'node test/t.test.mjs')", true],
     [`eval "cd pkg && node" t.test.mjs`, true],
     ["node $ROOT/t.test.mjs", true],
     ["node /srv/app/test/t.test.mjs", true],
@@ -244,6 +259,12 @@ test("P-4.3 script text, substitutions and expanded words are matched by file na
     ["for f in test/t.test.mjs test/u.test.mjs; do node $f; done", true],
     ["F=test/t.test.mjs; node $F", true],
     ["bash <<EOF\ncd pkg && node t.test.mjs\nEOF", true],
+    ["cat <<EOF | (cd pkg && sh)\nnode t.test.mjs\nEOF", true],
+    ["bash <<< 'node t.test.mjs'", true],
+    ["python3 - <<EOF\nrun('cd test && node t.test.mjs')\nEOF", true],
+    ["node a.mjs <<EOF\n$ROOT/t.test.mjs\nEOF", true],
+    [`RUN="node test/t.test.mjs"; $RUN`, true],
+    [`RUN="cd test && node t.test.mjs"; eval "$RUN"`, true],
     ["(cd pkg && ./t.test.mjs)", true],
     ["(cd pkg && t.test.mjs)", false],
   ]);
@@ -255,6 +276,14 @@ test("P-4.3 a line over the parser's budget is matched by file name", () => {
     [`cd other && node "test/t.test.mjs" # ${padding}`, true],
     [`cd other && node "test/u.test.mjs" # ${padding}`, false],
   ]);
+});
+
+test("P-4.3 the whole file name is compared where script text is split", () => {
+  assertRuns([
+    ["bash -c 'node t.test.mjs'", false],
+    ['node "test/t.test.mjs', false],
+    [`bash -c 'node "test/different t.test.mjs"'`, true],
+  ], "test/different t.test.mjs");
 });
 
 test("P-4.4 complete is refused when the operator accepts the task whose flag was answered PROBLEM", async () => {
@@ -272,6 +301,53 @@ test("P-4.5 a different file with the same name in a known folder does not name 
   ]);
   const { run } = await buildWithWeakenedTest("p45", "node other/t.test.mjs");
   assert.notEqual((await obligationOfAc2(run)).status, "blocked");
+});
+
+test("P-4.5 every word follows the folder it stands in", () => {
+  assertRuns([
+    ["TEST_FILE=other/t.test.mjs node a.mjs", false],
+    ["TEST_FILE=test/t.test.mjs node a.mjs", true],
+    ["cd test && TEST_FILE=t.test.mjs node a.mjs", true],
+    ["cd other && TEST_FILE=test/t.test.mjs node a.mjs", false],
+    ["export TEST_FILE=other/t.test.mjs; node a.mjs", false],
+    ["FILES=(other/t.test.mjs pkg/t.test.mjs); node a.mjs", false],
+    ["for f in other/t.test.mjs pkg/t.test.mjs; do node $f; done", false],
+    ["cd test && for f in t.test.mjs; do node $f; done", true],
+    ["node a.mjs < other/t.test.mjs", false],
+    ["node a.mjs < test/t.test.mjs", true],
+    ["cd test && node a.mjs < t.test.mjs", true],
+    ["node a.mjs <<EOF\ntest/t.test.mjs\nEOF", true],
+    ["cd other && node a.mjs <<EOF\ntest/t.test.mjs\nEOF", false],
+    ["node a.mjs <<< other/t.test.mjs", false],
+    ["echo sh -c 'node other/t.test.mjs'", false],
+  ]);
+});
+
+test("P-4.5 a tilde or a brace that the shell does not expand is literal", () => {
+  assertRuns([
+    [`cd "~test" && node t.test.mjs`, false],
+    ["cd ~test && node t.test.mjs", true],
+    ["cd te{s,}t && node t.test.mjs", true],
+    ["node '/srv/{t.test.mjs}'", false],
+    ["node other/{t.test.mjs}", false],
+    ["node other/{t.test.mjs,u.test.mjs}", true],
+    ["node other/'{t.test.mjs,u.test.mjs}'", false],
+  ]);
+  assertRuns([["cd '~test' && node t.test.mjs", true]], "~test/t.test.mjs");
+  assertRuns([["cd te{st} && node t.test.mjs", true]], "te{st}/t.test.mjs");
+});
+
+test("P-4.5 a short line of cd commands keeps its folders", () => {
+  const cds = Array.from({ length: 12 }, (_, i) => `cd d${i}`).join("; ");
+  assertRuns([[`${cds}; node other/t.test.mjs`, false], [`${cds}; node test/t.test.mjs`, true]]);
+});
+
+test("P-4.7 no command after an exit at the top of the line names the file", () => {
+  assertRuns([
+    ["exit 1; node /tmp/t.test.mjs", false],
+    ["exit 1; command true; node test/t.test.mjs", false],
+    ["exit 1; echo $(node t.test.mjs)", false],
+  ]);
 });
 
 test("P-4.5 a program word names the file only as a path from the shell's folder", () => {

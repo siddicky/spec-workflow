@@ -738,20 +738,27 @@ function shellCScript(argv) {
 }
 const REPO_ROOT = ".";
 const UNKNOWN_FOLDER = null;
-const MAX_FOLDERS = 64;
-const SHELL_PROGRAM = /^(?:ba|da|z|k|mk|a)?sh$/;
+const MAX_FOLDERS = 4096;
+const SHELL_PROGRAM = /^[a-z]*sh(?:-?\d[\d.]*)?$/;
+const PRINTS_ITS_ARGUMENTS = new Set(["echo", "printf"]);
 const MOVES_SHELL = new Set(["pushd", "popd", "chdir", "eval", ".", "source", "command", "builtin"]);
 const LOOPS = new Set(["WhileClause", "ForClause", "RepeatClause"]);
-const VALUES_USED_ELSEWHERE = new Set(["Assign", "WordIter", "ParamExp"]);
-const SEPARATE_SHELLS = new Set(["CmdSubst", "ProcSubst"]);
-const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).map(lastSegment);
-const scriptNames = (text, name) => scriptPieces(text).includes(scriptPieces(name).at(-1));
+const STORED_VALUES = new Set(["Assign", "WordIter"]);
+const PARTS_WITH_UNKNOWN_FOLDER = new Set(["CmdSubst", "ProcSubst", "ParamExp"]);
+const PIECE_WITHOUT_KNOWN_FOLDER = /^[/~]|[$:*?[{]/;
+const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
+function scriptNames(text, name) {
+  const pieces = scriptPieces(text).map(lastSegment);
+  const wanted = scriptPieces(name);
+  return pieces.some((_, start) => wanted.every((piece, i) => pieces[start + i] === piece));
+}
 
-function hasPathnameExpansion(word) {
+function hasPathnameExpansion(syntax, word) {
   const unquoted = word.parts.map((part) => (part.type === "Lit" ? part.value.replace(/\\[\s\S]/g, "_") : "_")).join("");
-  return /^~|[*?]|\[.*\]|\{.*\}/s.test(unquoted);
+  return /^~|[*?]|\[.*\]/s.test(unquoted) || (unquoted.includes("{") && syntax.splitBraces(word).changed);
 }
 function unionFolders(...sets) {
+  if (sets.every((set) => set === sets[0])) return sets[0];
   const all = new Set(sets.flatMap((set) => [...set]));
   return all.size > MAX_FOLDERS ? new Set([UNKNOWN_FOLDER]) : all;
 }
@@ -791,13 +798,38 @@ function treeNamesFile(syntax, src, wanted, name) {
   const after = ({ succeeded, failed }) => unionFolders(succeeded, failed);
   let named = false;
 
+  const tree = syntax.parse(src);
+  const isName = (text) => lastSegment(text) === name;
+  const isNamedFrom = (value, folders) => (folders.has(UNKNOWN_FOLDER) && isName(value))
+    || (isName(path.posix.normalize(value)) && [...folders].some((folder) => folder !== UNKNOWN_FOLDER && path.posix.join(folder, value) === wanted));
+
   const checkScript = (text) => { named ||= scriptNames(text, name); };
+  const checkText = (text, folders) => {
+    const pieces = scriptPieces(text);
+    if (pieces.includes("cd")) checkScript(text);
+    named ||= pieces.some((piece) => (PIECE_WITHOUT_KNOWN_FOLDER.test(piece) && isName(piece)) || isNamedFrom(piece, folders));
+  };
   const checkWord = (word, folders) => {
     const { value, expanded } = shellWord(word, raw);
-    const isName = (text) => lastSegment(text) === name;
-    if (expanded || value.startsWith("/") || hasPathnameExpansion(word)) named ||= isName(value) || value.split(/[{},]/).some(isName);
-    named ||= [...folders].some((folder) => (folder === UNKNOWN_FOLDER ? isName(value) : path.posix.join(folder, value) === wanted));
+    const expands = expanded || hasPathnameExpansion(syntax, word);
+    named ||= (expands || value.startsWith("/")) && isName(value);
+    named ||= expands && value.split(/[{},]/).some(isName);
+    named ||= isNamedFrom(value, folders);
   };
+  const checkStoredValue = (node, folders) => syntax.walk(node, (child) => {
+    if (child.type === "Word") checkText(shellWord(child, raw).value, folders);
+    return true;
+  });
+
+  let lineRunsScripts = false;
+  syntax.walk(tree, (node) => {
+    if (node.type === "CallExpr" && node.args?.length) {
+      const words = node.args.map((word) => shellWord(word, raw));
+      lineRunsScripts ||= words[0].expanded || MOVES_SHELL.has(words[0].value) || words.some(({ value }) => SHELL_PROGRAM.test(lastSegment(value)));
+    }
+    return true;
+  });
+  const checkInputText = (text, folders) => (lineRunsScripts ? checkScript(text) : checkText(text, folders));
 
   const foldersAfter = (node, from, inThisShell = false) => {
     let folders = from;
@@ -807,14 +839,19 @@ function treeNamesFile(syntax, src, wanted, name) {
         else runStatement(child, unknown, false);
         return false;
       }
-      if (child !== node && (SEPARATE_SHELLS.has(child.type) || VALUES_USED_ELSEWHERE.has(child.type))) {
+      if (child !== node && PARTS_WITH_UNKNOWN_FOLDER.has(child.type)) {
         foldersAfter(child, unknown);
         return false;
       }
       if (child.type === "Redirect") {
-        if (child.hdoc) checkScript(raw(child.hdoc));
-        if (child.op === syntax.RedirOperator.WordHdoc) checkScript(shellWord(child.word, raw).value);
+        if (child.op === syntax.RedirOperator.WordHdoc) checkInputText(shellWord(child.word, raw).value, folders);
+        if (child.hdoc) {
+          checkInputText(raw(child.hdoc), folders);
+          for (const part of child.hdoc.parts) foldersAfter(part, unknown);
+          return false;
+        }
       }
+      if (STORED_VALUES.has(child.type)) checkStoredValue(child, folders);
       if (child.type === "Word") checkWord(child, folders);
       return true;
     });
@@ -822,30 +859,33 @@ function treeNamesFile(syntax, src, wanted, name) {
   };
 
   const runSimpleCommand = ({ assigns, args }, from, atTopOfLine) => {
-    for (const assign of assigns ?? []) foldersAfter(assign, unknown);
+    for (const assign of assigns ?? []) foldersAfter(assign, from);
     if (!args?.length) return unmoved(from);
     const words = args.map((word) => {
       const { value, expanded } = shellWord(word, raw);
-      return { value, literal: !expanded && !hasPathnameExpansion(word) };
+      return { value, literal: !expanded && !hasPathnameExpansion(syntax, word) };
     });
     const [program, ...operands] = words;
     if (program.value.includes("/")) foldersAfter(args[0], from);
     else for (const part of args[0].parts) foldersAfter(part, unknown);
     for (const word of args.slice(1)) foldersAfter(word, from);
-    words.forEach((word, i) => {
-      if (!word.literal || SHELL_PROGRAM.test(lastSegment(word.value))) checkScript(shellCScript(words.slice(i).map(({ value }) => value)) ?? "");
+    const printsArguments = program.literal && PRINTS_ITS_ARGUMENTS.has(lastSegment(program.value));
+    if (!printsArguments) words.forEach((word, i) => {
+      const argv = () => words.slice(i).map(({ value }) => value);
+      if (word.value === "eval") checkScript(argv().slice(1).join(" "));
+      else if (!word.literal || SHELL_PROGRAM.test(lastSegment(word.value))) checkScript(shellCScript(argv()) ?? "");
     });
-    if (program.literal && program.value === "eval") checkScript(operands.map(({ value }) => value).join(" "));
 
     if (!program.literal || MOVES_SHELL.has(program.value)) return unmoved(unknown);
     if (program.value === "exit" && atTopOfLine) return unmoved(new Set());
     if (program.value !== "cd") return unmoved(from);
     const [target] = operands;
-    const canFollow = atTopOfLine && operands.length === 1 && target.literal && target.value !== "" && !/^[-~/]/.test(target.value);
+    const canFollow = atTopOfLine && operands.length === 1 && target.literal && target.value !== "" && !/^[-/]/.test(target.value);
     return canFollow ? followCd(from, target.value) : unmoved(unknown);
   };
 
   const runStatement = (stmt, from, atTopOfLine) => {
+    if (from.size === 0) return unmoved(from);
     const { cmd } = stmt;
     atTopOfLine &&= !(stmt.background || stmt.coprocess || stmt.disown || stmt.negated);
     for (const redirect of stmt.redirs ?? []) foldersAfter(redirect, from);
@@ -869,7 +909,7 @@ function treeNamesFile(syntax, src, wanted, name) {
   };
 
   let folders = new Set([REPO_ROOT]);
-  for (const stmt of syntax.parse(src).stmts) folders = after(runStatement(stmt, folders, true));
+  for (const stmt of tree.stmts) folders = after(runStatement(stmt, folders, true));
   return named;
 }
 // A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each
