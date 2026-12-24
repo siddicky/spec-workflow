@@ -748,18 +748,27 @@ const MOVES_SHELL = new Set(["pushd", "popd", "chdir", "eval", ".", "source", "c
 const LOOPS = new Set(["WhileClause", "ForClause", "RepeatClause"]);
 const PARTS_WITH_UNKNOWN_FOLDER = new Set(["CmdSubst", "ProcSubst", "ParamExp"]);
 const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
+const SELECTOR_START = /:(?=:|\d+(?::\d+)?$)/g;
+const selectorStarts = (text) => Array.from(text.matchAll(SELECTOR_START), ({ index }) => index);
+const pathReadings = (text) => [text, ...selectorStarts(text).map((end) => text.slice(0, end))];
 // `printf` and `$'..'` turn an escape such as \n into whitespace, so the text is also read with those escapes as spaces.
 function scriptNames(text, name) {
   const wanted = scriptPieces(name);
   return [text, text.replace(/\\[abefnrtv]/g, " ")].some((reading) => {
-    const pieces = scriptPieces(reading).map(lastSegment);
-    return pieces.some((_, start) => wanted.every((piece, i) => pieces[start + i] === piece));
+    const pieces = scriptPieces(reading);
+    const isPiece = (piece, wantedPiece) => piece === wantedPiece || piece.endsWith(`/${wantedPiece}`);
+    return pieces.some((_, start) => wanted.every((wantedPiece, i) => {
+      const piece = pieces[start + i] ?? "";
+      const readings = i === wanted.length - 1 ? pathReadings(piece) : [piece];
+      return readings.some((reading) => isPiece(reading, wantedPiece));
+    }));
   });
 }
 
 // Whether the command line `cmd`, run at the repo root, names `file` (a repo-relative path) from any folder the shell can be
 // in at that point. Where that folder cannot be worked out, or the line cannot be read, a path with the file's name counts.
 // Text the line can run as a script counts by the file's name wherever it stands.
+// A path may carry a test selector: `::` and anything after it, or `:line` or `:line:column` at its end.
 // A command that runs the file without naming it (a glob, a directory, a package script) is not found.
 export function commandRunsFile(cmd, file) {
   const src = String(cmd ?? "");
@@ -814,12 +823,16 @@ function treeNamesFile(syntax, src, wanted, name) {
   const markedText = (word) => shellWord(word, () => EXPANSION).value;
   const literalText = (text) => text.replaceAll(EXPANSION, "");
   const withOptionValue = (text) => [text, text.replace(/^[\w-]+=/, "")];
-  const expandsPathname = (word) => {
-    const unquoted = word.parts.map((part) => (part.type === "Lit" ? part.value.replace(/\\[\s\S]/g, "_") : "_")).join("");
-    return /^~|[*?]|\[.*\]/s.test(unquoted) || (unquoted.includes("{") && syntax.splitBraces(word).changed);
+  const maskQuoted = (word) => word.parts.map((part) => (part.type === "Lit"
+    ? part.value.replace(/\\(\n|[\s\S])/g, (_, c) => (c === "\n" ? "" : "_"))
+    : "_".repeat(markedText({ parts: [part] }).length))).join("");
+  const expandsPathname = (word, end) => {
+    const unquoted = maskQuoted(word).slice(0, end);
+    const startsWithTilde = word.parts[0]?.type === "Lit" && unquoted.startsWith("~");
+    return startsWithTilde || /[*?]|\[.*\]/s.test(unquoted) || (unquoted.includes("{") && syntax.splitBraces(word).changed);
   };
   const hasAnsiEscape = (word) => word.parts.some((part) => part.type === "SglQuoted" && part.dollar && part.value.includes("\\"));
-  const isLiteral = (word) => !markedText(word).includes(EXPANSION) && !expandsPathname(word) && !hasAnsiEscape(word);
+  const isLiteral = (word, end) => !markedText(word).slice(0, end).includes(EXPANSION) && !expandsPathname(word, end) && !hasAnsiEscape(word);
 
   const checkPath = (text, folders, expands = text.includes(EXPANSION)) => {
     const value = literalText(text);
@@ -830,18 +843,25 @@ function treeNamesFile(syntax, src, wanted, name) {
     if (scriptPieces(text).some((piece) => /^(?:cd|pushd|popd)$/.test(piece))) moveTo(unknown);
   };
   const checkData = (word, folders) => {
-    for (const piece of scriptPieces(markedText(word))) checkPath(piece, folders);
+    for (const piece of scriptPieces(markedText(word))) for (const value of pathReadings(piece)) checkPath(value, folders);
+  };
+  const afterSelectedPath = (text) => {
+    const [start, first] = /^(?:[\w-]+=)?([^\s"'`;&|()<>=\\]*)/.exec(text);
+    return selectorStarts(first).some((end) => isName(literalText(first.slice(0, end)))) ? text.slice(start.length) : text;
   };
   const checkWord = (word, folders, { isPath = true, isPrinted = false }) => {
     const text = markedText(word);
-    if (!isPrinted && SCRIPT_TEXT.test(text)) checkScript(literalText(text));
+    if (!isPrinted && SCRIPT_TEXT.test(text)) checkScript(literalText(isPath ? afterSelectedPath(text) : text));
     if (!isPath) return;
-    if (isLiteral(word)) for (const value of withOptionValue(text)) checkPath(value, folders);
-    else for (const value of [...withOptionValue(text), ...text.split(/[{},]/)]) checkPath(value, folders, true);
+    for (const end of [text.length, ...selectorStarts(text)]) {
+      const reading = text.slice(0, end);
+      if (isLiteral(word, end)) for (const value of withOptionValue(reading)) checkPath(value, folders);
+      else for (const value of [...withOptionValue(reading), ...reading.split(/[{},]/)]) checkPath(value, folders, true);
+    }
   };
   const storePath = (word) => {
     if (!word) return;
-    for (const value of withOptionValue(literalText(markedText(word))).filter(isName)) {
+    for (const value of withOptionValue(literalText(markedText(word))).flatMap(pathReadings).filter(isName)) {
       storedPaths.add(value);
       named ||= functionsMove;
     }

@@ -42,6 +42,11 @@ const testFile = (...assertions) => [
 ].join("\n");
 const GOOD_TEST = testFile("  assert.equal(1, 1);", "  assert.equal(2, 2);");
 const WEAK_TEST = testFile("  assert.equal(1, 1);");
+const PYTHON_TEST = {
+  flagged: "test/test_t.py",
+  good: "def test_one():\n    assert 1 == 1\n    assert 2 == 2\n",
+  weak: "def test_one():\n    assert 1 == 1\n",
+};
 const CHECK_SET_AFTER_CREATION = { declaredCmd: "node pkg/t.test.mjs" };
 
 let seq = 0;
@@ -58,17 +63,17 @@ function replaceCommand(value, from, to) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replaceCommand(item, from, to)]));
 }
 
-async function buildWithWeakenedTest(label, cmd, { declaredCmd = cmd } = {}) {
+async function buildWithWeakenedTest(label, cmd, { declaredCmd = cmd, flagged = FLAGGED, good = GOOD_TEST, weak = WEAK_TEST } = {}) {
   const dir = freshDir(label);
   const claims = ["AC-2", "P-2.1", "T-1"];
   installFakeDocker(dir, { exec: execRules(claims) });
   const repo = makeRepo(dir, "repo", {
     stateDir,
-    files: { [FLAGGED]: GOOD_TEST, "pkg/t.test.mjs": GOOD_TEST, "other/t.test.mjs": GOOD_TEST },
+    files: { [flagged]: good, "pkg/t.test.mjs": GOOD_TEST, "other/t.test.mjs": GOOD_TEST },
   });
   const plan = path.join(dir, "build.plan.md");
   write(plan, contractPlanText({
-    steps: [{ n: 1, files: ["src/a.mjs", FLAGGED] }, { n: 2, files: ["src/b.mjs"] }],
+    steps: [{ n: 1, files: ["src/a.mjs", flagged] }, { n: 2, files: ["src/b.mjs"] }],
     acs: [{ ac: "AC-2", step: 2, tag: "[behavioral_test] [existing]", cmd: declaredCmd }],
     pins: ["P-2.1 [AC-2.E1] the test passes"],
   }));
@@ -77,8 +82,8 @@ async function buildWithWeakenedTest(label, cmd, { declaredCmd = cmd } = {}) {
   write(run.state_file, replaceCommand(read(run.state_file), declaredCmd, cmd));
   assert.equal(read(run.state_file).acs.find((a) => a.ac === "AC-2").check.cmd, cmd);
   await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
-  const weakened = await outsideRunner(() => D.iterate(run, "T-1", `mkdir -p src && echo ok > src/a.mjs && ${writeFileCmd(FLAGGED, WEAK_TEST)}`));
-  assert.deepEqual(weakened.rec.integrity_flags?.likely_weakened?.map((f) => f.file), [FLAGGED], JSON.stringify(weakened.rec));
+  const weakened = await outsideRunner(() => D.iterate(run, "T-1", `mkdir -p src && echo ok > src/a.mjs && ${writeFileCmd(flagged, weak)}`));
+  assert.deepEqual(weakened.rec.integrity_flags?.likely_weakened?.map((f) => f.file), [flagged], JSON.stringify(weakened.rec));
   return { run, flaggedLane: weakened.lane.lane_id };
 }
 
@@ -91,7 +96,7 @@ async function assertHeld(label, cmd, options) {
   const { run } = await buildWithWeakenedTest(label, cmd, options);
   const obligation = await obligationOfAc2(run);
   assert.equal(obligation.status, "blocked", cmd);
-  assert.ok(obligation.reason.startsWith(`pending_review: J-1 ${FLAGGED}`), obligation.reason);
+  assert.ok(obligation.reason.startsWith(`pending_review: J-1 ${options?.flagged ?? FLAGGED}`), obligation.reason);
 }
 
 async function assertCompleteRefused(label, cmd, options) {
@@ -110,6 +115,29 @@ async function assertCompleteRefused(label, cmd, options) {
   assert.ok(message.includes("contract obligations outstanding: AC-2.E1 (blocked)"), message);
 }
 
+function statusesWithoutRunners(runIds) {
+  const server = fileURLToPath(new URL("../server", import.meta.url));
+  const copy = path.join(freshDir("no-bin"), "server");
+  const modules = path.join(server, "node_modules");
+  fs.cpSync(server, copy, { recursive: true, filter: (from) => from !== modules });
+  fs.symlinkSync(modules, path.join(copy, "node_modules"));
+  fs.symlinkSync(path.join(server, "../companions"), path.join(copy, "../companions"));
+  write(path.join(copy, "../bin/check-delta.mjs"), fs.readFileSync(path.join(server, "../bin/check-delta.mjs"), "utf8"));
+  const script = `
+    const { tools } = await import(${JSON.stringify(path.join(copy, "review-tracker.mjs"))});
+    const statuses = [];
+    for (const run_id of ${JSON.stringify(runIds)}) {
+      const status = await tools.impl_status.run({ run_id });
+      statuses.push(status.contract_obligations.find((o) => o.id === "AC-2.E1").status);
+    }
+    console.log(JSON.stringify(statuses));
+    process.exit(0);`;
+  const { SPEC_RALPH_SERVER_ROOT, NODE_TEST_CONTEXT, ...env } = process.env;
+  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env });
+  assert.equal(ran.status, 0, ran.stderr);
+  return JSON.parse(ran.stdout.trim().split("\n").at(-1));
+}
+
 function assertRuns(table, file = FLAGGED) {
   for (const [cmd, expected] of table) assert.equal(commandRunsFile(cmd, file), expected, cmd.slice(0, 200));
 }
@@ -123,26 +151,7 @@ test("P-4.1 a server copied without the runners in bin/ matches the flagged file
   const held = await buildWithWeakenedTest("no-bin-held", `cd other && node "test/t.test.mjs"`);
   assert.notEqual((await obligationOfAc2(held.run)).status, "blocked");
   const free = await buildWithWeakenedTest("no-bin-free", "node pkg/u.test.mjs");
-  const server = fileURLToPath(new URL("../server", import.meta.url));
-  const copy = path.join(freshDir("no-bin"), "server");
-  const modules = path.join(server, "node_modules");
-  fs.cpSync(server, copy, { recursive: true, filter: (from) => from !== modules });
-  fs.symlinkSync(modules, path.join(copy, "node_modules"));
-  fs.symlinkSync(path.join(server, "../companions"), path.join(copy, "../companions"));
-  write(path.join(copy, "../bin/check-delta.mjs"), fs.readFileSync(path.join(server, "../bin/check-delta.mjs"), "utf8"));
-  const script = `
-    const { tools } = await import(${JSON.stringify(path.join(copy, "review-tracker.mjs"))});
-    const statuses = [];
-    for (const run_id of ${JSON.stringify([held.run.run_id, free.run.run_id])}) {
-      const status = await tools.impl_status.run({ run_id });
-      statuses.push(status.contract_obligations.find((o) => o.id === "AC-2.E1").status);
-    }
-    console.log(JSON.stringify(statuses));
-    process.exit(0);`;
-  const { SPEC_RALPH_SERVER_ROOT, NODE_TEST_CONTEXT, ...env } = process.env;
-  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env });
-  assert.equal(ran.status, 0, ran.stderr);
-  const [heldStatus, freeStatus] = JSON.parse(ran.stdout.trim().split("\n").at(-1));
+  const [heldStatus, freeStatus] = statusesWithoutRunners([held.run.run_id, free.run.run_id]);
   assert.equal(heldStatus, "blocked");
   assert.notEqual(freeStatus, "blocked");
 });
@@ -468,4 +477,72 @@ test("P-4.6 namedPathsOf and the step a Verification command waits for do not ch
   const [obligation] = parsePlan(plan, process.env.PATH, repo, null, git(repo, "rev-parse", "HEAD")).verificationObligations;
   assert.equal(obligation.state, "active");
   assert.deepEqual(obligation.waiting_on, []);
+});
+
+test("P-4.2 a path with a test selector names the file", async () => {
+  assertRuns([
+    ["uv run pytest tests/test_x.py::test_one", true],
+    [`pytest "tests/test_x.py::TestA::test_b[case 1]"`, true],
+    ["pytest tests/test_x.py::test_b[a/b]", true],
+    [`bash -c "cd pkg && pytest test_x.py::test_one"`, true],
+    [`bash -c 'cd pkg && pytest "test_x.py::test_b[a/b 1]"'`, true],
+    ["(cd pkg && pytest test_x.py::test_one)", true],
+    [`TESTS="tests/test_y.py::test_two tests/test_x.py::test_one"; pytest $TESTS`, true],
+    ["TEST=./test_x.py::test_one; cd tests && pytest $TEST", true],
+    ["pytest tests/{test_y.py::test_two,test_x.py::test_one}", true],
+    ["node a.mjs <<EOF\ntests/test_x.py::test_one\nEOF", true],
+  ], "tests/test_x.py");
+  for (const file of ["backend/tests/test_x.py", "backend/tests/test_y.py"]) {
+    assertRuns([["cd backend && uv run pytest tests/test_x.py::test_one tests/test_y.py::test_two", true]], file);
+  }
+  assertRuns([
+    ["npx vitest run src/a.test.ts:12", true],
+    ["npx vitest run src/a.test.ts:12:3", true],
+    [`bash -c "cd src && npx vitest run a.test.ts:12"`, true],
+  ], "src/a.test.ts");
+  await assertHeld("p42-selector", "cd test && pytest test_t.py::test_one", PYTHON_TEST);
+});
+
+test("P-4.2 a file whose own name holds a colon still matches, with and without a selector", () => {
+  for (const name of ["a::b.py", "a:12", "a.py:3:4"]) {
+    assertRuns([
+      [`pytest "tests/${name}"`, true],
+      [`pytest "tests/${name}::test_one"`, true],
+      [`pytest "tests/${name}:7"`, true],
+      [`bash -c "cd tests && pytest ${name}"`, true],
+      [`./run --command="${name} --watch"`, true],
+      [`pytest "other/${name}"`, false],
+    ], `tests/${name}`);
+  }
+});
+
+test("P-4.2 a server copied without the runners in bin/ matches a path with a test selector", async () => {
+  let current = CHECK_SET_AFTER_CREATION.declaredCmd;
+  const { run } = await buildWithWeakenedTest("no-bin-selector", current);
+  for (const [cmd, isHeld] of [
+    ["node test/t.test.mjs::one", true],
+    ["node test/t.test.mjs::one[a/b]", true],
+    ["node test/t.test.mjs:12:3", true],
+    ["node pkg/u.test.mjs::one", false],
+    ["node test/t.test.mjs:one", false],
+  ]) {
+    write(run.state_file, replaceCommand(read(run.state_file), current, cmd));
+    current = cmd;
+    const [status] = statusesWithoutRunners([run.run_id]);
+    assert.equal(status === "blocked", isHeld, `${cmd}: ${status}`);
+  }
+});
+
+test("P-4.5 a selector on a different file with the same name in a known folder does not name the file", () => {
+  assertRuns([
+    ["pytest other/test_x.py::test_one", false],
+    ["cd other && pytest tests/test_x.py::test_one", false],
+    [`pytest "other/test_x.py::TestA::test_b[case 1]"`, false],
+    ["pytest other/test_x.py::test_b[1]", false],
+    ["pytest other/test_x.py::test_{a,b}", false],
+    [`pytest "other/test_x.py::$TEST"`, false],
+    ["pytest other/test_x.py:12", false],
+    ["pytest tests/my_test_x.py::test_one", false],
+    ["pytest tests/test_x.py:one", false],
+  ], "tests/test_x.py");
 });
