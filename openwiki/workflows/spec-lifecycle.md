@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle and Checkpoints
+title: Spec-to-Build Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -49,11 +49,13 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
   - id: openwiki-source-9cade3496b085f2b84ecf51f
     resource: repo://plugins/spec-workflow/skills/spec-interview/SKILL.md
+  - id: openwiki-source-23d65fa44eb076b792ff6ab9
+    resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -68,7 +70,7 @@ generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 | 3 · `spec-ralph` | Approved plan | Local `spec-ralph/<slug>-<run8>/integration` branch, `<repo>/.spec-ralph/report.md`, and per-run output in `<repo>/.spec-ralph/<run8>/`. A workspace build has one integration branch per repo and keeps its run artifacts in `<workspace>/.spec-ralph/runs/<run8>/`. See [Build Waves](build-waves.md). |
 | 4 · `spec-guard` (optional) | Build closed `complete` and operator-selected known issues | `.claude/specs/<slug>.guards.md`, one model directory per chosen issue under `<slug>.guards/`, and updates to the selected known-issue Status cells where the recorder's outcome rules allow them. |
 
-`spec-environment` is an unnumbered offer to clear a recipe blocker before stage 3, not part of a build. The operator can also request it directly. `spec-pr-review` is a separate route, not a lifecycle stage.
+`spec-environment` is an unnumbered offer to clear a recipe blocker before stage 3, not part of a build. The operator can also request it directly. [`spec-pr-review`](pr-review.md) is a separate route, not a lifecycle stage. It leaves a review draft for the operator to send rather than approving a spec, starting a build, or posting the review.
 
 ```mermaid
 flowchart TD
@@ -176,7 +178,7 @@ The interview looks in the repository before asking the operator. With `--trace`
 
 - **Spec → plan:** put open items, unconfirmed assumptions, `## Project state`, and `## Stakes` under `Open:` before paying for review. An empty Project state goes back to stage 1; if Stakes is absent, say that review uses the defaults. Planning checks that each step fits the existing system and respects the limits in Project state. Before paid review, it researches the services the plan relies on, records the decisions in `## Service status`, and asks the operator when the evidence does not support a clear answer. In interactive mode it asks for confirmation even when the evidence is clear; auto mode can log and record an evidence-backed recommended answer, but does not select **Not sure** automatically. An unresolved `not known` status blocks only steps that would change depending on the answer. For other steps, record the behavior in either state and who will verify the status and when. At build handoff, list each `not known` row under `Open:` with that owner and timing. The plan review records its gate and remaining findings; approving a HELD gate in combo or adversary mode is an explicit override, not a passing gate.
 - **Plan → build:** read the `## Review record` and tracker close evidence for overrides, PARTIAL or NOT-FIXED findings, late findings, unreviewed changes, and non-independent coverage. Group the residue by step under `Open:` and show the build preview. Recommend **Patch plan first** when either exposes unresolved work: a lane gets its step text and pins, not the Review record, and build creation locks the plan hash. Ask the operator to approve the exact edits; fold relevant requirements into the affected steps and record the edits as unreviewed without changing the approval status. If building as-is is allowed, propose unresolved findings as follow-up tasks from wave 2; wave 1 takes only plan task IDs.
-- **Known issues are separate:** findings are rated `EXPECTED` for the stated workflow and scale or `EDGE` for exceptional combinations. Stakes damage and defects in the gate itself are not downgraded away as edges. Planning writes deferred edges and accepted residue into the known-issues table; wave gates append to it without changing the locked plan. Each row names the trigger, production signal, and candidate fix. Brief deferred entries as risks, not blockers or build tasks. If the operator chooses to address one before shipping, patch its step and mark the row `dropped <date>: fixed before ship`.
+- **Known issues are separate:** findings are rated `EXPECTED` for the stated workflow and scale or `EDGE` for exceptional combinations. Planning does not downgrade Stakes damage as an edge, and neither stage downgrades defects in the gate itself. At a plan-adherence build gate, citing Stakes alone does not prevent an otherwise EDGE finding from being deferred. Planning writes deferred edges and accepted residue into the known-issues table; wave gates append to it without changing the locked plan. Each row names the trigger, production signal, and candidate fix. Brief deferred entries as risks, not blockers or build tasks. If the operator chooses to address one before shipping, patch its step and mark the row `dropped <date>: fixed before ship`.
 
 ### Finalize the reviewed revision before recording approval
 
@@ -213,13 +215,13 @@ The [skill-text tests](../../plugins/spec-workflow/review-tracker/test/skill-tex
 
 ## Acceptance contracts and build evidence
 
-The interview puts a fenced `contract` block under each numbered acceptance criterion. The plan's pins cite the `ensures` and `invariants` clauses that the build must verify. A new build with a companion spec rejects missing or malformed contract blocks and missing or unknown clause citations. A plan without a companion spec reports a warning and has no contract obligations. A contracted run cannot close `complete` until every obligation is satisfied. Removing a promised clause during the build blocks progress until it is restored; held changes require the operator's `approve_contract_change`, not auto or unattended approval.
+The interview puts a fenced `contract` block under each numbered acceptance criterion. The plan's pins cite the `ensures` and `invariants` clauses that the build must verify. A new build with a companion spec rejects missing or malformed contract blocks and missing or unknown clause citations. A plan without a companion spec reports a warning and has no contract obligations. A contracted run can close `complete` only when every obligation is `satisfied` or `operator_accepted`. Operator acceptance is recorded separately; it is not reviewer judgment or machine evidence. Removing a promised clause during the build blocks progress until it is restored; held changes require the operator's `approve_contract_change`, not auto or unattended approval.
 
 An assumption check runs on the merged head at each wave. A violation blocks only the obligations that depend on it, not the merge; an unverified or undefined assumption does not block completion. Passing evidence can carry across merges that leave its tracked dependencies unchanged. Receipts and reference-oracle checks still require current-head evidence. A stale review obligation needs a new task to re-judge its acceptance criterion. See [Build Evidence](build-evidence.md) and the [spec and plan format](../../docs/plan-format.md).
 
 ## Final build brief and local delivery
 
-Summarize `## Evidence by class` without treating `complete` as proof of everything: distinguish tracker-run checks, reviewer judgment, bounded-model evidence (none in the build report), unverified assumptions and the obligations they affect, items outside verification scope, and obligations not established. Optional guard results belong to the separate guard record.
+Summarize `## Evidence by class` without treating `complete` as proof of everything: distinguish tracker-run checks, reviewer judgment, operator acceptance (with the associated tasks and the operator’s words), bounded-model evidence (none in the build report), unverified assumptions and the obligations they affect, items outside verification scope, and obligations not established. Optional guard results belong to the separate guard record.
 
 After the run closes, recheck workspace claims and report any that did not clear. Show the outcome, report path, QA receipts, and the integration branch and short log for each repo. Workspace branches belong together and are merged in dependency order. Highlight returned tasks, missing receipts, waived or held acceptance checks, test-edit review gaps, and, when recorded, review streaks, rejected or still-failing reproductions, and time spent waiting. Return ineffective checks to planning and rebuild the affected steps: for example, a check for `[new]` behavior that already passes on the base does not show that the build added it.
 

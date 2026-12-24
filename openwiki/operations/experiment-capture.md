@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Experiment Enrollment and Capture
-description: Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export evidence for independent scoring. Compare recorded settings, outcomes, and provider usage without treating missing measurements as zero or descriptive comparisons as causal.
+title: Experiment Capture and Export
+description: Enroll workflow runs in opt-in capture, repair interrupted archival writes, and export archived evidence with or without revision histories. Record observations and use the archive for independent scoring and descriptive study analysis.
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -13,8 +13,6 @@ sources:
     resource: repo://docs/reliability-and-effectiveness-plan.md
   - id: openwiki-source-093af4193a5c936fdda0e261
     resource: repo://plugins/spec-workflow/review-tracker/bin/experiment.mjs
-  - id: openwiki-source-42f793cd665ef55d39602bce
-    resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-fca918fe3996ebc9dd969a7e
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
   - id: openwiki-source-5c3b0c63570b03fcee63fd5e
@@ -39,12 +37,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/companions/muse/0.3.0/scripts/muse-companion.mjs
   - id: openwiki-source-2c3117895af03a973b245392
     resource: repo://plugins/spec-workflow/review-tracker/server/executor-guidance.mjs
+  - id: openwiki-source-ed28d75329aaddb150e824e5
+    resource: repo://plugins/spec-workflow/review-tracker/server/experiment-export.mjs
   - id: openwiki-source-e187f8ea46873133b4b7ee55
     resource: repo://plugins/spec-workflow/review-tracker/server/experiment.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-c7f2cdac4ef9e5dc22766b9e
+    resource: repo://plugins/spec-workflow/review-tracker/test/experiment-export-pieces.test.mjs
   - id: openwiki-source-91e3f90267a9cca58c3c1245
     resource: repo://plugins/spec-workflow/review-tracker/test/experiment.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
@@ -53,6 +55,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/study-bidirectional-witnesses.test.mjs
   - id: openwiki-source-dde74e2fbfee8e3c6e0e3ea6
     resource: repo://plugins/spec-workflow/review-tracker/test/study-binding-guard.test.mjs
+  - id: openwiki-source-d112486cc599ad4dcf15777e
+    resource: repo://plugins/spec-workflow/review-tracker/test/study-compat.test.mjs
   - id: openwiki-source-b782868159ea72abae68e92a
     resource: repo://plugins/spec-workflow/review-tracker/test/study-exposure.test.mjs
   - id: openwiki-source-a2984c340c2857d20dbb9280
@@ -69,10 +73,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
-# Experiment Enrollment and Capture
+# Experiment Capture and Export
 
 `--experiment <manifest.json>` measures a workflow without authorizing or changing it. The live tracker still owns routing, gates and run outcomes; normal stage approvals and paid-call limits still apply. The archive records what happened. An `arm` labels the assigned workflow and `workflow` describes the intended settings; neither configures the run. Use the normal, approved stage options to execute the assignment. If the assigned settings are unsupported, report the blocker rather than silently substituting another workflow. See [Spec Lifecycle](../workflows/spec-lifecycle.md) and [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -99,7 +103,9 @@ flowchart TD
     Retry --> Drain
     Manifest --> Archive
     Checkpoints["Stage and operator observations"] --> Archive
-    Archive --> Export["Read-only dataset export"]
+    Archive --> Reader["Read full archive dataset"]
+    Reader --> Export["CLI export with omission counts by default"]
+    Reader --> Full["CLI export with full histories when requested"]
     Archive -->|Implementation evidence| Packet["Blinded evaluation packet"]
     Packet --> Scorer["Independent evaluator"]
     Scorer --> Binding["Validate against rebuilt packet"]
@@ -180,7 +186,13 @@ The pending queue is written with the live mutation, before archive I/O, so it s
 node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/archive/experiments/study/episode > episode.dataset.json
 ```
 
-Use directory form for a read-only export: it needs neither the original manifest nor `runs-index.json`. Manifest form requires an existing archive and checks the frozen manifest through the enrollment writer, so use the directory form on read-only storage. The schema-2 export includes the frozen manifest, latest archived state per run, revision histories (including older snapshots), observations, normalized calls and diagnostics. Save the dataset outside the archive. Check diagnostics before interpreting a gap: an archive can be readable yet have missing or corrupt evidence.
+Use directory form for a read-only export: it needs neither the original manifest nor `runs-index.json`. Manifest form requires an existing archive and checks the frozen manifest through the enrollment writer, so use directory form on read-only storage. Both forms produce schema 2 with the frozen manifest, latest archived state per run, observations, normalized calls and diagnostics. By default, `histories_omitted` reports how many runs and snapshots were left out and names the option to include them. Calls still use older snapshots; omission affects the output, not what the archive reader loads.
+
+```sh
+node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/archive/experiments/study/episode --histories > episode.full.json
+```
+
+With `--histories`, the CLI writes one JSON document with full revision histories, not newline-delimited records. The [output writer](../../plugins/spec-workflow/review-tracker/server/experiment-export.mjs) serializes in pieces and waits for writes and backpressure. This avoids building one giant JSON string but does not bound archive-read memory: the reader still assembles the dataset before writing, and internal study consumers still receive the full histories. Read very large exports incrementally rather than loading them as one string. On a stdout write error the CLI stops writing, reports the error to stderr, and exits nonzero; discard any partial output. Save datasets outside the archive and check diagnostics before interpreting gaps. The [export regression tests](../../plugins/spec-workflow/review-tracker/test/experiment-export-pieces.test.mjs) cover both output modes, full exports larger than Node’s string limit, and failed writes.
 
 - **Calls are dispatch records, not a billing ledger.** Attempt IDs keep redispatches distinct even when they reuse a prompt. Undispatched lanes are not calls; an interrupted executor can appear with no result. Export uses archived evidence and retains completed call metadata even when later captures lack the original logs.
 - **Launch settings are not provider measurements.** Executor and build-attester attempts can include `launch_configuration`, with the assigned vendor, model and effort and whether the model was explicit or left to the companion default. Use this to see what the tracker assigned, not to fill in a missing provider model or token count. For build attesters, these are the settings resolved for the read-only command at assignment time, after routing. An assignment can be archived even if its command never starts.
@@ -214,7 +226,7 @@ For a manual comparison, record the actual settings and deviations for each epis
 
 ### Version 1: matched pairs
 
-Study schema and dataset schema are independent: the episode export is schema 2 for either study version. The following matched-pair commands apply to protocols without an `arms` array.
+Study schema and dataset schema are independent: the episode export is schema 2 for either study version. The following matched-pair commands apply to protocols without an `arms` array. The [compatibility fixture](../../plugins/spec-workflow/review-tracker/test/study-compat.test.mjs#L84-L163) checks historical v1 `analyze`, `blind`, and `evaluate` behavior and compares a historical standalone export using `--histories` with the original full dataset.
 
 The [study helper](../../plugins/spec-workflow/review-tracker/bin/study.mjs) supports a descriptive matched-pair pilot. `assign <protocol.json> <matched-tasks.json> <directory>` randomizes one `standard` and one `reduced` episode per two-task pair and writes the assignment roster before enrolling the archives, so even setups that fail to start count. Preregister the evaluation window, missing-measurement policy, harness version, starting bases and actual workflow settings. Use the same independent scoring protocol for both arms.
 

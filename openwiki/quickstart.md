@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -23,6 +23,10 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-c41b5f81f895f465e3d91f01
     resource: repo://plugins/spec-workflow/.antigravity-plugin/plugin.json
+  - id: openwiki-source-097bc59f6e3da0207b021839
+    resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
+  - id: openwiki-source-3f83ce60c5894199a8be1b0b
+    resource: repo://plugins/spec-workflow/.codex-plugin/plugin.json
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
   - id: openwiki-source-f43d03e445db7bb07cb7db79
@@ -73,7 +77,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,7 +122,7 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.42.1"` from the tracker bundled in this checkout.** Verify the live response rather than relying on the tracker version in the marketplace description. The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.42.1**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+**Expect `server_version: "1.43.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.43.0**. The marketplace description also says tracker **1.43.0**, but only `list_runs` verifies what your session is actually running. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
@@ -204,7 +208,7 @@ Verification probing is on by default. A `ready` item needs no action; `baseline
 | Resume an interrupted run or clear a hold | [Recovery](operations/recovery.md): use the run’s own tracker and `next_action` for reviews or `impl_status` for builds; an index can lag. |
 | Understand MCP dispatch and state ownership | [Tracker runtime](architecture/tracker-runtime.md) |
 | Configure model lanes or add a visual panel | [Model lanes](integrations/model-lanes.md) or [Orca panel](integrations/orca-panel.md). Use `/spec-settings` for routing defaults and the TypeSafe key; it changes no existing run. The panel reads artifacts and sends Go back to Claude Code, where the stage checkpoint still applies. |
-| Measure a run or compare workflows in a study | [Experiment Capture and Study Evaluation](operations/experiment-capture.md): initialize a manifest before work and pass `--experiment <manifest.json>`. Capture does not change gates or approvals. The guide also covers assigning study arms, preparing blinded packets for independent evaluation, and analyzing results. |
+| Measure a run or compare workflows in a study | [Experiment Capture and Export](operations/experiment-capture.md): initialize a manifest before work and pass `--experiment <manifest.json>`. Capture does not select a study arm’s workflow or change gates or approvals. For arm assignment, blinded independent evaluation, and analysis, see the [study instructions](../docs/experiments.md#preregistered-policy-pilot), including [schema 2 studies](../docs/experiments.md#schema-2-studies-arms-rosters-and-bound-evaluations). |
 | Validate a contributor change | [Test suite](testing/test-suite.md) and the focused checks below. |
 
 ## Check a contributor change

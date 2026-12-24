@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Pull Request Review
+title: Reviewing an External Pull Request
 description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -179,7 +179,9 @@ Record the raw-SQL sweep separately as `pr-sql`: check added and changed raw str
 
 **Production reads are a separate boundary.** Only the orchestrating session may make a needed read, using the project's named read-only account. Exact queries go in the brief; an unlisted query or a scan of a large unindexed table needs fresh operator approval. No root or `sudo`, no production writes, and no raw production output in lane prompts or the draft-check prompt. Label each production fact as a read-only check and name the command that produced it. It is not local reproduction evidence.
 
-Codex cross-examines every Claude finding, including minors, and a Claude lane independently checks Codex's findings. Pass each finding with its receipt and assertion if it has one; the checker reads the head itself and returns `CONFIRM`, `REFUTE`, or `CANNOT-VERIFY`. Record the `kind: attest` task results in the tracker. A receipt's `level` says what was exercised; the attestation says whether an independent lane agrees. A receipt-free `CONFIRM` or `REFUTE` on a PR **runtime** run is stored as grade `read`: it records a code read but does not count as evidenced corroboration. A cited receipt must still match the current target, finding and required outcome; an invalid citation is refused, not downgraded to a read.
+Codex cross-examines every Claude finding, including minors, and a Claude lane independently checks Codex's findings. Pass each finding with its receipt and assertion if it has one; the checker reads the head itself and returns `CONFIRM`, `REFUTE`, or `CANNOT-VERIFY`. Record the `kind: attest` task results in the tracker. A receipt's `level` says what was exercised; the attestation says whether an independent lane agrees. A receipt-free `CONFIRM` or `REFUTE` on a PR **runtime** run is stored as grade `read`: it records a code read but does not count as evidenced corroboration. A `REFUTE` still needs evidence, even if it is only a code read. If the lane cites a receipt, it must match the finding, current target and source, with `verified` for `CONFIRM` or `contradicted` for `REFUTE`. An invalid citation is refused, not downgraded to a read. Neither stance by itself adopts or invalidates a finding.
+
+This read-grade rule is specific to PR runtime review. On a runtime run with a gated plan, a `PARTIAL` or `NOT-FIXED` attestation on a finding bound to a current plan pin cites a valid `plan:<line>` instead of a runtime receipt. This is a fix-attestation rule, not a substitute for PR evidence. In a linked implementation gate, `FIXED` can cite the qualifying parent-build finding receipt described above. Neither exception applies to standalone PR `CONFIRM` or `REFUTE`.
 
 With `--no-deploy`, review and cross-examination still happen, but there are no runtime claim checks, including `pr-sql` and `pr-tests`. Label findings **“read in code, not run”** rather than claiming runtime reproduction or receipt-backed adoption. In either path, a lane's own unreceipted probe is “reported by a lane, not checked.”
 

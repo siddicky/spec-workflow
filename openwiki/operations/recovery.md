@@ -1,16 +1,18 @@
 ---
 type: operations guide
-title: Run Recovery and Unattended Dispatch
+title: Recovering Interrupted or Blocked Runs
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
+  - id: openwiki-source-e7a4239047d01c6f249dbd3a
+    resource: repo://.claude/specs/rattle-s5-tracker-fixes.known-issues.md
   - id: openwiki-source-1b5035fa9b2a0982b6a9e780
     resource: repo://docs/how-it-works.md
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
@@ -95,8 +97,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/evidence-retry-ledger.test.mjs
   - id: openwiki-source-f80439c55e4a0d2699180a7b
     resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
-  - id: openwiki-source-c311ea5f4070503059d8dd70
-    resource: repo://plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs
   - id: openwiki-source-808023d59e923de956807c2c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-output-pin.test.mjs
   - id: openwiki-source-be342e525479f778d715e247
@@ -117,6 +117,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-disagreement.test.mjs
   - id: openwiki-source-43f21f2b71d74e4e08a0ed9f
     resource: repo://plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs
+  - id: openwiki-source-7ed42e1d9ce646b6b1be4455
+    resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
     resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
   - id: openwiki-source-2df56fc759ad4e01eed30c27
@@ -153,7 +155,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -167,7 +169,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.42.1** bundles tracker **1.42.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.43.0** bundles tracker **1.43.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -243,7 +245,13 @@ If the operator selected `hold_policy: auto_policy`, the tracker answers during 
 
 Read `impl_status.contract_obligations` and its `reason`, not just the latest check exit. A `blocked` obligation with `pending_review:` has an outstanding test-integrity flag. Inspect the flagged change and the assigned attestation's `FLAG J-n` answers. Re-attest when requested; if the flag names a real problem, restore the assertion or repair the test and get a new attestation. Returning a lane to routing does not erase the flag. Even passing checks cannot establish that obligation while the flag is open. Unaffected obligations are judged separately.
 
-For `assumption A-n violated`, read `impl_status.assumptions` for the command, evidence and affected obligations. Fix the cause and obtain a new tracker-run result; no tool marks it validated by hand. Starting a same-head verification retry does not clear the violation: the archived merge still supplies the failing evidence while the retry runs. `close_impl_run` with `complete` requires every obligation to be satisfied. See [Build Evidence](../workflows/build-evidence.md).
+For `assumption A-n violated`, read `impl_status.assumptions` for the command, evidence and affected obligations. Fix the cause and obtain a new tracker-run result; no tool marks it validated by hand. Starting a same-head verification retry does not clear the violation: the archived merge still supplies the failing evidence while the retry runs. `close_impl_run` with `complete` requires each obligation to be `satisfied` or `operator_accepted`, along with the other completion checks. Operator acceptance is not a FIXED reviewer judgment. See [Build Evidence](../workflows/build-evidence.md).
+
+**A stale review clause needs current judgment, not a green check.** Read the affected clause, its reason and any `invalidated_by` wave. Follow the task handover to the current holder. If the tracker asks for a re-judge, route a new task for that acceptance criterion, obtain a FIXED judgment on its final head, and land it. The first re-judge lane must start after the work it judges; a finding repair or failed-check proposal on a build with `proposal_gate` is not itself a new re-judge. If the clause still reads `pending`, check which task it is waiting on before routing more work.
+
+**Check both the flag and the command when the hold looks wrong.** The [stage 5 issue ledger](../../.claude/specs/rattle-s5-tracker-fixes.known-issues.md#L24-L29) documents misses through indirect shell commands and false matches on same-named tests in different directories. Confirm which file actually runs and inspect the flag, even if the obligation is green. For a false match, use an unambiguous test path in an approved plan correction; do not dismiss an unresolved weakened-test flag to get a green close.
+
+**Fix malformed plan input before retrying.** Compare the preview's `reference_oracles` with the approved text, even if the preview reports no problem: duplicate headings or declarations embedded in HTML can hide entries, and an indented example can be picked up as a declaration. Keep actual declarations in one plain section and preview the corrected plan before approval. For a pinned finding's PARTIAL or NOT-FIXED verdict, cite a real `plan:<line>` from the currently gated plan; an empty evidence field or a generated `plan:0` is not usable. Neither case calls for relaunching a worker. See the [stage 5 issue ledger](../../.claude/specs/rattle-s5-tracker-fixes.known-issues.md#L11-L20).
 
 ## Diagnose a held gate
 
@@ -251,7 +259,7 @@ Read `gate_status` on the review run before retrying a build or advancing the re
 
 **If `reconcile_review` refuses a batch, retry the batch, not the reviewer.** A refused batch saves none of its resolutions, including valid ones. For incompatible new or duplicate mappings, read `next_action.mapping_fixes` in the refusal. Use a listed `fits` entry only if it represents the same defect; if the refusal instead supplies `ledger_add` arguments, create a separate entry and use `then_resolution` with the new finding ID. If the refusal asks for evidence rather than a mapping change, follow its evidence action. Resubmit the corrected mappings along with the valid resolutions from the refused call. See the [mapping regression](../../plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs).
 
-**If `start_deployment` says the review snapshot differs from the current merged wave, check the wave before retrying.** For a lane in an unmerged wave, deploy with the build `run_id` and `lane_id`; for gate proof, finish `record_wave_merge` and then `open_wave_gate`. If the wave already merged but its gate has not opened, call `open_wave_gate` with the build ID, then retry deployment on the gate ID. If you only need the merged head itself, deploy from the build ID without a `lane_id`. A build deployment is not a substitute for a current gate receipt. See the [stale gate regression](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
+**If `start_deployment` says the review snapshot differs from the current merged wave, check the wave before retrying.** For a lane in an unmerged wave, deploy with the build `run_id` and `lane_id`; for gate proof, finish `record_wave_merge` and then `open_wave_gate`. If the wave merged with passing checks but its gate has not opened, call `open_wave_gate` with the build ID, then retry deployment on the gate ID. If the merge checks failed, use the build ID for receipts needed to repair the failure; the gate moves only after a passing merge. If you only need the merged head itself, deploy from the build ID without a `lane_id`. A build deployment is not a substitute for a current gate receipt. See the [stale gate regression](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
 
 If an ADOPTED finding's fix landed and was verified in an earlier cycle but has no finding-check receipt on the current gate head, `accept_fix {run_id, finding_id, operator_decision}` can record the operator's explicit ruling, quoted. It is listed under `operator_accepted_fixes`, not as a verification receipt; it cannot accept a fix that never landed or was reported again after the fix.
 
@@ -330,7 +338,7 @@ The tracker observes every ref at fetch URLs and distinct push URLs; it does not
 
 Inspect `remote_incidents`, the before/after evidence in `remote-refs/<sha256>.txt`, and the actual repo/ref. An operator resolves an incident with `resolve_remote_hold {run_id, incident_id, resolution, evidence}`: use `external_movement` for supported attribution, `verification_restored` for a readable remote consistent with the pre-outage evidence, or `acknowledged_publication` to retain publication risk explicitly. Then continue the same run. Only older builds that were **closed solely for remote-ref movement** use `resume_remote_held_run {run_id, evidence}`; it preserves closure history and refuses a conflicting open build or an independently closed linked gate.
 
-**Keep cleanup bounded to this run.** `close_impl_run` writes the report, attempts linked-gate closure, closes run-owned Rex tabs and cleans up tracked runtime deployments; check `runtime_cleanup` for failures and use `stop_deployment` on the reported run/deployment. `aborted` stops the recorded live lane groups, not arbitrary shell processes. Close does not publish or dispose of the integration branch or build worktrees. A new build can refuse on earlier same-plan worktrees and report their paths and dirty state. Inspect those exact paths, preserve needed work and evidence, and leave removal to the operator. Do not prune unrelated worktrees or delete tracker artifacts to clear a refusal. For a dead review index entry whose tracker is genuinely missing (`ENOENT`), `close_run` has a special index-only cleanup; it is not a way to reconstruct state. Preflight removes its own temporary worktrees and stops its temporary deployment. If that stop fails, keep the reported run/deployment IDs and retry `stop_deployment`; don't tear down an entire Compose host.
+**Keep cleanup bounded to this run.** `close_impl_run` writes the report, attempts linked-gate closure, closes run-owned Rex tabs and cleans up tracked runtime deployments; check `runtime_cleanup` for failures and use `stop_deployment` on the reported run/deployment. `aborted` stops the recorded live lane groups, not arbitrary shell processes. Close does not publish or remove the integration branch or lane worktrees. It does clean up run-owned temporary base worktrees, preserving ones used by live deployments. A new build can refuse on earlier same-plan worktrees and report their paths and dirty state. Inspect those exact paths, preserve needed work and evidence, and leave removal to the operator. Do not prune unrelated worktrees or delete tracker artifacts to clear a refusal. For a dead review index entry whose tracker is genuinely missing (`ENOENT`), `close_run` has a special index-only cleanup; it is not a way to reconstruct state. Preflight removes its own temporary worktrees and stops its temporary deployment. If that stop fails, keep the reported run/deployment IDs and retry `stop_deployment`; don't tear down an entire Compose host.
 
 ## Unattended dispatch: who takes the decision?
 

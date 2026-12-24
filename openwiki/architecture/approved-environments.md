@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Runtime Receipts
-description: How spec-workflow approves recipes and read-only host mounts, qualifies them in preflight, and deploys run-owned snapshots in OrbStack. Explains which receipts count as proof for a build or wave gate.
+title: Approved Environments and Local Proof
+description: How spec-workflow approves recipes and read-only host mounts, qualifies builds in preflight, and deploys run-owned OrbStack snapshots. Explains required local proof coverage, which receipts qualify, and what the close report records.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -53,16 +53,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
   - id: openwiki-source-b3796fcff5ecb7b77fa51979
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs
+  - id: openwiki-source-a013ab626b658be44cc0c0a2
+    resource: repo://plugins/spec-workflow/review-tracker/test/proof-report.test.mjs
   - id: openwiki-source-b72e1333f498bbcc64fe080e
     resource: repo://plugins/spec-workflow/review-tracker/test/reach-f034-replay.test.mjs
   - id: openwiki-source-2fe1d2066591a4d3d8f25112
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
-# Approved Environments and Runtime Receipts
+# Approved Environments and Local Proof
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -91,6 +93,12 @@ For trial failures, inspect only the tail of the log named by the failed item. R
 Before the first trial, classify any listed service that neither builds from nor binds the snapshot. A third-party backing image is fine; a service running repo code must build from or bind the snapshot, not use a host-built tag. Auto mode classifies known backing images but asks about ambiguous services. `--no-auto` overrides saved auto mode. Auto mode still shows the draft, requires the trial, and stops for active plan mode, unavailable OrbStack, an open build, or a tracked recipe. It asks after five failed repair rounds or before dropping a service, tool, or setup command or adding a secret file. It never invokes the manual approval CLI.
 
 Author or revise outside a build. Do not change the recipe to get a failing lane through, or approve a new one from a build. A reapproval of different bytes is not a way to resume a build pinned to the old hash. See the [environment skill](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) for the operator workflow and [verification maps](../workflows/verification-maps.md) for separately credited feature procedures.
+
+## Map local proof before creating a build
+
+Rules 2 requires a proof disposition for every acceptance criterion, pin, Verification command, and step that lacks a criterion of its own. Use the task ID (`T-n`) for a step with no mapped criterion or one covered only by criteria shared across steps. This coverage is mandatory even without `require_runtime_coverage`.
+
+Map each item to an automatic `runtime.checks` entry, an operator-run `runtime.manual_checks` procedure, or an `unprovable` reason recorded at creation. An unprovable reason documents what local proof cannot show; it is not a passing check and does not waive a Verification obligation’s host check.
 
 ## Preflight and build creation
 
@@ -243,8 +251,23 @@ sequenceDiagram
         Store-->>Tracker: Write and return claim receipt
     end
     Tracker->>Store: Stop deployment
+    Tracker->>Store: Read receipts for the current merge target
+    Tracker->>Tracker: Select newest qualifying receipt per claim
+    Tracker->>Tracker: Record verified evidence on the merge
+    opt Complete close with final manual claims
+        Tracker->>Store: Require final manual receipts on the integration target
+    end
+    Tracker->>Tracker: Write Proof from last merge and final manual evidence
 ```
-*Automatic runtime proof shares execution within a deployment, not claim receipts across revisions.*
+*Automatic proof shares execution within a deployment, while the close report uses recorded merge and final manual evidence.*
+
+### Read the proof report at close
+
+A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims with a recorded reason. The criterion table follows plan order and uses the last recorded merge’s receipt IDs and integration revision, not receipts from an earlier wave or a fresh search of the receipt store. A workspace row shows each repo as `alias@head`.
+
+A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. The [proof-report tests](../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs) cover multi-wave selection, workspace revisions, and the legacy report, which keeps QA receipts but has no Proof section.
+
+### When checks can share execution
 
 The file-level path requires a proof batch. It accepts structured `runner` and `files` definitions without `pins`, or narrowly recognized command shapes such as Encore/Vitest, PHP assertion, and Playwright wrapper chains. Artifact checks, non-verifying verdicts, and baseline-delta checks are not decomposed. Unrecognized commands stay on the ordinary command path, which checks for the exact expected stdout line and rejects reported test failures or non-runs.
 

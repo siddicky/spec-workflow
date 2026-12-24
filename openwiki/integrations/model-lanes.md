@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Effort Routing
+title: Model Lanes and Routing
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -93,6 +93,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs
   - id: openwiki-source-7ebe262c9641ac6a4432fb79
     resource: repo://plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs
+  - id: openwiki-source-fe0b6dcc6d1775917851db05
+    resource: repo://plugins/spec-workflow/review-tracker/test/pinned-attest-prompt.test.mjs
   - id: openwiki-source-f72f8b88de4bc24e57281e8f
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
   - id: openwiki-source-21827d0fd8c9bf6153b336e6
@@ -119,7 +121,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -290,7 +292,9 @@ For structured results, `record_result` prefers an explicit `review_result`, the
 
 Call `assign_task` with `kind: attest` or `kind: propose` and nonempty `finding_ids`. Without `prompt_file`, the tracker renders a prompt with the target revision, finding details, and output contract. A caller-supplied prompt replaces that default and must preserve the contract. These tasks have independent IDs and text artifacts, not the review spool or the review retry slot. Record each with `record_result` using its `kind` and `task_id`. Attestations use `ATTEST F-NNN: STANCE — evidence`; proposals are only for adopted findings and return patch text for the operator to apply. The author of a proposed fix cannot attest it.
 
-On a gate with an approved deployment, the default prompt for an adopted finding names any qualifying `E-` IDs from the build’s merge-recorded finding checks. A `FIXED` line can cite a verified receipt for that finding on the current gated source. Alternatively, replay the adoption check with the same service and command, record a contradicted receipt with a different observation, and cite the **new** ID. The adoption baseline ID is a reference for the replay, not proof of the fix. The tracker validates the cited receipt when recording; the prompt itself grants no credit.
+In a deployment-backed plan review, the default `attest` prompt treats an adopted finding bound to a valid plan pin as a plan-text check. It names the pin and asks for `plan:<line>` in `FIXED`, `PARTIAL`, and `NOT-FIXED` lines. No container receipt is needed or possible for that pin: the plan is not in the container. In a mixed batch, the prompt scopes the deployment receipt rule to the unpinned finding IDs; `next_action` likewise separates plan citations from runtime receipt guidance. This changes the evidence instructions, not the routing decision or the `ATTEST` line format. See [Plan Review](../workflows/plan-review.md) for verdict semantics and evidence rules.
+
+For unpinned findings on a gate with an approved deployment, the default prompt for an adopted finding names any qualifying `E-` IDs from the build’s merge-recorded finding checks. A `FIXED` line can cite a verified receipt for that finding on the current gated source. Alternatively, replay the adoption check with the same service and command, record a contradicted receipt with a different observation, and cite the **new** ID. The adoption baseline ID is a reference for the replay, not proof of the fix. The tracker validates the cited receipt when recording; the prompt itself grants no credit.
 
 ## Executors and test edits
 
@@ -361,6 +365,7 @@ The reviewer funnel comes from episode evaluations, not from the lane's exit sta
 - [Routing floor and launch-cap tests](../../plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs) distinguish tier floors from the saved primary executor cap. They check Neon model suffix resolution and replay, visual and failover exemptions, and refusal when the primary cannot run within the cap.
 - [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
 
+- [Pinned attestation prompts](../../plugins/spec-workflow/review-tracker/test/pinned-attest-prompt.test.mjs) covers pin-only and mixed batches, `next_action` guidance, and recording the plan citation for all three adopted-finding verdicts.
 - [Default gate attestation prompt](../../plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs) checks that the rendered prompt offers the merge-recorded receipt, does not offer the baseline as fix evidence, and that citing the merge receipt records `FIXED`.
 - [Lane mode](../../plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs) exercises the actual stdio tool surface, invalid findings, spool ingestion with a missing final line, and wrong-token fallback. [MCP wiring](../../plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs) checks role filtering and generated Claude/Codex config, not vendor enforcement.
 - [Codex read-only profile tests](../../plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs) use a fake CLI to check the one-time preflight, profile arguments for fresh and resumed headless reviews, the warning and retained prompt rule on full-access fallback, and unchanged executor arguments. They do not prove sandbox enforcement by a real CLI.

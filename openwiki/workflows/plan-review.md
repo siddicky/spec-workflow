@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Planning and Review Gates
+title: Planning and Plan Review
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T08:12:10.953Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -25,6 +25,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-27bf152c46a0587f2e44949b
     resource: repo://plugins/spec-workflow/review-tracker/server/planning-profile.mjs
+  - id: openwiki-source-b6ec4c483ee9899aa11111e5
+    resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-3819f8de309ecbbbdcfbd053
@@ -43,6 +45,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs
   - id: openwiki-source-8109aa153be36f59790ef623
     resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
+  - id: openwiki-source-f800440e0f41f4ce2c35cf79
+    resource: repo://plugins/spec-workflow/review-tracker/test/oracle-section-lines.test.mjs
+  - id: openwiki-source-4acf18a832cbe51321d8aac1
+    resource: repo://plugins/spec-workflow/review-tracker/test/pinned-verdict-citation.test.mjs
   - id: openwiki-source-726ff348a061c998c99e61d3
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
   - id: openwiki-source-2af751ec97abca133374c467
@@ -65,10 +71,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
-# Planning and Review Gates
+# Planning and Plan Review
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -116,9 +122,11 @@ Run the separate [contract checker](../../plugins/spec-workflow/review-tracker/b
 
 An optional `## Reference oracles` declaration is executable build input, not just a design proposal. Use it when a simpler implementation can independently check a computation and the project already has a property-testing library. Declare the AC, reference step, reference and harness files, corpus directory, minimum case count, and production interface. The reference step declares its files and delivers no AC; the sole delivering step depends directly on it. Use `node <harness>` or `python3 <harness>` as the AC check. The reference files are frozen at their landing merge; later checks compare against that reference and replay the retained counterexamples. Preview reports parsed `reference_oracles` and declaration problems; malformed declarations also block build creation. See the [authoring and harness rules](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#reference-oracles).
 
+Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+`. Indentation alone does not hide a declaration. Outside fenced code and HTML comments, other list items and malformed lines that start with an AC ID (including unbulleted or styled IDs) are problems. Ordinary prose that does not start with an AC ID and thematic breaks are ignored. Keep examples inside a fenced block; indentation alone is not a substitute for a fence in this section. Syntax and field diagnostics quote the trimmed declaration in both preview and build refusal. See the [oracle section regression tests](../../plugins/spec-workflow/review-tracker/test/oracle-section-lines.test.mjs#L94-L210).
+
 ### Legacy model-checker pins are not accepted in new builds
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4970-L5017) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5064-L5112) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -159,7 +167,11 @@ flowchart TD
     View -->|Unreconciled report| Ledger
     Decision -->|Adopted must-fix| Fix["Land fix and attest on gated revision"]
     Decision -->|No fix needed| Gate{"Gate status"}
-    Fix --> Gate
+    Fix --> Evidence{"Which evidence applies?"}
+    Evidence -->|Plan-text review or surviving pin| PlanLines["Attest against gated plan lines"]
+    Evidence -->|Receipt-backed finding| Receipts["Validate runtime receipt for verdict"]
+    PlanLines --> Gate
+    Receipts --> Gate
     Gate -->|Unresolved evidence or fix| Decision
     Gate -->|Confirmation needed under cap| Review
     Gate -->|Open or capped with residue| Contracts{"Contract check passes on current files"}
@@ -179,7 +191,7 @@ flowchart TD
 2. **Count defects, not reports.** On a version-1 review, every CRITICAL or MAJOR `ledger_add` needs nonempty `scope_kind`, `scope_ref`, `trigger`, `consequence`, and `evidence`, including a `duplicate_of` re-report. `scope_kind` is `requirement`, `stakes`, or `new_scope`. The refusal lists all missing fields together. `ledger_add duplicate_of` records rediscovery; `link_duplicate` merges already recorded findings. The pure `gate-model.mjs` derives one defect view from the ordered events across all merged members. The strongest live report sets the uncapped severity; the defect is outside the diff only if all live reports are outside the applicable diff. Caps can lower the effective severity used by the gate. A live report after the fix reopens it; a later report of a dismissed defect needs adjudication again. Restarting with `carry_from` preserves the ledger and unresolved holds without treating the carried history as new findings.
 3. **Settle the claim.** Adopting `new_scope` needs explicit `approve_review_scope`, which records the scope decision but does not adopt the finding. In runtime review, cite the full `E-` receipt ID for the current target and source. For adjudication, check the finding ID: `verified` supports adoption; `contradicted` supports rejection or `STALE`. A `duplicate_of` re-report needs a verified receipt for the original finding even at lower severity. For reconciliation, check `<lane>/<local_id>`: use `contradicted` for rejection and `verified` for deferral; ledger mappings do not themselves require receipts. Use the operator's quoted ruling for rejection only when no runtime check can settle it. For future behavior, `adjudicate runtime_obligation` can bind adoption to an observable pin in the gated plan. Rate realism against the approved workflow, scale, and Stakes, not the reviewer's confidence. `EXPECTED` findings keep their severity; `EDGE` risks outside routine conditions can become known issues. A lower severity or ordinary blocking deferral needs `downgrade_evidence`. Explicit guarantees still apply to rare triggers. In plan review, stakes findings and flagged gate defects (such as a test that can pass without running any tests) cannot be downgraded or deferred; a defect in the evidence for an AC or gate is at least MAJOR.
    **Reachability before adoption.** New reviews, including light, pass `reachability_rules: true` and stop before dispatch if creation does not echo it; resumed reviews keep their saved rules. For a CRITICAL/MAJOR behavior finding, name the entry point, who can call it, and where each precondition is established. Adopt observed behavior on a test or entry-point receipt showing the wrong result as that caller. The tracker refuses a new inspect-only receipt as the sole adoption evidence for a non-exempt must-fix, even if it is labelled `unit`. Mark test, check, and wording findings `coverage: true`; coverage and gate defects are exempt from the reachability rule, not from evidence requirements. When lanes disagree on severity or realism, check reachability and answer the lower rating in the adoption note. For behavior not yet implemented, cite the planned caller and preconditions and bind the pin instead.
-4. **Land, attest, and confirm.** After editing, update the SHA-256 snapshot with `gate_status`, record the landed fix with `cycle_fixed`, then get a non-author lane's `FIXED` attestation on the original claim. For runtime `FIXED`, cite a `contradicted` receipt on the gated target with the exact adoption argv and service but a different observed assertion line. Use an adoption check that prints the observed state both before and after the fix: a check that only prints while the defect exists can warn and cannot show the corrected state. To replace such a replay baseline, re-adjudicate `ADOPTED` with `force: true`, a note, `rebaseline: true`, and a new verified receipt on the current review target while it still exhibits the defect. A replacement baseline taken on the already-fixed head cannot demonstrate that the observation changed. A future-behavior obligation instead attests the plan's pin. `PARTIAL` or `NOT-FIXED` still holds. For a landed fix verified in an earlier cycle that cannot produce a receipt on the gated head, `accept_fix` records the operator's quoted ruling in place of a lane attestation. Disclose it at approval: it is neither independent verification nor a receipt, and a later report can reopen the defect. A stale attestation on a current-cycle CRITICAL holds; for a MAJOR it warns. Fix attestation is not confirmation: a returned voting review must target a revision declared after the fix. Diff-scoped follow-up reviews compare stored snapshots and cover changed hunks and affected context; re-reports tagged in-diff count with the original. 
+4. **Land, attest, and confirm.** After editing, update the SHA-256 snapshot with `gate_status`, record the landed fix with `cycle_fixed`, then get a non-author lane's `FIXED` attestation on the original claim. For runtime `FIXED`, cite a `contradicted` receipt on the gated target with the exact adoption argv and service but a different observed assertion line. Use an adoption check that prints the observed state both before and after the fix: a check that only prints while the defect exists can warn and cannot show the corrected state. To replace such a replay baseline, re-adjudicate `ADOPTED` with `force: true`, a note, `rebaseline: true`, and a new verified receipt on the current review target while it still exhibits the defect. A replacement baseline taken on the already-fixed head cannot demonstrate that the observation changed. For a future-behavior finding whose pin is still in the gated plan, attest against the current plan text instead: the skill asks for `plan:<line>` on `FIXED`, `PARTIAL`, and `NOT-FIXED`. The tracker exempts `FIXED` from receipt replay but does not apply its line-number validator to that verdict. For `PARTIAL` and `NOT-FIXED`, both `attest` and `record_result` require an in-range citation (`plan:<line>` or the plan's actual filename or path followed by `:<line>`); an invalid or missing citation records no verdict. The plan text is outside the deployed runtime snapshot even if committed, so no receipt is needed while the pin is present. If the pin disappears from the gated plan, the normal receipt rules apply again (`verified` for `PARTIAL` or `NOT-FIXED`, `contradicted` for `FIXED`). A recorded `PARTIAL` or `NOT-FIXED` still holds. For a landed fix verified in an earlier cycle that cannot produce a receipt on the gated head, `accept_fix` records the operator's quoted ruling in place of a lane attestation. Disclose it at approval: it is neither independent verification nor a receipt, and a later report can reopen the defect. A stale attestation on a current-cycle CRITICAL holds; for a MAJOR it warns. Fix attestation is not confirmation: a returned voting review must target a revision declared after the fix. Diff-scoped follow-up reviews compare stored snapshots and cover changed hunks and affected context; re-reports tagged in-diff count with the original. 
 ### What counts toward convergence
 
 The gate uses **effective live severity** to decide what blocks. Convergence instead uses **highest reported severity**, even if a report was later dismissed or capped. It counts distinct newly surfaced CRITICAL/MAJOR defects, not lane verdict totals: duplicates count once, and a report after a landed fix can make a defect count again. Diff-scoped runs tally outside-diff defects separately. With convergence enabled, if the positive count does not decrease from the previous cycle, `next_cycle` switches to `propose` for open adopted must-fixes. A proposal is not a landed fix or an approved design: apply the chosen changes to the plan and record a post-proposal snapshot before dispatching review lanes. A lane that did not author a proposal for the finding attests the fix.

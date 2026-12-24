@@ -5,7 +5,7 @@ description: How spec-guard records bounded TLA+ checks for operator-selected kn
 tags: [spec workflow, model checking, known issues, evidence, conformance]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T22:24:01.872Z
 sources:
   - id: openwiki-source-c808786681ec0f18462c3d1c
     resource: repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md
@@ -57,14 +57,14 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after the slug’s build closes `complete`. At that handoff, `spec-flow` lists open rows from `.claude/specs/<slug>.known-issues.md` as **deferred edge cases** (ID, trigger, and signal) and offers the guard stage. Being listed does not schedule a check: the stage starts only on direct request or on the operator’s Go through `spec-flow`, and the operator picks which known issues to check. Results go in `.claude/specs/<slug>.guards.md` and the selected rows’ Status cells.
 
 This is not a [build gate](build-waves.md): a pass neither closes the issue nor authorizes shipping, and a failure offers a fix spec rather than editing code. See the [spec lifecycle](spec-lifecycle.md) for how the stages fit together.
 
-A guard result belongs in the guards record, not in the [build completion evidence](build-evidence.md). The build report's **Checked within bounded models** section says `none (spec-guard evidence is not part of the build report)`. Build evidence labeled `property tested` comes from [tracker-run reference-oracle checks](build-evidence.md#freeze-the-reference-before-verifying-production), not TLC. The report lists the case count, seed, and reference digest prefix for that evidence.
+A guard result belongs in the guards record, not in the [build completion evidence](build-evidence.md). The build report always prints `none (spec-guard evidence is not part of the build report)` under **Checked within bounded models**. That line does not tell you whether a guard was run; check `<slug>.guards.md` for the result. Build evidence labeled `property tested` comes from [tracker-run reference-oracle checks](build-evidence.md#freeze-the-reference-before-verifying-production), not TLC. The report lists the case count, seed, and reference digest prefix for that evidence.
 
 New [build plans](plan-review.md) cannot use property pins: the tracker refuses a `[property: ...]` pin, a `## Property files` section, or a build check command that names `tlc-check.sh`. The tracker checks the commands it would run, not plan prose or the bodies of project scripts. Use the post-build guard stage for model-checking evidence instead.
 
