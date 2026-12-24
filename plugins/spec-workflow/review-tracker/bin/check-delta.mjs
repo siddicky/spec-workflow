@@ -745,6 +745,9 @@ const PASSES_ON_ITS_ARGUMENTS = new Set(["command", "builtin", "env"]);
 const PRINTS_ITS_ARGUMENTS = new Set(["echo", "printf"]);
 const READS_INPUT_AS_DATA = new Set(["node", "cat", "grep", "head", "tail", "wc", "jq", "diff", "cmp"]);
 const MOVES_SHELL = new Set(["pushd", "popd", "chdir", "eval", ".", "source", "command", "builtin"]);
+const TEST_RUNNER = /^(?:(?:npx(?: --no-install| --yes| -y)?|bunx|(?:pnpm|yarn) exec|(?:uv|poetry|pipenv|pdm) run) )?(?:(?:python[\d.]* -m )?(?:pytest|py\.test)|vitest|jest|node(?: --test)?)(?= |$)/;
+const TEST_RUNNER_MAX_WORDS = 5;
+const RUNNER_FLAG_WITHOUT_VALUE = /^(?:-[qsvx]+|--(?:run|quiet|verbose)?)$/;
 const LOOPS = new Set(["WhileClause", "ForClause", "RepeatClause"]);
 const PARTS_WITH_UNKNOWN_FOLDER = new Set(["CmdSubst", "ProcSubst", "ParamExp"]);
 const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
@@ -769,6 +772,7 @@ function scriptNames(text, name) {
 // in at that point. Where that folder cannot be worked out, or the line cannot be read, a path with the file's name counts.
 // Text the line can run as a script counts by the file's name wherever it stands.
 // A path may carry a test selector: `::` and anything after it, or `:line` or `:line:column` at its end.
+// An operand of a known test runner that is such a path is never read as a script.
 // A command that runs the file without naming it (a glob, a directory, a package script) is not found.
 export function commandRunsFile(cmd, file) {
   const src = String(cmd ?? "");
@@ -845,13 +849,14 @@ function treeNamesFile(syntax, src, wanted, name) {
   const checkData = (word, folders) => {
     for (const piece of scriptPieces(markedText(word))) for (const value of pathReadings(piece)) checkPath(value, folders);
   };
-  const afterSelectedPath = (text) => {
-    const [start, first] = /^(?:[\w-]+=)?([^\s"'`;&|()<>=\\]*)/.exec(text);
-    return selectorStarts(first).some((end) => isName(literalText(first.slice(0, end)))) ? text.slice(start.length) : text;
-  };
-  const checkWord = (word, folders, { isPath = true, isPrinted = false }) => {
+  const isSelectedPath = (word, text) => selectorStarts(text).some((end) => {
+    const selected = text.slice(0, end);
+    return isLiteral(word, end) && (isName(selected) || /[^/]\.\w+$/.test(selected));
+  });
+  const checkWord = (word, folders, { isPath = true, isPrinted = false, isTestOperand = false }) => {
     const text = markedText(word);
-    if (!isPrinted && SCRIPT_TEXT.test(text)) checkScript(literalText(isPath ? afterSelectedPath(text) : text));
+    const isScript = SCRIPT_TEXT.test(text) && !(isTestOperand && isSelectedPath(word, text));
+    if (!isPrinted && isScript) checkScript(literalText(text));
     if (!isPath) return;
     for (const end of [text.length, ...selectorStarts(text)]) {
       const reading = text.slice(0, end);
@@ -872,6 +877,20 @@ function treeNamesFile(syntax, src, wanted, name) {
     const at = words.findIndex(({ value }) => !PASSES_ON_ITS_ARGUMENTS.has(value) && !/^(?!PATH=)\w+=/.test(value));
     const certain = at !== -1 && words.slice(0, at + 1).every(({ value, literal }) => literal && !functionNames.has(value));
     return { words, at, certain };
+  };
+  const testOperandCheck = ({ words, at, certain }) => {
+    const start = words.slice(at, at + TEST_RUNNER_MAX_WORDS).map(({ value }) => value).join(" ");
+    const runner = certain ? TEST_RUNNER.exec(start)?.[0].split(" ") : null;
+    if (!runner) return () => false;
+    const first = at + runner.length;
+    const firstUnknown = words.findIndex(({ literal }) => !literal);
+    const takesOneFile = runner.at(-1) === "node";
+    return (i) => {
+      if (i < first || (firstUnknown !== -1 && firstUnknown < i) || words[i].value.startsWith("-")) return false;
+      if (i === first) return true;
+      const previous = words[i - 1].value;
+      return !takesOneFile && (!previous.startsWith("-") || RUNNER_FLAG_WITHOUT_VALUE.test(previous));
+    };
   };
   const readsData = (cmd, outputIsUsed) => {
     if (outputIsUsed || cmd?.type !== "CallExpr" || !cmd.args.length) return false;
@@ -938,14 +957,17 @@ function treeNamesFile(syntax, src, wanted, name) {
   const runSimpleCommand = ({ assigns, args }, from, { atTopOfLine, outputIsUsed }) => {
     for (const assign of assigns ?? []) foldersAfter(assign, from);
     if (!args?.length) return unmoved(from);
-    const { words, at, certain } = describeCommand(args);
+    const command = describeCommand(args);
+    const { words, at, certain } = command;
+    const isTestOperand = testOperandCheck(command);
     const program = words[at]?.value;
     const storesOutput = program === "printf" && words[at + 1]?.value.startsWith("-v");
     const prints = certain && !outputIsUsed && !storesOutput && PRINTS_ITS_ARGUMENTS.has(program);
     if (program === "eval") checkScript(words.slice(at + 1).map(({ value }) => value).join(" "));
     args.forEach((word, i) => {
       if (/^\w+=/.test(words[i].value)) storePath(word);
-      foldersAfter(word, from, { isPath: i > 0 || words[0].value.includes("/"), isPrinted: prints && i > at });
+      const isPath = i > 0 || words[0].value.includes("/");
+      foldersAfter(word, from, { isPath, isPrinted: prints && i > at, isTestOperand: isTestOperand(i) });
     });
     const moved = moveShell(words, from, atTopOfLine);
     if (moved) moveTo(moved.succeeded);

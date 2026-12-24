@@ -533,6 +533,46 @@ test("P-4.2 a server copied without the runners in bin/ matches a path with a te
   }
 });
 
+test("P-4.2 script text that starts with a selected path is scanned whole", () => {
+  assertRuns([
+    [`bash -c 'FILE=a.test.ts:12; cd src && npx vitest run "$FILE"'`, true],
+    [`bash -c 'FILE=src/a.test.ts:12:3; npx vitest run "$FILE"'`, true],
+    [`./retry.mjs "a.test.ts::one; cd src && npx vitest run a.test.ts:12"`, true],
+    [`node retry.mjs "cd src && npx vitest run a.test.ts:12"`, true],
+    [`node -e "run('cd src && npx vitest run a.test.ts:12')"`, true],
+    [`node -e "run(process.argv[1])" "cd src && npx vitest run a.test.ts:12"`, true],
+    [`npx -c "cd src && vitest run a.test.ts:12"`, true],
+    [`npx -p vitest -c "cd src && vitest run a.test.ts:12"`, true],
+    [`$RUN vitest "cd src && vitest run a.test.ts:12"`, true],
+    [`pytest() { eval "$1"; }; pytest "cd src && npx vitest run a.test.ts:12"`, true],
+    [`TESTS="a.test.ts:12 b.test.ts:3"; cd src && npx vitest run $TESTS`, true],
+  ], "src/a.test.ts");
+});
+
+test("P-4.2 a quoted path with spaces and a selector is matched from the known folder", () => {
+  assertRuns([
+    [`pytest "my tests/test_x.py::TestA::test_b[case 1]"`, true],
+    [`cd "my tests" && uv run pytest -q "test_x.py::test_b[case 1]"`, true],
+    [`(cd pkg && pytest "my tests/test_x.py::test_one")`, true],
+    [`python -m pytest "$ROOT/my tests/test_x.py::test_one"`, true],
+  ], "my tests/test_x.py");
+  assertRuns([[`pytest "tests/a.py::b c.py::test_one"`, true]], "tests/a.py::b c.py");
+});
+
+test("P-4.5 a quoted path with spaces and a selector does not name another file", () => {
+  assertRuns([
+    [`pytest "other tests/test_x.py::TestA::test_b[case 1]"`, false],
+    [`cd tests && pytest "../other tests/test_x.py::test_one"`, false],
+    [`uv run pytest -q "other tests/test_x.py::test_one"`, false],
+    [`uv run python -m pytest tests/test_y.py "other tests/test_x.py::test_one"`, false],
+    [`pytest "other/test_x.py::test_case[read tests/test_x.py:12 okay]"`, false],
+    [`npx --no-install vitest run "other tests/test_x.py:12:3"`, false],
+    [`node --test a.mjs "other tests/test_x.py:12"`, false],
+    [`node "other tests/test_x.py:12"`, false],
+  ], "tests/test_x.py");
+  assertRuns([[`pytest "other/test x.py::test_one"`, false]], "tests/test x.py");
+});
+
 test("P-4.5 a selector on a different file with the same name in a known folder does not name the file", () => {
   assertRuns([
     ["pytest other/test_x.py::test_one", false],
