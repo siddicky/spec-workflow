@@ -11,15 +11,15 @@ const current = "5".repeat(40);
 test("a FIXED attestation for a superseded iteration cannot credit a changed operator-accepted lane", async () => {
   const state = {
     run_id: "i-fixture", kind: "implement", status: "closed", layout: 2, run8: "fixture",
-    repo: process.cwd(), integration_branch: "fixture", wave: 3, acs: [], verification: [], merge_checks: [],
+    repo: process.cwd(), integration_branch: "fixture", wave: 3, acs: [{ ac: "AC-1", steps: [1, 3] }], verification: [], merge_checks: [],
     contract: { snapshot: {}, assumptions: {} },
     contract_obligations: [{
       id: "AC-1.E2", acceptance_criterion: "AC-1", verify: "review",
       dependencies: ["src/a.mjs"], checker: [],
     }],
     tasks: [
-      { id: "T-1", status: "done", ac_refs: ["AC-1"], files_line: ["src/a.mjs"] },
-      { id: "T-3", status: "done", ac_refs: ["AC-1"], resolution: { kind: "accepted", lane: "L-3", head_sha: accepted } },
+      { id: "T-1", source: "plan", plan_step: "1", status: "done", ac_refs: ["AC-1"], files_line: ["src/a.mjs"] },
+      { id: "T-3", source: "plan", plan_step: "3", status: "done", ac_refs: ["AC-1"], resolution: { kind: "accepted", lane: "L-3", head_sha: accepted } },
     ],
     lanes: [
       {
@@ -49,5 +49,5 @@ test("a FIXED attestation for a superseded iteration cannot credit a changed ope
   const tools = {};
   registerImplTools(tools, { loadRun: () => state, git: () => current, nowIso: () => "2026-12-20T00:00:00Z" });
   const [ob] = (await tools.impl_status.run({ run_id: state.run_id })).contract_obligations;
-  assert.deepEqual([ob.status, ob.revision], ["stale", first]);
+  assert.deepEqual([ob.status, ob.evidence_class, ob.revision], ["operator_accepted", null, current]);
 });

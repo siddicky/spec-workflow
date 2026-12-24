@@ -199,11 +199,11 @@ test("P-7.1 review-verified clause without accepted attestation is the first com
 
   const status = await call("impl_status", { run_id: run.run_id });
   assert.equal(status.contract_obligations.find((o) => o.id === "AC-1.E1").status, "satisfied");
-  assert.equal(status.contract_obligations.find((o) => o.id === "AC-1.E2").status, "pending");
-  assert.equal(status.completion_blockers[0], "contract obligations outstanding: AC-1.E2 (pending)");
+  assert.equal(status.contract_obligations.find((o) => o.id === "AC-1.E2").status, "operator_accepted");
+  assert.equal(status.completion_blockers[0], "contract obligations outstanding: AC-1.E2 (operator_accepted)");
 
   const err = await refused(call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
-  assert.equal(err, "complete refused: contract obligations outstanding: AC-1.E2 (pending)");
+  assert.equal(err, "complete refused: contract obligations outstanding: AC-1.E2 (operator_accepted)");
 });
 
 test("P-7.4 next_actions is unchanged by the contract hint while a lane is running or held by a plan hold", async () => {
