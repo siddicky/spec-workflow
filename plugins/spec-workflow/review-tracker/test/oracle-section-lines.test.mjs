@@ -182,7 +182,7 @@ test("indented lines inside a fence or an HTML comment of the oracle section sta
     ["```", "    - **AC-9**: x", "```"],
     ["  ~~~", "      - **AC-9**: x", "  ~~~"],
     ["<!--", "    - **AC-9**: x", "-->"],
-    ["    <!--", "    - **AC-9**: x", "    -->"],
+    ["   <!--", "    - **AC-9**: x", "   -->"],
   ];
   for (const lines of hidden) {
     const section = [`- AC-4: ${FIELDS}`, "", "Notes.", "", ...lines];
@@ -190,6 +190,19 @@ test("indented lines inside a fence or an HTML comment of the oracle section sta
     assert.deepEqual(shown.reference_oracles, ENTRIES, section.join("\n"));
     assert.deepEqual(oracleProblems(shown.problems), [], section.join("\n"));
   }
+});
+
+test("comment markers inside indented code hide nothing", () => {
+  const shown = previewOf(setup(), [`- AC-4: ${FIELDS}`, "", "Notes.", "", "    <!--", "    - **AC-9**: x", "    -->"]);
+  assert.deepEqual(shown.reference_oracles, ENTRIES);
+  assert.deepEqual(oracleProblems(shown.problems), [cannotRead("- **AC-9**: x")]);
+});
+
+test("a fence keeps its boundaries when an indented line precedes it", () => {
+  const section = [`-     AC-4: ${FIELDS}`, "Notes.", "   ~~~", "- **AC-8**: x", "   ~~~", "**AC-9**: x"];
+  const shown = previewOf(setup(), section);
+  assert.deepEqual(shown.reference_oracles, ENTRIES);
+  assert.deepEqual(oracleProblems(shown.problems), [cannotRead("**AC-9**: x")]);
 });
 
 test("indented code in another section stays hidden", () => {
@@ -217,6 +230,11 @@ test("every other list item and every line that starts with an AC id is one prob
     "[AC-1] x",
     "~~AC-1~~: x",
     "_AC-1: x_",
+    "_AC-1_: x",
+    "__AC-1__: x",
+    "___AC-1___: x",
+    "**_AC-1_**: x",
+    "> _AC-1_ is quoted",
   ];
   for (const line of lines) {
     assert.deepEqual(parseReferenceOracleSection(line), { entries: [], problems: [cannotRead(line.trim())] }, line);
@@ -236,6 +254,9 @@ test("thematic breaks and prose that does not start with an AC id are ignored", 
     "See AC-4: reference step 2",
     "AC-4a is no AC id",
     "AC-4_ is a fixture label.",
+    "**AC-4_ is a fixture label.**",
+    "_AC-4_5_ is a fixture label.",
+    "__AC-4_label__ is a fixture label.",
     "**Note** on AC-4",
     "-5 degrees",
     "1.5 times",

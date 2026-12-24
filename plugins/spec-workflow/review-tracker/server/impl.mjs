@@ -198,13 +198,13 @@ function stripListMarker(line) {
 // ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
 // One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
 // inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
-// the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
+// the host; review F-015); only the oracle section's reader also gets indented code, to refuse a declaration in it.
+// Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
 // Keep text_special separate from text so escaped brackets (\[...\]) never read as plan tags.
 const MD_INLINE_UNESCAPED = new MarkdownIt({ html: true });
 MD_INLINE_UNESCAPED.core.ruler.disable("text_join");
-const MD_INDENTED_AS_TEXT = new MarkdownIt({ html: true }).disable("code");
 const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
 // A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
 // copy markdown-it reads, so token line maps index the same lines the readers get.
@@ -214,12 +214,14 @@ const LONE_CR = "";
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
 const RAW_LINES = Symbol("rawLines");
-function markdownOf(lines, md = MD) {
+const LINES_WITH_INDENTED_CODE = Symbol("linesWithIndentedCode");
+function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
-  const tokens = md.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
   const raw = [...src];
+  const indentedCode = new Set();
   const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
@@ -236,6 +238,7 @@ function markdownOf(lines, md = MD) {
       for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
         visible[i] = "";
         raw[i] = "";
+        if (t.type === "code_block") indentedCode.add(i);
       }
       continue;
     }
@@ -303,7 +306,8 @@ function markdownOf(lines, md = MD) {
       }
     }
   }
-  return { tokens, visible, raw, references: env.references ?? {} };
+  const withIndentedCode = visible.map((line, i) => (indentedCode.has(i) ? src[i] : line));
+  return { tokens, visible, raw, withIndentedCode, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -492,9 +496,9 @@ const tail = (text, lines = 60, chars = 4000) => {
 // The plan's "## " sections: {name (lower case): its visible lines}. A section starts at a top-level ATX h2 heading token and runs
 // to the next one; a heading inside a hidden region or a list is no heading, and a setext underline does not start a section.
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
-function sections(text, md = MD) {
+function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, raw, references } = markdownOf(lines, md);
+  const { tokens, visible, raw, withIndentedCode, references } = markdownOf(lines);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
@@ -505,6 +509,7 @@ function sections(text, md = MD) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
+    Object.defineProperty(sec, LINES_WITH_INDENTED_CODE, { value: withIndentedCode.slice(from, to) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -1438,10 +1443,10 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
-  const oracleSection = sectionByPrefix(sections(text, MD_INDENTED_AS_TEXT), (k) => k.startsWith("reference oracles"));
+  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
   const referenceOracles = [];
   if (oracleSection) {
-    const parsedOracles = parseReferenceOracleSection(oracleSection.join("\n"));
+    const parsedOracles = parseReferenceOracleSection(oracleSection[LINES_WITH_INDENTED_CODE].join("\n"));
     referenceOracles.push(...parsedOracles.entries);
     problems.push(...parsedOracles.problems);
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
