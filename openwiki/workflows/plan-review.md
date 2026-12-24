@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Format and Review
+title: Planning and Review Gates
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -65,10 +65,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
-# Plan Format and Review
+# Planning and Review Gates
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -86,7 +86,7 @@ Number the top-level steps under `## Steps` (the parser also accepts `### Step n
 | `Files:` with backticked repo-relative paths to create or edit | Use this explicit write declaration, including continuation bullets if useful. `route_wave` keeps two tasks with overlapping stored paths in the same repo out of one wave, subject also to `max_lanes`. A step with no recognized path warns: routing cannot infer its overlap. |
 | `Builds on:` with backticked repo-relative paths, or `Builds on: nothing (new)` | Cite what the step relies on, not what it writes. Put line ranges or symbol notes **outside** the path's backticks. Each citation must be in the step repo's base commit tree or on the `Files:` line of a direct or transitive dependency in that repo. Untracked or checkout-only files, another repo's tree, and unrelated steps' declarations do not count. Matching is literal: a directory can match an exact tree entry, but a citation is not a glob or a path prefix. The parser strips surrounding plain spaces and one leading `./`; it rejects absolute paths, trailing slashes, control characters, and empty, `.` or `..` segments rather than cleaning them up. |
 
-**Make design choices explicit.** In each step, name the functions, mechanisms, and files the implementation should use. In each pin, state the expected observable values rather than asking the executor to infer them from its own code. The [build's plan-adherence attestation](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#plan-holds) compares the diff against both. `PLAN: DEVIATES`, or a second missing `PLAN` line after re-attestation, holds the lane even if the verdict says `FIXED`. Only the operator can send it back to the plan, accept the deviation, or return the task to routing.
+**Make design choices explicit.** In each step, name the functions, mechanisms, and files the implementation should use. In each pin, state the expected observable values rather than asking the executor to infer them from its own code. The [build's plan-adherence attestation](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#plan-holds) compares the diff against both. `PLAN: DEVIATES`, or a second missing `PLAN` line after re-attestation, holds the lane even if the verdict says `FIXED`. This is a build-time decision, not a reopening of the plan review. By default the operator chooses whether to send it back to the plan, accept the deviation, or return it to routing. An operator-selected `hold_policy` can instead time out to back-to-plan or resolve the hold automatically; `--auto` alone does not authorize an answer.
 
 A missing `Builds on:` line is a parser **warning**, not a creation error; a malformed or unresolved citation is a **problem** that blocks creation. The [authoring rule](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#1-draft-the-plan) is stricter: fix either diagnostic, rerun the preview, and show a clean `Builds on:` result before offering approval. Preview checks the recipe's `base_branch` tip, or the checked-out commit without a readable recipe, and reports the commit it used. Creation checks the build head, which new builds require to be that branch tip.
 
@@ -118,7 +118,7 @@ An optional `## Reference oracles` declaration is executable build input, not ju
 
 ### Legacy model-checker pins are not accepted in new builds
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4802-L4850) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4970-L5017) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -198,7 +198,9 @@ The operator can approve, request changes, or cancel. With `--auto`, the skill c
 
 `create_impl_run` checks the plan status and parser problems and binds the run to the plan hash. A new build also needs an approved environment recipe per repo and a matching preflight pass. [`preflight_impl_run`](../../docs/plan-format.md#the-environment-recipe) checks the environment in a temporary worktree at the base commit and records a pass for one build. Verification probing is on by default. Skipping the probes requires `preflight_verification: false` and the operator's `preflight_bypass_reason`; it does not skip the environment checks or waive build proof. The recipe is the only deployment source: `create_impl_run` rejects `runtime.recipe`, `runtime.compose_file`, and `setup_cmds`. Build deployments must use the recipe hash saved at creation; changing and reapproving the recipe does not authorize a fallback or change that run's proof source.
 
-For each AC, pin, Verification command (including deferred ones), and open plan task with no local check, supply an automatic `runtime.checks` definition, a `runtime.manual_checks` procedure, or an operator-given `unprovable` reason at creation. The unchecked task's claim is `T-n`, even if an AC names that step but its check only runs at merge. A reason cannot coexist with a check or procedure for that claim; explicitly manual Verification needs a procedure, not an automatic check. Review receipts and overrides cannot substitute for build receipts. Wave gates reuse the defect ledger and non-author attestation rules, but a wave-gate `FIXED` attestation can also cite the build's qualifying finding-check receipt for that defect on the merged head, rather than replaying the gate's original assertion. The build must produce qualifying receipts from its approved environment on the relevant revision to finish `complete`; reasons are reported as **not shown locally**. A future-behavior pin bound during review remains a build obligation, not runtime proof from the review. See [build waves](build-waves.md) and [tracker runtime](../architecture/tracker-runtime.md).
+For each AC, pin, Verification command (including deferred ones), and open plan task with no local check, supply an automatic `runtime.checks` definition, a `runtime.manual_checks` procedure, or an operator-given `unprovable` reason at creation. The unchecked task's claim is `T-n`, even if an AC names that step but its check only runs at merge. A reason cannot coexist with a check or procedure for that claim; explicitly manual Verification needs a procedure, not an automatic check. Review receipts and overrides cannot substitute for build receipts. Wave gates reuse the defect ledger and non-author attestation rules, but a wave-gate `FIXED` attestation can also cite the build's qualifying finding-check receipt for that defect on the merged head, rather than replaying the gate's original assertion. The build must produce qualifying receipts from its approved environment on the relevant revision to finish `complete`; reasons are reported as **not shown locally**. A future-behavior pin bound during review remains a build obligation, not runtime proof from the review. See [build waves](build-waves.md) and [build evidence](build-evidence.md).
+
+**Feedback from implementation.** A `[new]` AC check that genuinely passes on the original build base can be recorded as `passed_on_base` in `plan_defects`: review whether the check would detect the missing behavior. A pass on a later wave base may simply reflect work already delivered. A `[new]` test check whose runner exits zero while skipping missing named files is instead `vacuous_on_base`; the harness fails the check until those files exist. Carry these diagnostics back to planning as residue, not as proof or permission to edit the hash-locked plan.
 
 ## Regression checks for maintainers
 

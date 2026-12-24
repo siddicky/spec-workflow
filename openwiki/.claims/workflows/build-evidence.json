@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:6023b6ef863b0ec8806742003f181620c9e1c9208e9fe817c135c1aec308f303",
+  "pageVersion": "sha256:578d984a57186c768dbe9f2076476b7684a31108e975ac0c9460fa414f9810c0",
   "claims": [
     {
       "id": "claim_30fcfc6bbff5422096a8667e4302304e",
@@ -158,8 +158,16 @@
     },
     {
       "id": "claim_b2007b2407394f81bdfebf34c91393ca",
-      "statement": "Eligible evidence carries only from a recorded final wave merge to the last final merge head with a nonempty dependency set and complete subsequent final-merge path records; touching an exact dependency path or a path under a slash-terminated dependency invalidates it.",
+      "statement": "Passing ordinary tracker-run checks and landed reviewer judgments are eligible to carry from a recorded final wave merge to the last final merge head with a nonempty dependency set and complete subsequent final-merge path records; touching an exact dependency path or a path under a slash-terminated dependency invalidates the evidence.",
       "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/obligations.mjs#L168-L197",
+          "version": "repo-lines-v1:sha256:01f9d85465fb01a7085709ab07a8cd1b3b423531dcef864969440b923ae16f05:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjZTFmY2ZlZDVmNTlhYWI1YjlhN2FhZWVkMTQzMTExNjU4ZmE1MGRmNjc3NDFlMjExNzRlZDNiNzlmMzYwZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY3N2ZiODY2ZGFhYmZlZTVlMGUxOTlkYWU1ZGMyMDU3NDY4OTdlMzJjN2Y5ODk5MWEzZGM1OTg2NDhmMmRhNTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5Y2ZlZWNlNWFmOWEzYTNiN2RmOGRlMjU2ODhlZDcxYWM1ODhkODZmOWYwNGY5MmZkNzQ1NTAwZWQ2NmMyYWEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/obligations.mjs#L354-L388",
+          "version": "repo-lines-v1:sha256:a48aae80ecd3cb9c6f3bfc48fb161ec37758af4ae10fc9abaf4612884bb841c2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkOWUxMjU0NjQyNTU3NmQzZGVhZThjOWI5ZGJmMTI4ZDVkNmRkYWY1ZDdmZTg1NzkzNDkyN2RlZmZhM2I5ZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU5NTVkZjUxZGU3N2U4ZWI2M2U5YmJjNjY5N2Y3MjNlODQ1OTZkZTgyMzEyMTUzYjVhOTVhMGY0ODdjMWY0OWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxYmY2YjkzMmQ5MTg4MjkwZTYwMDZmODNmYmQ3ODI0ZTg1YTFjOWE4Y2QwMzdjNTZlODI3YmFlZWE3NGE1MWQifQ"
+        },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/obligations.mjs#L90-L134",
           "version": "repo-lines-v1:sha256:0aee1887adf37c0be65b02ed07eda90af2a794c6b26e241fc4361853f32e1d21:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlMGI5NjZlZGMxMGM0NmE2NWE3OTc0MGExNDhmNDc5OGY1ZTdmODc1MzAwMjFjYzdmM2Q5ZmUyMjA3MDc0YzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4Y2M0OTllYmU4ZjhjZWU5OTk4NWY4YzQ2ZjU2ZTc5ZjQ4ZTlhZTI2Yzc3ODgwZGFkMWIyMjBhNGI1ZDYxNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjZjU5YTVjZjAwNDhkNWNmODU1NjY5OTY4OTNhZjRjYWJlMThiNGIyYTg5MDgwMDIzY2Y2MGJmZDkxMTlmZGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlkMDNiNmEzODc1N2ZlMDRiMTBlMzI3NWVmOGViMjZkNDM4NzgzN2JjNDE1NzMwM2Y4ODZjOGIyOTgxMDRhZjMifQ"
@@ -238,21 +246,49 @@
     },
     {
       "id": "claim_93cee6c0389e4a9480f970c222bdf5c2",
-      "statement": "The rules-2 report opens with a Proof section that lists claims not shown locally and then acceptance criteria in plan order. It reports latest-merge runtime receipts with final manual receipts taking precedence, names the merged revision (alias and head per repository in a workspace), and distinguishes an explicit not-shown-locally reason from no proof recorded.",
+      "statement": "The rules-2 Proof section lists not-shown-locally reasons and then one row per criterion in plan order. An explicit reason takes precedence; otherwise the table uses the last recorded merge’s receipt overlaid with saved final manual evidence, without looking up live receipts or falling back to earlier merges. Receipt rows show the merged revision, including alias and head per workspace repo; rows without a reason or receipt read no proof recorded.",
       "evidence": [
         {
-          "resource": "repo://docs/plan-format.md#L269-L281",
-          "version": "repo-lines-v1:sha256:fd86b13f3314a3340bcfd680f7a9871e7edfb902d1cceb5234b5994933aaf18c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3MDIyODllMWY5MzVjMDQ3Mzg3NzI1ZjIxNjBjZmM4YmUwZDM3NDM5YzMzMmQ1YWU4Y2VjODY1MDdiYzg5Y2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyOTMyMWNjMGVlZjMyNTViZTIzODIzN2I5N2RmZWM4YTFhZTVmNjE4MTNmY2ZmZDg2NzFjN2VjYTRlMzk0OWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ1NzhjMWM3NmVhYmMzMDAxMjJjZjcxOWYzY2NiMjI0MzIwMGQzNjcxZjU3OTg1ZjA0NjA1M2NlMDBhMzJjNzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0YzVmNjdkMGFkYjdjMjE4MzZmZTZjYjVmM2FjYWRlODY2NmFkYjM2MDM4YmMyOWU1MWRlNTZiZjFlNWFlYzUifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L12492-L12526",
+          "version": "repo-lines-v1:sha256:8e5edfb8340eac2dd21b7e2429441ded75b1811ac1ae55ceb85ab489bd0d4ea8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlMWRlMDVlZWQyMzU2YTE2ZGY4N2Q4Mjk2YjE1NGQ2MDQ1YmIyNjk0NDEwM2E4YWNkODMzN2ZjNmUyZWEzMTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwYmNiZmZlNWJjZWYxMTdkYTk3MzFkYmFjMGNhMGM2MWMyY2Y3NDU3M2NhYjI3Njc4YmY5YWU4OWJlNWE1OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAzZGJiMGNlZTA1MTg5NGIzOTBlMTZhM2M3M2ZjY2EyZTdmZGNlMzNiZmRjZmJiZjJjMGI1NzE4OTEyZDVjMTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_17fd130989084339ab24fb754ecb886d",
+      "statement": "Any contract obligation whose status is not satisfied blocks complete closure.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L12743-L12750",
+          "version": "repo-lines-v1:sha256:9de6bf2f3ba01d0d244119d19c0bd9d3fb27d9843f03db01ac5cd6d63f3871d2:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzNjN2MyNGQwN2E2MzlhZjMyMDgzYmMwZTcwZGY0MzM3YjRjNmMzN2ZiNjdmN2RmMGRhNWYyNDE3Mzc0NGNmOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTliOTY2NjhhMGJkNjc4OGZjM2UzNzJmZjFiOTUyZWQ1ZDVhNzUwNmViMjk1YWI1MzA1ODNlMDM3NWJhMjg4MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDM1MWUzNjFiODJjODg2MDhhODgwMWZiZjE0M2M4NzI0YjZkNDM4MDVhNTc5NmFkNjU5ZGJjNWIxMTY0NDE1MyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODcyMjRiYzVlNDcyMGNlNmM1MDlkNGU1N2I2NGVkM2Q5NjYyNmMyNGE4ZWJjNmE2YjZkNjgwM2U2OGIwZWNmOSJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L12223-L12254",
-          "version": "repo-lines-v1:sha256:ffe50dad20a8307a3a7447009b5c2893acda13ffed4fab9e3642d5d07931f5b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlMWRlMDVlZWQyMzU2YTE2ZGY4N2Q4Mjk2YjE1NGQ2MDQ1YmIyNjk0NDEwM2E4YWNkODMzN2ZjNmUyZWEzMTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzZTQ3MDUwNzc5MDk3ZDA4ZGY4Y2QyMTY1N2NlNGZlMjY5MTkzMWYwNTU4YWU1NWZmZmRiMjgxYWM0NTdlMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4NzZiNDE0MzE5Yjg3ZGE3YzA1ZDliZjFmMGM1Mjc0N2JhODU0NjEwNWNhZDZlMjFmNDIwNWJkZmIxMDQ2YzkifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3665-L3669",
+          "version": "repo-lines-v1:sha256:7da2a668fe61c9ee167c373b4af865d5fb54598520345f832f80157016471e0d:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzU5ZDE1MDdlYWQyN2QwMjBkNTlmYzAwYzdjOWZmODA0YTI4MWE3MTAzNGUwZTg4ZTI1ZjJhYzZkNjA5ZWFlMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5ZTEyNTQ2NDI1NTc2ZDNkZWFlOGM5YjlkYmYxMjhkNWQ2ZGRhZjVkN2ZlODU3OTM0OTI3ZGVmZmEzYjlkZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzFhMTk4MjlmOGExNjVkZmY4ZGYzMjdhYzI4YmJkZDZhYTM5M2NhZGIwOWMyNzg3NGEwNzZlOGIwNzNhNWEwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE4NTk4OTMzNDViOGMyNTVjZDRhMGIzZWNkYjZiNGVjYjQ2Y2RmNmVlMTc1MGUwNzkyMzYyNGQ2NDgxYmRjOSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6245-L6257",
+          "version": "repo-lines-v1:sha256:1e88630e7a98e8bbbf3d87711d26bcd5f24b69ca2107dd8735356d1971a6c8db:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMTRkZmNkYWFiY2FjN2QyNDBlN2UxYjliNjU2YzczYWU3OGU1Y2I1MzljMDllMWUxNDBkMTIwYzNhYzNhNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4NzBhZjgxMTNkMGJkNDkyNGYxOWFmOGU5ZDcyNWZmYzE5ZTIwMzYxMjRkYTAzOTY4ZGIwZDIxOTc3NTNhZDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllZGRhM2VlZjQxNjYyYWI3ODc2ZDgxYTc5NjMyYTc5ZGNhYjc5MDBkZTRiODVjYzkyMzVkYTY5ODAwYmQ5NTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRlYzg4NDk3ZWU0N2Y3NDYwYzZiZWNmM2QzY2ZhNzQ0NDczMGZmYzM5ZDNmZTE1YWU2MjllNzIzMmQ2ZTcwNGIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6294-L6296",
+          "version": "repo-lines-v1:sha256:12878f3f6a8f670e2bf50a3e532552206a606740cefcfc3d6c904cb42a9b34db:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2M3ZjEyOTA5ODMyZWNmN2ZlYjdmNTg5NjBjZjYwMzczMDljZWM2YzA0MzUxYTc3MWY4YmE2YThjYTA5YjEwYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjYwZDM2Y2M5NWUyOGUzMmFkM2IyZmQ3YjNhMWUzZWU3MmQ2ZTFjMTRkYjRiYTEzYWM4MzkxNTg2MDkxZmIwYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTQ2ODAxOGM5MGZjZjEyODU2ZjcxOGJiYjkyYTgwOWM2NDViMTcwZWRhZTU1OTkwZDMyOGE3ODdlMTUxYmUwNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWZjNjk4MTVkNTcxNzM0YmM1MzY2N2JmZmIwOTE0NjdmZDZhMzE3ZGQ0ZDYxMDA1NjJjNzM2MTU3ZTkwNTlmYyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_161bc5e17bcb4f25a7f285b54af303e6",
+      "statement": "Runtime completion checks qualifying receipts on the current merged target, including claims recorded in the latest merge’s runtime evidence, rather than relying on a passing merge alone.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6294-L6301",
+          "version": "repo-lines-v1:sha256:7cae3e68f251e2c853abdf0a27a20dd609d7ecc9906f383244ef262f11432703:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2M3ZjEyOTA5ODMyZWNmN2ZlYjdmNTg5NjBjZjYwMzczMDljZWM2YzA0MzUxYTc3MWY4YmE2YThjYTA5YjEwYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWZjYjZhNWEwMDI3ZjVlYjQyYjZhMzk4M2NlZDMwMTAxODQwNWI4NGViNmYzN2UyNjIzMGQxMzEzN2Y3ZTk3ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTQ2ODAxOGM5MGZjZjEyODU2ZjcxOGJiYjkyYTgwOWM2NDViMTcwZWRhZTU1OTkwZDMyOGE3ODdlMTUxYmUwNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTZjMzk2ODAwZTUwOGE0OTU0ZWVmMDVkMDMwMDJhM2Y3NjNjNjg3YzdlOGZmODBiNGFlNGU2NGFiMDM5ZTM2ZiJ9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-22T08:12:00.896Z"
+    "at": "2026-12-24T08:12:10.953Z"
   }
 }

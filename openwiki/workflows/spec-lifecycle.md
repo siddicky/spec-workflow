@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Workflow Lifecycle
+title: Spec Lifecycle and Checkpoints
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -13,6 +13,10 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
+  - id: openwiki-source-064d3bba44cc671e44ea92f2
+    resource: repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs
+  - id: openwiki-source-82616fc5bf6385eced68934e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/spec-settings.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -23,8 +27,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
   - id: openwiki-source-71911624eb5fa76ce81f9b92
     resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
-  - id: openwiki-source-9f5e78eea8f3cc60012380f9
-    resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
   - id: openwiki-source-8d53f459267d98c4950a03cd
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
   - id: openwiki-source-cbb86eef78984002a0315209
@@ -51,7 +53,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -70,9 +72,7 @@ generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
 
 ```mermaid
 flowchart TD
-    Target["Resolve target and repo scope"] -->|Another author's PR to review| PRReview["Separate PR review brief and Go"]
-    PRReview -->|Follow-up fix idea| Target
-    Target --> Options["Ask about options or log auto flags"]
+    Target["Resolve target and repo scope"] --> Options["Ask about options or log auto flags"]
     Options -->|Problem and operator Go| Trace["0 · Optional deep dive"]
     Options -->|Idea and operator Go| Interview["1 · Interview"]
     Options -->|Existing artifacts| Resume["Read artifacts and live tracker"]
@@ -102,7 +102,7 @@ flowchart TD
     Brief -->|Complete and operator Go on selected issues| Guard["4 · Optional guard"]
     Guard -->|Failure and operator Go on fix| Trace
 ```
-*Spec-flow routes from persisted state, separates stage Go from artifact approval, and offers environment setup and PR review outside the numbered lifecycle.*
+*Spec-flow routes from persisted state, separates stage Go from artifact approval, and offers a guard only after a complete build.*
 
 ## Find the next stage and ask for Go
 
@@ -114,7 +114,7 @@ Read the artifacts and each run's own tracker before acting, including after a s
 
 - **Trace without a spec:** resume `spec-deep-dive --resume <trace path>` at the first `pending` section, or go straight to its interview if the trace is finished. **DRAFT spec:** resume `spec-interview --resume <spec path>` to revise it in place; a fresh interview does not overwrite it.
 - **Approved spec without a plan:** start planning. **DRAFT plan with an open review:** resume `spec-ralplan --resume <run_id>` using `next_action` and the saved mode, lanes, and cycle settings. If the run is closed, read its syntheses and brief the residue before offering a restart with `carry_from=<run_id>` to retain findings, dispositions, and attestations. An unrelated open review blocks only within the same review base directory; do not close it without permission.
-- **Approved plan:** build, carrying any recorded override and residue. An open build for the same plan resumes via `create_impl_run`. When it returns `resumed: true`, use live `impl_status` and its `next` actions rather than replaying commands. Reconcile any resume note with the live state and current attempt IDs before launching or recording work. If a dispatcher holds the live lock, don't launch another worker. A closed run and report lead to the final build brief; `wave_cap` and `aborted` do not qualify for a guard. See [Recovery](../operations/recovery.md) for inspecting stalled runs.
+- **Approved plan:** build, carrying any recorded override and residue. An open build for the same plan resumes via `create_impl_run`. When it returns `resumed: true`, use live `impl_status` and its `next` actions rather than replaying commands. Reconcile any resume note with the live state and current attempt IDs before launching or recording work. Check `<output_dir>/dispatch.lock` before changing the run. If a dispatcher is live, leave it in control: inspect status, or pause or change the hold policy at the operator’s request. To take over, get the operator’s authorization, stop the dispatcher and wait for the lock to clear before unpausing and driving the tracker actions. A closed run and report lead to the final build brief; `wave_cap` and `aborted` do not qualify for a guard. See [Recovery](../operations/recovery.md) for inspecting stalled runs.
 - **Known issue marked `hit` or `fixing in`:** route a `hit` without a fix spec to stage 0; for `fixing in <slug>`, derive the next action from the fix spec's own artifacts.
 
 For a build run ID, `next_action` returns `kind: implement` with the same `next`, `next_actions`, and `completion_blockers` as `impl_status`. Use `impl_status` for the full board; the review run’s `next_action` still follows the review cycle.
@@ -131,9 +131,9 @@ In Codex, use read-only explorer agents for deep dive when available. Otherwise,
 
 ### Readiness checks
 
-Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
+Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. The build skill also checks `plan_adherence`, `hold_policy` when set or saved, `hold_timeout` for `ask_timeout` and `always_back`, and `executor_high` when the high-tier model is configured. Require `server_version` of at least 1.29.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
-For stages 2 and 3, show whether effort routing is off, shadow, or live. When enabled, show the provider/model effort menu, ceiling, and review floor. Routing adjusts effort per turn, not the configured provider or model. Use `spec-settings.mjs show` unless the operator supplied a run override. The build brief also names the configured browser and visual verification provider and model.
+For stages 2 and 3, show whether effort routing is off, shadow, or live. When enabled, show the provider/model effort menu, ceiling, and review floor. Routing adjusts effort per turn without changing the configured provider or model, except that a build executor routed to the high tier in live mode uses `executor_high_model` when configured. The build brief shows the executor model and effort and whether the high-tier override will be used. Use `spec-settings.mjs show` unless the operator supplied a run override. The build brief also names the configured browser and visual verification provider and model.
 
 The stage 3 brief also identifies test-edit review coverage. If the preview reports TypeSafe unavailable, deterministic heuristics still check test edits; that's an open item, not a blocker. If the preview and tracker disagree, the setting returned by `create_impl_run` is authoritative. The brief shows whether reproduction handoff is enabled and how many consecutive rejections trigger a replan. It asks separately, alongside build Go, whether to allow unattended execution (default **No**); **Yes** authorizes dispatcher continuation and paid headless decisions. A resume keeps the saved unattended setting unless the operator asks to change it.
 
@@ -143,7 +143,7 @@ Resolve auto once per invocation: `--auto` forces on, `--no-auto` forces off eve
 
 After spec approval, auto mode still prints the full brief and, at build handoff, the preview. It logs `[auto] Selected recommended: Go` for an unblocked planning or build handoff, except when HELD-gate residue calls for **Patch plan first**. If a missing or unapproved recipe is the sole blocker, it can log **Create the recipe**, invoke `spec-environment --auto` with the plan, and recheck build readiness after trial and approval. Auto can also select **Write it** inside that skill, approve a plan with an OPEN gate (the status line records auto approval), and defer eligible edge findings as known issues. The tracker persists the auto setting for audit; it does not relax review gates.
 
-**Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, or optional guards. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, the wave cap, or two headless sessions in a row that leave the same decision pending.
+**Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, held contract changes, operator answers to plan holds, or optional guards. A separately selected timed hold policy can send work back after the timeout; this is not an auto approval. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, a plan hold under `ask`, the wave cap, or a close other than `complete`. It pauses the run and stops if two headless sessions in a row leave the same decision pending.
 
 The [auto-mode tests](../../plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs) cover flag precedence and forwarding, capability checks, and tracker audit persistence. They also verify that enabling auto does not open a HELD gate or satisfy a blank `user_decision`.
 
@@ -153,7 +153,16 @@ With the default `hold_policy: ask`, a build attestation that reports `PLAN: DEV
 
 Use the live tracker’s `answer_plan_hold` action only after the operator chooses: `back_to_plan` sends the work back with plan guidance (or returns it at the iteration cap), `accept_deviation` records the exception and applies the held verdict, and `return_task` returns the work to routing. Record the operator’s reason and decision reference. Answering does not unpause a paused run; follow the tracker’s separate `unpause_impl_run` action. The final report includes the hold decisions. A build plan hold is distinct from a HELD plan-review gate before build creation.
 
-`auto_policy` is a separate operator-selected build setting, not a consequence of `--auto` or `--unattended`. Show the saved run policy when resuming. Under `auto_policy`, the tracker sends the work back while iterations remain. At the cap it accepts only a clean `FAILS-CLOSED` deviation, otherwise returning the task. Either terminal decision is recorded for the known-issues file; the dispatcher does not stop for the hold.
+The build brief shows the **Plan holds** policy and any timeout. For a new build, use the operator’s `--hold-policy` choice, otherwise the saved policy from `spec-settings.mjs args --stage build`, otherwise `ask`. Neither `--auto` nor `--unattended` selects a hold policy. A resumed build keeps the policy stored on the run; changing the flag or saved default does not change it. Only an explicit operator decision can change an open run with `set_hold_policy`, which logs who changed it and why.
+
+| Policy | How the hold is resolved |
+|---|---|
+| `ask` | Wait for the operator. The unattended dispatcher pauses and exits without a headless decision. |
+| `ask_timeout` or `ask_timeout:<seconds>` | Give the operator 15 seconds by default, or the configured duration. An attended session asks in text rather than opening a blocking question form. With no answer, the session or dispatcher calls `answer_plan_hold` with `timed_out: true`; the tracker verifies the time and sends the lane back to the plan (or returns the task at the cap). This is a policy outcome, not operator approval. |
+| `auto_policy` | The tracker sends work back while iterations remain. At the cap it accepts only a clean `FAILS-CLOSED` deviation and closes the task with remaining findings as notes; otherwise it returns the task. Either terminal decision is filed as a known issue. |
+| `always_back` | The tracker sends work back while iterations remain and returns the task at the cap, recording that outcome as a known issue. It never accepts a deviation or asks the operator. |
+
+The two immediate tracker policies do not leave a lane held. Switching to either applies its rules to existing holds. Switching to `ask_timeout` can lift a plan-hold pause so the timed procedure can run; unrelated pauses are not cleared by a policy change.
 
 ## Establish the cause, then approve the change
 

@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -73,7 +73,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -118,11 +118,11 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.39.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.39.0**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+**Expect `server_version: "1.42.1"` from the tracker bundled in this checkout.** Verify the live response rather than relying on the tracker version in the marketplace description. The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.42.1**. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
-For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing required capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing. `spec-ralph` checks effort routing, visual routing, auto auditing, acceptance contracts, and `plan_adherence`; it also requires `hold_policy` support when that setting is supplied or saved. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
+For plan review and builds through Spec Flow, also check for `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing required capability blocks the stage even if the version looks right. Direct `spec-ralplan` checks effort routing and auto auditing. `spec-ralph` checks effort routing, visual routing, auto auditing, acceptance contracts, and `plan_adherence`. It also requires `hold_policy` when a policy is supplied or saved, `hold_timeout` for `ask_timeout` or `always_back`, and `executor_high` when a high-tier executor model is supplied or saved. For builds that run Vitest files as runtime checks, also look for `strict_structured_checks`: without it, stop before creating the build, even if the version matches. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
 If the tool is missing, confirm the plugin is enabled and check for launcher errors. In Claude Code, `claude mcp list` should show `plugin:spec-workflow:review-tracker` connected; `--strict-mcp-config` or a project override can hide the bundled tools. In Codex, check `/mcp` or `codex mcp list` for `review-tracker` and `orbstack`. If startup fails, check Node 22+ and remove or disable any duplicate standalone registration.
 

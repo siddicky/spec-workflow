@@ -5,7 +5,7 @@ description: How workspace scope controls repo claims, recipe approval and prefl
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -65,7 +65,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 A workspace build has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
@@ -82,9 +82,9 @@ Run the read-only [workspace probe](../../plugins/spec-workflow/skills/spec-flow
 | Plan review | Repo-scoped review state | `<workspace>/.spec-ralph/reviews/<slug>/review-run/` in the standard workflow; registered under `reviews` in `state.json` |
 | Implementation tracker, report and worktrees | `<repo>/.spec-ralph/`; current single-repo lane, wave and gate output is under `<repo>/.spec-ralph/<run8>/` | All build artifacts under `<workspace>/.spec-ralph/runs/<run8>/`; `<workspace>/.spec-ralph/state.json` indexes the runs and claims |
 
-Use `/spec-ralph <plan> --workspace <root>` for a workspace plan. The skill can discover the root above the plan when the flag is omitted; the tracker requires exactly one of `workspace` (the marked root itself) and `repo`. `## Repos` is required for the former and refused for the latter. The tracker refuses `light: true` for workspace builds; this is separate from the review scope a wave gate may select later. See [Plan Review](plan-review.md) for the preceding stage.
+Use `/spec-ralph <plan> --workspace <root>` for a workspace plan. The skill can discover the root above the plan when the flag is omitted; the tracker requires exactly one of `workspace` (the marked root itself) and `repo`. `## Repos` is required for the former and refused for the latter. The tracker refuses `light: true` for workspace builds; this is separate from the review scope a wave gate may select later. See [Plan Review](plan-review.md) for the preceding stage. In `spec-flow`, auto mode still prints the full checkpoint brief and build preview. It selects **Go** only when there are no blockers and `Patch plan first` was not triggered by a `HELD` gate. Auto-Go does not opt into unattended dispatch unless `--unattended` was explicitly supplied.
 
-Before creation, `spec-ralph` reads `server_version` and `capabilities` from `list_runs`. It stops if the version is missing or below `1.29.0`, or if any of `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `plan_adherence`, or `acceptance_contracts` is missing. If a hold policy is set or saved, `hold_policy` is also required. New builds pass `plan_adherence: true` and must echo it before routing; resumed builds retain their saved value. For structured Vitest runtime checks, it also requires `strict_structured_checks` so the tracker enforces per-file results and any named pins. The skill passes `min_server_version: "1.29.0"` as a second guard. If the running tracker is stale, start a new CLI session after reinstalling the plugin; reinstalling alone does not replace the running server.
+Before creation, `spec-ralph` reads `server_version` and `capabilities` from `list_runs`. It stops if the version is missing or below `1.29.0`, or if any of `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `plan_adherence`, or `acceptance_contracts` is missing. If a hold policy is set or saved, `hold_policy` is also required; `ask_timeout` and `always_back` additionally require `hold_timeout`. A configured `executor_high_model` requires `executor_high`. New builds pass `plan_adherence: true` and must echo it before routing; resumed builds retain their saved value. For structured Vitest runtime checks, it also requires `strict_structured_checks` so the tracker enforces per-file results and any named pins. The skill passes `min_server_version: "1.29.0"` as a second guard. If the running tracker is stale, start a new CLI session after reinstalling the plugin; reinstalling alone does not replace the running server.
 
 ## Give work and checks explicit homes
 
@@ -130,7 +130,7 @@ flowchart TD
     ROUTE --> WEB["Web lanes and local checks"]
     API --> READY{"All wave lanes terminal?"}
     WEB --> READY
-    READY -->|Plan hold| DECISION["Wait for the operator to answer"]
+    READY -->|Plan hold| DECISION["Resolve the hold under the run's hold policy"]
     DECISION --> READY
     READY -->|Yes| APIM["API integration worktree"]
     READY -->|Yes| WEBM["Web integration worktree"]
@@ -176,7 +176,7 @@ sequenceDiagram
 ```
 *Figure: The workspace index reserves aliases and summarizes progress; the per-run tracker records the wave's actual repo heads.*
 
-A lane held for a plan decision is not terminal, so one held lane blocks the shared wave merge even when every other repo's lanes are done. Follow `impl_status.next`: the operator must answer with `answer_plan_hold`; auto mode cannot answer it. See [Plan holds in Build Waves](build-waves.md#plan-holds-a-passing-check-does-not-approve-a-design-change).
+A lane held for a plan decision is not terminal, so one held lane blocks the shared wave merge even when every other repo's lanes are done. Under the default `ask` policy, follow `impl_status.next`: the operator answers with `answer_plan_hold`, even in auto mode. Under `ask_timeout`, an unanswered prompt returns the task to the plan after the timeout. With `always_back` or `auto_policy`, the tracker applies the configured rule without waiting for an operator. See [Plan holds in Build Waves](build-waves.md#plan-holds-a-passing-check-does-not-approve-a-design-change).
 
 When lanes are terminal, [`assign_wave_merge`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8923-L9020) writes one manifest with **every selected repo**, even those without a lane in the wave. The worker prepares `worktrees/_merge/<relative-repo-directory>`, captures the initial Verification baseline when needed, merges eligible lanes in each repo, then runs setup and checks. Checks run in their designated worktrees with `SPEC_RALPH_WS` set to `_merge`. After setup, the worker runs Verification, merge checks, local checks, assumption checks, and activated Verification in that order. Only the regular Verification list uses the configured check concurrency; the other groups run serially. A conflicting lane is aborted and recorded without stopping the other merges; a failed post-merge setup instead restores **all** integration refs to their pre-merge heads and leaves verification unrun.
 
@@ -222,7 +222,7 @@ For a lane runtime deployment, the target uses that lane's worktree plus sibling
 
 **Claims last until close, not until a wave finishes.** Workspace claims are reserved under `state.json.lock` before tracker creation; the index is replaced by rename. Overlapping workspace plans are refused by alias, while disjoint plans can run together. Workspace starts also check for open single-repo trackers in the selected checkouts; single-repo starts under a workspace check live claims by checkout path. A missing tracker gets a five-minute window for in-progress creation. Closed trackers or claims with a tracker still missing after the window are treated as stale on a live-claim check. The close path records final heads, writes the report and saves the closed tracker before refreshing the index to release claims. It does not push. If the refresh fails, the next live-claim check treats claims for the closed tracker as stale. Released claims do not remove old worktrees, which can still block a new run of the same plan. Inspect worktrees before removing them.
 
-`<workspace>/.spec-ralph/state.json` is a discovery index, not the authority for a run's outcome. The authoritative state is `<workspace>/.spec-ralph/runs/<run8>/tracker.json`; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. For concurrent builds, use the probe to list run IDs, then call `impl_status` for the specific run; workspace status exposes `repos` keyed by alias with each integration branch and head, rather than a single integration head. If the index and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
+`<workspace>/.spec-ralph/state.json` is a discovery index, not the authority for a run's outcome. The authoritative state is `<workspace>/.spec-ralph/runs/<run8>/tracker.json`; the workspace index is refreshed at creation, resume, recorded merge and close, and an index write failure doesn't invalidate the tracker. Don't edit the index to free a repo. For concurrent builds, use the probe to list run IDs, then call `impl_status` for the specific run. Workspace status exposes `repos` keyed by alias with each integration branch and head, rather than a single integration head. Read `next` for human guidance and `next_actions` for structured tool calls with arguments and a `mechanical` flag. A bare wait has no corresponding action. An authorized dispatcher can issue mechanical actions without a live session; authorization does not make gates, remote holds, or other decisions mechanical. If the index and tracker disagree, inspect the tracker and use the run tools; same-plan resume checks the plan hash and can restore a missing entry in the separate tracker-server run index. [Orca](../integrations/orca-panel.md) uses the workspace index to find the newest build tracker for a slug. See [Tracker Runtime](../architecture/tracker-runtime.md) for the server index and tracker boundary.
 
 Workspace and single-repo runs under the same tracker state directory share a separate, locked `ports.json`. Each reservation is a ten-port block; `$SPEC_RALPH_PORT` is its first port. An open tracker retains the reservation while the lane is running, checking, attesting, or interrupted. The allocator normally probes only the starting port, not every port in the block. If probing is disabled or fails, the registry alone decides. If allocation fails, the lane falls back to per-run numbering, which can collide; inspect the run event and the listener before retrying.
 

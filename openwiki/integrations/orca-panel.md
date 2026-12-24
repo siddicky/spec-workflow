@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 # Orca Pipeline Panel
@@ -136,6 +136,8 @@ For a new build, the handoff leads to a separate set of checks in [`spec-ralph`]
 When the panel projects a finished build, it shows `Build finished: <outcome>` with no next command or Go. An earlier routing rule, such as a `hit` known issue, can still take priority. The build details and close notification are not the workflow’s final brief. For a contracted spec, that brief also separates tracker-run checks, reviewer judgment, and bounded-model evidence, and calls out unverified assumptions, what is outside verification scope, and what was not established. The board’s recorded gate and outcome are not a substitute for that evidence breakdown.
 
 In Claude Code, `spec-flow` rechecks that the build’s repo claims are gone and reports the outcome, integration branch and recent log for each affected repo, report path, QA receipts, and remaining issues such as plan defects or waived acceptance checks. It includes review streaks and time waiting when the report has them. For a multi-repo build, it explains that the branches belong together and should be merged in dependency order. Merging, pushing, and opening a PR are the operator’s steps. The final brief also includes a **Self-test** list for the plan’s `## Receipts` and affected real-app flows: where to run each check, what access it needs, and its result and evidence. The brief says to keep the PR in draft until every receipt has passed or is explicitly accounted for as not runnable, with a reason. A finished card is not a PR-readiness signal.
+
+For a complete build that changed a user-facing flow, the final brief also names which credited verification-map features QA ran, includes their execution records, and identifies uncovered flows. Claude Code can offer `spec-environment --verification` to add coverage or `--verification --maintain` after `procedure_drift`. These are separate operator-approved follow-ups, not Orca actions or shipping requirements.
 
 After a build closes `complete`, the skill lists open known issues as deferred edge cases and offers optional stage 4 (`spec-guard`) for issues the operator chooses. Guard has its own Go checkpoint and is not a condition of shipping. Orca has no Guard indicator, does not project progress from guard artifacts, and offers no Guard action.
 

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Gated Build Waves
+title: Build Waves and Implementation Gates
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -19,6 +19,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs
   - id: openwiki-source-e579b167d76480c324eee9e3
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
+  - id: openwiki-source-60ec10e67190850ac680457d
+    resource: repo://plugins/spec-workflow/review-tracker/server/hold-policy.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
@@ -45,8 +47,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
-  - id: openwiki-source-c311ea5f4070503059d8dd70
-    resource: repo://plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs
   - id: openwiki-source-456b18831a25ae38ec5538c7
     resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-dc9c72142bc28d2561905450
@@ -69,6 +69,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
   - id: openwiki-source-1efaa2124c0c110733dbfd72
     resource: repo://plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs
+  - id: openwiki-source-af3a6500a69beca58fc1a288
+    resource: repo://plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs
   - id: openwiki-source-6ac6b579ec2963027007b41d
     resource: repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs
   - id: openwiki-source-b1eecab8ba5414fcec62697f
@@ -83,7 +85,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -136,16 +138,23 @@ sequenceDiagram
                     O->>T: Record replacement attestation
                 end
                 opt Plan deviation or second missing PLAN line
-                    alt Default ask policy
-                        T-->>O: Hold lane and keep task active
-                        O->>T: Record operator's answer_plan_hold
-                    else Operator-selected auto_policy
-                        T-->>O: Return recorded policy decision and next action
+                    alt ask
+                        T-->>O: Hold lane for the operator
+                        O->>T: Record operator answer
+                    else ask_timeout
+                        T-->>O: Hold lane and give timed wait
+                        O->>T: Record answer or timeout back to plan
+                    else auto_policy
+                        T-->>O: Retry or accept or return by rule
+                    else always_back
+                        T-->>O: Retry or return without accepting
                     end
                 end
             end
         end
+        Note over T,L: Task handover transfers kept tests, not execution credit
         O->>T: Assign wave merge
+        Note over T,M: Snapshot required reproductions as strict checks
         O->>M: Merge eligible branches and run checks
         M-->>O: Merged revision and check results
         O->>T: Record merge and collect applicable proof
@@ -160,6 +169,10 @@ sequenceDiagram
             O->>T: Record replacement merge evidence
         end
         Note over O,T: Equivalent remaining check failures may share a repair
+        opt Obsolete adopted check blocked merge
+            O->>T: Submit original-base defect and merged fix receipts
+            O->>T: Replace finding check and retry verification
+        end
         O->>T: Open wave gate on merged revision
         alt Fix-only scope lock
             O->>G: Verify carried fixes and fix-diff regressions
@@ -220,7 +233,7 @@ Spec Ralph requests `plan_adherence: true` for fresh builds. Before creation it 
 
 The attester compares the diff with the approved step's design and pin values. Before `ATTEST`, it writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>`. The recorder uses the last matching PLAN line outside reproduction test bodies. The first omission requests re-attestation on the same head without accepting the verdict. With the default `hold_policy: ask`, a second omission or a deviation holds the lane even after `FIXED`: the task stays active, the wave cannot merge or complete, and the recorder defers verdict-driven closure and regression-check promotion. The hold records the head, reason, stance, and transition that would otherwise have happened. Iteration, re-attestation, reset and task resolution cannot bypass it. Unflagged runs do not require or act on PLAN lines. See the [hold tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs).
 
-Ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer`, their words as `reason`, and a `decision_ref` identifying where they gave the answer:
+For a manual answer, ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer`, their words as `reason`, and a `decision_ref` identifying where they gave the answer:
 
 | Answer | Result |
 |---|---|
@@ -230,7 +243,16 @@ Ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer
 
 With the default `hold_policy: ask`, `answer_plan_hold` refuses `auto: true`, and unattended dispatch pauses and stops. A manual answer on a paused run does not unpause it; use `unpause_impl_run` afterward.
 
-The operator can instead select `hold_policy: auto_policy`, independently of `--auto`. The tracker answers inside `record_lane_attest` and returns `plan_hold_answer`: with iterations left, it sends the lane back to the plan; at the cap, a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers closes the task even on an adverse verdict. Otherwise it returns the task to routing. Both cap outcomes record a `PH-n` known issue. Decisions appear in lane history, task notes, the report's **Plan holds** section and the close result's `plan_holds`. See the [answer tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs).
+The operator selects the hold policy independently of `--auto`, via `--hold-policy` or saved build settings. Resume keeps the stored policy; use `set_hold_policy` to change it on an open build.
+
+| Policy | Who answers and what happens |
+|---|---|
+| `ask` (default) | Wait for the operator without a deadline. |
+| `ask_timeout` | Show the operator the hold and use the returned wait command. If nobody answers, call `answer_plan_hold` with `run_id`, `lane_id`, and `timed_out: true` only. The tracker verifies the deadline and takes `back_to_plan`; it refuses an early timeout or a timeout while paused. Use `ask_timeout:<seconds>` to override the 15-second default (whole seconds, 5–3600). |
+| `auto_policy` | `record_lane_attest` answers immediately: back to plan with iterations left; at the cap, accept and close on a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers, otherwise return to routing. Both cap outcomes record a `PH-n` known issue. |
+| `always_back` | `record_lane_attest` answers immediately: back to plan with iterations left, otherwise return to routing and record a `PH-n` known issue. Never accepts a deviation. |
+
+Changing to `auto_policy` or `always_back` also answers existing holds. Changing to either of those or to `ask_timeout` can lift a pause taken for a plan hold; unrelated pauses stay in place. Decisions appear in lane history, task notes, the report's **Plan holds** section and the close result's `plan_holds`. See the [hold-policy definitions](../../plugins/spec-workflow/review-tracker/server/hold-policy.mjs) and [answer tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs).
 
 ## From a review finding to a regression check
 
@@ -282,9 +304,19 @@ A wave qualifies for the scope lock only if **every routed or merged task** is a
 
 The locked reviewer checks carried fixes and regressions in the fix diff. New MAJOR reports must identify their diff scope; new MAJOR coverage and outside-diff reports are refused except for Stakes or gate defects. Carried findings, in-diff regressions, CRITICAL findings, Stakes and gate defects can still block, subject to the EDGE Stakes exception above. Pure test hardening on a monotonic gate is non-blocking: for example, suggesting another assertion for an already passing and non-vacuous invoice total test does not open a new repair task when there is no demonstrated product or gate defect. Leave findings listed in `gate_status.capped_non_blocking` alone: `record_wave_gate` settles them under `capped_settled`, without adjudication or a new task. See [fix-lock tests](../../plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs).
 
+### Replace an obsolete adopted finding check
+
+Use `replace_finding_check` when the check no longer measures the adopted finding, not to waive it. Pass the build `run_id`, owning `task_id`, `finding_id`, current `expected_revision`, operator `reason` and `decision_ref`, and the `baseline_receipt` and `fixed_receipt` IDs. The tracker looks for receipts in the gate run and then the build.
+
+- **After the gate settles:** show the defect on its original adoption source and a different observation on the current merged source. Alternatively, show the defect on the original base and the fix on the current merged source.
+- **Before landing:** use the original-base baseline and a verified fix receipt on the last recorded head of the owning task’s latest lane. The owner’s executor and attester must be idle. An assigned but unrecorded merge blocks a swap.
+- **After a failed merge, before its gate opens:** use the original-base baseline and current merged-source fix receipt only if this finding’s own non-deferred check failed in that recorded merge. Follow the tracker’s `retry_wave_verification` action when offered; the swap does not retroactively pass the merge.
+
+For the original-base route, use `start_deployment` with the **build run ID** and `base_sha`: the run base is allowed, and `task_id` also allows the base of a wave in which that task had a lane. Base deployments use detached worktrees, not the lane or integration checkout; stop them after collecting proof. Both receipts must be verified, use the same claim, service, argv and environment, and assert different exact lines for defect and fix. Rules 2 requires the pinned approved environment. The swap updates the runtime definition, local and regression checks, and any existing merge check (or adds one for a done task). See the [original-base replacement tests](../../plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs).
+
 ### Attest a landed finding with merge evidence
 
-**Deploy the right snapshot.** If `start_deployment` on the gate run says its review snapshot differs from the current merged wave, check the suggested `next_action`. If the newest wave has not merged, deploy a lane with the **build** run ID and `lane_id`; for gate review, record the merge first. If the wave has merged but its gate has not opened, call `open_wave_gate` with the build run ID to advance the gate snapshot, then retry deployment on the gate run. If the snapshot still differs and you need only the merged worktree, deploy it with the build run ID and no `lane_id`. Those build deployments do not advance the review cycle. See the [stale gate deployment test](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
+**Deploy the right snapshot.** If `start_deployment` on the gate run says its review snapshot differs from the current merged wave, check the suggested `next_action`. If the newest wave has not merged, deploy a lane with the **build** run ID and `lane_id`; for gate review, record the merge first. If the wave has merged successfully but its gate has not opened, call `open_wave_gate` with the build run ID to advance the gate snapshot, then retry deployment on the gate run. If the recorded merge failed, use the build run ID to collect replacement evidence on the merged head or original base before retrying verification. If the snapshot still differs and you need only the merged worktree, deploy it with the build run ID and no `lane_id`. Those build deployments do not advance the review cycle. See the [stale gate deployment test](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
 
 `startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command on the gate run and observing a different line. These are separate paths: build replay reruns a check that demonstrates the fix, while gate replay must show that the original defect observation no longer holds. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source. For example, if `F-012` concerns a rounding error in an invoice total, the independent reviewer can cite the merge's `runtime_evidence["F-012"]` for the rounding check. A receipt for another invoice claim, a lane receipt, or a check run after the merge record was written does not substitute for it. If the baseline was itself taken on the fixed source, replay on that source cannot demonstrate a change. The refusal identifies the same-source baseline and, if available, names the merge-recorded finding receipt to cite instead. See the [carried-finding regression test](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs). If an earlier fix landed without the required receipt, the skill asks for an explicit operator ruling via `accept_fix`, not a fabricated attestation.
 
@@ -292,7 +324,7 @@ The locked reviewer checks carried fixes and regressions in the fix diff. New MA
 
 See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6069-L6140) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6245) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

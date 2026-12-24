@@ -5,7 +5,7 @@ description: How acceptance clauses become revision-bound build obligations and 
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -27,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs
   - id: openwiki-source-6a14de18ad39e16e617b740f
     resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 # Acceptance Contracts, Evidence Ledger, and Reference Oracles
@@ -64,15 +64,17 @@ A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spe
 
 The [obligation ledger](../../plugins/spec-workflow/review-tracker/server/obligations.mjs) distinguishes tracker-run checks and receipts from accepted reviewer attestations. When review evidence is tracked by landing revision, an accepted attestation remains pending until its lane lands. Receipt and reference-oracle evidence count only at the head where they were taken.
 
-For evidence eligible to carry, the tracker compares the obligation's dependency set with the changed paths of subsequent final wave merges. A dependency ending in `/` covers paths below that directory; other entries match exact paths. A matching change invalidates the evidence. Carry also fails closed if the originating head is not a recorded final merge, the dependency set is empty, a later final merge lacks changed paths, or the current head is not the last final merge head.
+Passing ordinary tracker-run checks and landed reviewer judgments can carry. For that evidence, the tracker compares the obligation's dependency set with the changed paths of subsequent final wave merges. A dependency ending in `/` covers paths below that directory; other entries match exact paths. A matching change invalidates the evidence. Carry also fails closed if the originating head is not a recorded final merge, the dependency set is empty, a later final merge lacks changed paths, or the current head is not the last final merge head.
 
 ## Close the build and interpret the report
 
-A hold or a violated linked assumption blocks an obligation even when check evidence is present. Before requesting `close_impl_run` with `outcome: complete`, consult `impl_status` for completion blockers. A failing merge can leave clauses violated and prevent completion; a passing repair wave can clear the blocker. The outstanding-contract hint is diagnostic, not itself a runnable next action. See the [completion tests](../../plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs#L104-L147) and [Build Waves](build-waves.md).
+A hold or a violated linked assumption blocks an obligation even when check evidence is present. Before requesting `close_impl_run` with `outcome: complete`, consult `impl_status.contract_obligations`: [any status other than `satisfied`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3665-L3669) blocks completion. A failing merge can leave clauses violated and prevent completion; a passing repair wave can clear the blocker. The outstanding-contract hint is diagnostic, not itself a runnable next action. See the [completion tests](../../plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs#L104-L147) and [Build Waves](build-waves.md).
 
-For a runtime build, the [plan format](../../docs/plan-format.md#L267-L281) distinguishes claims with automatic checks or manual procedures from claims with an operator-supplied `unprovable` reason. Completion requires a receipt for each claim with a check or manual procedure; a reason explains why a claim is not shown locally and does not count as evidence.
+For a runtime build, the [plan format](../../docs/plan-format.md#L267-L281) distinguishes claims with automatic checks or manual procedures from claims with an operator-supplied `unprovable` reason. Completion requires qualifying receipts on the current merged target, not just a passing merge. The [close-time checks](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6294-L6301) also recheck claims recorded in the latest merge’s runtime evidence. An `unprovable` reason explains why a claim is not shown locally and does not count as evidence.
 
-- **Proof** is the criterion-level view in a rules-2 report. The [tracker](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12223-L12254) lists reasons for claims not shown locally, then lists acceptance criteria in plan order. Each row shows the receipt from the latest merge, with final manual receipts taking precedence, and the merged revision (repository aliases and heads in a workspace). Without a receipt, the row says `not shown locally` if there is a reason, or `no proof recorded` otherwise.
+- **Proof** is the criterion-level view in a rules-2 report. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12492-L12526) lists claims not shown locally and their reasons, then shows one row per acceptance criterion in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. It does not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (each repository alias and head in a workspace). If there is neither a reason nor a recorded receipt, the row says `no proof recorded`.
 - **Evidence by class** is the clause-level view. The [evidence report](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs) separates satisfied machine obligations from satisfied reviewer judgments; other obligations go under **Not established** with their status and reason. Unverified environmental assumptions are listed separately. Waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show the case count, seed, and a reference digest prefix: evidence about a finite run, not a general proof.
+
+Read the two sections together: a Proof receipt records local evidence for the criterion, but does not establish every clause. Conversely, a clause can remain satisfied through carried evidence without producing a new Proof receipt.
 
 Model conformance is separate from build acceptance. See [Property Guards](property-guards.md) for bounded modeling; spec-guard evidence is not included in the build report's bounded-model bucket.

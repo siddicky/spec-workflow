@@ -5,7 +5,7 @@ description: Review someone else's pull request with read-only lanes pinned to t
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -74,6 +74,7 @@ sequenceDiagram
         end
         T-->>S: Return readiness or report startup refusal or failure
         opt Deployment ready
+            Note over S,T: PR receipts bind to this run and its pinned source, not to build replay history
             Note over S,T: Claim checks use a deployment owned by this run
             S->>T: run_claim_check under each runnable claim ID
             T->>D: Execute checks in the deployed service
@@ -148,6 +149,8 @@ In a runtime run, mapping a report as new or duplicate in `reconcile_review` is 
 `create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, excluding paths such as `.git`, `.spec-ralph`, and `review-run`. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the live fingerprint when accepting a receipt as evidence. A receipt may still be listed in deployment history after the source drifts, but it cannot substantiate a finding on the changed source. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts. For a workspace-linked checkout, a registered submodule selected for the baseline must be initialized in the detached checkout itself; the tracker does not borrow the main checkout's submodule files.
 
 `start_deployment` resolves the review target and chooses the Compose model separately from the source copy. An independent PR review uses its saved review baseline. A wave gate, by contrast, is a `gate` skeleton run linked to an implementation run by `gate_for`: its snapshot must match the current merged wave, it deploys the build’s integration target, and for a strict parent build it uses that build’s approved environment and pinned recipe hash. Only the linked gate can use a parent-build finding receipt as fix evidence: the receipt must be recorded for that finding by a wave merge, be `verified`, and match the source the gate is reviewing. That exception does not let an independent PR review borrow build proof.
+
+**PR receipts are not implementation replay seeds.** A standalone PR receipt documents a check on that review’s pinned source. For an implementation claim with neither an automatic nor a manual check definition, the tracker can instead replay a qualifying verified, non-reproduction receipt that the build recorded as proof in lane iteration history or a wave merge. Strict builds also require the approved environment hash to match. Replay runs the check on the new target and issues a fresh receipt with `replayed_from`; it does not carry the old verdict forward. A PR check does not enter that build proof history just because it is verified or cited in a draft.
 
 The operator’s Go authorizes the deployment described in the brief. It does not approve an environment recipe: the tracker separately looks up existing recipe approval at startup, and the review does not change that approval. Recipe approval selects the Compose model; it does not make the PR code trusted.
 

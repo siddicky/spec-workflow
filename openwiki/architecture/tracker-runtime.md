@@ -5,7 +5,7 @@ description: How spec-workflow dispatches MCP calls, persists authoritative revi
 tags: [spec-workflow, mcp, run-state, orbstack, verification]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
@@ -55,7 +55,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/schema.test.mjs
   - id: openwiki-source-4f95244861e5dcefb10aceb8
     resource: repo://plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 # Review Tracker Runtime
@@ -66,7 +66,7 @@ The tracker owns workflow state; OrbStack supplies execution evidence. A lane re
 
 The [Claude plugin configuration](../../plugins/spec-workflow/.mcp.json) and [Codex plugin configuration](../../plugins/spec-workflow/codex.mcp.json) start `review-tracker` and `orbstack` through the [same shell launcher](../../plugins/spec-workflow/review-tracker/bin/review-tracker.sh). It requires Node 22 or later (`REVIEW_TRACKER_NODE` can name the binary), exports `REVIEW_TRACKER_STATE_DIR`, and replaces itself with the Node server. The packaged default is `${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker`, outside the replaceable plugin installation.
 
-In [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs), review handlers define the base registry, `registerImplTools` adds build handlers using shared tracker helpers, and `registerDeploymentTools` connects the deployment tools to the run/target resolver and evidence store. The normal endpoint exposes the full registry; `--orbstack` exposes only deployment tools. `--lane` is a separate hand-in surface: with `SPEC_LANE_CONFIG` it exposes `submit_review`, which writes an attempt-specific spool rather than mutating the tracker. See [Model Lanes](../integrations/model-lanes.md).
+In [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6487-L6577), review handlers define the base registry, `registerImplTools` adds build handlers using shared tracker helpers, and `registerDeploymentTools` connects the deployment tools to the run/target resolver and evidence store. The normal endpoint exposes the full registry; `--orbstack` exposes only deployment tools. `--lane` is a separate hand-in surface: with `SPEC_LANE_CONFIG` it exposes `submit_review`, which writes an attempt-specific spool rather than mutating the tracker. See [Model Lanes](../integrations/model-lanes.md).
 
 MCP uses newline-delimited JSON-RPC 2.0 over stdio. `initialize` advertises protocol `2024-11-05`, `tools/list` publishes the selected registry's schemas, and `tools/call` validates arguments before invoking the handler. [Schema validation](../../plugins/spec-workflow/review-tracker/server/schema.mjs) uses strict Ajv without coercion or defaults. Extra keys are accepted where the schema allows them; a top-level null for a declared non-null property is treated as absent in the validation copy only. Invalid protocol messages and unknown methods or tools get JSON-RPC errors; argument and workflow refusals return MCP results with `isError: true`. Unexpected tool exceptions also return tool errors and log details to stderr, leaving stdout for protocol replies.
 
@@ -86,7 +86,7 @@ sequenceDiagram
     S->>S: Validate arguments against the exposed schema
     S->>Q: Dispatch and queue by run ID when present
     alt Start deployment
-        Q->>T: Load run and resolve target
+        Q->>T: Load open run and resolve lane, merge, review or build base
         Q->>D: Start with the selected recipe and source
         D->>E: Persist deployment metadata
     else Run claim check
@@ -122,7 +122,7 @@ sequenceDiagram
 | Record | Location and role |
 | --- | --- |
 | Review tracker | `<base_dir>/review-run/tracker.json` holds review cycles, lane results, findings and gate state. Cycle artifacts and frozen review snapshots are local. An open review blocks replacement. When replacing a closed review, the server archives the old tracker, repoints its index entry, and moves cycle directories aside. |
-| Build tracker | [`create_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5706-L5745) creates `<repo>/.spec-ralph/tracker.json`, holds the plan hash, tasks, waves, lane progress, integration state and proof references. A single-repo build keeps lane, wave and gate output under `.spec-ralph/<run8>/`, separate from the tracker, report and worktrees. A workspace build keeps its tracker and artifacts under `<workspace>/.spec-ralph/runs/<run8>/`. |
+| Build tracker | [`create_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5857-L5928) creates `<repo>/.spec-ralph/tracker.json`, holds the plan hash, tasks, waves, lane progress, integration state and proof references. A single-repo build keeps lane, wave and gate output under `.spec-ralph/<run8>/`, separate from the tracker, report and worktrees. A workspace build keeps its tracker and artifacts under `<workspace>/.spec-ralph/runs/<run8>/`. |
 | Global locator | `runs-index.json` maps run IDs to tracker paths and summary metadata. `loadRun` rejects unreadable trackers and verifies the file's run ID and kind. A corrupt index is quarantined rather than used as run state. |
 | Workspace coordination | `<workspace>/.spec-ralph/state.json` summarizes builds and reviews and records repo reservations. Workspace creation reserves selected aliases under a lock before writing the tracker. Open claims block overlap, while disjoint builds can proceed. Closing releases claims; stale claims are pruned with a grace period for creation before the tracker appears. |
 | Environment and evidence | `environments/` and `preflight/` hold approval and pass records. `orbstack/<run_id>/` holds deployment metadata and durable `E-…` receipts. These are separate from both the run locator and the tracker references to receipt IDs. |
@@ -192,6 +192,8 @@ Rules-2 builds require coverage for acceptance criteria, pins, Verification entr
 
 A deployment ID belongs to the run that started it. If a manual check names a deployment from another run, the refusal identifies the owner when found and directs the caller to start a deployment under the intended run ID. For a blocked or contradicted manual check, `run_claim_check` can return a redacted tail of stdout and stderr for diagnosis; the tail is not stored in the receipt.
 
+**Original-base deployments.** To check an original base rather than a candidate, call `start_deployment` under the build run ID with `base_sha`. With `task_id`, a base from a wave in which that task had a lane is also eligible. This is not a review-run operation and cannot be combined with `lane_id`. The resolver materializes detached worktrees and uses a `base:<base_sha>` target, so those receipts cannot satisfy proof for a lane or merge target.
+
 ### How a deployment gets its recipe and run ID
 
 ```mermaid
@@ -200,7 +202,7 @@ sequenceDiagram
     participant R as Shared deployment resolver
     participant A as Approval store
     participant D as OrbStack store
-    S->>R: Pass the resolved lane, merge, or review target
+    S->>R: Pass the resolved lane, merge, review or build base target
     Note over S,R: Build branches shown for rules-2 builds
     alt Rules-2 build
         R->>A: Read approval from the original build repos
@@ -225,6 +227,10 @@ sequenceDiagram
 For a missing claim with neither an automatic check nor a manual procedure, lane and merge recording can replay the newest eligible verified receipt previously cited as proof for that claim in lane history or a wave merge. Uncited receipts and reproduction receipts do not seed replays; rules-2 builds also require the current creation-pinned approval hash. The tracker revalidates the saved check definition and runs it in the same deployment as configured checks. The result is a fresh receipt on the current target with `replayed_from` pointing to the earlier receipt. The old receipt supplies the command, not proof for the new revision.
 
 If there is no eligible seed and no applicable receipt, the refusal gives `start_deployment` before the `run_claim_check` steps. A blocked replay follows the normal lane failure rule above; at merge, it refuses the record and names the failed receipt. The [finding-check replay regression](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs) exercises both outcomes, fresh target binding, and the exclusions for uncited proof and manual procedures.
+
+### Replacing a finding check
+
+[`replace_finding_check`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12156-L12240) is a build decision, not a way to credit a base receipt on a candidate. It requires paired receipts for the same procedure showing distinct observations on defective and fixed source. The original adoption source can be paired with a settled merge. Alternatively, an eligible original base can be paired with the owning task’s latest idle lane head or an eligible merged head. Before the gate settles, the merged-head route applies only if that finding’s own check failed in a recorded merge whose gate has not opened; use `retry_wave_verification` after replacement. The tracker records the decision and updates the check definition for subsequent verification.
 
 ### Re-attesting a carried finding
 

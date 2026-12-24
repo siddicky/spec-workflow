@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Diagnosing and Recovering Runs
+title: Run Recovery and Unattended Dispatch
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -31,6 +31,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/decider.mjs
   - id: openwiki-source-064d3bba44cc671e44ea92f2
     resource: repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs
+  - id: openwiki-source-398d6faf248c751fdfbbcb9c
+    resource: repo://plugins/spec-workflow/review-tracker/bin/hold-wait.mjs
   - id: openwiki-source-e5467a9617a3c3fa7352cdc5
     resource: repo://plugins/spec-workflow/review-tracker/bin/import-environment.mjs
   - id: openwiki-source-42f793cd665ef55d39602bce
@@ -97,6 +99,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs
   - id: openwiki-source-808023d59e923de956807c2c
     resource: repo://plugins/spec-workflow/review-tracker/test/guard-stage-output-pin.test.mjs
+  - id: openwiki-source-be342e525479f778d715e247
+    resource: repo://plugins/spec-workflow/review-tracker/test/hold-timeout.test.mjs
   - id: openwiki-source-456b18831a25ae38ec5538c7
     resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
   - id: openwiki-source-055bcb41f45ac4d2b84968e3
@@ -107,8 +111,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
-  - id: openwiki-source-413f5baab18294cafd80e713
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs
   - id: openwiki-source-9191e96603da057cd784e9cb
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs
   - id: openwiki-source-2d79b0d03aed4e8052f1b24a
@@ -151,7 +153,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -165,7 +167,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.39.0** bundles tracker **1.39.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.42.1** bundles tracker **1.42.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -225,11 +227,17 @@ Show the operator the deviation and the design the plan calls for. Record their 
 | `accept_deviation` | Records the accepted deviation and applies the saved verdict's disposition, including pending close work if applicable. A later deviation can hold again. |
 | `return_task` | Returns the lane and task to routing, preserving the branch. |
 
-Never answer under `--auto`; the tool refuses `auto: true`. Unattended dispatch requests a pause and stops without starting a decider. It passes `plan_hold_lane` so that if the hold has already been answered, the tracker skips the pause and dispatch re-reads status instead. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
+Never supply an operator answer under `--auto`; the tool refuses `auto: true`. Under the default `ask` policy, unattended dispatch requests a pause and stops without starting a decider. It passes `plan_hold_lane` so that if the hold has already been answered, the tracker skips the pause and dispatch re-reads status instead. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
 
 A lane plan hold is distinct from a held review gate (settle findings on the review run), a remote hold (attribute the change on the build run), or an environment blocker (repair the recipe, preflight, or deployment as indicated). None is cleared by relaunching a lane worker.
 
-If the operator selected `hold_policy: auto_policy`, the tracker answers during `record_lane_attest` rather than leaving the lane held. Read `plan_hold_answer` and follow `next`. Below the cap it sends the lane back to plan. At the cap it accepts only a clean `FAILS-CLOSED` rating without an integrity problem or contradicted verdict; otherwise it returns the task. Both cap decisions appear in `plan_hold_known_issues`. Resume keeps the saved policy; `set_hold_policy` is an operator decision, not a recovery shortcut for dispatch.
+**`ask_timeout`: give the operator a bounded chance to answer.** In an attended session, show the three choices in plain text and run the returned `hold_timeout.wait_command` in the foreground; do not open a blocking question form. [`hold-wait.mjs`](../../plugins/spec-workflow/review-tracker/bin/hold-wait.mjs) only reads the tracker and waits from the time it starts (15 seconds by default). On `answered`, reread `impl_status`. If the operator replies, use their decision; if they ask to wait or their reply is unclear, clarify instead of timing out. Otherwise, on `timed_out`, call `answer_plan_hold {run_id, lane_id, timed_out: true}` with no `answer`, `reason`, `decision_ref` or `auto: true`. The tracker measures elapsed time from the recorded hold, refuses early calls and refuses timeouts while paused. The policy gets credit for the answer, not the operator: the lane goes back to plan or returns to routing at the cap, never accepting the deviation.
+
+Unattended dispatch waits the configured interval plus one second, then makes the same timeout call without starting a decider. If the lane is no longer held, it rereads status. Other refusals fall back to the guarded pause path. If taking over manually, check whether the operator or dispatcher already answered before doing anything.
+
+**`always_back`: return to the plan immediately.** `record_lane_attest` answers the hold without asking or pausing, even for a fails-closed deviation. It returns the task to routing at the cap and logs that outcome in `plan_hold_known_issues`. Read `plan_hold_answer` and follow `next`.
+
+If the operator selected `hold_policy: auto_policy`, the tracker answers during `record_lane_attest` rather than leaving the lane held. Read `plan_hold_answer` and follow `next`. Below the cap it sends the lane back to plan. At the cap it accepts only a clean `FAILS-CLOSED` rating without an integrity problem or contradicted verdict; otherwise it returns the task. Both cap decisions appear in `plan_hold_known_issues`. Resume keeps the saved policy. Only the operator can choose a change with `set_hold_policy`: switching to `auto_policy` or `always_back` answers existing holds and lifts a plan-hold pause once no lane remains held. Switching to `ask_timeout` lifts a plan-hold pause but leaves the hold for a timed answer. Unrelated pauses remain in place. Re-read `impl_status` before resuming.
 
 ## Clear a contract evidence blocker
 
@@ -333,7 +341,11 @@ flowchart TD
     Read["Read impl_status"] --> Allowed{"Open, authorized and unpaused?"}
     Allowed -->|No| Stop["Stop and report why"]
     Allowed -->|Yes| Human{"Operator-only action selected?"}
-    Human -->|Plan hold| HoldPause["Request a pause and stop dispatch"]
+    Human -->|Plan hold| Timed{"Saved policy is ask_timeout?"}
+    Timed -->|Yes| WaitHold["Wait, then request the policy timeout"]
+    WaitHold -->|Recorded or already answered| Read
+    WaitHold -->|Other refusal| HoldPause
+    Timed -->|No| HoldPause["Request a guarded pause"]
     HoldPause -->|Hold already answered| Read
     HoldPause -->|Pause recorded| Operator["Wait for an operator decision"]
     HoldPause -->|Pause failed| Stop
@@ -358,11 +370,11 @@ flowchart TD
     Cap -->|No| Session["Hand off to one headless decision session"]
     Session --> Read
 ```
-*Dispatcher decision flow: tracker state controls each round. A plan hold requests a pause before dispatch exits; the operator answers the hold and explicitly unpauses before work resumes.*
+*Dispatcher decision flow: a timed plan hold can return to the plan without a decider; an ordinary hold pauses dispatch until the operator answers and explicitly unpauses.*
 
 The mechanical calls are `route_wave` with explicit candidates and the assign/record pairs for lane iterations, attestations and wave merges. A routing proposal, an affected replan action, or a hint to fix the cause first is not mechanical. A paused run leads with `unpause_impl_run` and offers no mechanical actions, even though operators can still record. Dispatch handles decisions before routine work, with operator-only decisions taking precedence. Otherwise it takes one ready action and re-reads status; without a ready action, a vanished worker goes to decision handling rather than an endless wait. Assignments return commands; the dispatcher launches detached workers, waits on their process/output evidence, and records against the same assignment. Restarting dispatch can wait for or record an assignment that a previous dispatcher or interactive session already launched. `--dry-run` previews without writes, `--once` takes a bounded mechanical tick without a decider, and `--no-decider` hands decisions back to a session. `--max-actions` bounds mechanical calls, not how long an already detached worker can run.
 
-By default a decision starts a **paid** `claude -p` session in the repo or workspace. It loads this checkout's plugin and uses the same state directory. It can drive a gate (including foreground gate reviewers, reconciliation and recording), replan, recover a vanished worker or transient merge, make a routing proposal, or close as `complete`. The dispatcher makes no tracker calls while the session runs; after it exits, it can launch newly assigned build workers the session left unstarted, provided dispatch is still authorized and unpaused. A remote hold, lane plan hold, non-`complete` close, existing pause, revoked authorization, or session cap stops dispatch rather than going to the decider. The default decider also explicitly denies `answer_plan_hold`. The skill also tells the decider to pause instead of waiving checks, forcing a held gate or changing caps. Those instructions and CLI denials are guardrails, **not a shell sandbox**.
+By default a decision starts a **paid** `claude -p` session in the repo or workspace. It loads this checkout's plugin and uses the same state directory. It can drive a gate (including foreground gate reviewers, reconciliation and recording), replan, recover a vanished worker or transient merge, make a routing proposal, or close as `complete`. The dispatcher makes no tracker calls while the session runs; after it exits, it can launch newly assigned build workers the session left unstarted, provided dispatch is still authorized and unpaused. Remote holds and non-`complete` closes stop dispatch for the operator. Plan holds take the policy-specific path above, never a decider session. An existing pause, revoked authorization, or session cap also stops dispatch. The default decider also explicitly denies `answer_plan_hold`. The skill also tells the decider to pause instead of waiving checks, forcing a held gate or changing caps. Those instructions and CLI denials are guardrails, **not a shell sandbox**.
 
 Inspect `dispatch-stop.json`, `dispatch.log`, and `decider-<n>.prompt.md` / `decider-<n>.log` beside the run output. Exit `3` means unauthorized; `2` indicates error or no progress; `0` can mean a normal stop with work still pending. An unchanged `next_actions` after a mechanical call exits `2`; this alone does not pause the build. Two consecutive decider sessions leaving the same decision pending make dispatch request `pause_impl_run` and exit `2`; partial gate work, failure or timeout can count as no progress. Check `impl_status.pause` rather than assuming the pause succeeded. Diagnose the log, continue manually or unpause and restart. The default cap is 30 sessions per run (numbered logs carry the count across restarts), with 3600 seconds per session and an optional per-session `--decider-budget-usd` for the default command. There is no whole-run spending cap; gate reviewers cost separately. `--decider` or `SPEC_RALPH_DECIDER` can replace the command. On timeout or dispatcher stop, cleanup targets the decider's process tree, including its process group and identifiable tagged orphans, not separately launched build workers. On normal session exit it also cleans up leftover session processes before dispatch continues.
 

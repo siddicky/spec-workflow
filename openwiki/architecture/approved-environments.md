@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Local Deployments
-description: How spec-workflow approves exact recipe bytes and opt-in read-only host mounts, qualifies recipes in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and source-bound runtime proof.
+title: Approved Environments and Runtime Receipts
+description: How spec-workflow approves recipes and read-only host mounts, qualifies them in preflight, and deploys run-owned snapshots in OrbStack. Explains which receipts count as proof for a build or wave gate.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-24T08:12:10.953Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -53,14 +53,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
   - id: openwiki-source-b3796fcff5ecb7b77fa51979
     resource: repo://plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs
+  - id: openwiki-source-b72e1333f498bbcc64fe080e
+    resource: repo://plugins/spec-workflow/review-tracker/test/reach-f034-replay.test.mjs
   - id: openwiki-source-2fe1d2066591a4d3d8f25112
     resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-24T08:12:10.953Z" }
 ---
 
-# Approved Environments and Local Deployments
+# Approved Environments and Runtime Receipts
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
 
@@ -152,6 +154,7 @@ sequenceDiagram
         Op->>Tracker: create_impl_run
         Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
         Tracker->>Tracker: Consume pass on successful creation
+        Op->>Tracker: start_deployment for the requesting run and target
         Tracker->>Tracker: Check approval and mount resolution at build checkout
         Tracker->>Tracker: Match pinned recipe hash
         Note over Tracker: A wave gate inherits the parent's recipe pin, not its deployment
@@ -210,9 +213,16 @@ A check defaults to `timeout_sec: 120`. New build requests default to a 600-seco
 
 When `run_claim_check` returns a blocked or contradicted result and command output is available, its `output_tail` reports up to the last 4,000 characters of each stream and whether either original stream exceeded that limit. The tracker redacts before slicing, including masking passwords in connection URLs. The tail is response-only: verified results and internal checks omit it, and the stored receipt never contains it.
 
-For automatic build proof, the tracker validates all missing configured checks against the run ceiling before starting a deployment, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
+### Which proof does a build accept?
 
-If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [finding replay tests](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs).
+A receipt must match the run, target key, and current source fingerprint. A new-rules build also requires the environment digest to match its pin and that recipe to remain approved. The newest qualifying receipt decides: a newer blocked receipt is not rescued by an older verified receipt.
+
+- **Configured checks** (`runtime.checks`) run automatically when proof is missing. The tracker validates all missing configured checks against the run ceiling before starting a deployment, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
+- **Manual procedures** are run by the operator rather than by automatic proof. A structured procedure only accepts a receipt matching its service, command, expected line, and observation; if it declares an artifact, the receipt must also bind that path and its digest. A procedure marked `phase: final` is not required at lane recording.
+- **Unprovable claims** with an operator reason saved at creation do not require a runtime receipt. For a Verification obligation, this waives only container proof: the host check must still pass.
+- **Replay** fills a gap in automation, not in proof. If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [finding replay tests](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs).
+
+**Gate adoption has a separate evidence rule.** With `reachability_rules` enabled, a verified receipt from an inspect-only command is not enough to newly adopt a non-exempt must-fix finding. Use a test run or exercise the deployed entry point as the stated caller and observe the reported behavior. If another lane rates the finding lower, the adoption also needs a note answering that disagreement. The [F-034 regression](../../plugins/spec-workflow/review-tracker/test/reach-f034-replay.test.mjs#L228-L262) demonstrates both refusals. See [build evidence](../workflows/build-evidence.md) for how receipts are consumed.
 
 ```mermaid
 sequenceDiagram

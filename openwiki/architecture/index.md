@@ -1,4 +1,4 @@
 # Files
 
-- [Approved Environments and Local Deployments](approved-environments.md) - How spec-workflow approves exact recipe bytes and opt-in read-only host mounts, qualifies recipes in detached worktrees, and deploys snapshots in OrbStack. Covers wave-gate recipe inheritance, readiness, and source-bound runtime proof.
+- [Approved Environments and Runtime Receipts](approved-environments.md) - How spec-workflow approves recipes and read-only host mounts, qualifies them in preflight, and deploys run-owned snapshots in OrbStack. Explains which receipts count as proof for a build or wave gate.
 - [Review Tracker Runtime](tracker-runtime.md) - How spec-workflow dispatches MCP calls, persists authoritative review and build state, and decides whether deployment receipts count as proof.
