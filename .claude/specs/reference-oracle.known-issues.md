@@ -37,7 +37,7 @@ Found by the wave gates and lane attesters of the build and shipped under Sid's 
 | KI-24 | build F-003 | A `COUNTEREXAMPLE` line with a trailing space. | The path is not recorded; the row fails on `no holds line` (fails closed). | Capture the path verbatim, trimmed. | open |
 | KI-25 | build F-007/F-010 (EDGE, Stakes) | A direct `judgeOracleRow` caller passes min cases undefined, 0 or NaN (the parser always yields a positive value). | `property tested: 0 cases`. | Fail unless min cases is a positive safe integer. | open |
 | KI-26 | build F-009 | A freeze with a null file sha256 and a non-null digest. | Null hashes compare equal in frozen/start/end. | Fail on any null sha256. | open |
-| KI-27 | build F-011 | A declaration bullet with no colon. | The bullet is dropped silently; the AC builds without an oracle. | Diagnose unparseable bullets. | open |
+| KI-27 | build F-011 | A declaration bullet with no colon. | The bullet is dropped silently; the AC builds without an oracle. | Diagnose unparseable bullets. | fixed by rattle-s5-tracker-fixes (0.43.0 / 1.43.0) |
 | KI-28 | build F-012 | `## Reference oracles` appears twice. | One section is kept; a duplicate AC under the second heading is not reported. | Parse every section or refuse the repeat. | open |
 | KI-29 | build F-013 | Two oracles share one reference step. | The task's `reference_for` names the first AC only. | Store a list of ACs on the reference task. | open |
 | KI-30 | build F-019 | A REFERENCE seed that looks like a runner failure count (`Failed:1`). | A passing oracle row is marked failed by the masked-failure detector (fails closed). Receipt E-e6174038. | Exclude validated protocol lines from failure matching. | open |
