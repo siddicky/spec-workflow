@@ -4,12 +4,15 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { enrollExperiment, exportExperiment, recordObservation, validateObservation } from "../server/experiment.mjs";
+import { exportPieces, writePieces } from "../server/experiment-export.mjs";
 
 // init accepts a protocol JSON with all required fields except schema_version/episode_id.
 // export is read-only; redirect stdout to keep analysis separate from frozen evidence.
 try {
-  const [command, file, observationFile] = process.argv.slice(2);
-  if (!file || !["init", "export", "observe"].includes(command)) throw new Error("Usage: experiment.mjs init <protocol.json> | export <manifest.json> | observe <manifest.json> <observation.json>");
+  const [command, ...args] = process.argv.slice(2);
+  const options = command === "export" ? args.filter((arg) => arg.startsWith("--")) : [];
+  const [file, observationFile] = args.filter((arg) => !options.includes(arg));
+  if (!file || !["init", "export", "observe"].includes(command) || options.some((option) => option !== "--histories")) throw new Error("Usage: experiment.mjs init <protocol.json> | export <manifest.json|archive> [--histories] | observe <manifest.json> <observation.json>");
   const stateDir = process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
   if (command === "init") {
     const protocol = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -28,7 +31,7 @@ try {
     const experiment = fs.statSync(resolved).isDirectory()
       ? { root: resolved }
       : enrollExperiment(resolved, stateDir, { existingOnly, dryRun });
-    const out = command === "observe" ? recordObservation(experiment, observation) : exportExperiment(experiment.root);
-    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+    if (command === "observe") process.stdout.write(JSON.stringify(recordObservation(experiment, observation), null, 2) + "\n");
+    else await writePieces(process.stdout, exportPieces(exportExperiment(experiment.root), { histories: options.includes("--histories") }));
   }
 } catch (e) { process.stderr.write(e.message + "\n"); process.exitCode = 1; }
