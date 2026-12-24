@@ -2345,11 +2345,16 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
 function commandNamesFile(cmd, normFile) {
   if (!cmd || !normFile) return false;
   if (commandRunsFile) return commandRunsFile(cmd, normFile);
-  const fileNames = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean).map((piece) => piece.slice(piece.lastIndexOf("/") + 1));
-  const wanted = fileNames(path.posix.basename(normFile));
+  const pieces = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
+  const beforeSelectors = (piece) => Array.from(piece.matchAll(/:(?=:|\d+(?::\d+)?$)/g), ({ index }) => piece.slice(0, index));
+  const wanted = pieces(path.posix.basename(normFile));
   return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
-    const named = fileNames(reading);
-    return named.some((_, start) => wanted.every((piece, i) => named[start + i] === piece));
+    const named = pieces(reading);
+    return named.some((_, start) => wanted.every((wantedPiece, i) => {
+      const piece = named[start + i] ?? "";
+      const readings = i === wanted.length - 1 ? [piece, ...beforeSelectors(piece)] : [piece];
+      return readings.some((text) => text === wantedPiece || text.endsWith(`/${wantedPiece}`));
+    }));
   });
 }
 
