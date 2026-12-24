@@ -54,14 +54,15 @@ test("P-1.2 each malformed bullet gives exactly its problem", () => {
   ];
   for (const [text, problem] of cases) {
     const parsed = parseReferenceOracleSection(text);
-    assert.deepEqual(parsed.problems, [problem], text);
+    assert.deepEqual(parsed.problems, [`${problem} in "${text}"`], text);
     assert.deepEqual(parsed.entries, [], text);
   }
 });
 
 test("P-1.2 two bullets for one AC are declared twice", () => {
-  const parsed = parseReferenceOracleSection(`${bullet()}\n${bullet({ min: null })}`);
-  assert.deepEqual(parsed.problems, ["reference oracle AC-4: declared twice"]);
+  const second = bullet({ min: null });
+  const parsed = parseReferenceOracleSection(`${bullet()}\n${second}`);
+  assert.deepEqual(parsed.problems, [`reference oracle AC-4: declared twice in "${second}"`]);
   assert.deepEqual(parsed.entries, [ENTRY]);
 });
 
