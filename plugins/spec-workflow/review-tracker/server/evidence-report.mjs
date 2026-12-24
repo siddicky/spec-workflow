@@ -1,6 +1,7 @@
 const TITLES = {
   machine: "Established by tracker-run checks",
   reviewer_judgment: "Supported by reviewer judgment",
+  operator_accepted: "Accepted by the operator",
   bounded_models: "Checked within bounded models",
   unverified_assumptions: "Environmental assumptions still unverified",
   outside_scope: "Outside verification scope",
@@ -10,6 +11,7 @@ const TITLES = {
 const BOUNDED_MODELS_NONE = "none (spec-guard evidence is not part of the build report)";
 
 function bucketOf(obligation) {
+  if (obligation.status === "operator_accepted") return "operator_accepted";
   if (obligation.status !== "satisfied") return "not_established";
   if (obligation.evidence_class === "machine") return "machine";
   if (obligation.evidence_class === "reviewer_judgment") return "reviewer_judgment";
@@ -40,6 +42,10 @@ function establishedLine(o) {
   return `- ${oneLine(o.id)} (revision ${oneLine(o.revision ?? "none")}${propertyTestedFacts(o)}${o.carried ? ", carried" : ""})`;
 }
 
+function operatorAcceptedLine(o) {
+  return `- ${oneLine(o.id)} (revision ${oneLine(o.revision ?? "none")}): ${oneLine(o.reason)}`;
+}
+
 function outsideScopeLine(item) {
   if (item.kind === "waived_check") return `- ${oneLine(item.ac ?? "check")}: waived check ${codeSpan(item.cmd)}`;
   if (item.kind === "attest_only") return `- ${oneLine(item.task)}: attest-only task`;
@@ -49,12 +55,12 @@ function outsideScopeLine(item) {
 
 /**
  * Sorts every obligation into exactly one evidence class and lists the assumptions and the work outside
- * verification scope. Returns { buckets, lines }: buckets keyed machine, reviewer_judgment, bounded_models,
- * unverified_assumptions, outside_scope, not_established (in that order); lines is the `## Evidence by class`
- * markdown section.
+ * verification scope. Returns { buckets, lines }: buckets keyed machine, reviewer_judgment, operator_accepted,
+ * bounded_models, unverified_assumptions, outside_scope, not_established (in that order); lines is the
+ * `## Evidence by class` markdown section.
  */
 export function evidenceByClass({ obligations = [], assumptions = [], waivedChecks = [], attestOnlyTasks = [], noTestAcs = [] } = {}) {
-  const buckets = { machine: [], reviewer_judgment: [], bounded_models: [], unverified_assumptions: [], outside_scope: [], not_established: [] };
+  const buckets = { machine: [], reviewer_judgment: [], operator_accepted: [], bounded_models: [], unverified_assumptions: [], outside_scope: [], not_established: [] };
   for (const o of obligations) buckets[bucketOf(o)].push(o);
   for (const a of assumptions) {
     if (a.status === "unverified") buckets.unverified_assumptions.push({ id: a.id, claim: a.claim ?? null, reason: a.reason ?? null, affects: a.affects ?? [] });
@@ -69,6 +75,7 @@ export function evidenceByClass({ obligations = [], assumptions = [], waivedChec
   const render = {
     machine: establishedLine,
     reviewer_judgment: establishedLine,
+    operator_accepted: operatorAcceptedLine,
     unverified_assumptions: (a) => `- ${withReason(`${oneLine(a.id)}: ${oneLine(a.claim ?? "(no claim)")}`, a.reason)}; ${affectsText(a.affects)}`,
     outside_scope: outsideScopeLine,
     not_established: (o) => withReason(`- ${oneLine(o.id)}: ${oneLine(o.status)}`, o.reason),

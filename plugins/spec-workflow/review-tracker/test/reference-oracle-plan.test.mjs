@@ -180,8 +180,8 @@ test("parsePlan validates oracles against the AC row's check command and every s
 });
 
 test("an oracle whose files omit the reference implementation refuses creation with one problem", async () => {
-  const FILES_INCOMPLETE = "reference oracle AC-4: files must name the reference implementation and the harness";
   const harnessOnly = ORACLE_BULLET.replace("`src/ref/price.mjs`, ", "");
+  const FILES_INCOMPLETE = `reference oracle AC-4: files must name the reference implementation and the harness in "${harnessOnly}"`;
   const { repo, planFile } = setup("harness-only", { section: ["## Reference oracles", "", harnessOnly, ""] });
   const parsed = parsePlan(fs.readFileSync(planFile, "utf8"), process.env.PATH, repo);
   assert.deepEqual(parsed.problems.filter((p) => p.startsWith("reference oracle")), [FILES_INCOMPLETE]);

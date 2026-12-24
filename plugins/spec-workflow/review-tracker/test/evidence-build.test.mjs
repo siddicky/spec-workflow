@@ -212,7 +212,7 @@ test("P-8.4 the report sorts every obligation into one evidence class and assump
   const bareReport = fs.readFileSync(path.join(repo, ".spec-ralph", "report.md"), "utf8");
   const bareSection = bareReport.slice(bareReport.indexOf("## Evidence by class")).split(/\n## /)[0];
   const bodies = bareSection.split(/\n### /).slice(1).map((part) => part.split("\n").slice(1).join("\n").trim());
-  assert.deepEqual(bodies, ["none", "none", "none (spec-guard evidence is not part of the build report)", "none", "none", "none"]);
+  assert.deepEqual(bodies, ["none", "none", "none", "none (spec-guard evidence is not part of the build report)", "none", "none", "none"]);
 });
 
 test("P-2.2 a run opened before the registry existed resumes and reports its assumption ids undefined", async () => {
@@ -570,7 +570,7 @@ async function rejudge(ctx, executor, { stance = null } = {}) {
   return { task, lane: it.lane.lane_id };
 }
 
-test("P-6.4 an operator-accepted no-change re-judge lane gives the review obligation a new revision; a changed lane does not", async () => {
+test("P-6.4 an operator-accepted re-judge lane gives the review obligation a new revision as operator_accepted, with or without a change", async () => {
   const ctx = await staleReviewBuild("p64");
   assert.equal(obligation(ctx.afterWave2, "AC-1.E2").status, "stale");
   const { lane } = await rejudge(ctx, "true");
@@ -585,8 +585,8 @@ test("P-6.4 an operator-accepted no-change re-judge lane gives the review obliga
   const wave = read(ctx.run.state_file).waves.at(-1);
   assert.ok(wave.merge.already.includes(lane), JSON.stringify(wave.merge));
   const rejudged = obligation(await status(ctx.run), "AC-1.E2");
-  assert.equal(rejudged.status, "satisfied");
-  assert.equal(rejudged.evidence_class, "reviewer_judgment");
+  assert.equal(rejudged.status, "operator_accepted");
+  assert.equal(rejudged.evidence_class, null);
   assert.equal(rejudged.revision, merged.head_sha);
 
   const changed = await staleReviewBuild("p64-changed");
@@ -598,9 +598,10 @@ test("P-6.4 an operator-accepted no-change re-judge lane gives the review obliga
   });
   const changedMerge = read(changed.run.state_file).waves.at(-1).merge;
   assert.ok([...changedMerge.merged, ...changedMerge.already].includes(changedLane), JSON.stringify(changedMerge));
-  const still = obligation(await status(changed.run), "AC-1.E2");
-  assert.equal(still.status, "stale");
-  assert.equal(still.revision, changed.m1.head_sha);
+  const ruled = obligation(await status(changed.run), "AC-1.E2");
+  assert.equal(ruled.status, "operator_accepted");
+  assert.equal(ruled.evidence_class, null);
+  assert.equal(ruled.revision, changedMerge.head_sha);
 });
 
 const OLD_HEAD = "1".repeat(40);

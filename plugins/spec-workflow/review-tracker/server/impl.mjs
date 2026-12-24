@@ -49,15 +49,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null, infrastructureFailure = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, commandRunsFile = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null, infrastructureFailure = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, commandRunsFile, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, commandRunsFile, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -198,7 +198,8 @@ function stripListMarker(line) {
 // ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
 // One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
 // inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
-// the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
+// the host; review F-015); only the oracle section's reader also gets indented code, to refuse a declaration in it.
+// Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
 // Keep text_special separate from text so escaped brackets (\[...\]) never read as plan tags.
@@ -213,12 +214,14 @@ const LONE_CR = "";
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
 const RAW_LINES = Symbol("rawLines");
+const LINES_WITH_INDENTED_CODE = Symbol("linesWithIndentedCode");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
   const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
   const raw = [...src];
+  const indentedCode = new Set();
   const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
@@ -235,6 +238,7 @@ function markdownOf(lines) {
       for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
         visible[i] = "";
         raw[i] = "";
+        if (t.type === "code_block") indentedCode.add(i);
       }
       continue;
     }
@@ -302,7 +306,8 @@ function markdownOf(lines) {
       }
     }
   }
-  return { tokens, visible, raw, references: env.references ?? {} };
+  const withIndentedCode = visible.map((line, i) => (indentedCode.has(i) ? src[i] : line));
+  return { tokens, visible, raw, withIndentedCode, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -493,7 +498,7 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, raw, references } = markdownOf(lines);
+  const { tokens, visible, raw, withIndentedCode, references } = markdownOf(lines);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
@@ -504,6 +509,7 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
+    Object.defineProperty(sec, LINES_WITH_INDENTED_CODE, { value: withIndentedCode.slice(from, to) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -1440,7 +1446,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
   const referenceOracles = [];
   if (oracleSection) {
-    const parsedOracles = parseReferenceOracleSection(oracleSection.join("\n"));
+    const parsedOracles = parseReferenceOracleSection(oracleSection[LINES_WITH_INDENTED_CODE].join("\n"));
     referenceOracles.push(...parsedOracles.entries);
     problems.push(...parsedOracles.problems);
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
@@ -2338,9 +2344,18 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
 
 function commandNamesFile(cmd, normFile) {
   if (!cmd || !normFile) return false;
-  if (firstSimpleCommand) return namedPathsOf(cmd, new Set([normFile])).includes(normFile);
-  const words = String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/);
-  return words.some((w, i) => (i > 0 || w.includes("/")) && path.posix.normalize(w) === normFile);
+  if (commandRunsFile) return commandRunsFile(cmd, normFile);
+  const pieces = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
+  const beforeSelectors = (piece) => Array.from(piece.matchAll(/:(?=:|\d+(?::\d+)?$)/g), ({ index }) => piece.slice(0, index));
+  const wanted = pieces(path.posix.basename(normFile));
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+    const named = pieces(reading);
+    return named.some((_, start) => wanted.every((wantedPiece, i) => {
+      const piece = named[start + i] ?? "";
+      const readings = i === wanted.length - 1 ? [piece, ...beforeSelectors(piece)] : [piece];
+      return readings.some((text) => text === wantedPiece || text.endsWith(`/${wantedPiece}`));
+    }));
+  });
 }
 
 const NO_SPEC_WARNING = "no spec beside the plan: no contract obligations";
@@ -3463,6 +3478,7 @@ export function registerImplTools(tools, H) {
       wave: w.n,
       head_sha,
       final: Boolean(w.merge) && attempts.at(-1) === w.merge,
+      seq: attempts[0].seq ?? 0,
       rows: newestRowsByKey(attempts, checkRowsOf, (row) => row?.cmd),
       changed_paths: attempts.at(-1).changed_paths,
       assumption_checks: newestRowsByKey(attempts, (m) => m.assumption_checks ?? [], (row) => `${row?.assumption}\0${row?.cmd}`),
@@ -3483,44 +3499,120 @@ export function registerImplTools(tools, H) {
       return out;
     }
     const lastIterationRow = (lane) => (lane?.history ?? []).findLast((h) => Number.isInteger(h.iter) && h.attest === undefined) ?? null;
-    const operatorRejudgedLane = (s, t) => {
-      if (t.resolution?.kind !== "accepted") return null;
-      const lane = (s.lanes ?? []).find((l) => l.id === t.resolution.lane) ?? null;
-      if (!lane || lastIterationRow(lane)?.empty_diff !== true) return null;
-      const stances = (lane.history ?? []).filter((h) => h.attest).map((h) => h.attest);
-      return stances.some((stance) => stance === "PARTIAL" || stance === "NOT-FIXED") ? null : lane;
-    };
     const reviewJudgedLane = (s, t) => {
       if (t.status !== "done") return null;
       const lane = (s.lanes ?? []).findLast((l) => l.task_id === t.id);
       const judgment = lane?.history?.findLast((h) => h.attest) ?? (lane?.attest?.stance ? { attest: lane.attest.stance, snapshot: lane.attest.snapshot } : null);
       const finalHead = lane?.last_head_sha ?? lastIterationRow(lane)?.head_sha ?? null;
-      if (judgment?.attest === "FIXED" && finalHead && judgment.snapshot === finalHead) return lane;
-      return operatorRejudgedLane(s, t);
+      return judgment?.attest === "FIXED" && finalHead && judgment.snapshot === finalHead ? lane : null;
     };
+    const mergesOf = (w) => [...(w.verification_attempts ?? []).map((a) => a?.merge), w.merge].filter(Boolean);
+    const landsLane = (merge, laneIds) => [...(merge.merged ?? []), ...(merge.already ?? [])].some((id) => laneIds.has(id));
     const landingHead = (s, laneIds) => {
       let head = null;
-      for (const w of s.waves ?? []) {
-        for (const m of [...(w.verification_attempts ?? []).map((a) => a.merge), w.merge]) {
-          if (!m) continue;
-          if ([...(m.merged ?? []), ...(m.already ?? [])].some((id) => laneIds.has(id))) head = m.head_sha ?? head;
-        }
-      }
+      for (const m of (s.waves ?? []).flatMap(mergesOf)) if (landsLane(m, laneIds)) head = m.head_sha ?? head;
       return head;
     };
-    const reviewJudgments = (s) => {
-      const lanesByAc = new Map();
-      for (const t of s.tasks ?? []) {
-        const lane = reviewJudgedLane(s, t);
-        if (!lane) continue;
-        for (const ac of t.ac_refs ?? []) {
-          if (!lanesByAc.has(ac)) lanesByAc.set(ac, new Set());
-          lanesByAc.get(ac).add(lane.id);
-        }
+    const runBaseHead = (s) => (multi(s)
+      ? headsSnapshot(Object.fromEntries(repoIds(s).map((id) => [id, repoOf(s, id).base_sha])))
+      : s.base_sha ?? null);
+    const landingWave = (s, lane) => {
+      if (!lane) return null;
+      const laneIds = new Set([lane.id]);
+      return (s.waves ?? []).find((w) => mergesOf(w).some((m) => landsLane(m, laneIds)))?.n ?? null;
+    };
+    const HANDED_OVER = new Set(["landed_by", "superseded_by"]);
+    const workHolder = (s, task) => {
+      const seen = new Set();
+      let holder = task;
+      while (isClosed(holder) && HANDED_OVER.has(holder.resolution?.kind) && !seen.has(holder.id)) {
+        seen.add(holder.id);
+        const next = s.tasks.find((t) => t.id === holder.resolution.by_task);
+        if (!next) break;
+        holder = next;
       }
-      const reviewHeads = {};
-      for (const [ac, laneIds] of lanesByAc) reviewHeads[ac] = landingHead(s, laneIds);
-      return { reviewAccepted: new Set(lanesByAc.keys()), reviewHeads };
+      return holder;
+    };
+    const canRejudge = (s, t) => {
+      if (t.source !== "proposed") return false;
+      if (s.proposal_gate) return Boolean(t.proposal) && t.proposal.covers_findings === undefined && t.proposal.failed_check === undefined;
+      return !taskFindings(t).length && !t.resolution?.handed?.findings?.length;
+    };
+    const routedAcs = (s, t) => {
+      if (!isClosed(t)) return t.ac_refs ?? [];
+      if (Array.isArray(t.proposal?.ac_refs)) return t.proposal.ac_refs;
+      const inherited = new Set(s.tasks.filter((x) => isClosed(x) && x.resolution?.handed?.to === t.id).flatMap((x) => x.resolution.handed.acs ?? []));
+      return (t.resolution?.handed?.acs ?? []).filter((ac) => !inherited.has(ac));
+    };
+    const reviewClauseTasks = (s, ac) => {
+      const tasks = s.tasks ?? [];
+      const steps = new Set((s.acs ?? []).filter((a) => a.ac === ac).flatMap((a) => a.steps ?? []).map(String));
+      const planned = tasks.filter((t) => t.source === "plan" && steps.has(String(t.plan_step)));
+      const proposed = tasks.filter((t) => canRejudge(s, t) && routedAcs(s, t).includes(ac));
+      const holders = new Set([...planned, ...proposed].map((t) => workHolder(s, t)));
+      return { counting: tasks.filter((t) => holders.has(t)), rejudges: new Set(proposed.filter((t) => holders.has(t))) };
+    };
+    const reviewStanding = (s, task) => {
+      if (OPEN_TASK.has(task.status)) return { task, kind: "open", lane: null, landed: null };
+      const judged = reviewJudgedLane(s, task);
+      const lane = judged ?? (isClosed(task) ? null : (s.lanes ?? []).findLast((l) => l.task_id === task.id) ?? null);
+      const ruled = task.resolution?.kind === (isClosed(task) ? "waived" : ACCEPTED);
+      return { task, kind: judged ? "judged" : ruled ? "ruled" : "unreviewed", lane, landed: landingWave(s, lane) };
+    };
+    const startedAfter = (s, rejudge, { task, landed }) => {
+      const first = (s.lanes ?? []).find((l) => l.task_id === rejudge.task.id);
+      if (!first) return false;
+      if (!isClosed(task)) return landed !== null && first.wave > landed;
+      const wave = (s.waves ?? []).find((w) => w.n === first.wave);
+      return Date.parse(wave?.started_at) > Date.parse(task.resolution?.at);
+    };
+    const rulingReason = (s, task) => {
+      const ruling = task.resolution.with ? s.tasks.find((t) => t.id === task.resolution.with)?.resolution : task.resolution;
+      return ruling?.reason ?? "no reason recorded";
+    };
+    const reviewClauseState = (s, ac, { counting, rejudges }) => {
+      const pending = (reason, extra = {}) => ({ state: "pending", reason, ...extra });
+      const awaiting = "awaiting an accepted attestation";
+      const standings = counting.map((t) => reviewStanding(s, t));
+      if (!standings.length) return pending(awaiting);
+      const open = standings.filter((x) => x.kind === "open");
+      if (open.length) return pending(`${awaiting}: ${open.map(({ task }) => `${task.id} (${task.status})`).join(", ")}`);
+
+      const landedRejudges = standings.filter((x) => rejudges.has(x.task) && x.landed !== null);
+      const settlerOf = (x, kind) => landedRejudges.find((r) => r.kind === kind && r !== x && startedAfter(s, r, x));
+      const unjudged = standings.filter((x) => x.kind !== "judged" && !settlerOf(x, "judged"));
+      const ruled = unjudged.filter((x) => x.kind === "ruled");
+      const unreviewed = unjudged.filter((x) => x.kind === "unreviewed");
+      const outstanding = unreviewed.filter((x) => !settlerOf(x, "ruled"));
+      const established = [...standings.filter((x) => x.kind === "judged"), ...ruled];
+      if (established.some((x) => !isClosed(x.task) && x.landed === null)) return pending("awaiting the merge that lands the attested lane");
+
+      if (outstanding.length) {
+        const why = ({ task }) => (isClosed(task) ? "was closed on_base and nobody reviewed it" : "is done with no FIXED judgment of its final head");
+        return pending(outstanding.map((x) => `${x.task.id} ${why(x)}: route a new task for ${ac} to re-judge it`).join("; "), { needs_rejudge: true });
+      }
+
+      const laneIds = new Set(established.flatMap((x) => (x.lane ? [x.lane.id] : [])));
+      if (ruled.length) {
+        const settledBy = (r) => unreviewed.filter((x) => settlerOf(x, "ruled") === r)
+          .map((x) => `${x.task.id} ${isClosed(x.task) ? "was closed on_base" : "had no FIXED judgment"}`).join(", ");
+        const words = ruled.map((x) => {
+          const settled = settledBy(x);
+          return `${x.task.id} ${isClosed(x.task) ? "waived" : "accepted"}${settled ? ` (${settled})` : ""}: ${rulingReason(s, x.task)}`;
+        });
+        return {
+          state: "operator_accepted",
+          reason: `accepted by the operator: ${words.join("; ")}`,
+          revision: landingHead(s, laneIds),
+          ruling_seq: Math.max(...ruled.map(({ task }) => task.resolution.seq ?? 0)),
+          base_head: runBaseHead(s),
+        };
+      }
+      for (const t of s.tasks) {
+        const lane = !counting.includes(t) && (t.ac_refs ?? []).includes(ac) ? reviewJudgedLane(s, t) : null;
+        if (lane) laneIds.add(lane.id);
+      }
+      return { state: "satisfied", reason: null, revision: landingHead(s, laneIds) };
     };
     const CHECKER_PROGRAMS = new Set(["node", "bash", "sh", "python", "python3", "ruby", "deno", "bun"]);
     const PLAIN_LITERAL_RE = /^[A-Za-z0-9_./+@,%:-]+$/;
@@ -3580,9 +3672,9 @@ export function registerImplTools(tools, H) {
       };
       return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
     };
-    const dependencySetOf = (s, def) => {
+    const dependencySetOf = (s, def, reviewTasks = null) => {
       const ac = def.acceptance_criterion;
-      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac));
+      const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac) || (isClosed(t) && reviewTasks?.counting.includes(t)));
       const entries = [];
       const add = (repo, p) => {
         const entry = repo ? `${repo}:${p}` : p;
@@ -3630,7 +3722,9 @@ export function registerImplTools(tools, H) {
       if (memo?.contractStatuses) return memo.contractStatuses;
       const merges = ledgerMerges(s);
       const currentHead = currentIntegrationHead(s);
-      const { reviewAccepted, reviewHeads } = reviewJudgments(s);
+      const reviewAcs = [...new Set(s.contract_obligations.filter((def) => def.verify === "review").map((def) => def.acceptance_criterion))];
+      const reviewTasks = Object.fromEntries(reviewAcs.map((ac) => [ac, reviewClauseTasks(s, ac)]));
+      const reviewStates = Object.fromEntries(reviewAcs.map((ac) => [ac, reviewClauseState(s, ac, reviewTasks[ac])]));
       const receiptClaims = [];
       const effectiveDefs = s.contract_obligations.map((def) => {
         const checker = [];
@@ -3648,13 +3742,12 @@ export function registerImplTools(tools, H) {
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, def.verify === "review" ? reviewTasks[def.acceptance_criterion] : null) })),
         merges,
         currentHead,
-        reviewAccepted,
+        reviewStates,
         holds,
         receipts,
-        reviewHeads,
         assumptionStatus,
         oracles: contractOracles(s),
       });
@@ -3662,8 +3755,9 @@ export function registerImplTools(tools, H) {
       if (memo) memo.contractStatuses = out;
       return out;
     }
+    const SETTLED_OBLIGATION = new Set(["satisfied", "operator_accepted"]);
     const contractBlocker = (s) => {
-      const outstanding = contractStatuses(s).filter((o) => o.status !== "satisfied");
+      const outstanding = contractStatuses(s).filter((o) => !SETTLED_OBLIGATION.has(o.status));
       if (!outstanding.length) return null;
       return `${CONTRACT_BLOCKER_PREFIX}${outstanding.map((o) => `${o.id} (${o.status})`).join(", ")}`;
     };
@@ -10749,8 +10843,8 @@ export function registerImplTools(tools, H) {
       const line = contractBlocker(s);
       if (!line) return hints;
       const rejudge = contractStatuses(s)
-        .filter((o) => o.verify === "review" && o.status === "stale")
-        .map((o) => `review obligation ${o.id} is stale: route a new task for ${o.acceptance_criterion} to re-judge it; a re-judge lane with no change is closed as accepted, not on base`);
+        .filter((o) => o.verify === "review" && (o.status === "stale" || o.needs_rejudge))
+        .map((o) => `review obligation ${o.id} ${o.needs_rejudge ? "needs a review" : "is stale"}: route a new task for ${o.acceptance_criterion} to re-judge it; a re-judge lane with no change is closed as accepted, not on base`);
       return [...hints, `${line} (they clear when a merge at the current integration head passes their checks)`, ...rejudge];
     });
   }

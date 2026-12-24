@@ -736,6 +736,283 @@ function shellCScript(argv) {
   }
   return undefined;
 }
+const REPO_ROOT = ".";
+const UNKNOWN_FOLDER = null;
+const MAX_FOLDER_STEPS = 1 << 19;
+const EXPANSION = "\0";
+const SCRIPT_TEXT = /[\s"'`;&|()<>]|\\[abefnrtv]/;
+const PASSES_ON_ITS_ARGUMENTS = new Set(["command", "builtin", "env"]);
+const PRINTS_ITS_ARGUMENTS = new Set(["echo", "printf"]);
+const READS_INPUT_AS_DATA = new Set(["node", "cat", "grep", "head", "tail", "wc", "jq", "diff", "cmp"]);
+const MOVES_SHELL = new Set(["pushd", "popd", "chdir", "eval", ".", "source", "command", "builtin"]);
+const TEST_RUNNER = /^(?:(?:npx(?: --no-install| --yes| -y)?|bunx|(?:pnpm|yarn) exec|(?:uv|poetry|pipenv|pdm) run) )?(?:(?:python[\d.]* -m )?(?:pytest|py\.test)|vitest|jest|node(?: --test)?)(?= |$)/;
+const TEST_RUNNER_MAX_WORDS = 5;
+const RUNNER_FLAG_WITHOUT_VALUE = /^(?:-[qsvx]+|--(?:run|quiet|verbose)?)$/;
+const LOOPS = new Set(["WhileClause", "ForClause", "RepeatClause"]);
+const PARTS_WITH_UNKNOWN_FOLDER = new Set(["CmdSubst", "ProcSubst", "ParamExp"]);
+const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
+const SELECTOR_START = /:(?=:|\d+(?::\d+)?$)/g;
+const selectorStarts = (text) => Array.from(text.matchAll(SELECTOR_START), ({ index }) => index);
+const pathReadings = (text) => [text, ...selectorStarts(text).map((end) => text.slice(0, end))];
+// `printf` and `$'..'` turn an escape such as \n into whitespace, so the text is also read with those escapes as spaces.
+function scriptNames(text, name) {
+  const wanted = scriptPieces(name);
+  return [text, text.replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+    const pieces = scriptPieces(reading);
+    const isPiece = (piece, wantedPiece) => piece === wantedPiece || piece.endsWith(`/${wantedPiece}`);
+    return pieces.some((_, start) => wanted.every((wantedPiece, i) => {
+      const piece = pieces[start + i] ?? "";
+      const readings = i === wanted.length - 1 ? pathReadings(piece) : [piece];
+      return readings.some((reading) => isPiece(reading, wantedPiece));
+    }));
+  });
+}
+
+// Whether the command line `cmd`, run at the repo root, names `file` (a repo-relative path) from any folder the shell can be
+// in at that point. Where that folder cannot be worked out, or the line cannot be read, a path with the file's name counts.
+// Text the line can run as a script counts by the file's name wherever it stands.
+// A path may carry a test selector: `::` and anything after it, or `:line` or `:line:column` at its end.
+// An operand of a known test runner that is such a path is never read as a script.
+// A command that runs the file without naming it (a glob, a directory, a package script) is not found.
+export function commandRunsFile(cmd, file) {
+  const src = String(cmd ?? "");
+  const wanted = path.posix.normalize(String(file ?? ""));
+  const name = lastSegment(wanted);
+  const syntax = getShellSyntax();
+  if (!syntax || shellInputOverBudget(src)) return scriptNames(src, name);
+  try {
+    return treeNamesFile(syntax, src, wanted, name);
+  } catch {
+    return scriptNames(src, name);
+  }
+}
+
+function treeNamesFile(syntax, src, wanted, name) {
+  const { AndStmt, OrStmt, Pipe, PipeAll } = syntax.BinCmdOperator;
+  const { RdrIn, DplIn, DplOut, Hdoc, DashHdoc, WordHdoc } = syntax.RedirOperator;
+  const readsInput = new Set([RdrIn, DplIn, Hdoc, DashHdoc, WordHdoc]);
+  const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
+  const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
+  const tree = syntax.parse(src);
+  const functionNames = new Set();
+  syntax.walk(tree, (node) => {
+    if (node.type === "FuncDecl") for (const lit of [node.name, ...node.names]) functionNames.add(lit?.value);
+    return true;
+  });
+
+  let named = false;
+  let folderSteps = 0;
+  let moves = 0;
+  let functionsMove = false;
+  const storedPaths = new Set();
+  const unknown = new Set([UNKNOWN_FOLDER]);
+
+  const withinBudget = (count) => (folderSteps += count) <= MAX_FOLDER_STEPS;
+  const isName = (text) => lastSegment(text) === name;
+  const isNamedFrom = (value, folders) => isName(value) && (folders.has(UNKNOWN_FOLDER) || !withinBudget(folders.size)
+    || [...folders].some((folder) => path.posix.join(folder, value) === wanted));
+  const moveTo = (folders) => {
+    moves++;
+    for (const value of storedPaths) named ||= isNamedFrom(value, folders);
+    return folders;
+  };
+  const unionFolders = (...sets) => {
+    if (sets.every((set) => set === sets[0])) return sets[0];
+    if (!withinBudget(sets.reduce((count, set) => count + set.size, 0))) return moveTo(unknown);
+    return new Set(sets.flatMap((set) => [...set]));
+  };
+  const unmoved = (folders) => ({ succeeded: folders, failed: folders });
+  const after = ({ succeeded, failed }) => unionFolders(succeeded, failed);
+
+  const markedText = (word) => shellWord(word, () => EXPANSION).value;
+  const literalText = (text) => text.replaceAll(EXPANSION, "");
+  const withOptionValue = (text) => [text, text.replace(/^[\w-]+=/, "")];
+  const maskQuoted = (word) => word.parts.map((part) => (part.type === "Lit"
+    ? part.value.replace(/\\(\n|[\s\S])/g, (_, c) => (c === "\n" ? "" : "_"))
+    : "_".repeat(markedText({ parts: [part] }).length))).join("");
+  const expandsPathname = (word, end) => {
+    const unquoted = maskQuoted(word).slice(0, end);
+    const startsWithTilde = word.parts[0]?.type === "Lit" && unquoted.startsWith("~");
+    return startsWithTilde || /[*?]|\[.*\]/s.test(unquoted) || (unquoted.includes("{") && syntax.splitBraces(word).changed);
+  };
+  const hasAnsiEscape = (word) => word.parts.some((part) => part.type === "SglQuoted" && part.dollar && part.value.includes("\\"));
+  const isLiteral = (word, end) => !markedText(word).slice(0, end).includes(EXPANSION) && !expandsPathname(word, end) && !hasAnsiEscape(word);
+
+  const checkPath = (text, folders, expands = text.includes(EXPANSION)) => {
+    const value = literalText(text);
+    named ||= expands || value.startsWith("/") ? isName(value) : isNamedFrom(value, folders);
+  };
+  const checkScript = (text) => {
+    named ||= scriptNames(text, name);
+    if (scriptPieces(text).some((piece) => /^(?:cd|pushd|popd)$/.test(piece))) moveTo(unknown);
+  };
+  const checkData = (word, folders) => {
+    for (const piece of scriptPieces(markedText(word))) for (const value of pathReadings(piece)) checkPath(value, folders);
+  };
+  const isSelectedPath = (word, text) => selectorStarts(text).some((end) => {
+    const selected = text.slice(0, end);
+    return isLiteral(word, end) && (isName(selected) || /[^/]\.\w+$/.test(selected));
+  });
+  const checkWord = (word, folders, { isPath = true, isPrinted = false, isTestOperand = false }) => {
+    const text = markedText(word);
+    const isScript = SCRIPT_TEXT.test(text) && !(isTestOperand && isSelectedPath(word, text));
+    if (!isPrinted && isScript) checkScript(literalText(text));
+    if (!isPath) return;
+    for (const end of [text.length, ...selectorStarts(text)]) {
+      const reading = text.slice(0, end);
+      if (isLiteral(word, end)) for (const value of withOptionValue(reading)) checkPath(value, folders);
+      else for (const value of [...withOptionValue(reading), ...reading.split(/[{},]/)]) checkPath(value, folders, true);
+    }
+  };
+  const storePath = (word) => {
+    if (!word) return;
+    for (const value of withOptionValue(literalText(markedText(word))).flatMap(pathReadings).filter(isName)) {
+      storedPaths.add(value);
+      named ||= functionsMove;
+    }
+  };
+
+  const describeCommand = (args) => {
+    const words = args.map((word) => ({ value: literalText(markedText(word)), literal: isLiteral(word) }));
+    const at = words.findIndex(({ value }) => !PASSES_ON_ITS_ARGUMENTS.has(value) && !/^(?!PATH=)\w+=/.test(value));
+    const certain = at !== -1 && words.slice(0, at + 1).every(({ value, literal }) => literal && !functionNames.has(value));
+    return { words, at, certain };
+  };
+  const testOperandCheck = ({ words, at, certain }) => {
+    const start = words.slice(at, at + TEST_RUNNER_MAX_WORDS).map(({ value }) => value).join(" ");
+    const runner = certain ? TEST_RUNNER.exec(start)?.[0].split(" ") : null;
+    if (!runner) return () => false;
+    const first = at + runner.length;
+    const firstUnknown = words.findIndex(({ literal }) => !literal);
+    const takesOneFile = runner.at(-1) === "node";
+    return (i) => {
+      if (i < first || (firstUnknown !== -1 && firstUnknown < i) || words[i].value.startsWith("-")) return false;
+      if (i === first) return true;
+      const previous = words[i - 1].value;
+      return !takesOneFile && (!previous.startsWith("-") || RUNNER_FLAG_WITHOUT_VALUE.test(previous));
+    };
+  };
+  const readsData = (cmd, outputIsUsed) => {
+    if (outputIsUsed || cmd?.type !== "CallExpr" || !cmd.args.length) return false;
+    const { words, at, certain } = describeCommand(cmd.args);
+    return certain && at === 0 && READS_INPUT_AS_DATA.has(words[0].value);
+  };
+  const writesFile = ({ op, word }) => {
+    if (readsInput.has(op)) return false;
+    const target = markedText(word);
+    return !(/^\/dev\/(?:null|stdout|stderr|tty)$/.test(target) || (op === DplOut && /^\d*-?$/.test(target)));
+  };
+
+  const foldersAfter = (node, from, { inThisShell = false, outputIsUsed = false, ...wordUse } = {}) => {
+    let folders = from;
+    syntax.walk(node, (child) => {
+      if (child.type === "Stmt") {
+        const result = runStatement(child, inThisShell ? folders : unknown, { outputIsUsed });
+        if (inThisShell) folders = unionFolders(folders, after(result));
+        return false;
+      }
+      if (PARTS_WITH_UNKNOWN_FOLDER.has(child.type) && child !== node) {
+        foldersAfter(child, unknown, { outputIsUsed: true });
+        return false;
+      }
+      if (child.type === "Assign") [child.value, ...(child.array?.elems ?? []).map((elem) => elem.value)].forEach(storePath);
+      if (child.type === "WordIter") child.items.forEach(storePath);
+      if (child.type === "Word") checkWord(child, folders, wordUse);
+      return true;
+    });
+    return folders;
+  };
+
+  const checkRedirect = (redirect, from, inputIsData) => {
+    const input = redirect.hdoc ?? (redirect.op === WordHdoc ? redirect.word : null);
+    if (!input) {
+      foldersAfter(redirect, from);
+      return;
+    }
+    if (inputIsData) checkData(input, from);
+    else checkScript(redirect.hdoc ? raw(input) : literalText(markedText(input)));
+    foldersAfter(input, unknown, { isPath: false, isPrinted: true });
+  };
+
+  const followCd = (from, target) => {
+    if (!withinBudget(from.size)) return unmoved(unknown);
+    const succeeded = new Set(), failed = new Set();
+    for (const folder of from) {
+      const next = folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : path.posix.join(folder, target);
+      const known = next !== UNKNOWN_FOLDER && next !== ".." && !next.startsWith("../");
+      succeeded.add(known ? next : UNKNOWN_FOLDER);
+      failed.add(known ? folder : UNKNOWN_FOLDER);
+    }
+    return { succeeded, failed };
+  };
+  const moveShell = ([program, ...operands], from, atTopOfLine) => {
+    if (!program.literal || MOVES_SHELL.has(program.value)) return unmoved(unknown);
+    if (program.value === "exit" && atTopOfLine) return unmoved(new Set());
+    if (program.value !== "cd") return null;
+    const [target] = operands;
+    const canFollow = atTopOfLine && operands.length === 1 && target.literal && !/^[-/]/.test(target.value);
+    return canFollow ? followCd(from, target.value) : unmoved(unknown);
+  };
+
+  const runSimpleCommand = ({ assigns, args }, from, { atTopOfLine, outputIsUsed }) => {
+    for (const assign of assigns ?? []) foldersAfter(assign, from);
+    if (!args?.length) return unmoved(from);
+    const command = describeCommand(args);
+    const { words, at, certain } = command;
+    const isTestOperand = testOperandCheck(command);
+    const program = words[at]?.value;
+    const storesOutput = program === "printf" && words[at + 1]?.value.startsWith("-v");
+    const prints = certain && !outputIsUsed && !storesOutput && PRINTS_ITS_ARGUMENTS.has(program);
+    if (program === "eval") checkScript(words.slice(at + 1).map(({ value }) => value).join(" "));
+    args.forEach((word, i) => {
+      if (/^\w+=/.test(words[i].value)) storePath(word);
+      const isPath = i > 0 || words[0].value.includes("/");
+      foldersAfter(word, from, { isPath, isPrinted: prints && i > at, isTestOperand: isTestOperand(i) });
+    });
+    const moved = moveShell(words, from, atTopOfLine);
+    if (moved) moveTo(moved.succeeded);
+    return moved ?? unmoved(from);
+  };
+
+  const runStatement = (stmt, from, { atTopOfLine = false, outputIsUsed = false }) => {
+    if (from.size === 0) return unmoved(from);
+    const { cmd } = stmt;
+    atTopOfLine &&= !(stmt.background || stmt.coprocess || stmt.disown || stmt.negated);
+    outputIsUsed ||= stmt.coprocess || cmd?.type === "CoprocClause" || stmt.redirs.some(writesFile);
+    const inputIsData = readsData(cmd, outputIsUsed);
+    for (const redirect of stmt.redirs) checkRedirect(redirect, from, inputIsData);
+    if (!cmd) return unmoved(from);
+    if (cmd.type === "CallExpr") return runSimpleCommand(cmd, from, { atTopOfLine, outputIsUsed });
+    if (cmd.type === "BinaryCmd" && (cmd.op === AndStmt || cmd.op === OrStmt)) {
+      const left = runStatement(cmd.x, from, { atTopOfLine, outputIsUsed });
+      const right = runStatement(cmd.y, cmd.op === AndStmt ? left.succeeded : left.failed, { atTopOfLine, outputIsUsed });
+      return cmd.op === AndStmt
+        ? { succeeded: right.succeeded, failed: unionFolders(left.failed, right.failed) }
+        : { succeeded: unionFolders(left.succeeded, right.succeeded), failed: right.failed };
+    }
+    if (cmd.type === "BinaryCmd" && (cmd.op === Pipe || cmd.op === PipeAll)) {
+      const left = unionFolders(from, after(runStatement(cmd.x, from, { outputIsUsed: true })));
+      return unmoved(unionFolders(left, after(runStatement(cmd.y, left, { outputIsUsed }))));
+    }
+    if (cmd.type === "Subshell") {
+      foldersAfter(cmd, unknown, { outputIsUsed });
+      return unmoved(from);
+    }
+    if (cmd.type === "FuncDecl") {
+      const movesBefore = moves;
+      if (!from.has(UNKNOWN_FOLDER)) foldersAfter(cmd, unknown, { outputIsUsed: true });
+      functionsMove ||= moves > movesBefore;
+      return unmoved(foldersAfter(cmd, from, { inThisShell: true, outputIsUsed: true }));
+    }
+    const once = foldersAfter(cmd, from, { inThisShell: true, outputIsUsed });
+    const loopsBack = LOOPS.has(cmd.type) && [...once].some((folder) => !from.has(folder));
+    return unmoved(loopsBack ? foldersAfter(cmd, once, { inThisShell: true, outputIsUsed }) : once);
+  };
+
+  let folders = new Set([REPO_ROOT]);
+  for (const stmt of tree.stmts) folders = after(runStatement(stmt, folders, { atTopOfLine: true }));
+  return named;
+}
 // A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each
 // command of an `sh|bash|zsh|dash -c` script (substitution contents included), is in INSPECT_ONLY and no command names a
 // test runner. A script the parser cannot read, a non-array or empty argv and a shell without a `-c` script are not static.

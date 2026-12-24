@@ -101,9 +101,12 @@ Spec-flow records stage checkpoints through this route, including interview stag
 
 ```sh
 node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/path/episode.experiment.json > /absolute/path/episode.dataset.json
+node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/path/episode.experiment.json --histories > /absolute/path/episode.full.json
 ```
 
-Export reads the frozen archive, not `runs-index.json` or working-tree logs. It includes a schema version, manifest, latest runs, revision histories with evidence references, normalized dispatched calls and observations. Review/attester elapsed time includes the delay until results are recorded; executor elapsed time uses measured child-process timestamps. Do not sum nested build and gate durations as total elapsed time. Abandoned lanes that were never dispatched are not calls.
+A plain export leaves the revision histories out and says so in `histories_omitted`; `--histories` writes everything. A full export can be larger than the longest string Node can hold, so read such a file in pieces.
+
+Export reads the frozen archive, not `runs-index.json` or working-tree logs. It includes a schema version, manifest, latest runs, normalized dispatched calls and observations. Review/attester elapsed time includes the delay until results are recorded; executor elapsed time uses measured child-process timestamps. Do not sum nested build and gate durations as total elapsed time. Abandoned lanes that were never dispatched are not calls.
 
 Resolved models come from companion headers. Claude and Codex companions preserve provider-reported usage in a `SPEC_FLOW_TELEMETRY` line before extracting their final answer; export retains those provider-specific counters and any reported cost. Codex usage is a list of completed-turn usage records, not cumulative totals. Usage/cost absent from a CLI stays null, including subscription billing and unsupported providers. Do not count missing usage as zero or sum Claude's aggregate and per-model counters together. Orchestrator tokens and human labor are not automatically measured; attach those observations separately. Hard kills before a provider returns can leave usage unknown.
 
@@ -113,7 +116,7 @@ For a useful comparison, preassign arms, retain aborted/restarted episodes, comp
 
 Tracker 1.13 / plugin 0.9 persists capture-pending work in the same tracker write as each mutation. A successful tool response may carry `capture.status: degraded`: run `retry_experiment_capture {run_id}` instead of replaying that mutation. Pending snapshots survive restart, and repaired capture preserves the recorded capture failures. Archive files are flushed and atomically published without replacement. Each review, executor, attester and auxiliary dispatch has an attempt ID; interrupted executors remain in exports without a result.
 
-Evidence uses explicit tracker/runner fields, artifact-relative references, at most 512 referenced files, 25 MiB per file and 100 MiB total per snapshot, with bounded graph traversal. Missing/corrupt/limited evidence produces diagnostics. Export schema 2 retains version 1 histories; skill, companion, protocol, runtime and source identities accompany actual state settings and the intended manifest workflow. Completed call metadata survives later source deletion. Gates use the archived manifest. Export directly from the archive after the source manifest or live index is gone:
+Evidence uses explicit tracker/runner fields, artifact-relative references, at most 512 referenced files, 25 MiB per file and 100 MiB total per snapshot, with bounded graph traversal. Missing/corrupt/limited evidence produces diagnostics. Export schema 2 keeps version 1 histories, which only an export with `--histories` writes; skill, companion, protocol, runtime and source identities accompany actual state settings and the intended manifest workflow. Completed call metadata survives later source deletion. Gates use the archived manifest. Export directly from the archive after the source manifest or live index is gone:
 
 ```sh
 node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/archive/experiments/study/episode

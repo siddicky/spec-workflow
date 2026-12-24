@@ -6,6 +6,7 @@ import { evidenceByClass, assumptionsExport } from "../server/evidence-report.mj
 const TITLES = [
   "Established by tracker-run checks",
   "Supported by reviewer judgment",
+  "Accepted by the operator",
   "Checked within bounded models",
   "Environmental assumptions still unverified",
   "Outside verification scope",
@@ -32,9 +33,9 @@ function section(lines, title) {
   return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l !== "");
 }
 
-test("P-8.1 buckets each obligation in exactly one class and writes the six titled sub-sections", () => {
+test("P-8.1 buckets each obligation in exactly one class and writes the seven titled sub-sections", () => {
   const { buckets, lines } = evidenceByClass({ obligations: OBLIGATIONS, assumptions: [], waivedChecks: [], attestOnlyTasks: [], noTestAcs: [] });
-  assert.deepEqual(Object.keys(buckets), ["machine", "reviewer_judgment", "bounded_models", "unverified_assumptions", "outside_scope", "not_established"]);
+  assert.deepEqual(Object.keys(buckets), ["machine", "reviewer_judgment", "operator_accepted", "bounded_models", "unverified_assumptions", "outside_scope", "not_established"]);
   assert.deepEqual(buckets.machine.map((o) => o.id), ["AC-1.E1"]);
   assert.deepEqual(buckets.reviewer_judgment.map((o) => o.id), ["AC-1.E2"]);
   assert.deepEqual(buckets.not_established.map((o) => o.id), ["AC-2.E1", "AC-3.E1"]);
@@ -50,6 +51,7 @@ test("P-8.1 buckets each obligation in exactly one class and writes the six titl
   assert.deepEqual(section(lines, "Checked within bounded models"), ["none (spec-guard evidence is not part of the build report)"]);
   assert.deepEqual(section(lines, "Established by tracker-run checks"), ["- AC-1.E1 (revision h1, carried)"]);
   assert.deepEqual(section(lines, "Supported by reviewer judgment"), ["- AC-1.E2 (revision h2)"]);
+  assert.deepEqual(section(lines, "Accepted by the operator"), ["none"]);
   assert.deepEqual(section(lines, "Not established"), [
     "- AC-2.E1: stale — last verified at h1, current head is h2",
     "- AC-3.E1: blocked — assumption A-1 violated",
