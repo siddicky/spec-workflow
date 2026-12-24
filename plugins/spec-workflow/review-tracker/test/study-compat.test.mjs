@@ -152,7 +152,7 @@ test("P-11.3 evaluate with the historical packet and evaluation behaves as the b
 test("P-11.4 export of the historical standalone episode equals the base revision's export", () => {
   const nowCopy = materialize("export-now");
   const base = atRoot(baseOutputs().export, nowCopy.dir);
-  const now = ok(run(current.experiment, ["export", standaloneManifest], { state: nowCopy.state }));
+  const now = ok(run(current.experiment, ["export", standaloneManifest, "--histories"], { state: nowCopy.state }));
   // The fixture holds a captured review run with measurements and an observation.
   assert.equal(base.manifest.assignment_method, "operator choice, not randomized");
   assert.ok(base.calls.length >= 1);

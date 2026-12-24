@@ -259,10 +259,12 @@ test("P-7.5 a failed write rejects and nothing is written after it", async (t) =
 
 test("P-7.5 without a failure every piece is flushed before it resolves", async (t) => {
   const data = exportExperiment(smallArchive(t));
+  const pieces = [...exportPieces(data, { histories: true })];
   for (const highWaterMark of HIGH_WATER_MARKS) {
     const stream = new Recorder({ highWaterMark });
-    await writePieces(stream, exportPieces(data, { histories: true }));
+    await writePieces(stream, pieces);
     const text = stream.written.join("");
+    assert.equal(text, pieces.join(""));
     assert.deepEqual(JSON.parse(text), data);
     assert.ok(text.endsWith("}\n"));
     assert.equal(stream.wroteBeforeDrain, false);
@@ -288,7 +290,7 @@ test("P-7.7 the docs describe both exports", () => {
   const compare = section("## Export and compare");
   assert.ok(compare.includes("A plain export leaves the revision histories out and says so in `histories_omitted`; `--histories` writes everything."));
   assert.ok(compare.includes("A full export can be larger than the longest string Node can hold, so read such a file in pieces."));
-  assert.match(compare, /experiment\.mjs export \/\S+ --histories(?= )/);
+  assert.match(compare, /experiment\.mjs export \/\S+ --histories(?: > \/\S+)? ```/);
   assert.ok(section("## Recovery and version 2 export").includes("Export schema 2 keeps version 1 histories, which only an export with `--histories` writes"));
   assert.ok(!collapsed(source).includes("latest runs, revision histories with evidence references"));
   assert.ok(!collapsed(source).includes("Export schema 2 retains version 1 histories"));
