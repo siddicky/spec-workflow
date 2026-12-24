@@ -48,8 +48,10 @@ And one failure: the experiment export stops with `Invalid string length` on a l
 | D6 | The flag check reads every command in the line, quoted paths and a plain `cd`. When the folder cannot be worked out, it matches on the file name. | 3 | Operator's answer: holding too much is better than missing a flag. |
 | D7 | A plain export leaves histories out and says so; an option writes everything in pieces. | 0, 3 | Operator's answer: 17 MB instead of 814 MB. |
 | D8 | One release for all of it: a minor version bump of the plugin and the tracker over what main carries at merge time. | 3 | Operator's answer. |
-| D9 | A step closed `on_base` is not an operator ruling: a review clause with such a step stays pending until a re-judge task for its AC is judged FIXED. | 4 | Operator's answer: spec-ralph may close a step this way without the operator. |
+| D9 | A step closed `on_base` is not an operator ruling: a review clause with such a step stays pending until a re-judge task for its AC is judged FIXED, or the operator accepts that re-judge task, which reads as accepted by operator (D11). | 4 | Operator's answer: spec-ralph may close a step this way without the operator. |
 | D10 | An accepted-by-operator clause goes stale like a reviewer's judgment when a later merge changes its dependencies, and a re-judge task clears it. | 4 | Operator's answer: the ruling covers the code it was made on. |
+| D11 | The operator's acceptance of a later re-judge task clears a step closed `on_base`, or done with only reviewer notes, as accepted by operator, never as reviewed. | plan review | Operator's answers on 2026-12-23: a re-judge lane that changes nothing is never sent to a reviewer, so the clause would have no way out. |
+| D12 | `*` and `+` stay valid markers of an oracle declaration. | plan review | Operator's answer on 2026-12-23: "Keep * and + working". |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
@@ -71,7 +73,7 @@ None
 
 ## Acceptance criteria
 
-AC-1 Oracle bullets. In a plan's `## Reference oracles` section, outside fenced code, every list item that is not a valid `- AC-<n>: ...` declaration, and every other line that starts with an AC id (with or without emphasis or backticks), is a plan problem that quotes the line. The preview lists it and `create_impl_run` refuses the plan. Other prose is ignored, and valid sections parse as before. Fails today: such lines are skipped and the build is created without the oracle.
+AC-1 Oracle bullets. In a plan's `## Reference oracles` section, outside fenced code, every list item that is not a valid `- AC-<n>: ...` declaration, and every other line that starts with an AC id (with or without emphasis or backticks), is a plan problem that quotes the line. A `*` or `+` marker in place of the `-` is valid too, as today. The preview lists it and `create_impl_run` refuses the plan. Other prose is ignored, and valid sections parse as before. Fails today: such lines are skipped and the build is created without the oracle.
 ```contract
 ac: AC-1
 requires:
@@ -85,7 +87,7 @@ invariants:
 assumes: []
 ```
 
-AC-2 Review clauses over several steps. For a `verify: review` clause, the tasks that count are the plan's tasks for its AC, whoever holds their work after a hand-over, and re-judge tasks routed for that AC. The clause is `pending` while any of them is open. It is `satisfied` / `reviewer_judgment` only when each is done with a FIXED judgment of its final head and has landed. When every one is closed and at least one was operator-accepted without a FIXED judgment, or waived, its status is `operator_accepted`, with a reason naming each such task and the operator's words. When one was closed `on_base`, the clause stays `pending` and names it. A later merge that changes the clause's dependencies makes an `operator_accepted` clause `stale` by the same rule as a reviewer's judgment. A later re-judge task for the AC that is judged FIXED and lands settles the whole clause. A task made from a gate finding, a failed verification or a merge conflict never settles a clause its plan tasks left open or unreviewed. Fails today: one FIXED task satisfies the clause.
+AC-2 Review clauses over several steps. For a `verify: review` clause, the tasks that count are the plan's tasks for its AC, whoever holds their work after a hand-over, and re-judge tasks routed for that AC. The clause is `pending` while any of them is open. It is `satisfied` / `reviewer_judgment` only when each is done with a FIXED judgment of its final head and has landed. When every one is closed and at least one was operator-accepted without a FIXED judgment, or waived, its status is `operator_accepted`, with a reason naming each such task and the operator's words. When one was closed `on_base`, the clause stays `pending` and names it. The same holds for one that is done with no FIXED judgment and no ruling. Either becomes `operator_accepted` when the operator accepts a later re-judge task for the AC and that task's lane lands. A later merge that changes the clause's dependencies makes an `operator_accepted` clause `stale` by the same rule as a reviewer's judgment. A later re-judge task for the AC that is judged FIXED and lands settles the whole clause. A task made from a gate finding, a failed verification or a merge conflict never settles a clause its plan tasks left open or unreviewed. Fails today: one FIXED task satisfies the clause.
 ```contract
 ac: AC-2
 requires:
