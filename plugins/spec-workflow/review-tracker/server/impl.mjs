@@ -204,6 +204,7 @@ const MD = new MarkdownIt({ html: true });
 // Keep text_special separate from text so escaped brackets (\[...\]) never read as plan tags.
 const MD_INLINE_UNESCAPED = new MarkdownIt({ html: true });
 MD_INLINE_UNESCAPED.core.ruler.disable("text_join");
+const MD_INDENTED_AS_TEXT = new MarkdownIt({ html: true }).disable("code");
 const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
 // A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
 // copy markdown-it reads, so token line maps index the same lines the readers get.
@@ -213,10 +214,10 @@ const LONE_CR = "";
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
 const RAW_LINES = Symbol("rawLines");
-function markdownOf(lines) {
+function markdownOf(lines, md = MD) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
-  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
+  const tokens = md.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), env);
   const visible = [...src];
   const raw = [...src];
   const shift = new Array(src.length).fill(0);
@@ -491,9 +492,9 @@ const tail = (text, lines = 60, chars = 4000) => {
 // The plan's "## " sections: {name (lower case): its visible lines}. A section starts at a top-level ATX h2 heading token and runs
 // to the next one; a heading inside a hidden region or a list is no heading, and a setext underline does not start a section.
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
-function sections(text) {
+function sections(text, md = MD) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, raw, references } = markdownOf(lines);
+  const { tokens, visible, raw, references } = markdownOf(lines, md);
   const heads = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
@@ -1437,7 +1438,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
-  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
+  const oracleSection = sectionByPrefix(sections(text, MD_INDENTED_AS_TEXT), (k) => k.startsWith("reference oracles"));
   const referenceOracles = [];
   if (oracleSection) {
     const parsedOracles = parseReferenceOracleSection(oracleSection.join("\n"));

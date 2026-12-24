@@ -6,7 +6,7 @@ const FIELD = /^(reference step|files|corpus|min cases|interface)(?:\s+([\s\S]*)
 const BULLET = /^\s*[-*+]\s+(AC-\d+)\s*:\s*(.*)$/;
 const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])(?:\s|$)/;
 const THEMATIC_BREAK = /^[\s>]*([-*_])(?:\s*\1){2,}\s*$/;
-const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*AC-\d+(?:\b|(?=_+(?:\W|$)))/;
+const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*AC-\d+\b/;
 const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
 const ORACLE_COMMAND = /^(node|python3) ([A-Za-z0-9_./-]+)$/;
 

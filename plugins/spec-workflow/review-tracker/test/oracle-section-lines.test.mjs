@@ -10,6 +10,7 @@ const { root, stateDir } = initContractEnv("rt-oracle-section-lines-");
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const { tools } = await import("../server/review-tracker.mjs");
+const { parsePlan } = await import("../server/impl.mjs");
 const { parseReferenceOracleSection } = await import("../server/reference-oracle.mjs");
 const call = drivers(tools).call;
 
@@ -74,8 +75,8 @@ function assertPreviewQuotes(fixture, line) {
   assert.deepEqual(shown.reference_oracles, [], line);
 }
 
-async function assertCreationRefused({ repo, planFile }, line) {
-  write(planFile, oraclePlan([line]));
+async function assertCreationRefused({ repo, planFile }, line, written = line) {
+  write(planFile, oraclePlan([written]));
   const err = await refused(
     call("create_impl_run", {
       plan_path: planFile,
@@ -148,6 +149,57 @@ test("P-1.5 every field problem of a declaration quotes its line in the preview 
   }
 });
 
+test("an indented malformed declaration outside a fence is reported by the preview and refused by create_impl_run", async () => {
+  const fixture = setup();
+  const lines = [
+    `    - **AC-4**: ${FIELDS}`,
+    `\t1. AC-4: ${FIELDS}`,
+    `    **AC-4**: ${FIELDS}`,
+    `>     - **AC-4**: ${FIELDS}`,
+    `>\t\tAC-4: ${FIELDS}`,
+    `-     **AC-4**: ${FIELDS}`,
+  ];
+  for (const line of lines) {
+    const shown = previewOf(fixture, [line]);
+    assert.deepEqual(oracleProblems(shown.problems), [cannotRead(line.trim())], line);
+    assert.deepEqual(shown.reference_oracles, [], line);
+    await assertCreationRefused(fixture, line.trim(), line);
+  }
+});
+
+test("an indented valid declaration is an entry", () => {
+  const fixture = setup();
+  for (const line of [`    - AC-4: ${FIELDS}`, `\t* AC-4: ${FIELDS}`, `-     AC-4: ${FIELDS}`]) {
+    const shown = previewOf(fixture, [line]);
+    assert.deepEqual(shown.reference_oracles, ENTRIES, line);
+    assert.deepEqual(oracleProblems(shown.problems), [], line);
+  }
+});
+
+test("indented lines inside a fence or an HTML comment of the oracle section stay hidden", () => {
+  const fixture = setup();
+  const hidden = [
+    ["```", "    - **AC-9**: x", "```"],
+    ["  ~~~", "      - **AC-9**: x", "  ~~~"],
+    ["<!--", "    - **AC-9**: x", "-->"],
+    ["    <!--", "    - **AC-9**: x", "    -->"],
+  ];
+  for (const lines of hidden) {
+    const section = [`- AC-4: ${FIELDS}`, "", "Notes.", "", ...lines];
+    const shown = previewOf(fixture, section);
+    assert.deepEqual(shown.reference_oracles, ENTRIES, section.join("\n"));
+    assert.deepEqual(oracleProblems(shown.problems), [], section.join("\n"));
+  }
+});
+
+test("indented code in another section stays hidden", () => {
+  const plan = oraclePlan([`    - AC-4: ${FIELDS}`]);
+  const protectedSection = ["## Protected paths", "", "    - `src/hidden.mjs`", "", "- `src/shown.mjs`", ""].join("\n");
+  const parsed = parsePlan(`${plan}\n${protectedSection}`, process.env.PATH, root);
+  assert.deepEqual(parsed.protectedPaths, ["src/shown.mjs"]);
+  assert.deepEqual(parsed.referenceOracles, ENTRIES);
+});
+
 test("every other list item and every line that starts with an AC id is one problem quoting the trimmed line", () => {
   const lines = [
     "-",
@@ -164,8 +216,7 @@ test("every other list item and every line that starts with an AC id is one prob
     "| AC-1 | x |",
     "[AC-1] x",
     "~~AC-1~~: x",
-    "_AC-1_: x",
-    "__AC-1__",
+    "_AC-1: x_",
   ];
   for (const line of lines) {
     assert.deepEqual(parseReferenceOracleSection(line), { entries: [], problems: [cannotRead(line.trim())] }, line);
@@ -184,6 +235,7 @@ test("thematic breaks and prose that does not start with an AC id are ignored", 
     "The AC-4 oracle.",
     "See AC-4: reference step 2",
     "AC-4a is no AC id",
+    "AC-4_ is a fixture label.",
     "**Note** on AC-4",
     "-5 degrees",
     "1.5 times",
