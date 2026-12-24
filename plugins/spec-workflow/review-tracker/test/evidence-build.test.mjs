@@ -212,7 +212,7 @@ test("P-8.4 the report sorts every obligation into one evidence class and assump
   const bareReport = fs.readFileSync(path.join(repo, ".spec-ralph", "report.md"), "utf8");
   const bareSection = bareReport.slice(bareReport.indexOf("## Evidence by class")).split(/\n## /)[0];
   const bodies = bareSection.split(/\n### /).slice(1).map((part) => part.split("\n").slice(1).join("\n").trim());
-  assert.deepEqual(bodies, ["none", "none", "none (spec-guard evidence is not part of the build report)", "none", "none", "none"]);
+  assert.deepEqual(bodies, ["none", "none", "none", "none (spec-guard evidence is not part of the build report)", "none", "none", "none"]);
 });
 
 test("P-2.2 a run opened before the registry existed resumes and reports its assumption ids undefined", async () => {
