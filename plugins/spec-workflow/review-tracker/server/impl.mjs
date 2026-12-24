@@ -49,15 +49,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null, infrastructureFailure = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, commandRunsFile = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null, observationOf = null, nodeFailedEntries = null, infrastructureFailure = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, commandRunsFile, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, commandRunsFile, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation, observationOf, nodeFailedEntries, infrastructureFailure } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -2344,9 +2344,13 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
 
 function commandNamesFile(cmd, normFile) {
   if (!cmd || !normFile) return false;
-  if (firstSimpleCommand) return namedPathsOf(cmd, new Set([normFile])).includes(normFile);
-  const words = String(cmd).replace(SR_REPO_RE, "").trim().split(/\s+/);
-  return words.some((w, i) => (i > 0 || w.includes("/")) && path.posix.normalize(w) === normFile);
+  if (commandRunsFile) return commandRunsFile(cmd, normFile);
+  const fileNames = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean).map((piece) => piece.slice(piece.lastIndexOf("/") + 1));
+  const wanted = fileNames(path.posix.basename(normFile));
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+    const named = fileNames(reading);
+    return named.some((_, start) => wanted.every((piece, i) => named[start + i] === piece));
+  });
 }
 
 const NO_SPEC_WARNING = "no spec beside the plan: no contract obligations";
