@@ -4,6 +4,10 @@ import path from "node:path";
 const DEFAULT_MIN_CASES = 100;
 const FIELD = /^(reference step|files|corpus|min cases|interface)(?:\s+([\s\S]*))?$/;
 const BULLET = /^\s*[-*+]\s+(AC-\d+)\s*:\s*(.*)$/;
+const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])(?:\s|$)/;
+const THEMATIC_BREAK = /^[\s>]*([-*_])(?:\s*\1){2,}\s*$/;
+const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*(?:AC-\d+\b|(?<=_)AC-\d+_+(?!\w))/;
+const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
 const ORACLE_COMMAND = /^(node|python3) ([A-Za-z0-9_./-]+)$/;
 
 const problemFor = (ac, text) => `reference oracle ${ac}: ${text}`;
@@ -67,10 +71,13 @@ function parseBullet(ac, body) {
   return { entry, problems };
 }
 
+const looksLikeDeclaration = (line) => (LIST_ITEM.test(line) && !THEMATIC_BREAK.test(line)) || STARTS_WITH_AC.test(line);
+
 /**
  * Parses the body of a plan's `## Reference oracles` section: one bullet per oracle,
  * `- AC-<n>: reference step <N>; files `<path>`, ...; corpus `<dir>/`; min cases <K>; interface <text>`.
- * Returns the well-formed entries `{ ac, step, files, corpus, min_cases, interface }` and the problem texts.
+ * Returns the well-formed entries `{ ac, step, files, corpus, min_cases, interface }` and the problem texts, each quoting
+ * its line. Any other list item, and any other line that starts with an AC id, is a problem; other prose is ignored.
  */
 export function parseReferenceOracleSection(text) {
   const entries = [];
@@ -78,15 +85,19 @@ export function parseReferenceOracleSection(text) {
   const seen = new Set();
   for (const line of String(text ?? "").split(/\r?\n/)) {
     const m = BULLET.exec(line);
-    if (!m) continue;
+    if (!m) {
+      if (looksLikeDeclaration(line)) problems.push(`reference oracle section: cannot read "${line.trim()}": write ${DECLARATION_FORM}`);
+      continue;
+    }
     const [, ac, body] = m;
+    const quotingLine = (problem) => `${problem} in "${line.trim()}"`;
     if (seen.has(ac)) {
-      problems.push(problemFor(ac, "declared twice"));
+      problems.push(quotingLine(problemFor(ac, "declared twice")));
       continue;
     }
     seen.add(ac);
     const parsed = parseBullet(ac, body);
-    problems.push(...parsed.problems);
+    problems.push(...parsed.problems.map(quotingLine));
     if (!parsed.problems.length) entries.push(parsed.entry);
   }
   return { entries, problems };
