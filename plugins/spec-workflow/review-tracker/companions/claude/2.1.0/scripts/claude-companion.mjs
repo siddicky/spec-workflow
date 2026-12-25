@@ -15,7 +15,7 @@ import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX
 import { NO_TEST_RUN_HOOK } from "../../../_shared/no-test-run.mjs";
 import { READ_ONLY_RULE } from "../../../_shared/read-only-rule.mjs";
 
-// every lane (write and read-only): a Bash command that runs the whole suite (node-tests.sh --all, node --test on a directory) is refused (operator rule, 2026-12-03, narrowed to --all)
+// every lane (write and read-only): a Bash command that runs the whole test suite (bare run-all.sh, node --test without explicit named test files, globs, directories, or >half a test dir) is refused
 const NO_TEST_RUN = { matcher: "Bash", hooks: [{ type: "command", command: NO_TEST_RUN_HOOK }] };
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";

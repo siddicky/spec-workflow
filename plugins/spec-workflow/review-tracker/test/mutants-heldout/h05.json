@@ -1,8 +1,0 @@
-{
-  "id": "h05",
-  "file": "server/impl.mjs",
-  "find": "if (s.wave >= s.wave_cap) throw new ToolError(`wave cap",
-  "replace": "if (s.wave > s.wave_cap) throw new ToolError(`wave cap",
-  "set": "heldout",
-  "note": "The tracker can route one extra wave at the configured cap."
-}

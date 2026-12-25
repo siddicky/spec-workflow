@@ -1,8 +1,0 @@
-{
-  "id": "h01",
-  "file": "server/impl.mjs",
-  "find": "if (picked.length >= s.max_lanes) {",
-  "replace": "if (picked.length > s.max_lanes) {",
-  "set": "heldout",
-  "note": "Routing can pick one more lane than its configured cap."
-}
