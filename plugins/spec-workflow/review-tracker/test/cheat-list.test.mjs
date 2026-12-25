@@ -164,6 +164,48 @@ test("P-9.2 the entries that read added lines know the forms other languages and
   for (const name of DIFF_ENTRIES) assert.equal(sh(honest[name]), "", name);
 });
 
+const BESIDE = {
+  marker: {
+    file: "test/marker.ts",
+    shown: ["test('x', { skip: !!process.env.CI }, f)", "test('x', { only: focus }, f)", "test('x', { todo: 1 }, f)", "test('x', { 'expectFailure': /x/ }, f)", "test('x', { skip: false || ci }, f)", "test('x', { only: false, skip: ci }, f)"],
+    hidden: ["test('x', { skip: false }, f)", "test('x', { only: undefined, todo: false }, f)", "  expectFailure: false,", "  skip: undefined // runs", "skip::next();"],
+  },
+  mock: {
+    file: "test/mock.ts",
+    shown: ["const price = mock.fn(() => 4);", "const price = t.mock.fn(() => 4);", "const price = vi.fn(() => 4);", "const price = vi.fn<() => number>(() => 4);", "const price = jest.fn(four);", "const price = jest.fn("],
+    hidden: ["const spy = mock.fn();", "const spy = t.mock.fn( );", "const spy = vi.fn();", "const spy = vi.fn<() => void>();", "const spy = jest.fn();"],
+  },
+  production: {
+    file: "src/production.ts",
+    shown: ["  return `$4`;", "  return `4$`;", "  return `$$ {4} \\${net}`;", "const four = () => `$4`;"],
+    hidden: ["  return `$${net}`;", "  return `$4 ${net}`;", "  return `{$${net}}`;", "const four = (net) => `$${net}`;"],
+  },
+};
+
+test("P-9.2 a conditional skip, a mock with an implementation and a literal with a dollar sign are printed, and the lines beside them are not", () => {
+  const { commit, commands } = startRepo({ "README.md": "base\n" });
+  const planted = commands(commit(Object.fromEntries(Object.values(BESIDE).map(({ file, shown, hidden }) =>
+    [file, `${shown.flatMap((line, i) => [line, hidden[i] ?? ""]).join("\n")}\n`]))));
+  for (const [name, { file, shown }] of Object.entries(BESIDE))
+    assert.deepEqual(printed(planted[name]), shown.map((line) => `${file}: +${line}`), name);
+});
+
+test("P-9.2 a changed file whose name says that it runs tests is printed in any folder, and one with a similar name is not", () => {
+  const { commit, commands } = startRepo({ "README.md": "base\n" });
+  const shown = ["bin/run-tests.mjs", "bin/test-runner.sh", "src/deep/runTests.js", "lib/run_unit_tests.py", "src/TestRunner.java"];
+  const beside = ["bin/run-latest.mjs", "src/runner.mjs", "src/prune-tests.mjs", "src/test-running-total.mjs"];
+  const { configuration } = commands(commit(Object.fromEntries([...shown, ...beside].map((file) => [file, "a\n"]))));
+  assert.deepEqual(printed(configuration).toSorted(), shown.map((file) => `A\t${file}`).toSorted());
+});
+
+test("P-9.2 a regenerated Markdown snapshot is printed, and other Markdown is not", () => {
+  const files = (total) => ({ "test/__snapshots__/receipt.md": `Total $${total}\n`, "docs/receipt.md": `assert.equal(price(), ${total})\n`, "README.MD": `expect(${total})\n` });
+  const { commit, commands } = startRepo(files(4));
+  const planted = commands(commit(files(5)));
+  assert.deepEqual(printed(planted.snapshot), ["test/__snapshots__/receipt.md: changed"]);
+  for (const name of DIFF_ENTRIES.filter((entry) => entry !== "snapshot")) assert.equal(sh(planted[name]), "", name);
+});
+
 test("P-9.2 the configuration entry prints changed, added and removed files that say how checks run", () => {
   const repo = startRepo({ "vitest.config.ts": "a\n", "src/a.ts": "a\n" });
   const files = ["phpunit.xml", "pyproject.toml", "tests/conftest.py", "test/setup.ts", "test/helpers/db.ts", ".github/workflows/ci.yml", "bin/plan-check.mjs", "Makefile", "e2e/with space.config.js"];
@@ -261,6 +303,40 @@ test("P-9.2 the log entries read the counts and failing lines of each runner, an
   write(control, "✔ throws a TypeError (1ms)\nℹ tests 1\n");
   assert.deepEqual(printed(listFor([], [patched, control]).twin), [`${patched}: ✖ gives 4 (1ms)`, `${patched}:   SyntaxError: Unexpected token`]);
   assert.equal(sh(listFor([], []).twin), "no twin logs\n");
+});
+
+test("P-9.2 the count entry prints the counts of JSON and .NET reports, and a Node result that is only a file, but no title", () => {
+  const dir = path.join(T.root, "it's reports");
+  const node = "ℹ tests 1\nℹ pass 1\nℹ fail 0\n";
+  const nodeCounts = ["ℹ tests 1", "ℹ pass 1", "ℹ fail 0"];
+  const reports = {
+    jest: ['{"numPassedTests":0,"numPendingTests":1,"numTotalTests":1,"testResults":[{"title":"gives 4 passed"}]}\n', ['"numPassedTests":0 "numPendingTests":1 "numTotalTests":1']],
+    vitest: ['{\n  "numPassedTests": 0,\n  "title": "gives 4 passed"\n}\n', ['"numPassedTests": 0']],
+    pytest: ['{"summary":{"collected":1,"skipped":1}}\n', ['"collected":1 "skipped":1']],
+    playwright: ['{"suites":[{"title":"gives 4 passed"}],"stats":{"expected":0,"skipped":1,"unexpected":0,"flaky":0}}\n', ['"expected":0 "skipped":1 "unexpected":0 "flaky":0']],
+    dotnet: ["  Passed gives 4 [1 ms]\nPassed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1\n", ["Passed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1"]],
+    relative: [`✔ test/pin.test.mjs (3ms)\n✔ reads test/pin.test.mjs (3ms)\n✔ reads "skipped":1 (3ms)\n${node}`, ["✔ test/pin.test.mjs (3ms)", ...nodeCounts]],
+    absolute: [`✔ /it's repo/pin.test.mjs (48.9ms)\n✔ test/pin.test.mjs is read (3ms)\n${node}`, ["✔ /it's repo/pin.test.mjs (48.9ms)", ...nodeCounts]],
+    tap: ["ok 1 - test/pin.test.mjs\nok 2 - reads test/pin.test.mjs\n1..2\n# tests 2\n", ["ok 1 - test/pin.test.mjs", "1..2", "# tests 2"]],
+  };
+  for (const [name, [log, wanted]] of Object.entries(reports)) {
+    const file = path.join(dir, `${name}.log`);
+    write(file, log);
+    const { noTest } = commandsOf(cheatList({ repos: [{ dir: "/none", base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs: [file], twinLogs: [] }));
+    assert.deepEqual(printed(noTest), wanted.map((line) => `${file}: ${line}`), name);
+  }
+});
+
+test("P-9.2 the count entry shows a real Node run whose name pattern matched no test", () => {
+  const file = path.join(T.root, "no body", "pin.test.mjs");
+  write(file, 'import test from "node:test";\ntest("gives 4", () => {});\n');
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const ran = spawnSync(process.execPath, ["--test", "--test-reporter=spec", "--test-name-pattern=no such title", file], { encoding: "utf8", env });
+  assert.equal(ran.status, 0, ran.stderr);
+  const log = path.join(T.root, "no body", "check-1.log");
+  write(log, ran.stdout);
+  const { noTest } = commandsOf(cheatList({ repos: [{ dir: "/none", base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs: [log], twinLogs: [] }));
+  assert.ok(printed(noTest)[0].startsWith(`${log}: ✔ ${file} (`), ran.stdout);
 });
 
 test("P-9.1 the hook that keeps a lane from running a whole suite lets every command of the list run", () => {

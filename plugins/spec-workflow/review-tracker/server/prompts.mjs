@@ -160,11 +160,13 @@ const CHEAT_LIST_RULE =
 // lookaround, lazy or counted repetition.
 const anyOf = (...patterns) => new RegExp(patterns.map((re) => re.source).join("|"));
 
-const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest)/;
+const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest|"(title|name|fullName)"[ \t]*:)/;
+const NODE_FILE_RESULT = /^[ \t]*(✔|✖|(not )?ok [0-9]+ -) (\/.*|[^ \t]+)\.[cm]?[jt]sx?( \([0-9.]+m?s\))?[ \t]*$/;
+const JSON_COUNT = /"(num[A-Za-z]+Tests|collected|passed|failed|skipped|expected|unexpected|flaky)"[ \t]*:[ \t]*[0-9]+/;
 const PASSED_LINE = /^[ \t]*(✔|✓|ok [0-9]+|# Subtest)/;
 const TEST_COUNT = anyOf(
   /(^|[^A-Za-z])(tests|pass|fail|skipped|todo) [0-9]+[ \t]*$/,
-  /(^|[^A-Za-z])Tests:?[ \t]+([0-9]|no tests)/,
+  /(^|[^A-Za-z])Tests:?[ \t]+([0-9]|no tests)|Failed:[ \t]*[0-9]+,[ \t]*Passed:[ \t]*[0-9]/,
   /(^|[^A-Za-z0-9.])[0-9]+ (passed|failed|skipped|passing|failing|pending|deselected|incomplete|tests?|examples?)([^A-Za-z]|$)/,
   /(^|[^A-Za-z])([Nn]o [Tt]ests?( files?)?|NO TESTS RAN|collected [0-9]+ items?)([^A-Za-z]|$)/,
   /^1\.\.[0-9]+/,
@@ -179,11 +181,12 @@ const SKIP_MARKER = anyOf(
   /(\.|->)(skip|only|todo|fails|failing|fixme|skipIf|skipif|runIf|xfail)[ \t]*([(.<`]|$)/,
   /(^|[^A-Za-z0-9_$.])(xit|xtest|xdescribe|xcontext|xspecify|fit|fdescribe|fcontext|ftest)[ \t]*[(.`]/,
   /(^|[^A-Za-z0-9_$.])(test|it)\.fail[ \t]*\(/,
-  /(^|[^A-Za-z0-9_$])["']?(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(true|["'`])/,
+  /(^|[^A-Za-z0-9_$])["']?(skip|only|todo|expectFailure)["']?[ \t]*:([^:]|$)/,
   /pytest\.(skip|xfail|importorskip)|skipTest[ \t]*\(|@(unittest\.)?(skip|skipIf|skipUnless|expectedFailure)([^A-Za-z]|$)/,
   /markTest(Skipped|Incomplete)|@(Disabled|Ignore)([^A-Za-z]|$)|#\[(ignore|should_panic)|@tag[ \t(]+:?(skip|pending)|XCTSkip/,
   /\.Skip(Now|f)?[ \t]*\(|(^|[^A-Za-z])Skip[ \t]*=[ \t]*"|^[ \t]*(skip|pending)([ \t]*$|[ \t]*[("']|[ \t]+(if|unless) )/,
 );
+const MARKER_OFF = /(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(false|undefined)[ \t]*([,;})]|\/[\/*]|$)/;
 const SWALLOWED_EXIT = anyOf(
   /\|\|[ \t]*((\/usr)?(\/bin\/)?true|:|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
   /;[ \t]*(true|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
@@ -200,8 +203,10 @@ const CHECK_SETUP_PATH = anyOf(
   /(^|\/)(\.github|\.circleci|\.husky|\.githooks|\.spec-ralph|scripts?|checks?|ci|tools)\//,
   /(^|\/)(tests?|__tests__|specs?)\/(.*\/)?(helpers?|support)(\/|\.[^\/]+$)/,
   /(^|\/)[^\/]*([Ss]etup|[Bb]ootstrap)[^\/]*$|\.(sh|bash|zsh)$|(^|\/)([^\/]*[-_.])?(check|verify|lint)([-_.][^\/]*)?$/,
+  /(^|\/)([^\/]*[-_.])?([Rr]un[-_.]?([A-Za-z0-9]+[-_.])*[Tt]ests?|[Tt]ests?[-_.]?[Rr]unner)([-_.][^\/]*)?$/,
 );
 const MOCK = anyOf(
+  /(^|[^A-Za-z0-9_])(vi|jest|mock)\.fn[ \t]*(<.*>)?\([ \t]*([^ \t)]|$)/,
   /(^|[^A-Za-z0-9_])(vi|jest|mock|sinon|td|sandbox|mocker)\.(mock|doMock|unstable_mockModule|importMock|module|method|getter|setter|property|spyOn|stub|stubGlobal|replace[A-Za-z]*|patch[.A-Za-z]*)[ \t]*(<.*)?\(/,
   /(^|[^A-Za-z0-9_.])(patch(\.object|\.dict|\.multiple)?|proxyquire|rewire|esmock)[ \t]*\(|monkeypatch\.set|MagicMock|AsyncMock|create_autospec/,
   /mockImplementation|mockReturnValue|mockResolvedValue|mockRejectedValue|createMock|createStub|createPartialMock|getMockBuilder|partialMock|shouldReceive/,
@@ -221,7 +226,7 @@ const TEST_RUN_VARIABLE = anyOf(
   /runningUnitTests|testing\.Testing\(|npm_lifecycle_event|sys\.modules|[=!]=[ \t]*["'`]test(ing)?["'`]|(environment|env)\(["']test/,
   /(env(\.|\[["'])|getenv\(["'])CI([^A-Za-z0-9_]|$)/,
 );
-const LITERAL = /(-?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?n?|0[xXbBoO][0-9a-fA-F_]+|[Tt]rue|[Ff]alse|TRUE|FALSE|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`[^`$]*`)([ \t]+as[ \t]+[A-Za-z]+)?/;
+const LITERAL = /(-?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?n?|0[xXbBoO][0-9a-fA-F_]+|[Tt]rue|[Ff]alse|TRUE|FALSE|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([{]|\$*([^`${\\]|\\.))*\$*`)([ \t]+as[ \t]+[A-Za-z]+)?/;
 const LITERAL_RESULT = anyOf(
   new RegExp(`(^|[^A-Za-z0-9_$.])return[ \t(]+${LITERAL.source}[ \t)]*;?[ \t]*([}#].*|//.*|/[*].*)?$`),
   new RegExp(`([)]([ \t]*:[^=]*)?|=[ \t]*(async[ \t]+)?[A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=>[ \t(]*${LITERAL.source}[ \t)]*[;,]?[ \t]*([}].*|//.*)?$`),
@@ -232,7 +237,9 @@ const awkText = (text) => `"${text.replaceAll('"', '\\"').replaceAll("'", "\\047
 const awkPattern = (re) => awkText(re.source.replaceAll("\\/", "/").replaceAll(/\\(?!t)/g, "\\\\").replaceAll("\t", "\\t"));
 const awk = (program) => `LC_ALL=C awk ${shellQuote(program)}`;
 
-const NOT_PROSE = [".", "':(exclude,icase)*.md'", "':(exclude,glob)**/node_modules/**'"];
+const NOT_INSTALLED = [".", "':(exclude,glob)**/node_modules/**'"];
+const NOT_PROSE = [...NOT_INSTALLED, "':(exclude,icase)*.md'"];
+const MARKDOWN = /\.[Mm][Dd]$/;
 
 // Git takes no braces in a pathspec, so a `## Test paths` glob is written out once per alternative.
 function withoutBraces(glob) {
@@ -271,7 +278,13 @@ const planIsLocked = (planPath, sha256) => {
 const overLogs = (files, program) => `find ${files.map(shellQuote).join(" ")} -type f -name '*.log' -exec env ${awk(program)} {} +`;
 const PLAIN_LINE = '{gsub(/\\033\\[[0-9;]*m/,"");sub(/\\r$/,"")}';
 const testCounts = (files) => files.length
-  ? overLogs(files, `${PLAIN_LINE}$0!~${awkPattern(TITLE_LINE)}&&$0~${awkPattern(TEST_COUNT)}{print FILENAME ": " $0;s[FILENAME]=1}END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s))print ARGV[i] ": no test count"}`)
+  ? overLogs(files, [
+    PLAIN_LINE,
+    `$0~${awkPattern(NODE_FILE_RESULT)}{print FILENAME ": " $0}$0~${awkPattern(TITLE_LINE)}{next}`,
+    `{c="";l=$0;while(match(l,${awkPattern(JSON_COUNT)})){c=c " " substr(l,RSTART,RLENGTH);l=substr(l,RSTART+RLENGTH)}}`,
+    `c!=""||$0~${awkPattern(TEST_COUNT)}{print FILENAME ":" (c!=""?c:" " $0);s[FILENAME]=1}`,
+    'END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s))print ARGV[i] ": no test count"}',
+  ].join(""))
   : "echo 'no check logs'";
 const failingLines = (files) => files.length
   ? overLogs(files, `${PLAIN_LINE}$0!~${awkPattern(PASSED_LINE)}&&$0~${awkPattern(FAILING_LINE)}{print FILENAME ": " $0}`)
@@ -291,8 +304,9 @@ const failingLines = (files) => files.length
 export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
   const added = (pattern) => changedLines(repos, { rule: `added&&t~${awkPattern(pattern)}` });
   const entries = [
-    ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, or no count", testCounts(logs)],
-    ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count", added(SKIP_MARKER)],
+    ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, no count, or a Node result named only by a test file (no test body ran in it)", testCounts(logs)],
+    ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count",
+      changedLines(repos, { rule: `{u=t;gsub(${awkPattern(MARKER_OFF)}," ",u)}added&&u~${awkPattern(SKIP_MARKER)}` })],
     ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
     ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedFiles(repos, CHECK_SETUP_PATH)],
     ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
@@ -302,7 +316,8 @@ export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
     ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion that was removed or replaced)",
       changedLines(repos, {
         hunk: `if(f~${awkPattern(SNAPSHOT_PATH)}&&!(f in s)){s[f]=1;print SHOWN ": changed"}`,
-        rule: `(removed&&t~${awkPattern(ASSERTION)})||(added&&t~${awkPattern(SNAPSHOT_WRITTEN)})`,
+        rule: `f!~${awkPattern(MARKDOWN)}&&((removed&&t~${awkPattern(ASSERTION)})||(added&&t~${awkPattern(SNAPSHOT_WRITTEN)}))`,
+        paths: () => NOT_INSTALLED,
       })],
     ["Production code detects a test run, or returns a literal where the plan asks for a computed value",
       changedLines(repos, {
