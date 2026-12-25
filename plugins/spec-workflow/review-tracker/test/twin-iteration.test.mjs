@@ -1,12 +1,14 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, makeWorkspace, read, runtimeFor, write } from "./helpers/realign.mjs";
 import { failureSignatures } from "../bin/check-delta.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
-import { owedTwins } from "../server/twins.mjs";
+import { readTestLines } from "../server/repro-evidence.mjs";
+import { judgeTwins, owedTwins, twinFailures } from "../server/twins.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
 after(T.cleanup);
@@ -69,8 +71,16 @@ const assign = (run) => D.call("assign_lane_iteration", { run_id: run.run_id, ta
 const record = (run, lane) => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
 const twinsDirOf = (lane) => path.join(path.dirname(lane.qa_dir), "twins");
 const laneOf = (run, lane) => read(run.state_file).lanes.find((l) => l.id === lane.lane_id);
-const wrongAnswers = (lane) =>
-  fs.readFileSync(lane.prompt_file, "utf8").split(/^(?=## )/m).find((part) => part.startsWith("## Wrong answers")) ?? "";
+const sectionOf = ({ prompt_file }, heading) =>
+  fs.readFileSync(prompt_file, "utf8").split(/^(?=## )/m).find((part) => part.startsWith(`## ${heading}`)) ?? "";
+const wrongAnswers = (lane) => sectionOf(lane, "Wrong answers");
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+async function assertAttesterSees(run, lane, row) {
+  const section = sectionOf(await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id }), "Must-fail twins");
+  assert.ok(row.failed_tests[0].endsWith("gives 4"), row.failed_tests[0]);
+  for (const text of ["P-1.1", "returns 5", "rejected", row.failed_tests[0], row.control_log, row.log, row.confirm_log])
+    assert.ok(section.includes(text), `the attester's section lacks ${text}:\n${section}`);
+}
 
 /** One iteration whose executor writes `files` in the worktree and `twins` in the lane's twins folder, up to its result file. */
 async function iterate(run, { files = {}, twins = {} } = {}) {
@@ -123,6 +133,66 @@ test("P-3.1 a task owes only the twins of the criteria one step delivers and who
   assert.deepEqual(owedTwins({ ...run, twins: undefined }, planned), []);
 });
 
+test("P-3.1 a criterion handed to a task that already holds the same check brings its twin, with the files of its own step", async () => {
+  const plan = path.join(T.root, "shared-check.plan.md");
+  write(plan, `# Two values
+> Status: APPROVED by user on 2026-12-24
+
+## Steps
+
+1. **Return the first value.**
+   Files: \`src/first.mjs\`, \`test/value.test.mjs\`.
+   Depends on: none
+2. **Return the second value.**
+   Files: \`src/second.mjs\`, \`test/value.test.mjs\`.
+   Depends on: none
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [behavioral_test] [new] \`${CHECK}\` |
+| AC-2 | 2 | [behavioral_test] [new] \`${CHECK}\` |
+
+## Pins
+
+- P-1.1 the first value is 4
+  Wrong answer: returns 5 for the first value
+- P-2.1 the second value is 6
+  Wrong answer: returns 7 for the second value
+`);
+  const repo = makeRepo(T.root, "shared-check", { stateDir: T.stateDir });
+  const run = await createNewRulesBuild(tools, T.root, { name: "shared-check", repo, plan, runtime: runtimeFor(["AC-1", "AC-2", "P-1.1", "P-2.1"]) });
+  await D.call("resolve_task", { run_id: run.run_id, task_id: "T-1", resolution: "superseded_by", by_task: "T-2", reason: "one step delivers both values" });
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-2"] });
+  const lane = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-2" });
+  const { args } = laneOf(run, lane).launch_spec;
+  assert.deepEqual(read(args[args.indexOf("--twins-file") + 1]).twins.map(({ pin, wrong_answer, files }) => [pin, wrong_answer, files]), [
+    ["P-1.1", "returns 5 for the first value", ["src/first.mjs", "test/value.test.mjs"]],
+    ["P-2.1", "returns 7 for the second value", ["src/second.mjs", "test/value.test.mjs"]],
+  ]);
+  const section = wrongAnswers(lane);
+  for (const text of ["P-1.1 (AC-1)", "returns 5 for the first value", "P-2.1 (AC-2)"]) assert.ok(section.includes(text), section);
+});
+
+test("P-3.5 a rejected row is believed only when it names a failing test and all three logs", () => {
+  const twin = { pin: "P-3.1", ac: "AC-3", cmd: CHECK };
+  const dir = path.join(T.root, "judged");
+  write(path.join(dir, "P-3.1.json"), FIVE);
+  const whole = { ...twin, head_sha: OTHER_SHA, file_sha256: sha256(fs.readFileSync(path.join(dir, "P-3.1.json"))), outcome: "rejected",
+    reason: "a test fails", failed_tests: ["gives 4"], control_log: "/control.log", log: "/patched.log", confirm_log: "/confirm.log" };
+  const failuresOf = (change) => twinFailures(judgeTwins({ owed: [twin], rows: [{ ...whole, ...change }], headSha: OTHER_SHA, dir }));
+  assert.deepEqual(failuresOf({}), []);
+  const noTest = [undefined, null, [], [""], [4], "gives 4"].map((failed_tests) => [{ failed_tests }, /failing test/]);
+  const noLog = [["control_log", /control log/], ["log", /patched log/], ["confirm_log", /third run's log/]]
+    .flatMap(([field, missing]) => [null, undefined, ""].map((value) => [{ [field]: value }, missing]));
+  for (const [change, missing] of [...noTest, ...noLog]) {
+    const failures = failuresOf(change);
+    assert.deepEqual(failures.map(({ ac }) => ac), ["twin P-3.1"], JSON.stringify(change));
+    assert.match(failures[0].reason, missing);
+  }
+});
+
 test("P-3.5 a workspace build judges a twin in the repo of its step", async () => {
   const services = { "web-api": { build: { context: "." } } };
   dock.setControl({ model: { services }, exec: execRules(CLAIMS) });
@@ -147,11 +217,19 @@ test("P-3.4 a test that accepts the wrong answer fails the iteration, and the ne
   const before = containerRuns();
   const lane = await iterate(run, { files: { "src/value.mjs": VALUE(4), "test/value.test.mjs": WEAK }, twins: { "P-1.1": FIVE } });
   assert.equal(lane.result.all_passed, true, JSON.stringify(lane.result.checks));
+  const state = read(run.state_file);
+  const oracle = path.join(T.root, "kept-reproduction.src");
+  write(oracle, STRONG);
+  state.tasks[0].repros = [{ id: "R-1", status: "verified", behaviour: "gives 4", file: "test/repro.test.mjs", cmd: "node --test test/repro.test.mjs",
+    content_file: oracle, content_sha256: sha256(STRONG), from_lane: "L-1", reviewed_sha: lane.result.head_sha }];
+  write(run.state_file, state);
   const rec = await record(run, lane);
   assert.equal(rec.all_passed, false);
   assert.equal(rec.lane_status, "checking");
   assert.deepEqual(rec.failing, [{ ac: "twin P-1.1", cmd: CHECK, exit: null, reason: lane.result.twins[0].reason }]);
   assert.equal(containerRuns(), before, "the container checks are held back");
+  assert.equal(read(run.state_file).tasks[0].repros[0].runs, undefined, "the kept reproduction is held back too");
+  assert.equal(laneOf(run, lane).history.at(-1).repro_failures, undefined);
   const section = wrongAnswers(await assign(run));
   assert.ok(section.includes("P-1.1") && section.includes(TOO_WEAK), section);
 });
@@ -194,6 +272,7 @@ test("P-3.5 a rejected twin lets the lane go to its attester, and the same resul
   assert.equal(rec.all_passed, true, JSON.stringify(rec.failing));
   assert.equal(rec.lane_status, "attesting");
   assert.ok(containerRuns() > before);
+  await assertAttesterSees(run, lane, lane.result.twins[0]);
 });
 
 test("P-3.4 an iteration that changes only the twin file, with no commit, is judged by its twins", async () => {
@@ -228,17 +307,29 @@ const outsideService = (name) => {
   return { connect, start: () => fs.rmSync(down) };
 };
 
+async function rerunAfterOutage(run, name, body) {
+  const service = outsideService(name);
+  const lane = await iterate(run, { files: { ...GREEN.files, "test/value.test.mjs": body + service.connect }, twins: GREEN.twins });
+  assert.equal(lane.result.all_passed, false);
+  assert.equal(lane.result.twins, undefined);
+  service.start();
+  const rerun = await D.call("rerun_lane_checks", { run_id: run.run_id, lane_id: lane.lane_id, reason: "the database was down", accept_unclassified: true });
+  await D.runShellAsync(rerun.command);
+  const [row] = read(path.join(rerun.out_dir, "result.json")).twins;
+  return { lane, row };
+}
+
+test("P-3.7 the attester's prompt holds the rows of the rerun", async () => {
+  const run = await startBuild();
+  const { lane, row } = await rerunAfterOutage(run, "service-down-attested", STRONG);
+  await record(run, lane);
+  await assertAttesterSees(run, lane, row);
+});
+
 for (const [outcome, body] of [["rejected", STRONG], ["accepted", WEAK]])
   test(`P-3.7 the rerun of spoiled checks runs the twins, and its ${outcome} row is the one recorded`, async () => {
     const run = await startBuild();
-    const service = outsideService(`service-down-${outcome}`);
-    const lane = await iterate(run, { files: { ...GREEN.files, "test/value.test.mjs": body + service.connect }, twins: GREEN.twins });
-    assert.equal(lane.result.all_passed, false);
-    assert.equal(lane.result.twins, undefined);
-    service.start();
-    const rerun = await D.call("rerun_lane_checks", { run_id: run.run_id, lane_id: lane.lane_id, reason: "the database was down", accept_unclassified: true });
-    await D.runShellAsync(rerun.command);
-    const [row] = read(path.join(rerun.out_dir, "result.json")).twins;
+    const { lane, row } = await rerunAfterOutage(run, `service-down-${outcome}`, body);
     assert.equal(row.outcome, outcome, row.reason);
     const rec = await record(run, lane);
     const recorded = laneOf(run, lane).history.at(-1);
@@ -417,6 +508,42 @@ describe("second", () => { test("gives 4", () => {}); });`),
     assert.equal(row.outcome, "unchecked", `${row.pin}: ${row.reason}`);
     assert.match(row.reason, /the failed test is new, skipped or unclear in the control run/, row.pin);
   }
+});
+
+const SHARED_CASE = 'const reusableCase = () => test("gives 4", () => assert.equal(four(), 4));';
+const inSuites = (...lines) => testFile('import { describe } from "node:test";', SHARED_CASE, ...lines);
+
+test("P-3.3 a test that a shared helper registers in two suites is not taken for the one that passed in the other suite", async () => {
+  const files = {
+    "src/value.mjs": VALUE(4),
+    "test/skipped.test.mjs": inSuites('describe("first", { skip: four() === 4 }, reusableCase);', 'describe("second", { skip: four() !== 4 }, reusableCase);'),
+    "test/registered.test.mjs": inSuites('if (four() !== 4) describe("first", reusableCase);', 'if (four() === 4) describe("second", reusableCase);'),
+    "test/nested.test.mjs": inSuites("const inner = () => describe(\"inner\", reusableCase);",
+      'describe("first", { skip: four() === 4 }, inner);', 'describe("second", { skip: four() !== 4 }, inner);'),
+    "test/parents.test.mjs": inSuites('const step = (t) => t.test("gives 4", () => assert.equal(four(), 4));',
+      'test("first", { skip: four() === 4 }, step);', 'test("second", { skip: four() !== 4 }, step);'),
+    "test/same-name.test.mjs": inSuites('for (const right of [true, false]) describe("same", { skip: (four() === 4) !== right }, reusableCase);'),
+  };
+  const pins = ["skipped", "registered", "nested", "parents", "same-name"];
+  const { rows } = await runOnLane(files, pins.map((pin) => ({ pin, cmd: `node --test test/${pin}.test.mjs`, edits: FIVE.edits })));
+  for (const pin of pins) {
+    assert.equal(rows[pin].outcome, "unchecked", `${pin}: ${rows[pin].reason}`);
+    assert.match(rows[pin].reason, /the failed test is new, skipped or unclear in the control run/, pin);
+  }
+});
+
+test("P-3.3 a test in a suite that passed without the edits and fails with them rejects the twin, and is named with its suite", async () => {
+  const suites = inSuites('describe("first", reusableCase);', 'describe("second", () => { test("is a number", () => assert.equal(typeof four(), "number")); });');
+  const { rows } = await runOnLane({ "src/value.mjs": VALUE(4), "test/value.test.mjs": suites }, nodeTwin());
+  assert.equal(rows.p.outcome, "rejected", rows.p.reason);
+  assert.equal(rows.p.failed_tests.length, 1);
+  assert.match(rows.p.failed_tests[0], /first .*gives 4$/);
+});
+
+test("P-3.3 a test that a helper file registers in two test files has two names", () => {
+  const line = (entry_file) => ({ file: "helper.mjs", line: 1, column: 1, title: "gives 4", entry_file, suites: [], result: "passed" });
+  const report = [line("a.test.mjs"), line("b.test.mjs"), { end: true, file_failures: 0 }].map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  assert.equal(new Set(readTestLines(report).tests.map(({ name }) => name)).size, 2);
 });
 
 const FAILED = '<failure message="expected 5 to be 4">AssertionError</failure>';
