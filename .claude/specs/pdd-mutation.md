@@ -14,7 +14,7 @@ A timeout is never a catch. This is Spec C of the pdd-kit work. It is built afte
 - Work: existing. Changes to the plugin that ships today, on branch `feat/pdd-guards`, after the builds of Specs A and B.
 - What exists that the change must fit (paths under `plugins/spec-workflow/` unless they start with `.claude/`):
   - Spec A's twins: one edit is applied in a throwaway worktree beside the lane's, the criterion's check runs without and with it, and results are read from the runner's own report by test name (Node, and JUnit for vitest, encore, phpunit, pest, artisan and pytest). verified: `.claude/specs/pdd-guards.plan.md`, step 7.
-  - The attester answers one line per twin, and a FIXED verdict does not close a task while one is unanswered or wrong. verified: the same plan, step 10. The attester defaults to the other executor vendor. verified: review-tracker/server/impl.mjs:8628.
+  - The attester answers one line per twin, and a FIXED verdict does not close a task while one is unanswered or wrong. verified: the same plan, step 10. The attester defaults to the other executor vendor. verified: review-tracker/server/impl.mjs:8673.
   - Spec B's replay: a driver runs the real code, each logged step names the model action and its inputs, and the checker says whether the model allows the log. Results live in `<slug>.conformance/<KI>/`. A driver also logs steps the code refused. verified: `.claude/specs/pdd-trace-replay.md`, D5, D8, AC-1, AC-14.
   - The guard's own check: `Normal.cfg` must hold, the witness must be reachable, and `Broken.cfg` must be violated. verified: skills/spec-guard/scripts/tlc-check.sh:640-790.
   - Checker runs side by side can fail to load their modules (KI-7 of `pdd-guards`).

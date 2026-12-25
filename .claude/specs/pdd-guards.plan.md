@@ -24,20 +24,20 @@ Design choices:
 
 This plan's own pins carry no wrong answers: the tracker that builds it does not read them yet.
 
-Stage 6 (`feat/rattle-s6`) is being built now and lands first. Before this build starts, this branch is rebased onto the branch that then holds stage 6, the research base below is refreshed, and the preview is run again. The plan names no version number for that reason.
+Stage 6 (`feat/rattle-s6`, plugin 0.44.0, tracker 1.44.0) landed on 2026-12-25 and this branch is rebased onto it. It moved lines in files this plan cites and changed none of the cited code. It also added `plan-citation-docs.test.mjs`, which pins the server's dependencies and the release by number, so steps 7 and 12 change that file.
 
 ## Load-bearing assumptions
 - Node's test events carry the file, line, column and title of every test, passed or failed. The harness's reporter already reads line and column (`server/repro-evidence.mjs:34-53`) but writes Node's TAP, which gives a passed test no location.
 - Vitest 4.1.12 was run on two scratch files with `--reporter=default --reporter=junit --outputFile.junit=<path>` on 2026-12-24 (`.claude/specs/pdd-guards.evidence/junit/vitest-4.1.12.xml`). Its report names each test by file and title, escapes what a test prints, and lists a file that does not load as one failed test named after the file. The flags of PHPUnit, Pest, `php artisan test`, pytest and `encore test` were not run here: where one does not write the file, its twins stay `unchecked`.
-- Every single-repo build of a repo writes the same `.spec-ralph/report.md` (`server/impl.mjs:12815`), so a closed build's report may since have been replaced by a later build's. The report names its slug in the title and its run in a `- run:` line (`:12616`, `:12620`).
+- Every single-repo build of a repo writes the same `.spec-ralph/report.md` (`server/impl.mjs:12860`), so a closed build's report may since have been replaced by a later build's. The report names its slug in the title and its run in a `- run:` line (`:12661`, `:12665`).
 - TLC 1.7.4 prints `<n> states left on queue.` on its last statistics line of a finished run. Seen in all seven recorded outputs.
-- `lane.qa_dir` is writable for every executor, outside the worktree (`server/impl.mjs:7958`, `SPEC_RALPH_QA_DIR` in `bin/lane-iter.mjs`).
+- `lane.qa_dir` is writable for every executor, outside the worktree (`server/impl.mjs:8003`, `SPEC_RALPH_QA_DIR` in `bin/lane-iter.mjs`).
 - `result.json` of a guard attempt keeps `bounds`, the lines of `Normal.cfg`'s `CONSTANTS` (`guard-record.mjs:273-280`). Old attempts have it too (KI-2, KI-14, KI-20 of `monotonic-gate-convergence`).
 
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `origin/main` (fetched 2026-12-24; the branch is level with it) | `991a5090b34217e5e2067a065be65853f8f13a97` |
+| repo | `feat/rattle-s6` (local, not pushed: `origin/main` at `991a5090` plus stage 6) | `38a8dabeb9cee9702a9b56cb7c6fd9493dccf7a5` |
 
 ## Service status
 No step's code calls a service. The new tests use a fake Docker and a fake checker, and every command sets `REVIEW_TRACKER_REX=0`. The build's own checks and lanes use these:
@@ -114,7 +114,7 @@ Falsifying example: a guard pass or a machine check labelled as proven.
 ### Step 5. Guard results are written into the closed build's report
 Depends on: step 1, step 4
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs`, `plugins/spec-workflow/review-tracker/test/guard-report.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/evidence-report.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (orderAttempts :755, the tracker file reading :109-125), `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12614, final_head, final_heads)
+Builds on: `plugins/spec-workflow/review-tracker/server/evidence-report.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (orderAttempts :755, the tracker file reading :109-125), `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12659, final_head, final_heads)
 
 - `node guard-report.mjs <specs dir> <slug> <tracker file>`. It finds the last run of the slug in the tracker file, which must be closed `complete`, and that run's `report.md`. The report must be that run's own: its title names the slug and its `- run:` line the run id. A later build of the same repo replaces the file, and then the script refuses (exit 2, naming the run it found) and writes nothing. It reads the latest attempt of every entry under `<slug>.guards.evidence/`.
 - An entry is listed as checked only when its latest attempt is a `pass` by a pinned checker, not in custom mode, and each repo's recorded HEAD is the build's final head of that repo, or a descendant of it whose difference (`git diff --no-renames --ignore-submodules=none --name-only -z`, so a file moved out of the source shows) lies only under `.claude/specs/`. Line: `- <KI>: checked: <rule names>; bounds <constants>; at <sha12>`.
@@ -128,7 +128,7 @@ Falsifying example: a guard of one spec written into the report of another spec'
 ### Step 6. A pin names its wrong answer
 Depends on: step 7
 Files: `plugins/spec-workflow/review-tracker/server/contract.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/bin/contract-check.mjs`, `plugins/spec-workflow/review-tracker/test/pin-wrong-answers.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/contract.mjs` (pinLines :431), `plugins/spec-workflow/review-tracker/server/impl.mjs` (parsePins :975, pins attached to ACs :1370-1383, parseAcTable), `plugins/spec-workflow/review-tracker/bin/contract-check.mjs`, `plugins/spec-workflow/review-tracker/server/test-reports.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/contract.mjs` (pinLines :431), `plugins/spec-workflow/review-tracker/server/impl.mjs` (parsePins :1000, pins attached to ACs :1395-1408, parseAcTable), `plugins/spec-workflow/review-tracker/bin/contract-check.mjs`, `plugins/spec-workflow/review-tracker/server/test-reports.mjs`
 
 - Under a pin, an indented line (with or without a list marker, any letter case, optional emphasis) `Wrong answer: <text>` or `no twin: <reason>` is read by one helper that both pin readers use. An indented line after it continues it. The pin gets `wrong_answer` or `no_twin`, and its `text` no longer holds the line.
 - `parsePlan` keeps both fields on the pins of its ACs and adds `twin_problems`: a list of strings, one per pin that has neither line, an empty one, two of one kind, or both kinds; and one per pin with a wrong answer whose AC is delivered by one step and has a check that cannot show a failing test (a `[static_assertion]`, a reference oracle's harness, or a command for which `twinRunner` of step 7 gives null; the kind tag and the command are read from the trace table's cell as written, with no repo and no PATH, because `contract-check.mjs` has neither): it needs `no twin: <reason>`.
@@ -140,13 +140,14 @@ Falsifying example: a `Wrong answer:` line that is still part of the pin's behav
 
 ### Step 7. Run a twin
 Depends on: none
-Files: `plugins/spec-workflow/review-tracker/server/test-reports.mjs`, `plugins/spec-workflow/review-tracker/server/package.json`, `plugins/spec-workflow/review-tracker/server/package-lock.json`, `plugins/spec-workflow/review-tracker/server/node_modules/.package-lock.json`, `plugins/spec-workflow/review-tracker/server/node_modules/@xmldom/xmldom`, `plugins/spec-workflow/review-tracker/test/fixtures/junit/vitest.xml`, `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-workflow/review-tracker/test/twin-refusals.test.mjs`, `plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (reproVerdict :860, checkInputs :503, runCheckRow :1134, placeSecretFiles :164, nodeReportEnv :351, the checks-only mode, the checks after the commit :1768-1790, stopOnSignals :395), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (NODE_REPORTER_SOURCE :34, nodeReportFlags :86), `plugins/spec-workflow/review-tracker/bin/check-delta.mjs` (checkPassed :1690, nodeFailedEntries :1228, ranTests :374), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath)
+Files: `plugins/spec-workflow/review-tracker/server/test-reports.mjs`, `plugins/spec-workflow/review-tracker/server/package.json`, `plugins/spec-workflow/review-tracker/server/package-lock.json`, `plugins/spec-workflow/review-tracker/server/node_modules/.package-lock.json`, `plugins/spec-workflow/review-tracker/server/node_modules/@xmldom/xmldom`, `plugins/spec-workflow/review-tracker/test/fixtures/junit/vitest.xml`, `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-workflow/review-tracker/test/twin-refusals.test.mjs`, `plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (reproVerdict :860, checkInputs :503, runCheckRow :1134, placeSecretFiles :164, nodeReportEnv :351, the checks-only mode, the checks after the commit :1768-1790, stopOnSignals :395), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (NODE_REPORTER_SOURCE :34, nodeReportFlags :86), `plugins/spec-workflow/review-tracker/bin/check-delta.mjs` (checkPassed :1761, nodeFailedEntries :1299, ranTests :374), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath)
 
 This step delivers two criteria because both are properties of one function; each has its own test file.
 
 - `server/test-reports.mjs` holds two pure functions. `twinRunner(cmd)` says how the tests of a command are reported. `node`: a Node test run, or a script run through npm, pnpm, yarn, bun, make or just, whose Node report comes through `NODE_OPTIONS`. `junit` with the flags to append: `--reporter=default --reporter=junit --outputFile.junit=<path>` for `vitest` (also through npx, pnpm, yarn or bunx) and `encore test`; `--log-junit <path>` for `phpunit`, `pest` and `php artisan test`; `--junitxml=<path>` for `pytest`. A `junit` command is one simple command, after optional environment assignments and one `cd <dir> &&`; any other shell operator, or a `--`, gives null, and so does every other command.
 - `readJUnit(xml)` parses with `@xmldom/xmldom` 0.9.12 (installed with an exact version and `--ignore-scripts`, committed like the other packages) and returns `{name, result}` per `testcase`: the name is its `file`, `classname` and `name`, the result `skipped`, `failed` (a `failure`), `error` (an `error`) or `passed`. Text that is not well-formed, or has no `testcase`, gives null. The fixture is a copy of `.claude/specs/pdd-guards.evidence/junit/vitest-4.1.12.xml`.
+- Test P-7.4 of `plan-citation-docs.test.mjs` lists the server's dependencies. Add `@xmldom/xmldom` to that list and change nothing else in the file.
 - `runTwins` takes the repo, the lane's worktree and committed head, the list of twins `[{pin, ac, wrong_answer, cmd, files}]` (`files`: the paths a twin may edit), the directory holding `<pin>.json`, the lane's checks, setup commands, secret files, environment and time limits. It returns one row per twin: `{pin, ac, cmd, head_sha, outcome, reason, failed_tests, edits, file_sha256, control_log, log, confirm_log}`, with `outcome` one of `rejected`, `accepted`, `unchecked`, `refused`.
 - `refused`, before anything runs: the file is missing or not JSON; it has no edit that changes something; a `file` is absolute, leaves the repo, is not a regular file tracked at the head, is a test file (`isTestPath` with the run's globs), a file that a check or a setup command names (`checkInputs`), or lies under `.claude/`; it is not one of the twin's `files` and not under a directory listed there; the check is run through npm, pnpm, yarn, bun, make, just or composer and its path stands in any script of a tracked `package.json` or `composer.json`, or in the `Makefile` or `justfile`; it is a file that says how checks run: `package.json`, a lockfile, `Makefile`, `GNUmakefile`, `justfile`, `composer.json`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `conftest.py`, `Cargo.toml`, `go.mod`, `phpunit.xml` (also with `.dist`), `.mocharc.*`, `.babelrc*`, `.rspec`, `Rakefile`, `pom.xml`, `build.gradle*`, any `*.config.*`, or `tsconfig*.json`; a `before` that does not occur exactly once in the file as the earlier edits left it.
 - The worktree is `<lane worktree>-twin`, detached at the head. A leftover one is removed first. Secret files and setup commands go in as for a new lane. If it cannot be made or a setup command fails, every remaining twin is `unchecked` with that reason.
@@ -159,7 +160,7 @@ This step delivers two criteria because both are properties of one function; eac
 - `failed_tests` holds the names of the tests that earned the rejection, at most five.
 - Twin runs get their own `SPEC_RALPH_QA_DIR` under the iteration's output directory, so no receipt of a twin lands among the lane's.
 - The worktree is removed in every way the function can end, and when the runner is stopped by a signal.
-- `lane-iter.mjs` takes `--twins-file` (`{dir, twins}`). After its own checks, and in the checks-only mode, it calls `runTwins` when every check passed, and puts the rows in `result.json` as `twins`. When a check failed it writes none. Its `checks` and `all_passed` do not depend on twins.
+- `lane-iter.mjs` takes `--twins-file` (`{dir, twins}`). After its own checks, and in the checks-only mode, it calls `runTwins` when every check passed, and puts the rows in the iteration's result file under the key `twins`. When a check failed it writes none. Its `checks` and `all_passed` do not depend on twins.
 
 Failure invariant: whatever fails while a twin runs, the lane's branch, head and working files are what they were, and no row says `rejected` without a control pass and a new failing test.
 Failure sweep: `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs`
@@ -170,7 +171,7 @@ Falsifying example: a twin that stops a Go package from compiling, counted as re
 ### Step 8. The build asks for twins and judges them
 Depends on: step 6, step 7
 Files: `plugins/spec-workflow/review-tracker/server/twins.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/server/test-reports.mjs`, `plugins/spec-workflow/review-tracker/test/twin-iteration.test.mjs`, `plugins/spec-workflow/review-tracker/test/twin-compat.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5749, lanePrompt :6859, assign_lane_iteration :7892, record_lane_iteration :8253, foldChecksRerun :11474, the dropped flags of a rerun :11582), `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5794, lanePrompt :6904, assign_lane_iteration :7937, record_lane_iteration :8298, foldChecksRerun :11519, the dropped flags of a rerun :11627), `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`
 
 This step delivers two criteria: AC-3, and AC-8, which is the same code switched off.
 
@@ -187,7 +188,7 @@ Falsifying example: a result file with no `twins` at all, recorded as all passed
 ### Step 9. Reviewers judge wrong answers and get the cheat list
 Depends on: step 8
 Files: `plugins/spec-workflow/review-tracker/server/prompts.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/test/plan-review-wrong-answers.test.mjs`, `plugins/spec-workflow/review-tracker/test/cheat-list.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/prompts.mjs` (CHECK_STRENGTH_TABLE :97, LENSES, FIX_ONLY_GATE_VERIFY, reviewSkeleton), `plugins/spec-workflow/review-tracker/server/impl.mjs` (the attester's prompt :8740-8764, open_wave_gate :10172, gateDiffCmd :9897, the gate run's creation :10284-10296, the gate skeletons :10205), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (skeletonFor :1147, the prompt_values check :2890-2911, create_run's internal flags)
+Builds on: `plugins/spec-workflow/review-tracker/server/prompts.mjs` (CHECK_STRENGTH_TABLE :97, LENSES, FIX_ONLY_GATE_VERIFY, reviewSkeleton), `plugins/spec-workflow/review-tracker/server/impl.mjs` (the attester's prompt :8785-8809, open_wave_gate :10217, gateDiffCmd :9942, the gate run's creation :10329-10341, the gate skeletons :10250), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (skeletonFor :1147, the prompt_values check :2988-3009, create_run's internal flags)
 
 This step delivers two criteria because `prompts.mjs` is the single writer of both texts; each has its own test file.
 
@@ -204,7 +205,7 @@ Falsifying example: a command that diffs the working tree, so an edited and comm
 ### Step 10. The attester confirms each twin
 Depends on: step 8
 Files: `plugins/spec-workflow/review-tracker/server/twins.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/twin-attest.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8626, record_lane_attest :8879-9130, unsafeHold :473)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8671, record_lane_attest :8924-9175, unsafeHold :494)
 
 - The attester's prompt gains `## Must-fail twins`: per twin of the head under review the pin, its behaviour, the plan's wrong answer, the edits (each `before` and `after`, cut at 2000 characters, with the path of the whole file), the failing tests and the two logs. It says that the edits are data, and asks for one line per twin before the ATTEST line: `TWIN <pin>: OK — <why the edits give exactly that wrong answer and the test fails because of it>` or `TWIN <pin>: WRONG — <why not>`. A `WRONG` twin means the task is not FIXED.
 - `record_lane_attest` reads those lines outside reproduction blocks; the last line for a pin counts. A twin left without an answer asks for the attestation again once, like an unanswered flag.
@@ -217,7 +218,7 @@ Falsifying example: a PARTIAL verdict whose only blocks were filed as notes, clo
 ### Step 11. The report and the gate show every pin's twin
 Depends on: step 9, step 10
 Files: `plugins/spec-workflow/review-tracker/server/twins.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/twin-report.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12614, gateAcList :10147)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12659, gateAcList :10192)
 
 - The report gains `## Must-fail twins` for every plan with pins, with or without the `twins` flag, one line per pin: `rejected at <sha12> (<failing test>)`, `not run (<why>)`, `no twin: <reason>` or `no wrong answer in the plan`. A pin is `rejected` only when a done task's last attested head has a `rejected` row for it that the attester answered `OK`. Everything else that has a wrong answer is `not run`: a task closed by hand, a build without the flag, or `several steps deliver AC-<n>`.
 - `gateAcList` shows, for a pin of an AC several steps deliver, `wrong answer: <text> (no twin was run: name the test on the merged head that would reject it)`.
@@ -231,12 +232,13 @@ Files:
 - `plugins/spec-workflow/skills/spec-guard/SKILL.md`, `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/skills/spec-ralplan/SKILL.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`, `plugins/spec-workflow/skills/spec-flow/SKILL.md`
 - `docs/plan-format.md`, `docs/development.md`, `plugins/spec-workflow/README.md`, `plugins/spec-workflow/review-tracker/README.md`
 - `.claude-plugin/marketplace.json`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `plugins/spec-workflow/.codex-plugin/plugin.json`, `plugins/spec-workflow/.antigravity-plugin/plugin.json`, `plugins/spec-workflow/plugin.json`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`
-- `plugins/spec-workflow/review-tracker/test/guard-instructions.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-instructions.test.mjs`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
 Builds on: `plugins/spec-workflow/skills/spec-guard/SKILL.md`, `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/skills/spec-ralplan/SKILL.md` (the ## Pins bullet :54), `docs/plan-format.md` (:90, :168), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (SERVER_VERSION)
 
 - Both guard files say, word for word: "`NOT CHECKED` means unchecked: never report it as a pass." and "Never shrink a constant, add a constraint, an `ASSUME` or fairness, or drop a rule to make a check pass. Report the change you need instead." Both list what the runner refuses: the configuration directives `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, `SYMMETRY`, `ALIAS`, `POSTCONDITION`, `PROPERTY` and `CHECK_DEADLOCK FALSE`, with the sentence that any directive other than `SPECIFICATION`, `INIT`, `NEXT`, `INVARIANT`, `INVARIANTS`, `CONSTANT`, `CONSTANTS` and `CHECK_DEADLOCK TRUE` is refused; and in the model `ASSUME`, `ASSUMPTION`, `AXIOM` and `TLCSet`. `SKILL.md` describes the bounds approval and its step "Record it" gives, after the recording command, `node ${CLAUDE_SKILL_DIR}/scripts/guard-report.mjs <specs dir> <slug> <tracker file>`, to be run after every recording that kept an attempt, whether it passed, failed, was blocked or is stale (exits 0, 1, 2 and 4).
 - `spec-ralplan` and `docs/plan-format.md` describe the `Wrong answer:` and `no twin:` lines with one example, that `contract-check.mjs` refuses a plan without them, and that a twin needs a report with test names: its check is a Node test run, or one command that runs Vitest, `encore test`, PHPUnit, Pest, `php artisan test` or pytest directly. The runner is called directly: an npm, pnpm, yarn, bun, make or just script counts as a Node test run, and one that runs another runner leaves its twins unchecked. The pins of any other check need `no twin: <reason>`. `spec-ralph` describes the twins, the `TWIN` lines and `{{CHEAT_LIST}}` among the gate placeholders. `spec-flow` names the labels and the refreshed section.
-- The release is the next minor version after the one on the build's base, for the plugin and the tracker, in every manifest, with a section at the top of the plugin README's releases. `docs/development.md` gains a row per new test file.
+- The release is the next minor version after the one on the build's base, for the plugin and the tracker, in every manifest, with a section at the top of the plugin README's releases. `docs/development.md` gains a row per new test file. Test P-7.3 of `plan-citation-docs.test.mjs` pins the release by number: it then expects the new versions, the new release section first and the 0.44.0 section second. Its other tests stay as they are.
+- Four passages of the tracker README ask for a receipt where a plan line is enough (KI-40 of `rattle-s6-tracker-fixes`). Each gains one sentence with the exception, which holds only in a plan review. Two stand under "Some claims cannot be observed at runtime": the sentence on a later adjudication after a ruling, and the one that says adopting still needs a receipt. There, adopting a finding whose every report is marked `coverage: true` takes a plan line (`plan:<line>`). The third is the bullet on `adjudicate rebaseline`: a FIXED that cites a plan line replays no receipt. The fourth is the bullet on `accept_fix`: a FIXED that cites a plan line settles a carried fix without the operator's ruling. The rules themselves stand in the bullet "Findings with no pin (1.44.0)" and do not change.
 
 Acceptance condition: the texts state the rules, and every version agrees.
 Falsifying example: the spec-ralph skill still listing the gate placeholders without `{{CHEAT_LIST}}`, so every gate prompt is refused.
@@ -342,6 +344,7 @@ One file per command. The files with a single top-level test run without the tes
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/reference-oracle-and-evidence.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/build-creation.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node plugins/spec-workflow/review-tracker/test/build-loop-plan-adherence-e2e.test.mjs`
 
@@ -363,5 +366,6 @@ One file per command. The files with a single top-level test run without the tes
 - **Decided by the user during the review:** twins read JUnit reports ("Node + JUnit reports"); one XML parser as an exception to the spec's limit ("Allow this one parser"); the service rows.
 - **A second run,** `r-3c23b7dc-32a7-4d19-91e3-59931694d718`, was created and closed without starting a lane. The user chose to go to approval instead of a second review of the whole plan.
 - **Weakest part:** how step 7 tells a real test failure from any other. It had a must-fix in every cycle (F-001, F-002, F-027, F-035, F-041), and the last edit is of the same kind.
+- **Edits after approval, seen by no lane (2026-12-25, after the rebase onto stage 6):** the moved line numbers and the research base; `plan-citation-docs.test.mjs` in steps 7 and 12 and in Verification, because stage 6 pins the dependency list and the release there; the four README sentences of KI-40 in step 12; one wording change in step 7 ("the iteration's result file"), because the router read a file name that steps 2 and 7 both mention as a shared file and kept step 7 out of the first wave. No criterion, pin or design choice changed.
 - **Syntheses:** `review-run/r-8f646cf2-a0ec-49c4-adb8-9b63789ae1fd/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
 - **Known issues:** 8, in `.claude/specs/pdd-guards.known-issues.md`.

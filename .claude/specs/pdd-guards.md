@@ -14,15 +14,15 @@ A check that passes should mean something. Five changes, taken from a comparison
 Trace replay for every guard model and mutation of models and pins are separate later specs.
 
 ## Project state
-- Work: existing. Changes to the plugin that ships today (plugin 0.43.0, tracker 1.43.0), on branch `feat/pdd-guards`, from main at `991a5090`.
+- Work: existing. Changes to the plugin that ships today (plugin 0.44.0, tracker 1.44.0), on branch `feat/pdd-guards`, from `feat/rattle-s6` at `38a8dabe`.
 - What exists that the change must fit (paths under `plugins/spec-workflow/`):
-  - Pins: `parsePins` reads `- P-<ac>.<n> <behaviour>`; an indented line continues the pin, and a `Covers:` line shows how a sub-line is read. verified: review-tracker/server/impl.mjs:975-1049.
+  - Pins: `parsePins` reads `- P-<ac>.<n> <behaviour>`; an indented line continues the pin, and a `Covers:` line shows how a sub-line is read. verified: review-tracker/server/impl.mjs:1000-1074.
   - Plan review: the verify lens fills a table with "a plausible WRONG implementation that would still pass it". Nothing runs it. verified: review-tracker/server/prompts.mjs:97-103.
-  - Lane checks: `lane-iter.mjs` runs each check on the committed head after the executor and writes the rows to `result.json`. A row that ran no test is marked `non_run` and does not pass. verified: review-tracker/bin/lane-iter.mjs:1770-1790. `checkPassed` decides a row. verified: review-tracker/bin/check-delta.mjs:1690-1691.
-  - Attester brief: a "Test integrity" section and one `FLAG` answer per flag. verified: review-tracker/server/impl.mjs:8740-8764. Gate and pull request lenses share `TEST_INTEGRITY`. verified: review-tracker/server/prompts.mjs:136-144.
+  - Lane checks: `lane-iter.mjs` runs each check on the committed head after the executor and writes the rows to `result.json`. A row that ran no test is marked `non_run` and does not pass. verified: review-tracker/bin/lane-iter.mjs:1770-1790. `checkPassed` decides a row. verified: review-tracker/bin/check-delta.mjs:1761-1762.
+  - Attester brief: a "Test integrity" section and one `FLAG` answer per flag. verified: review-tracker/server/impl.mjs:8785-8809. Gate and pull request lenses share `TEST_INTEGRITY`. verified: review-tracker/server/prompts.mjs:136-144.
   - Guard runner: prints `holds`, `VIOLATED` or `NOT CHECKED (<reason>)`; the recorder stores these as `pass`, `failed` and `blocked`. Its refusals before any TLC run are in `pin_refusal`, its reading of TLC's output in `classify`. verified: skills/spec-guard/scripts/tlc-check.sh:547, :696.
   - Property approval: the token covers `Property.md` and the rule definitions, not the constants of `Normal.cfg`. verified: skills/spec-guard/scripts/guard-record.mjs:2110-2116. Each attempt's `result.json` already keeps its `bounds`. verified: guard-record.mjs:273-280 and the KI-2 attempt of `monotonic-gate-convergence`.
-  - Report: `evidenceByClass` always prints `none (spec-guard evidence is not part of the build report)` under "Checked within bounded models". verified: review-tracker/server/evidence-report.mjs:11, :86. `writeReport` runs at close, and spec-guard only accepts a build already closed `complete`. verified: review-tracker/server/impl.mjs:12614, guard-record.mjs:124.
+  - Report: `evidenceByClass` always prints `none (spec-guard evidence is not part of the build report)` under "Checked within bounded models". verified: review-tracker/server/evidence-report.mjs:11, :86. `writeReport` runs at close, and spec-guard only accepts a build already closed `complete`. verified: review-tracker/server/impl.mjs:12659, guard-record.mjs:124.
 - Limits:
   - Stage 6 (`feat/rattle-s6`) edits `impl.mjs`, `review-tracker.mjs`, `gate-model.mjs`, `reference-oracle.mjs` and `check-delta.mjs` and releases first. This work rebases onto it. The plan names no version number.
   - `~/Projects/spec-workflow` and the stage 6 worktree and build clone are not touched. Nothing is pushed.
