@@ -387,6 +387,61 @@ for (const [layout, bounds] of Object.entries({
   });
 }
 
+for (const [layout, bounds, unchanged] of [
+  ["a line comment mark", ["\\* retired settings *) CONSTANTS MaxAttempts = 2", "UseKey = TRUE"], ["MaxAttempts = 2"]],
+  ["a quote", ['notes " Extra = 9 *) CONSTANTS Mode = "standard"', "UseKey = TRUE", "MaxAttempts = 2"], ["MaxAttempts = 2", 'Mode = "standard"']],
+]) {
+  test(`P-11.3 unchanged constants run after an older attempt whose first line starts in a comment that holds ${layout}`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, { bounds });
+    guard.setConstants(...unchanged);
+    assertRecorded(guard.record(), "pass");
+  });
+}
+
+test("P-11.1 a constant removed since an older attempt whose first line starts in a comment that holds a line comment mark is blocked", () => {
+  const guard = makeGuard({ covered: false });
+  writeEarlierAttempt(guard, { bounds: ["\\* retired settings *) CONSTANTS Extra = 1", "UseKey = TRUE", "MaxAttempts = 2"] });
+  guard.setConstants("MaxAttempts = 2");
+  assertBoundsBlocked(guard.record(), "Extra 1 -> (absent)", boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" }));
+});
+
+for (const [doubt, line] of [
+  ["that holds other constants when it starts in a comment", "MaxAttempts = 2 \\* was *) Extra = 1"],
+  ["whose string may be the end of a comment", 'Mode = "a *) Extra = 1 (* b"'],
+  ["that holds other constants when it starts in a nested comment", "old *) Extra = 1 \\* older *) MaxAttempts = 2"],
+  ["that no checker accepts in either reading", "*)"],
+]) {
+  test(`P-11.1 an older attempt's line ${doubt} is blocked until the constants are approved`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, { bounds: ["CONSTANTS", "UseKey = TRUE", line] });
+    guard.setConstants("MaxAttempts = 2");
+    const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
+    const unsure = `line 3 of attempt 20261215T025039Z-001 cannot be read with certainty: ${line}; the constants are now MaxAttempts = 2, UseKey = TRUE`;
+    assertBoundsBlocked(guard.record(), unsure, token);
+    assertBoundsBlocked(guard.record({ token: ZERO_TOKEN }), unsure, token);
+    assertRecorded(guard.record({ token }), "pass");
+    assertRecorded(guard.record(), "pass");
+  });
+}
+
+test("P-11.1 an older attempt that recorded two values of a constant is blocked until the constants are approved", () => {
+  const guard = makeGuard({ covered: false });
+  writeEarlierAttempt(guard, { bounds: ["CONSTANTS", "UseKey = TRUE", "MaxAttempts = 1", "CONSTANT MaxAttempts = 2"] });
+  guard.setConstants("MaxAttempts = 2");
+  const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
+  const unsure = "attempt 20261215T025039Z-001 recorded MaxAttempts as 1 and as 2; the constants are now MaxAttempts = 2, UseKey = TRUE";
+  assertBoundsBlocked(guard.record(), unsure, token);
+  assertRecorded(guard.record({ token }), "pass");
+});
+
+test("P-11.3 a string constant that holds comment marks is no doubt about an attempt recorded without comments", () => {
+  const guard = makeGuard({ covered: false });
+  guard.setConstants('Mode = "a *) Extra = 1 (* b"', "MaxAttempts = 2");
+  assertRecorded(guard.record(), "pass");
+  assertRecorded(guard.record(), "pass");
+});
+
 for (const [why, overrides] of [
   ["custom mode", { checker: { mode: "custom", jar_sha256: null, pinned: true } }],
   ["an unpinned checker", { checker: { mode: "local", jar_sha256: "a".repeat(64), pinned: false } }],
