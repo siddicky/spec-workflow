@@ -39,7 +39,7 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, isRenderedPinsHeading, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
@@ -218,7 +218,7 @@ const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
 const ORACLE_LINES = Symbol("oracleLines");
 const SOURCE_LINES = Symbol("sourceLines");
-const SECTION_LIST = Symbol("sectionList");
+const PINS_SECTIONS = Symbol("pinsSections");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
@@ -528,7 +528,6 @@ function sections(text) {
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0) h2s.push(i); });
   const heads = h2s.filter((i) => tokens[i].markup === "##");
   const out = {};
-  const list = [];
   heads.forEach((i, k) => {
     const next = heads[k + 1];
     const from = tokens[i].map[1];
@@ -538,10 +537,21 @@ function sections(text) {
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
     Object.defineProperty(sec, SOURCE_LINES, { value: lines.slice(from, to) });
     Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
+    Object.defineProperty(sec, REF_DEFS, { value: references });
     out[nameAt(i)] = sec;
-    list.push({ name: nameAt(i), lines: sec });
   });
-  Object.defineProperty(out, SECTION_LIST, { value: list });
+  const pinsRanges = [];
+  let open = null;
+  for (const i of h2s) {
+    const startsSection = tokens[i].markup === "##";
+    if (open?.startsSection && !startsSection) continue;
+    if (open) open.to = tokens[i].map[0];
+    open = isPinsHeading(nameAt(i)) || isRenderedPinsHeading(tokens[i + 1].content, references)
+      ? { startsSection, from: tokens[i].map[1], to: lines.length } : null;
+    if (open) pinsRanges.push(open);
+  }
+  const pinsSections = pinsRanges.map(({ from, to }) => ({ visible: visible.slice(from, to), source: lines.slice(from, to) }));
+  Object.defineProperty(out, PINS_SECTIONS, { value: pinsSections });
   Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
   Object.defineProperty(out, ORACLE_LINES, { value: oracleLines });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -1010,7 +1020,7 @@ function parsePins(lines) {
   const pins = [];
   const noTest = [];
   const warnings = [];
-  const twins = readPinTwins(lines, lines[SOURCE_LINES] ?? lines);
+  const twins = readPinTwins(lines, lines[SOURCE_LINES] ?? lines, lines[REF_DEFS] ?? {});
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const [i, line] of lines.entries()) {
@@ -1073,18 +1083,18 @@ const isRunByPath = (span) => /^(?:\.{1,2}|~)?\//.test(span);
 const isFileName = (span) => /^[\w@.+/~[\]-]*[\w\]]\.(?!(?:ba|z)?sh$)[a-z]\w*$/i.test(span);
 const introducesAName = (text) => /^[\s\p{P}]*$/u.test(text) || /\bfiles?\s*$/i.test(text);
 const TAGS_RE = /\[[\w.-]+\]/g;
-const runsOnlyATrivialProgram = (span) => isTrivial(span) && !/[;&|()`\n]/.test(span);
+const showsNoResult = (span) => /^(?:true|:|echo|printf|exit)(?:[ \t][^;&|()<>`\n]*)?$/.test(span);
 
 function writtenCheck(cell) {
-  const spans = codeSpans(cell).filter(({ text }) => text.trim());
+  const spans = codeSpans(cell).map((span) => ({ ...span, text: span.text.trim() }));
   const isName = (text, i) => {
     const before = cell.slice(spans[i - 1]?.end ?? 0, spans[i].start).replace(TAGS_RE, " ");
     const after = i + 1 < spans.length ? cell.slice(spans[i].end, spans[i + 1].start).trim() : null;
     if (!isFileName(text) || !introducesAName(before)) return false;
     return isRunByPath(text) ? isTestFileName(text) && after === ":" : ["", ",", ":"].includes(after);
   };
-  const decides = (text, i) => !isTag(text) && !text.startsWith("-") && !runsOnlyATrivialProgram(text) && !isName(text, i);
-  return spans.map(({ text }) => text.trim()).find(decides) ?? null;
+  const decides = (text, i) => !isTag(text) && !text.startsWith("-") && !showsNoResult(text) && !isName(text, i);
+  return spans.find(({ text }, i) => decides(text, i))?.text ?? null;
 }
 
 function noFailingTestReason(cell, isOracle) {
@@ -1096,18 +1106,17 @@ function noFailingTestReason(cell, isOracle) {
 }
 
 function twinProblemsOf(secs) {
-  const pinSections = secs[SECTION_LIST].filter(({ name }) => isPinsHeading(name)).map(({ lines }) => lines);
-  const written = pinSections.flatMap((lines) => [...readPinTwins(lines, lines[SOURCE_LINES]).pins.values()]);
+  const written = secs[PINS_SECTIONS].flatMap(({ visible, source }) => [...readPinTwins(visible, source, secs[REF_DEFS]).pins.values()]);
   const rows = parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []);
   const oracles = parsePlanOracles(secs[ORACLE_LINES], sectionByPrefix(secs, isOracleHeading)?.[ORACLE_LINES] ?? []).entries;
   const oracleAcs = new Set(oracles.map(({ ac }) => acNum(ac)));
   return written.flatMap(({ id, fields, problem }) => {
     if (problem) return [problem];
     const n = parseInt(id.slice("P-".length), 10);
-    const row = fields.wrong_answer && rows.find(({ ac }) => acNum(ac) === n);
-    if (!row || parseStepRefs(row.delivering).length !== 1) return [];
-    const reason = noFailingTestReason(row.verified, oracleAcs.has(n));
-    return reason ? [`${id}: the check of ${row.ac} ${reason}, so it cannot show a failing test for a wrong answer; write "no twin: <reason>" instead`] : [];
+    if (!fields.wrong_answer) return [];
+    const [reason] = rows.filter(({ ac, delivering }) => acNum(ac) === n && parseStepRefs(delivering).length === 1)
+      .flatMap(({ verified }) => noFailingTestReason(verified, oracleAcs.has(n)) ?? []);
+    return reason ? [`${id}: the check of AC-${n} ${reason}, so it cannot show a failing test for a wrong answer; write "no twin: <reason>" instead`] : [];
   });
 }
 
