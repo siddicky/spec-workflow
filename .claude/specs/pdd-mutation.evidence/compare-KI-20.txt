@@ -1,8 +1,8 @@
 visible repeatMiss lastUnanswered taskStatus iter laneStatus flagged misses reviewRule
 base {"N":"holds"} Broken.cfg: 362 states 714 edges, self true; Normal.cfg: 358 states 714 edges, self true
-one action removed: 0 of 1 are different
+one action removed: 5 of 5 are different
 ideal logs 346 lines 3936 the original accepted
-changes 171 tlc runs 388 seconds 66
+changes 171 tlc runs 388 seconds 83
   58 caught: logs
    2 caught: own check, violated
    7 equivalent
@@ -10,8 +10,8 @@ changes 171 tlc runs 388 seconds 66
   49 not judged: unreadable
    2 open: differs, hides
   equivalent | logs accepted | Attest.tla:rel@38:19 | /\ iter < MaxIter
-  equivalent | logs accepted | Attest.tla:bool@31:27 | /\ needsReattest = FALSE
   equivalent | logs accepted | Attest.tla:bool@29:22 | /\ assigned = FALSE
+  equivalent | logs accepted | Attest.tla:bool@31:27 | /\ needsReattest = FALSE
   equivalent | logs accepted | Attest.tla:bool@53:36 | /\ needsReattest' = FALSE
   equivalent | logs accepted | Attest.tla:bool@85:20 | /\ assigned' = FALSE
   equivalent | logs accepted | Attest.tla:drop@38:11 | /\ iter < MaxIter

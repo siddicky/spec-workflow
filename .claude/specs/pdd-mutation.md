@@ -55,6 +55,7 @@ A timeout is never a catch. This is Spec C of the pdd-kit work. It is built afte
 | D13 | At most 20% of a step's judged changes (4 of 20) may be claimed equivalent. | 2, detail set here | pdd-kit's bar. Without one, claiming is cheaper than testing. |
 | D14 | Stakes as in Specs A and B. | 4 | Operator's answer. |
 | D15 | A changed model that nothing catches and that is not the same is a leftover. After the operator's Go, Codex gets a guard's leftovers in one paid call and must confirm with evidence that the change cannot affect what the guard claims for the real code. `Not sure` or no evidence leaves it open. Confirmed ones are counted on their own as `harmless, reviewed`. | 5 | Operator's answer, and the brief's rule for what the checker cannot settle. |
+| D16 | A change that gives a model the checker cannot read or evaluate does not stop `complete`. Its number is always shown, a crash or a lack of memory never counts as this, and at least one change must be caught. AC-10.E3 was reworded for it after the approval. | 2026-12-25, plan review | Operator's answer: "Allow, always show count (Recommended)". It is like code that does not compile: 100 of KI-20's 171 changes are of this kind. |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
@@ -182,7 +183,7 @@ ac: AC-10
 ensures:
   E1: "each run adds a result with every change and its outcome, tied to the digests of the model folder, the driver, the view and the logs' covered code"
   E2: "the guard's section after its next recording and the build report show one of: complete with the numbers of caught, equivalent and harmless-reviewed changes, open with the number of survivors and timeouts, or not run"
-  E3: "complete is shown only when every judged change was caught, equivalent or confirmed harmless, the run judged all changes, and the tied files are unchanged"
+  E3: "complete is shown only when every change that gives a model the checker can read and evaluate was caught, equivalent or confirmed harmless, at least one change was caught, and the tied files are unchanged; the changes it cannot read or evaluate are always shown with their number, and a crash or a lack of memory never makes a change one of them"
 invariants:
   I1: "a guard's pass, failure or Status does not change because of a mutation result"
 ```

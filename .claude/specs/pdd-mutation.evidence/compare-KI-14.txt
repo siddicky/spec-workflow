@@ -1,8 +1,8 @@
 visible notesHeld credit verified taskStatus iter laneStatus
 base {"N":"holds"} Broken.cfg: 231 states 564 edges, self true; Normal.cfg: 304 states 710 edges, self true
-one action removed: 0 of 1 are different
+one action removed: 3 of 3 are different
 ideal logs 310 lines 2396 the original accepted
-changes 98 tlc runs 218 seconds 46
+changes 98 tlc runs 218 seconds 45
   34 caught: logs
    3 caught: own check, violated
    3 equivalent
