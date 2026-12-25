@@ -1265,6 +1265,7 @@ function carryFindings(src) {
     const carriedRatings = ratings.filter((r) => r.finding_id === f0.id).map(({ lane, severity, realism }) => ({ lane, severity, realism }));
     if (carriedRatings.length) f.carried_ratings = carriedRatings;
     else delete f.carried_ratings;
+    if (f0.coverage === true) f.every_report_marked = everyReportMarkedCoverage(src, G.defectOf(src, f0.id));
     // Proposal ownership without a proposal is an unfinished task of the source run, and tasks do not carry: with it
     // kept, this run would never assign the proposal again and next_action had nothing to offer for the finding.
     if (!f.proposal) f.proposed_by = null;
@@ -3373,6 +3374,10 @@ function flaggedStakes(reviews, { withRealism = false } = {}) {
   }
   return [...out.values()];
 }
+const unmarkedFindings = (reviews) => reviews
+  .flatMap((r) => (Array.isArray(r?.findings) ? r.findings : []))
+  .filter((f) => validLocalId(f?.local_id) && f.coverage !== true)
+  .map(({ local_id }) => ({ local_id }));
 const REACHABILITY_REF = /^\S+:\d+(-\d+)?$/;
 const filled = (v) => typeof v === "string" && v.trim() !== "";
 function reachabilityProblem(f, { monotonicGate = false } = {}) {
@@ -3398,17 +3403,20 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
   // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
   let gateDefects = [];
   let stakes = [];
+  let unmarked = [];
   try {
     let value;
     try { value = structured ?? extractStructuredReview(raw); } catch (e) {
       gateDefects = flaggedGateDefects(e.candidates ?? []);
       if (keepsStakes) stakes = stakesOf(e.candidates ?? []);
+      unmarked = unmarkedFindings(e.candidates ?? []);
       throw e;
     }
     // before any other check: a malformed sibling or version must not drop the flag from the errored receipt. The floor
     // is the flagged severity when it is CRITICAL, else MAJOR; an ID the receipt rules would refuse cannot be matched.
     gateDefects = flaggedGateDefects([value]);
     if (keepsStakes) stakes = stakesOf([value]);
+    unmarked = unmarkedFindings([value]);
     if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
     if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
     if (target?.snapshot && value.reviewed_revision.trim() !== target.snapshot) {
@@ -3452,7 +3460,7 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       countMismatch = { declared: mustFix, structured: count, evidence: countMismatchEvidence };
     }
     return { ...value, ...(countMismatch ? { count_mismatch: countMismatch } : {}), review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
-  } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}), ...(stakes.length ? { stakes_findings: stakes } : {}) }; }
+  } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}), ...(stakes.length ? { stakes_findings: stakes } : {}), ...(unmarked.length ? { unmarked_findings: unmarked } : {}) }; }
 }
 
 // A mapping refusal whose remedy is an entry of its own: reconcile_review's fix then gives the ledger_add call for it.
@@ -3600,7 +3608,10 @@ function mapResolution(state, params, receipt, resolution, f, ledger, downgraded
   const kindsBefore = { gate_defect: reported.gate_defect, coverage: reported.coverage, test_hardening: reported.test_hardening };
   if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective, view);
   if (resolution.disposition === "new" && f.gate_defect === true) reported.gate_defect = true;
-  if (resolution.disposition === "new" && f.coverage === true) reported.coverage = true;
+  if (resolution.disposition === "new" && f.coverage === true) {
+    if (reported.coverage !== true) reported.every_report_marked = false;
+    reported.coverage = true;
+  }
   if (state.monotonic_gate === true && !retry && view?.must_fix && !view.capped_reason && G.defectOf(state, ledger.id)?.capped_reason) {
     for (const [key, value] of Object.entries(kindsBefore)) if (value === undefined) delete reported[key]; else reported[key] = value;
     throw ownEntryRefusal(`${f.local_id} would cap ${ledger.id}, which holds the gate now: map it to an entry of its own (ledger_add it with the same coverage/test_hardening classification)`);
@@ -4320,11 +4331,23 @@ function refuseUnansweredDisagreement(state, f, d) {
   throw new ToolError(`${f.id} is rated lower by ${lanes} (${ratings}): adopting it needs a note that answers ${lanes}`);
 }
 
+function everyVersionOfReportsMappedOnto(state, d) {
+  return Object.values(state.lanes ?? {}).flatMap((l) => l.results ?? []).flatMap((result) => {
+    const versions = [...(result.review_reconciliation_history ?? []), result.review_reconciliation].filter(Boolean);
+    const mapped = new Set(versions.flatMap((version) => Object.values(version.resolutions ?? {}))
+      .filter((resolution) => ["new", "duplicate"].includes(resolution.disposition) && G.defectOf(state, resolution.finding_id)?.id === d.id)
+      .map((resolution) => resolution.local_id));
+    return versions.flatMap((version) => [...(version.findings ?? []), ...(version.unmarked_findings ?? [])].filter((reported) => mapped.has(reported.local_id)));
+  });
+}
+
+const earlierReportsMarked = (finding) => finding.every_report_marked ?? !finding.carried_ratings?.length;
+
 function everyReportMarkedCoverage(state, d) {
-  const ledgerReports = state.findings
-    .filter((m) => d.members.includes(m.id))
-    .flatMap((m) => [m, ...(m.independent_reports ?? []).filter((r) => !r.from_finding)]);
-  return [...ledgerReports, ...resolutionsOnto(state, d)].every((r) => r?.coverage === true);
+  const members = state.findings.filter((m) => d.members.includes(m.id));
+  const ledgerReports = members.flatMap((m) => [m, ...(m.independent_reports ?? []).filter((r) => !r.from_finding)]);
+  return members.every(earlierReportsMarked) &&
+    [...ledgerReports, ...everyVersionOfReportsMappedOnto(state, d)].every((r) => r?.coverage === true);
 }
 
 function keepsPlanAdoption(state, f, d) {
@@ -4349,7 +4372,7 @@ function receiptUnlessAdoptedByPlanLine(state, f, d, { evidence, rebaseline }) {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply. In a plan review with a deployment, evidence that cites a line of the plan as it stands now (plan:<line>) also adopts a finding whose every report is marked coverage (its own, each merged finding's, each independent re-report's and each lane finding reconcile_review mapped onto it); landing its fix later (force, note, cycle_fixed) then needs no new evidence unless it was reported again. A plan line never rejects a finding, and never adopts one with an unmarked report.",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply. In a plan review with a deployment, evidence that cites a line of the plan as it stands now (plan:<line>) also adopts a finding whose every report is marked coverage (its own, each merged finding's, each independent re-report's and each lane finding reconcile_review mapped onto it, in this run or in one it was carried from); landing its fix later (force, note, cycle_fixed) then needs no new evidence unless it was reported again. A plan line never rejects a finding, and never adopts one with an unmarked report.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],

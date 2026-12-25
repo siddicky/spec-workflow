@@ -250,17 +250,30 @@ const LANE_FINDING = {
   evidence: "src/server.js:1 exports a null body",
 };
 
-async function mapLaneReport(run_id, finding_id, disposition, params) {
+const laneReview = (finding) => ({ schema_version: 1, reviewed_revision: GATED, findings: [finding] });
+
+async function returnLaneReport(run_id, params, { declared = 1 } = {}) {
   const lane = "claude";
   const reported = { ...LANE_FINDING, ...params };
   const { output_file } = await R.call("assign_task", { run_id, lane, prompt_file: R.writePrompt() });
-  const verdict = reported.severity === "MAJOR" ? "FIX-FIRST (1 must-fix)" : "SHIP";
-  write(output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: GATED, findings: [reported] })}\nVERDICT: ${verdict}\n`);
+  const verdict = reported.severity === "MAJOR" ? `FIX-FIRST (${declared} must-fix)` : "SHIP";
+  write(output_file, `SPEC_FLOW_REVIEW ${JSON.stringify(laneReview(reported))}\nVERDICT: ${verdict}\n`);
   await R.call("record_result", { run_id, lane, exit_code: 0 });
+}
+
+async function resolveLaneReport(run_id, finding_id, disposition, params = {}) {
   const { pending } = await R.call("reconcile_review", {
-    run_id, lane, resolutions: [{ local_id: reported.local_id, disposition, finding_id, evidence: "the same missing body" }],
+    run_id,
+    lane: "claude",
+    resolutions: [{ local_id: LANE_FINDING.local_id, disposition, finding_id, evidence: "the same missing body" }],
+    ...params,
   });
   assert.deepEqual(pending, []);
+}
+
+async function mapLaneReport(run_id, finding_id, disposition, params) {
+  await returnLaneReport(run_id, params);
+  await resolveLaneReport(run_id, finding_id, disposition);
 }
 
 for (const [disposition, reporter] of [["new", "claude"], ["duplicate", "codex"]]) {
@@ -305,6 +318,142 @@ for (const [disposition, reporter] of [["new", "claude"], ["duplicate", "codex"]
     assert.equal((await findingOf(run_id, id)).cycle_fixed, 1);
   });
 }
+
+async function carry(source, name) {
+  await R.call("close_run", { run_id: source.run_id, reason: "the review continues in a new run" });
+  return R.startReview(name, { repo: source.repo, plan: source.plan, carry_from: source.run_id });
+}
+
+async function assertPlanLineAdoptsNothing(run_id, id) {
+  assert.ok((await refusedAdoption(run_id, id)).endsWith(UNMARKED_HINT));
+}
+
+async function assertPlanLineLandsNothing(run_id, id) {
+  for (const params of [{}, { evidence: CITES }]) {
+    const message = await refused(landFix(run_id, id, params));
+    assert.ok(message.includes("needs verified OrbStack evidence") && message.endsWith(UNMARKED_HINT), message);
+  }
+  assert.equal((await findingOf(run_id, id)).cycle_fixed, null);
+}
+
+for (const [disposition, reporter] of [["new", "claude"], ["duplicate", "codex"]]) {
+  test(`P-2.4 a plan line does not adopt a carried finding that an unmarked lane report was mapped onto as ${disposition}`, async () => {
+    const source = await R.startReview(`p24-carry-adopt-${disposition}`);
+    const id = await addMarked(source.run_id, { lane: reporter });
+    await mapLaneReport(source.run_id, id, disposition, {});
+    const { run_id } = await carry(source, `p24-carry-adopt-${disposition}-2`);
+    await assertPlanLineAdoptsNothing(run_id, id);
+    const receipt = await R.claimCheck(run_id, id);
+    await adopt(run_id, id, { evidence: receipt });
+    await assertAdoption(run_id, id, { plan_adoption: undefined, runtime_disposition: receipt });
+  });
+
+  test(`P-2.4 landing a fix needs a receipt on a carried finding that an unmarked lane report was mapped onto as ${disposition}`, async () => {
+    const source = await R.startReview(`p24-carry-land-${disposition}`);
+    const id = await addMarked(source.run_id, { lane: reporter });
+    await adopt(source.run_id, id);
+    await mapLaneReport(source.run_id, id, disposition, {});
+    const { run_id } = await carry(source, `p24-carry-land-${disposition}-2`);
+    await assertPlanLineLandsNothing(run_id, id);
+    const receipt = await R.claimCheck(run_id, id);
+    await landFix(run_id, id, { evidence: receipt });
+    await assertAdoption(run_id, id, { plan_adoption: undefined, runtime_disposition: receipt });
+  });
+
+  test(`P-2.4 a plan line adopts a carried finding, and its fix lands, when the lane report mapped onto it as ${disposition} is marked`, async () => {
+    const source = await R.startReview(`p24-carry-marked-${disposition}`);
+    const [open, adopted] = [await addMarked(source.run_id, { lane: reporter }), await addMarked(source.run_id, { lane: reporter })];
+    await mapLaneReport(source.run_id, open, disposition, { coverage: true });
+    await adopt(source.run_id, adopted);
+    const second = await carry(source, `p24-carry-marked-${disposition}-2`);
+    const { run_id } = await carry(second, `p24-carry-marked-${disposition}-3`);
+    await adopt(run_id, open);
+    for (const id of [open, adopted]) {
+      await landFix(run_id, id);
+      await assertAdoption(run_id, id, { plan_adoption: true });
+      assert.equal((await findingOf(run_id, id)).cycle_fixed, 1);
+    }
+  });
+}
+
+test("P-2.4 an unmarked lane report still counts after the finding was carried twice", async () => {
+  const source = await R.startReview("p24-carry-twice");
+  const [open, adopted] = [await addMarked(source.run_id, { lane: "codex" }), await addMarked(source.run_id, { lane: "codex" })];
+  await adopt(source.run_id, adopted);
+  await mapLaneReport(source.run_id, open, "duplicate", {});
+  const second = await carry(source, "p24-carry-twice-2");
+  await mapLaneReport(second.run_id, adopted, "duplicate", {});
+  const { run_id } = await carry(second, "p24-carry-twice-3");
+  await assertPlanLineAdoptsNothing(run_id, open);
+  await assertPlanLineLandsNothing(run_id, adopted);
+});
+
+for (const [name, slug, mergedFirst] of [["before", "source", true], ["after", "target", false]]) {
+  test(`P-2.4 an unmarked lane report on a finding merged into a marked one ${name} the carry still counts`, async () => {
+    const source = await R.startReview(`p24-carry-merged-${slug}`);
+    const [id, merged] = [await addMarked(source.run_id, { lane: "codex" }), await addMarked(source.run_id, { lane: "codex" })];
+    await mapLaneReport(source.run_id, merged, "duplicate", {});
+    if (mergedFirst) await mergeInto(source.run_id, id, merged);
+    const { run_id } = await carry(source, `p24-carry-merged-${slug}-2`);
+    if (!mergedFirst) await mergeInto(run_id, id, merged);
+    await assertPlanLineAdoptsNothing(run_id, id);
+  });
+}
+
+test("P-2.4 a carried finding with lane ratings and no word on their marks counts as unmarked", async () => {
+  const source = await R.startReview("p24-carry-unknown");
+  const id = await addMarked(source.run_id, { lane: "codex" });
+  await mapLaneReport(source.run_id, id, "duplicate", { coverage: true });
+  const { run_id } = await carry(source, "p24-carry-unknown-2");
+  await R.editState(run_id, (state) => { delete state.findings.find((f) => f.id === id).every_report_marked; });
+  await assertPlanLineAdoptsNothing(run_id, id);
+});
+
+test("P-2.4 a marked lane report mapped as new does not mark the unmarked finding, here or after a carry", async () => {
+  const source = await R.startReview("p24-new-marked");
+  const id = await R.addFinding(source.run_id, { lane: "claude" });
+  await mapLaneReport(source.run_id, id, "new", { coverage: true });
+  await assertPlanLineAdoptsNothing(source.run_id, id);
+  const { run_id } = await carry(source, "p24-new-marked-2");
+  await assertPlanLineAdoptsNothing(run_id, id);
+});
+
+test("P-2.4 a marked lane report mapped as new does not mark a carried unmarked finding", async () => {
+  const source = await R.startReview("p24-carry-new-marked");
+  const id = await R.addFinding(source.run_id, { lane: "claude" });
+  const { run_id } = await carry(source, "p24-carry-new-marked-2");
+  await mapLaneReport(run_id, id, "new", { coverage: true });
+  await assertPlanLineAdoptsNothing(run_id, id);
+});
+
+for (const [name, slug, mappedFirst] of [["after", "mapped", true], ["before", "unmapped", false]]) {
+  test(`P-2.4 replacing a review result ${name} its unmarked report is mapped does not mark that report`, async () => {
+    const source = await R.startReview(`p24-replaced-${slug}`);
+    const id = await addMarked(source.run_id, { lane: "codex" });
+    await returnLaneReport(source.run_id, {});
+    if (mappedFirst) await resolveLaneReport(source.run_id, id, "duplicate");
+    await resolveLaneReport(source.run_id, id, "duplicate", { review_result: laneReview({ ...LANE_FINDING, coverage: true }) });
+    await assertPlanLineAdoptsNothing(source.run_id, id);
+    const { run_id } = await carry(source, `p24-replaced-${slug}-2`);
+    await assertPlanLineAdoptsNothing(run_id, id);
+  });
+}
+
+test("P-2.4 repairing a malformed review does not mark its unmarked report, and keeps the mark of a marked one", async () => {
+  const { run_id } = await R.startReview("p24-repaired");
+  const repairedReport = async (returned) => {
+    const id = await addMarked(run_id, { lane: "codex" });
+    await returnLaneReport(run_id, returned, { declared: 2 });
+    await resolveLaneReport(run_id, id, "duplicate", { review_result: laneReview({ ...LANE_FINDING, coverage: true }), count_mismatch_evidence: "the list is complete" });
+    return id;
+  };
+  const marked = await repairedReport({ coverage: true });
+  await adopt(run_id, marked);
+  await assertAdoption(run_id, marked, { plan_adoption: true });
+  await landFix(run_id, marked);
+  await R.call("next_cycle", { run_id, snapshot: GATED });
+  await assertPlanLineAdoptsNothing(run_id, await repairedReport({}));
+});
 
 test("P-2.5 a plan line rejects nothing, and the user's ruling still does", async () => {
   const { run_id } = await R.startReview("p25");
