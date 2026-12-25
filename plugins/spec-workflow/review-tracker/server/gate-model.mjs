@@ -360,14 +360,18 @@ function buildDefect(state, root, members, chains, reviews) {
   const rereported = fix ? live.filter((r) => r.seq > fix.seq) : [];
   const fixLanded = Boolean(fix) && !rereported.length;
   const authors = [...new Set(members.map((m) => m.proposed_by).filter(Boolean))];
-  const fixAtts = fix
-    ? attSources
-        .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
-        .sort((a, b) => num(a.seq) - num(b.seq))
-    : [];
-  const fixAttestation = fixAtts.at(-1) ?? null;
-  const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
+  const fixVerdicts = attSources
+    .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
+    .sort((a, b) => num(a.seq) - num(b.seq));
+  const defectAtts = members.flatMap((m) => m.attestations ?? []);
+  const fixedReplacedByLane = (a) => a.stance === "FIXED" && defectAtts.some((b) => b.lane === a.lane && b.cycle === a.cycle && num(b.seq) > num(a.seq));
+  const fixAtts = fix ? fixVerdicts.filter((a) => !a.superseded && !fixedReplacedByLane(a) && !authors.includes(a.lane) && num(a.seq) > fix.seq) : [];
+  const latestVerdict = fixAtts.at(-1) ?? null;
   const mustFix = isMustFixSev(severity);
+  const lostVerdict = (mustFix ? fixVerdicts : fixAtts.slice(-1)).findLast((a) => a.plan_lines_gone) ?? null;
+  const fixAttestation = latestVerdict && (!lostVerdict || num(latestVerdict.seq) > num(lostVerdict.seq)) ? latestVerdict : null;
+  const awaitsNewVerdict = adopted && mustFix && Boolean(lostVerdict) && !fixAttestation;
+  const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
   const late = state.confirmation_scope === "diff" && severity === "MAJOR" && resolved && scope === "outside_diff";
   const confirmedBy = fix ? (reviews.find((r) => r.target_seq !== null && r.target_seq > fix.seq) ?? null) : null;
   return {
@@ -389,7 +393,9 @@ function buildDefect(state, root, members, chains, reviews) {
     fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
-    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it
+    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; a FIXED only if that lane attested no member again in that cycle; null unless it was recorded after lost_verdict
+    lost_verdict: lostVerdict, // must-fix: the last fix verdict, by any lane and withdrawn or not, that cites plan lines that are gone; otherwise the latest verdict when it does
+    awaits_new_verdict: awaitsNewVerdict, // must-fix with a lost_verdict and no verdict that counts after it
     resolved,
     accepted_by_operator: resolved && isOperatorFix(fixAttestation), // resolved on the operator's acceptance, not a lane's FIXED
     late,
