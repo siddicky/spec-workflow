@@ -89,7 +89,9 @@ None: no step depends on a service.
 
 ## Pins
 - P-1.1 [AC-1.E1, AC-1.I1] each record is one line of valid JSON and text export is unchanged
+  Wrong answer: one JSON array that holds all records
 - P-2.1 [AC-2.E1] an unknown field exits 2 and names the field on stderr
+  Wrong answer: exits 2 and prints only `invalid input`
 
 ## Verification
 - `npm test`
@@ -157,7 +159,7 @@ A step becomes one task, and a task has one acceptance decision. The attester ju
 Three columns: `| AC | Delivering step | Verified by |`. The check is the first backticked command in the last column whose program resolves on your login `PATH`.
 
 - **One delivering step:** the check runs in that task's lane after every iteration, and again at every merge.
-- **Several delivering steps:** the check is a merge check. It runs only once every delivering task has landed; before that it is expected to fail.
+- **Several delivering steps:** the check is a merge check. It runs only once every delivering task has landed; before that it is expected to fail. Such a criterion has one row that names all its steps (`1, 2`), never one row per step.
 
 The check must fail if the AC's behaviour were missing. The plan preview warns about checks that cannot: a whole-suite runner with no selector, an existence-only `test -f`, a `grep` that already passes, or `true` / `echo`.
 
@@ -170,9 +172,28 @@ A `Verified by` cell may also carry optional bidirectional witness polarity tags
 The behaviours the tests must cover, one per line:
 
 - `- P-<ac>.<n> [AC-<ac>.<clause>, ...] <behaviour>`: for example `- P-3.1 [AC-3.E1] ...`, `- P-3.2 [AC-3.I1] ...` for AC-3. The leading bracket cites the spec contract clauses the pin discharges (a pin of any AC may cite a clause; every `ensures` and `invariants` clause needs at least one citing retained pin). An indented line continues the pin above it.
+- `Wrong answer: <what a wrong implementation gives for the same case>` or `no twin: <reason>`: exactly one such line, indented, under every pin (below).
 - `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an uncontracted AC no test can pin (a contracted AC cannot take a `no test:` line because every `ensures` and `invariants` clause requires a citing pin).
 
 A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage.
+
+#### Wrong answers
+
+```markdown
+- P-3.1 [AC-3.E1] a retry within 5 minutes returns the first charge's id
+  Wrong answer: returns a new charge id
+- P-3.2 [AC-3.I1] the `--legacy` flag is gone from the help text
+  no twin: an absence, so no wrong answer can be run
+```
+
+A wrong answer is what a plausible wrong implementation would give for the same case. The build uses it to test the test: the lane hands over a small file of edits that make its finished code give that answer (a must-fail twin), and the harness applies each file alone to a copy of the committed code. The criterion's check must then fail, by an assertion in a test that passes without the edits. A crash or a syntax error does not count.
+
+- **The plan is refused without them.** `contract-check.mjs` exits 1 and lists the pin under `twin_problems` when it has neither line, an empty one, two of them, or one that cannot be read. An older approved plan without these lines still builds, and its report says `no wrong answer in the plan`.
+- **The check needs a report with test names.** A pin with a wrong answer needs a check that is a Node test run, or one command that runs Vitest, `encore test`, PHPUnit, Pest, `php artisan test` or pytest directly. For the runners other than Node, one `cd <dir> &&` and environment assignments may stand before the command, and a pipe, `||`, `;` or `--` may not stand in it. The pins of any other check (`go test`, a `[static_assertion]`, a reference oracle) need `no twin: <reason>`.
+- **Call the runner directly.** An npm, pnpm, yarn, bun, make or just script counts as a Node test run. `contract-check.mjs` cannot see what the script starts, so it accepts one that runs another runner, and its twins stay unchecked: every iteration then fails on `twin <pin>`.
+- **One test file per check on an old Node 22.** Before Node 22.12 the report does not say which of several test files ran a test, so a check that names more than one leaves its twins unchecked.
+- **Several delivering steps.** The pins of such a criterion get no twin run, because no single lane holds all of its code; its check may be of any kind. The gate's list shows the wrong answer and asks for the test that would reject it.
+- **No prompt placeholder.** A gate prompt that shows a wrong answer with a prompt placeholder in it (capitals in double braces) is refused. Write the placeholder in words.
 
 ### The guard stage (`spec-guard`)
 
