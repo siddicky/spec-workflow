@@ -210,6 +210,11 @@ test("P-6.3 a line counts only outside code and reproductions, for an owed pin, 
     "inside a code block that is not closed": ["~~~text", OK("P-1.2")],
     "inside a reproduction's test": [...NOTE.slice(0, 5), `// see below\n${OK("P-1.2")}`, "```"],
     "among a reproduction's keys": [NOTE[0], OK("P-1.2"), ...NOTE.slice(1)],
+    "inside a reproduction's test that leaves its list item": [`- ${NOTE[0]}`, ...NOTE.slice(1, 4).map((l) => `  ${l}`), "  ```js", NOTE[5], OK("P-1.2"), "  ```"],
+    "inside a blockquote": ["> the format is", `> ${OK("P-1.2")}`],
+    "inside an indented code block": ["", `    ${OK("P-1.2")}`],
+    "inside an HTML block": ["<details>", OK("P-1.2"), "</details>"],
+    "inside a comment in a paragraph": ["the format <!-- is", OK("P-1.2"), "-->"],
     "for a pin the lane does not owe": [OK("P-2.1"), OK("P-1.20")],
     "with another word": ["TWIN P-1.2: PROBABLY — it looks right"],
     "with both words": ["TWIN P-1.2: OK|WRONG — the format"],
@@ -442,4 +447,76 @@ test("P-6.2 the reason for a WRONG twin reaches the next lane of the task, and g
   const second = { id: "L-2", history: [row("two", "accepted")] };
   assert.doesNotMatch(prompt(second, [first, second]), /it breaks the import/);
   assert.match(prompt(second, [first, second]), /too weak/);
+});
+
+test("P-6.3 an owed twin without a row on the head is asked for again once, also when the lane has no judged twin", async () => {
+  for (const [ran, missing] of [[["P-1.1"], ["P-1.2"]], [[], ["P-1.1", "P-1.2"]]]) {
+    build.reset((state) => {
+      const iteration = state.lanes[0].history.findLast((row) => row.twins);
+      iteration.twins = iteration.twins.filter(({ pin }) => ran.includes(pin));
+      if (!ran.length) delete iteration.twins;
+    });
+    const { assigned, rec: first } = await attest(build, BOTH_OK);
+    assert.deepEqual([first.needs_reattest, first.unanswered_twins], [true, missing]);
+    assertNotDone(build, "attesting");
+    const section = sectionOf(assigned.prompt_file, "Must-fail twins");
+    for (const pin of missing) assert.match(section.split(/^- (?=P-)/m).find((part) => part.startsWith(pin)), /Not run on this head/);
+
+    const { assigned: again, rec: second } = await attest(build, BOTH_OK);
+    assert.ok(sectionOf(again.prompt_file, "Must-fail twins").includes(`left ${missing.join(", ")} without an answer`));
+    assert.deepEqual([second.needs_reattest, second.stance], [undefined, "PARTIAL"]);
+    assertNotDone(build);
+  }
+});
+
+const digest = (data) => createHash("sha256").update(data).digest("hex");
+const judgedRow = (head_sha, file_sha256, failing = []) => ({ iter: 1, head_sha, failing, twins: [{ pin: "P-1.1", cmd: CHECK, outcome: "rejected", file_sha256 }] });
+const wrongRow = (snapshot, file_sha256) => ({ attest: "PARTIAL", snapshot, twin_answers: [{ pin: "P-1.1", answer: "WRONG", reason: "it breaks the import", file_sha256 }] });
+
+test("P-6.2 a WRONG saves an iteration from committing only when it was given for the twin file judged last on the head", () => {
+  const head = "a".repeat(40);
+  const dir = path.join(T.root, "exempt");
+  const file = path.join(dir, "P-1.1.json");
+  write(file, twinOf("four = () => 4;", "four = () => 2 + 3;"));
+  const now = digest(fs.readFileSync(file));
+  const exempt = (...history) => twinsAloneWereCorrected({ lane: { last_head_sha: head, history }, owed: [{ pin: "P-1.1" }], dir });
+  assert.equal(exempt(judgedRow(head, "one"), wrongRow(head, "one")), true);
+  assert.equal(exempt(judgedRow(head, "one"), wrongRow(head, null)), true, "a twin that could not be shown is the one judged before the answer");
+  assert.equal(exempt(judgedRow(head, "one"), wrongRow(head, "one"), judgedRow(head, "two")), false, "the answer was for the file before");
+  assert.equal(exempt(judgedRow(head, "one"), wrongRow(head, "one"), judgedRow(head, "two"), wrongRow(head, "two")), true);
+  assert.equal(exempt(judgedRow(head, now), wrongRow(head, now)), false, "the file is the one answered WRONG");
+});
+
+test("P-6.2 a WRONG stays in the next prompt until a twin file with other bytes was judged, also after a later lane ran the same bytes", () => {
+  const owed = [{ pin: "P-1.1", ac: "AC-1", behaviour: "gives 4", wrong_answer: "gives 5", cmd: CHECK, files: ["src/value.mjs"] }];
+  const first = { id: "L-1", last_head_sha: "a", history: [judgedRow("a", "one"), wrongRow("a", "one")] };
+  const prompt = (...history) => {
+    const lane = { id: "L-2", last_head_sha: "b", history };
+    return wrongAnswersSection({ owed, dir: "/twins", lane, lanes: [first, lane] }).join("\n");
+  };
+  const sameBytes = judgedRow("b", "one", [{ ac: "executor" }]);
+  for (const history of [[], [sameBytes], [sameBytes, sameBytes]]) {
+    assert.match(prompt(...history), /L-1 answered WRONG: it breaks the import/);
+    assert.doesNotMatch(prompt(...history), /Keep the file/);
+  }
+  const unclear = { attest_unrecorded: "FIXED", snapshot: "b", twin_answers: [{ pin: "P-1.1", answer: null, reason: null, file_sha256: "one" }] };
+  assert.match(prompt(sameBytes, unclear), /it breaks the import/, "a line without OK or WRONG is no answer");
+  assert.doesNotMatch(prompt(sameBytes, judgedRow("b", "two")), /it breaks the import/);
+});
+
+test("P-6.1 each twin file is read once, and the hash on record is that of the edits in the prompt", async (t) => {
+  build.reset();
+  const file = path.join(twinsDirOf(build.lane), "P-1.1.json");
+  const judged = fs.readFileSync(file);
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, "readFileSync", (target, ...args) => {
+    if (target !== file) return readFile(target, ...args);
+    reads += 1;
+    return reads === 1 ? judged : Buffer.from(JSON.stringify(twinOf("SWAPPED", "SWAPPED TOO")));
+  });
+  const { prompt_file } = await D.call("assign_lane_attest", { run_id: build.run_id, lane_id: "L-1" });
+  assert.equal(reads, 1);
+  assert.match(sectionOf(prompt_file, "Must-fail twins"), /four = \(\) => 5;/);
+  assert.deepEqual(laneOf(build).attest.twins.find(({ pin }) => pin === "P-1.1"), { pin: "P-1.1", file_sha256: digest(judged) });
 });

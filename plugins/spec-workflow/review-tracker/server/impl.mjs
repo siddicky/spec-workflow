@@ -1910,16 +1910,22 @@ function scanRepros(text) {
   end();
   return { blocks, notes, fenced };
 }
-// The lines an attester wrote itself: outside every code block, and outside a REPRO block up to the end of its code. Pure.
-function linesOutsideCode(text) {
+// The lines an attester wrote itself: outside every code block, blockquote and HTML block (markdownOf), and outside a REPRO
+// block up to the end of its code. A fence that its list item ends before it is closed is not the end of that code. Pure.
+function attesterOwnLines(text) {
+  const lines = String(text ?? "").split(/\r\n|\r|\n/);
+  const { tokens, visible } = markdownOf(lines);
+  const quoted = new Set();
+  const codeEnds = new Set();
+  for (const { type, map, markup } of tokens) {
+    if (type === "blockquote_open") for (let i = map[0]; i < map[1]; i++) quoted.add(i);
+    if (type === "fence" && map[1] - map[0] > 1 && lines[map[1] - 1].trimEnd().endsWith(markup)) codeEnds.add(map[1] - 1);
+  }
   const own = [];
-  let fence = null;
   let inRepro = false;
-  for (const l of String(text ?? "").split(/\r\n|\r|\n/)) {
-    const step = reproFenceStep(fence, l);
-    fence = step.fence;
-    if (step.event === "close") inRepro = false;
-    if (fence || step.event) continue;
+  for (const [i, l] of lines.entries()) {
+    if (codeEnds.has(i)) inRepro = false;
+    if (!visible[i] || quoted.has(i)) continue;
     if (REPRO_BOUNDARY_REPRO_RE.test(l)) inRepro = !REPRO_NONE_RE.test(l);
     else if (REPRO_BOUNDARY_STOP_RE.test(l)) inRepro = false;
     else if (!inRepro) own.push(l);
@@ -8854,6 +8860,9 @@ export function registerImplTools(tools, H) {
       const planReattest = planAdherence && prev?.missing_plan_line === true && prev.snapshot === lane.last_head_sha;
       const twinReattest = prev?.unanswered_twins && prev.snapshot === lane.last_head_sha ? prev.unanswered_twins : null;
       const judgedTwins = s.twins === true ? twinsOnHead(lane) : [];
+      const twinsNotRun = TW.owedTwins(s, task).filter(({ pin }) => !judgedTwins.some((twin) => twin.pin === pin));
+      const twinsAsked = judgedTwins.length + twinsNotRun.length;
+      const twinsRead = TW.readJudgedTwins({ judged: judgedTwins, dir: twinsDir(s, lane) });
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
@@ -8908,7 +8917,7 @@ export function registerImplTools(tools, H) {
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
         ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
-        ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, dir: twinsDir(s, lane), unanswered: twinReattest ?? [] }),
+        ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
@@ -8952,9 +8961,9 @@ export function registerImplTools(tools, H) {
         ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         reproOn(s)
-          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${judgedTwins.length ? `the ${judgedTwins.length} TWIN line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
-          : flags.length || judgedTwins.length || planAdherence
-            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", judgedTwins.length ? `the ${judgedTwins.length} TWIN line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
+          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${twinsAsked ? `the ${twinsAsked} TWIN line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
+          : flags.length || twinsAsked || planAdherence
+            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", twinsAsked ? `the ${twinsAsked} TWIN line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
             : "Finish with exactly one line, nothing after it:",
         `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <concise summary covering every blocking defect and concrete evidence: commands run, files, lines>`,
         "",
@@ -9034,8 +9043,8 @@ export function registerImplTools(tools, H) {
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest || twinReattest ? prev.flag_misses ?? 0 : 0,
         ...(planAdherence ? { plan_misses: planReattest ? prev.plan_misses ?? 1 : twinReattest ? prev.plan_misses ?? 0 : 0 } : {}),
-        ...(judgedTwins.length ? {
-          twins: TW.shownTwins({ judged: judgedTwins, dir: twinsDir(s, lane) }),
+        ...(twinsAsked ? {
+          twins: twinsRead.map(({ pin, file_sha256 }) => ({ pin, file_sha256 })),
           twin_misses: reattest || planReattest || twinReattest ? prev.twin_misses ?? 0 : 0,
         } : {}),
       };
@@ -9097,9 +9106,9 @@ export function registerImplTools(tools, H) {
       }
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
-      const twinAnswers = TW.readTwinAnswers({ lines: linesOutsideCode(text), owed: TW.owedTwins(s, task), shown: lane.attest.twins });
+      const twinAnswers = TW.readTwinAnswers({ lines: attesterOwnLines(text), owed: TW.owedTwins(s, task), shown: lane.attest.twins });
       const unconfirmed = twinsUnconfirmed(s, lane, task, twinAnswers);
-      const unansweredTwins = unconfirmed.filter((twin) => twin.ran && !twin.answer).map((twin) => twin.pin);
+      const unansweredTwins = unconfirmed.filter((twin) => !twin.answer).map((twin) => twin.pin);
       const planAdherence = s.plan_adherence === true;
       let planHit = null;
       if (planAdherence) {
