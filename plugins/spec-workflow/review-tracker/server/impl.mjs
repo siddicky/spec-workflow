@@ -39,7 +39,7 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, isRenderedPinsHeading, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinsSectionsOf, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
@@ -218,7 +218,6 @@ const REF_DEFS = Symbol("references");
 const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
 const ORACLE_LINES = Symbol("oracleLines");
-const SOURCE_LINES = Symbol("sourceLines");
 const PINS_SECTIONS = Symbol("pinsSections");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
@@ -537,23 +536,11 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
-    Object.defineProperty(sec, SOURCE_LINES, { value: lines.slice(from, to) });
     Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
     Object.defineProperty(sec, REF_DEFS, { value: references });
     out[nameAt(i)] = sec;
   });
-  const pinsRanges = [];
-  let open = null;
-  for (const i of h2s) {
-    const startsSection = tokens[i].markup === "##";
-    if (open?.startsSection && !startsSection) continue;
-    if (open) open.to = tokens[i].map[0];
-    open = isPinsHeading(nameAt(i)) || isRenderedPinsHeading(tokens[i + 1].content, references)
-      ? { startsSection, from: tokens[i].map[1], to: lines.length } : null;
-    if (open) pinsRanges.push(open);
-  }
-  const pinsSections = pinsRanges.map(({ from, to }) => ({ visible: visible.slice(from, to), source: lines.slice(from, to) }));
-  Object.defineProperty(out, PINS_SECTIONS, { value: pinsSections });
+  Object.defineProperty(out, PINS_SECTIONS, { value: pinsSectionsOf({ tokens, visible, lines, references }) });
   Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
   Object.defineProperty(out, ORACLE_LINES, { value: oracleLines });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -1016,16 +1003,18 @@ const NO_TEST_KINDS = ["refactor", "absence", "docs"];
 // files that define success are bound by digest under "## Property files"; the model body is listed `unbound`.
 export const PROPERTY_KINDS = ["model"];
 const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
-const isPinsHeading = (name) => /^pins\b/.test(name);
 const isOracleHeading = (name) => name.startsWith("reference oracles");
-function parsePins(lines) {
-  const pins = [];
-  const noTest = [];
-  const warnings = [];
-  const twins = readPinTwins(lines, lines[SOURCE_LINES] ?? lines, lines[REF_DEFS] ?? {});
-  const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
+/** What every "Pins" section of a plan says, in the plan's order. `marked`: the pins with a property marker of any kind. */
+function parsePins(secs) {
+  const parsed = { pins: [], noTest: [], warnings: [], marked: [] };
+  for (const section of secs[PINS_SECTIONS]) addPinsOfSection(parsed, section, secs[REF_DEFS]);
+  return parsed;
+}
+
+function addPinsOfSection({ pins, noTest, warnings, marked }, { visible, source }, references) {
+  const twins = readPinTwins(visible, source, references);
   let last = null;
-  for (const [i, line] of lines.entries()) {
+  for (const [i, line] of visible.entries()) {
     if (twins.taken.has(i)) continue;
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
@@ -1072,7 +1061,6 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings, marked };
 }
 
 const isTag = (span) => /^\[[\w-]+\]$/.test(span);
@@ -1107,8 +1095,10 @@ function noFailingTestReason(cell, isOracle) {
   return twinRunner(cmd) ? null : `\`${cmd}\` has no test report that names its tests`;
 }
 
+const writtenPins = (secs) => secs[PINS_SECTIONS].flatMap(({ visible, source }) => [...readPinTwins(visible, source, secs[REF_DEFS]).pins.values()]);
+
 function twinProblemsOf(secs) {
-  const written = secs[PINS_SECTIONS].flatMap(({ visible, source }) => [...readPinTwins(visible, source, secs[REF_DEFS]).pins.values()]);
+  const written = writtenPins(secs);
   const rows = parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []);
   const oracles = parsePlanOracles(secs[ORACLE_LINES], sectionByPrefix(secs, isOracleHeading)?.[ORACLE_LINES] ?? []).entries;
   const oracleAcs = new Set(oracles.map(({ ac }) => acNum(ac)));
@@ -1195,7 +1185,7 @@ export const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export function planRuntimePins(text) {
   const secs = sections(text);
   const ids = new Set(parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []).map((row) => acNum(row.ac)));
-  return parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((pin) => ids.has(pin.n));
+  return parsePins(secs).pins.filter((pin) => ids.has(pin.n));
 }
 
 export function planRepos(text) {
@@ -1376,7 +1366,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // property pins: the files each one binds (or lists unbound), parsed before the checks so a bound runner resolves
   const propFiles = parsePropertyFiles(sectionByPrefix(secs, (k) => /^property files\b/.test(k)));
   problems.push(...propFiles.problems);
-  const propertyIds = new Set(parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((p) => p.property).map((p) => p.id));
+  const propertyIds = new Set(parsePins(secs).pins.filter((p) => p.property).map((p) => p.id));
   const boundPaths = new Set([...propFiles.byPin].filter(([id]) => propertyIds.has(id)).flatMap(([, fs]) => fs).filter((f) => f.sha256).map((f) => f.path));
   for (const file of boundPaths) {
     const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
@@ -1460,8 +1450,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
   // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
-  const pinLines = sectionByPrefix(secs, isPinsHeading);
-  const parsedPins = parsePins(pinLines ?? []);
+  const parsedPins = parsePins(secs);
   warnings.push(...parsedPins.warnings);
   const pins = [];
   for (const p of parsedPins.pins) {
@@ -2091,6 +2080,16 @@ export function planStakes(s) {
     if (s.plan_sha256 && sha256(text) === s.plan_sha256) return stakesLines(text);
   } catch { /* unreadable plan: the stored lines */ }
   return s.stakes ?? [];
+}
+
+/** The pins of the approved plan, in its order; null when the plan's file is gone or its bytes changed. */
+function approvedPins(s) {
+  try {
+    const text = fs.readFileSync(s.plan_path, "utf8");
+    return s.plan_sha256 && sha256(text) === s.plan_sha256 ? parsePins(sections(text)).pins : null;
+  } catch {
+    return null;
+  }
 }
 
 const MUST_FIX_SEVERITIES = new Set(["CRITICAL", "MAJOR"]);
@@ -5219,10 +5218,9 @@ export function registerImplTools(tools, H) {
   function propertyPlanProblems(planText, parsed, runtime = null) {
     const secs = sections(planText);
     const found = [];
-    const pinLines = sectionByPrefix(secs, isPinsHeading) ?? [];
     // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
     // description is prose and never counts.
-    if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
+    if (parsePins(secs).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
     if (Object.keys(secs).some((k) => /^property files\b/.test(k))) found.push('a "## Property files" section');
     // only the commands the build would run are read, never plan text: the check picked for each criterion (parsed.acs[].check.cmd),
     // the commands picked from the Verification section (parsed.verification[].cmd; a manual bullet supplies none), and the
@@ -10361,7 +10359,7 @@ export function registerImplTools(tools, H) {
           ...(pins.length
             ? [
                 "  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
-                ...pins.map((p) => `    - ${p.id}: ${p.text}`),
+                ...pins.flatMap((p) => [`    - ${p.id}: ${p.text}`, ...TW.gateTwinLines(s, a, p)]),
               ]
             : a.no_test && !props.length
               ? [`  - no test planned (${a.no_test.kind}${a.no_test.reason ? `: ${a.no_test.reason}` : ""})`]
@@ -12908,7 +12906,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, approvedPins(s)), "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));

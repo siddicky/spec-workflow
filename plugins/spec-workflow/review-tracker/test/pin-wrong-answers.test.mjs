@@ -394,30 +394,30 @@ test("P-1.2 a line that begins with a pin's id but is not read as a pin is repor
   }
 });
 
-test("P-1.2 the pins of every Pins section are checked, in order, and the build still uses the pins of one", () => {
+test("P-1.2 the pins of every Pins section are checked, in order, and the build uses all of them", () => {
   const cases = [
-    ["two equal headings", "## Pins", "P-1.2"],
-    ["two different headings", "## Pins for edge cases", "P-1.1"],
-    ["emphasised heading", "## **Pins**", "P-1.1"],
-    ["linked heading", "## [Pins](#pins)", "P-1.1"],
-    ["reference-linked heading", "## [Pins][details]", "P-1.1"],
-    ["heading in code", "## `Pins`", "P-1.1"],
-    ["heading in capitals after other characters", "## → (PINS) for edge cases", "P-1.1"],
-    ["underlined heading in another section", "## Notes\n\n**Pins** for edge cases\n---", "P-1.1"],
+    ["two equal headings", "## Pins"],
+    ["two different headings", "## Pins for edge cases"],
+    ["emphasised heading", "## **Pins**"],
+    ["linked heading", "## [Pins](#pins)"],
+    ["reference-linked heading", "## [Pins][details]"],
+    ["heading in code", "## `Pins`"],
+    ["heading in capitals after other characters", "## → (PINS) for edge cases"],
+    ["underlined heading in another section", "## Notes\n\n**Pins** for edge cases\n---"],
   ];
   const problemIds = (plan) => {
     const { twin_problems } = contractCheck(plan);
     assert.deepEqual(parse(plan).twin_problems, twin_problems);
     return twin_problems.map((problem) => problem.split(":")[0]);
   };
-  for (const [label, heading, built] of cases) {
+  for (const [label, heading] of cases) {
     const withLines = (first, second) => planWith(`${PIN}\n${first}\n\n${heading}\n\n- P-1.2 returns 6\n${second}`, { extra: DETAILS });
     assert.deepEqual(problemIds(withLines(WRONG, NO_TWIN)), [], label);
     assert.deepEqual(problemIds(withLines("", NO_TWIN)), ["P-1.1"], label);
     assert.deepEqual(problemIds(withLines(WRONG, "  no twin:")), ["P-1.2"], label);
     assert.deepEqual(problemIds(withLines("", "")), ["P-1.1", "P-1.2"], label);
     for (const pins of [parse(withLines(WRONG, NO_TWIN)).acs[0].pins, pinLines(withLines(WRONG, NO_TWIN))]) {
-      assert.deepEqual(pins.map(({ id }) => id), [built], label);
+      assert.deepEqual(pins.map(({ id }) => id), ["P-1.1", "P-1.2"], label);
     }
   }
 });

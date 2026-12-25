@@ -315,3 +315,148 @@ export function wrongAnswersSection({ owed, dir, lane, lanes = [lane], testGlobs
     ...(twinsAlone ? ["- An iteration that only has to correct one of these files needs no commit."] : []),
   ];
 }
+
+/** A text of the plan, of a test report or of the attester as part of one line: it cannot start a line of its own. */
+export const onOneLine = (text) => String(text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+
+const severalStepsDeliver = (a) => a.steps.length > 1;
+
+/** The line a gate lane reads under a pin whose wrong answer no lane could run, because several steps deliver its criterion. */
+export const gateTwinLines = (run, a, pin) =>
+  run.twins === true && severalStepsDeliver(a) && pin.wrong_answer
+    ? [`      wrong answer: ${onOneLine(pin.wrong_answer)} (no twin was run: name the test on the merged head that would reject it)`]
+    : [];
+
+const HANDS_OVER = ["landed_by", "superseded_by"];
+
+/** The plan's task of a step and each task that took its work over by the recorded resolutions; the last one is the holder. */
+function holdersOf(run, planned) {
+  const chain = [planned];
+  for (;;) {
+    const { status, resolution } = chain.at(-1);
+    const handsOver = status === "skipped" && HANDS_OVER.includes(resolution?.kind);
+    const next = handsOver ? run.tasks.find((t) => t.id === resolution.by_task) : null;
+    if (!next || chain.includes(next)) return chain;
+    chain.push(next);
+  }
+}
+
+const howItWasClosed = ({ id, resolution: { kind, by_task, auto } }) =>
+  `${id} was closed ${auto ? "without a lane of its own" : "with resolve_task"} (${kind}${by_task ? ` ${by_task}` : ""})`;
+
+const landedLane = (run, task) => run.lanes.findLast((l) => l.task_id === task.id && ["done", "superseded"].includes(l.status)) ?? null;
+
+const mergesOf = (wave) => [...(wave.verification_attempts ?? []).map((attempt) => attempt?.merge), wave.merge].filter(Boolean);
+
+/**
+ * By lane id, the range of places the lane can have in the landing order. A merge lists the lanes it merged in order; one it
+ * found already contained can have landed at any time up to that merge.
+ */
+function landingRanges(run) {
+  const ranges = new Map();
+  let place = 0;
+  for (const { already = [], merged = [] } of (run.waves ?? []).flatMap(mergesOf)) {
+    for (const id of already) if (!ranges.has(id)) ranges.set(id, { from: 0, to: place + merged.length });
+    merged.forEach((id, i) => ranges.set(id, { from: place + i, to: place + i }));
+    place += merged.length + 1;
+  }
+  return ranges;
+}
+
+const shortSha = (sha) => String(sha).slice(0, 12);
+
+/** `{rejected}`, the row that shows it, or `{why}` the twin does not count for the lane's landed head. */
+function twinOfLane(run, task, twin) {
+  const lane = landedLane(run, task);
+  if (!lane) return { why: `${task.id} has no finished lane` };
+  const name = `${lane.id} of ${task.id}`;
+  if (lane.merged !== true) return { why: lane.status === "superseded" ? `${name} did not land by itself: ${lane.superseded_by ?? "it was superseded"}` : `${name} has not landed` };
+  const head = lane.accepted_head ?? lane.last_head_sha;
+  const attested = (lane.history ?? []).findLast((row) => row.attest)?.snapshot;
+  if (!attested) return { why: `${name} landed without an attestation` };
+  if (attested !== head) return { why: `${name} landed at ${shortSha(head)}, and its last attested head is ${shortSha(attested)}` };
+  const judged = lastJudged(rowsOnHead(lane, head), twin.pin);
+  if (!judged) return { why: `${name} did not run it on its attested head` };
+  if (judged.outcome !== "rejected") return { why: `in ${name} it ended as ${judged.outcome ?? "not counted"}: ${judged.reason}` };
+  const [doubt] = unconfirmedTwins({ lane, owed: [twin], head });
+  if (doubt) return { why: doubt.ran ? `in ${name} ${twinDoubt(doubt)}` : `${name} ran it with another command` };
+  return { rejected: judged };
+}
+
+function twinOfTask(run, task, twin) {
+  if (task.resolution) return { why: howItWasClosed(task) };
+  if (task.status === "skipped") return { why: `${task.id} was skipped` };
+  if (task.status !== "done") return { why: `${task.id} was still open when the build closed: ${task.status}` };
+  return twinOfLane(run, task, twin);
+}
+
+const beforeHandOver = (task) => ({
+  ...task,
+  local_checks: [...(task.local_checks ?? []), ...(task.resolution?.handed?.checks ?? [])],
+  delivers_acs: [...(task.delivers_acs ?? []), ...(task.resolution?.handed?.acs ?? [])],
+});
+
+/** `held`, the holder's confirmed twin, unless other tasks that owe the twin landed after it: each must have confirmed it, and the last one's counts. */
+function lastLandedTwin(run, holder, twin, held) {
+  const ranges = landingRanges(run);
+  const isBefore = (a, b) => ranges.has(a.id) && ranges.has(b.id) && ranges.get(a.id).to < ranges.get(b.id).from;
+  const own = { task: holder, lane: landedLane(run, holder), ended: held };
+  const later = run.tasks
+    .filter((task) => task !== holder && owedTwins(run, beforeHandOver(task)).some(({ pin }) => pin === twin.pin))
+    .flatMap((task) => run.lanes.filter((lane) => lane.task_id === task.id && lane.merged === true).map((lane) => ({ task, lane })))
+    .filter(({ lane }) => !isBefore(lane, own.lane))
+    .map(({ task, lane }) => ({ task, lane, ended: twinOfTask(run, task, twin) }));
+  const unconfirmed = later.find(({ ended }) => ended.why);
+  if (unconfirmed) return unconfirmed.ended;
+  const landed = [own, ...later];
+  const last = landed.find((one) => landed.every((other) => other === one || isBefore(other.lane, one.lane)));
+  return last?.ended ?? { why: `the build does not record which landed last: ${landed.map(({ task, lane }) => `${lane.id} of ${task.id}`).join(", ")}` };
+}
+
+/** `stored`: `{a, pin}`, the criterion and the pin as the build stored them; undefined when it stored no such pin. */
+function twinOfPin(run, approved, stored) {
+  if (!stored) return { why: "this build did not read it" };
+  if (run.twins !== true) return { why: "this build did not ask for twins" };
+  const { a, pin } = stored;
+  if (["text", "wrong_answer"].some((field) => pin[field] !== approved[field])) return { why: "this build read another declaration of it" };
+  if (severalStepsDeliver(a)) return { why: `several steps deliver ${a.ac}` };
+  if (!a.check?.cmd) return { why: `${a.ac} has no check` };
+  const planned = run.tasks.find((t) => t.source === "plan" && t.plan_step === String(a.steps[0]));
+  if (!planned) return { why: `no task of the plan delivers ${a.ac}` };
+  const chain = holdersOf(run, planned);
+  const holder = chain.at(-1);
+  if (holder.resolution) return { why: chain.map(howItWasClosed).join("; ") };
+  const twin = owedTwins(run, holder).find((owed) => owed.pin === pin.id);
+  if (!twin && holder.status === "done") return { why: `${holder.id} does not hold the check of ${a.ac}` };
+  const held = twinOfTask(run, holder, twin);
+  if (held.rejected) return lastLandedTwin(run, holder, twin, held);
+  const from = chain.slice(0, -1).map(({ id }) => id);
+  return holder.status === "done" && from.length ? { why: `${holder.id} took ${a.ac} over from ${from.join(", ")}, and ${held.why}` } : held;
+}
+
+function rejectedAt({ head_sha, failed_tests }) {
+  const [first, ...others] = failed_tests.filter(isText);
+  return `rejected at ${shortSha(head_sha)} (${first}${others.length ? ` and ${others.length} more` : ""})`;
+}
+
+function reportedTwin(run, pin, stored) {
+  if (pin.wrong_answer) {
+    const { rejected, why } = twinOfPin(run, pin, stored);
+    return rejected ? rejectedAt(rejected) : `not run (${why})`;
+  }
+  return pin.no_twin ? `no twin: ${pin.no_twin}` : "no wrong answer in the plan";
+}
+
+/**
+ * The report's section on twins: one line per pin of the plan; none for a plan without pins. `rejected` stands only where the
+ * lane that landed ran the twin on its last attested head, saw it rejected and had it confirmed there.
+ * @param {object} run a build's state
+ * @param {{id: string, text: string, wrong_answer?: string, no_twin?: string}[] | null} approved the approved plan's pins, in its
+ *   order; null when the plan cannot be read any more, and the stored pins are listed
+ */
+export function twinReportSection(run, approved = null) {
+  const stored = new Map((run.acs ?? []).flatMap((a) => (a.pins ?? []).map((pin) => [pin.id, { a, pin }])));
+  const pins = approved ?? [...stored.values()].map(({ pin }) => pin);
+  const lines = pins.map((pin) => `- ${pin.id}: ${onOneLine(reportedTwin(run, pin, stored.get(pin.id)))}`);
+  return lines.length ? ["## Must-fail twins", "", ...lines, ""] : [];
+}
