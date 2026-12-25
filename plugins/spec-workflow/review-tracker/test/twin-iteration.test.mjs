@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, makeWorkspace, read, runtimeFor, write } from "./helpers/realign.mjs";
 import { failureSignatures } from "../bin/check-delta.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
-import { readTestLines } from "../server/repro-evidence.mjs";
+import { nodeReportFlags, readTestLines } from "../server/repro-evidence.mjs";
 import { judgeTwins, owedTwins, twinFailures } from "../server/twins.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
@@ -544,6 +545,92 @@ test("P-3.3 a test that a helper file registers in two test files has two names"
   const line = (entry_file) => ({ file: "helper.mjs", line: 1, column: 1, title: "gives 4", entry_file, suites: [], result: "passed" });
   const report = [line("a.test.mjs"), line("b.test.mjs"), { end: true, file_failures: 0 }].map((entry) => `${JSON.stringify(entry)}\n`).join("");
   assert.equal(new Set(readTestLines(report).tests.map(({ name }) => name)).size, 2);
+});
+
+const NO_ISOLATION = Number(process.versions.node.split(".")[0]) < 24 ? "--experimental-test-isolation=none" : "--test-isolation=none";
+const registersWhen = (label, value) => testFile('import { sharedCase } from "./shared.mjs";', `test("${label} loads", () => {});`, `if (four() === ${value}) sharedCase();`);
+const SHARED_FILES = {
+  "src/value.mjs": VALUE(4),
+  "test/a.test.mjs": registersWhen("A", 4),
+  "test/b.test.mjs": registersWhen("B", 5),
+  "test/shared.mjs": `import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { four } from "../src/value.mjs";
+export const sharedCase = () => describe("value suite", () => test("gives 4", () => assert.equal(four(), 4)));
+`,
+};
+
+test("P-3.3 shared entry files without isolation cannot borrow a control pass", async () => {
+  const { rows } = await runOnLane(SHARED_FILES, nodeTwin(`node --test ${NO_ISOLATION} test/a.test.mjs test/b.test.mjs`));
+  assert.equal(rows.p.outcome, "unchecked", rows.p.reason);
+  assert.match(rows.p.reason, /the report does not say which test file ran the failed test: test\/shared\.mjs:4:.*gives 4$/);
+  assert.deepEqual(rows.p.failed_tests, []);
+});
+
+test("P-3.3 shared entry files with default isolation cannot borrow a control pass", async () => {
+  const { rows } = await runOnLane(SHARED_FILES, nodeTwin("node --test test/a.test.mjs test/b.test.mjs"));
+  assert.equal(rows.p.outcome, "unchecked", rows.p.reason);
+});
+
+test("P-3.3 a failure that is also there without the edits does not accept the twin when its test file is unknown", async () => {
+  const cmd = `node --test ${NO_ISOLATION} test/value.test.mjs`;
+  const files = { "src/value.mjs": VALUE(4), "test/value.test.mjs": testFile('test("gives 3", () => assert.equal(3, 4));') };
+  const measured = await runOnLane(files, nodeTwin(cmd));
+  const checks = [{ ac: "AC-3", cmd, check_kind: "behavioral_test", delta_of: 0, baseline_sigs: failureSignatures(measured.rows.p.control_log) }];
+  const { rows } = await runOnLane(files, nodeTwin(cmd), { checks });
+  assert.equal(rows.p.outcome, "unchecked", rows.p.reason);
+  assert.match(rows.p.reason, /does not say which test file ran the failed test: .*gives 3$/);
+});
+
+test("P-3.3 a test file that Node runs without its test runner rejects the twin, and is named", async () => {
+  const { rows } = await runOnLane({ "src/value.mjs": VALUE(4), "test/value.test.mjs": STRONG }, nodeTwin("node test/value.test.mjs"));
+  assert.equal(rows.p.outcome, "rejected", rows.p.reason);
+  assert.match(rows.p.failed_tests[0], /^test\/value\.test\.mjs:\d+:\d+ gives 4$/);
+});
+
+let reporters = 0;
+/** What readTestLines reads from the report of a Node process started with `execArgv` and `main` that sends these events. */
+async function readEvents(events, { execArgv, main }) {
+  const dir = path.join(T.root, `reporter-${++reporters}`);
+  const { files } = nodeReportFlags(dir, "", (file) => pathToFileURL(file).href, path.join, undefined, { testLines: true });
+  for (const { path: file, source } of files) write(file, source);
+  const own = { execArgv: process.execArgv, main: process.argv[1] };
+  let reporter;
+  try {
+    process.execArgv = execArgv;
+    process.argv[1] = main;
+    reporter = (await import(pathToFileURL(files[0].path).href)).default;
+  } finally {
+    process.execArgv = own.execArgv;
+    process.argv[1] = own.main;
+  }
+  let text = "";
+  for await (const line of reporter(events)) text += line;
+  return readTestLines(text).tests;
+}
+const announced = (file, name = path.relative(process.cwd(), file)) => ({ type: "test:enqueue", data: { nesting: 0, name, file, line: 1, column: 1, type: "test" } });
+const passed = (file, entryFile) => ["test:start", "test:pass"]
+  .map((type) => ({ type, data: { nesting: 0, name: "gives 4", file, line: 4, column: 9, entryFile, details: {} } }));
+const A = "/repo/a.test.mjs";
+const B = "/repo/b.test.mjs";
+const HELPER = "/repo/helper.mjs";
+const IN_A = { name: "/repo/a.test.mjs:4:9 gives 4", result: "passed" };
+const HELPER_IN_A = { name: "/repo/helper.mjs:4:9 /repo/a.test.mjs > gives 4", result: "passed" };
+const HELPER_UNKNOWN = { name: "/repo/helper.mjs:4:9 gives 4", result: "passed", unknown_entry: true };
+
+test("P-3.3 the test file that ran a test is read from what Node 22 and Node 24 say of it", async () => {
+  const runner = { execArgv: ["--test"], main: A };
+  for (const only of [announced(A), announced(A, A)])
+    assert.deepEqual(await readEvents([only, ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_IN_A], `Node 22, one file: ${only.data.name}`);
+  assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_UNKNOWN], "Node 22, two files");
+  assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A, A), ...passed(HELPER, A)], runner), [IN_A, HELPER_IN_A], "Node 24");
+});
+
+test("P-3.3 without isolation the test file that ran a test is unknown, also when a config file started the runner", async () => {
+  const events = [...passed(A), ...passed(HELPER)];
+  for (const execArgv of [["--test", NO_ISOLATION], ["--experimental-config-file=node.json"], ["--experimental-default-config-file"]])
+    assert.deepEqual(await readEvents(events, { execArgv, main: A }), [{ ...IN_A, unknown_entry: true }, HELPER_UNKNOWN], execArgv.join(" "));
+  assert.deepEqual(await readEvents(events, { execArgv: [], main: A }), [IN_A, HELPER_IN_A], "run directly");
 });
 
 const FAILED = '<failure message="expected 5 to be 4">AssertionError</failure>';

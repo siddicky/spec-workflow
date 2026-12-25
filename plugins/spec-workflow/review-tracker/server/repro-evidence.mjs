@@ -69,7 +69,8 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
   }
   return false;
 }
-const TEST_LINES_OUTPUT = `${isLoadFailure}
+const TEST_LINES_OUTPUT = `import path from "node:path";
+${isLoadFailure}
 function isLoadError(thrown) {
   const errors = new Set([thrown]);
   for (const error of errors) {
@@ -90,20 +91,26 @@ function resultOf({ type, data }) {
   const error = data.details?.error;
   return error?.failureType === "testCodeFailure" && !isLoadError(error.cause) ? "failed" : "error";
 }
+const mayBeRunner = runner || args.some((arg) => /^--(?:experimental-)?(?:default-)?config-file(?:=|$)/.test(arg));
+const realPath = (file) => { try { return fs.realpathSync(file); } catch { return file; } };
+const mainFile = mayBeRunner || !process.argv[1] ? null : realPath(process.argv[1]);
+const announcesFile = ({ type, data }) => type === "test:enqueue" && data.nesting === 0 && fileLocation(data) && path.resolve(data.name) === data.file;
 export default async function* (source) {
   if (!owner) { for await (const _ of source); return; }
   let fileFailures = 0;
   const started = [];
+  const testFiles = new Set();
   for await (const event of marked(source)) {
+    if (announcesFile(event)) testFiles.add(realPath(event.data.file));
     if (!["test:start", "test:pass", "test:fail"].includes(event.type)) continue;
-    const { file = "", entryFile = file, line = 0, column = 0, name: title, nesting, details } = event.data;
+    const { file = "", entryFile = null, line = 0, column = 0, name: title, nesting, details } = event.data;
     const place = { file, line, column, title };
     if (event.type === "test:start") { started.splice(nesting, Infinity, place); continue; }
     if (details?.type === "file") { if (event.type === "test:fail") fileFailures++; continue; }
     const suites = JSON.stringify(started[nesting]) === JSON.stringify(place) ? started.slice(0, nesting) : null;
     yield JSON.stringify({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event) }) + "\\n";
   }
-  yield JSON.stringify({ end: true, file_failures: fileFailures }) + "\\n";
+  yield JSON.stringify({ end: true, file_failures: fileFailures, main_file: mainFile, test_files: [...testFiles] }) + "\\n";
 }
 `;
 const NODE_REPORTER_SOURCE = (lock, output) => `import fs from "node:fs";
@@ -169,30 +176,39 @@ export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = fa
 }
 const placeOf = ({ file, line, column }) => `${file}:${line}:${column}`;
 function testLineName({ entry_file, suites, title, ...test }) {
-  const from = entry_file === test.file ? [] : [entry_file];
+  const from = !entry_file || entry_file === test.file ? [] : [entry_file];
   return `${placeOf(test)} ${[...from, ...(suites ?? []).map((suite) => `${suite.title} (${placeOf(suite)})`), title].join(" > ")}`;
+}
+// Node names the file that ran a test (`entryFile`) from version 24 on, and only when each test file has its own process. Node 22
+// announces those files instead. A runner that shares one process does neither. A config file can start a runner without `--test`.
+function entryFileOf({ entry_file, file }, { main_file, test_files = [] }) {
+  if (entry_file ?? main_file) return entry_file ?? main_file;
+  if (test_files.length === 1) return test_files[0];
+  return test_files.includes(file) ? file : null;
 }
 /**
  * The tests of a `testLines` report, named by file, line, column, the path of the suites and tests around them, and title. The path
  * starts with the test file when another file registered the test. `unclear_suite`: the report does not say which suite the test is
- * in, because the suites are unknown or one of them occurs more than once. `error` is a failure that is no failing test body
- * (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a module. Null when
- * the report is missing or was cut off before its closing line.
- * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true}[], file_failures: number} | null}
+ * in, because the suites are unknown or one of them occurs more than once. `unknown_entry`: it does not say which test file ran the
+ * test. `error` is a failure that is no failing test body (a failed hook, a subtest's failure in its parent), or a body that threw a
+ * syntax error or could not load a module. Null when the report is missing or was cut off before its closing line.
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true}[], file_failures: number} | null}
  */
 export function readTestLines(text) {
   const lines = String(text ?? "").split("\n");
   if (lines.pop() !== "") return null;
   try {
-    const entries = lines.map((line) => JSON.parse(line));
-    const end = entries.pop();
+    const reported = lines.map((line) => JSON.parse(line));
+    const end = reported.pop();
     if (end?.end !== true) return null;
+    const entries = reported.map((entry) => ({ ...entry, entry_file: entryFileOf(entry, end) }));
     const timesReported = new Map();
     for (const entry of entries) timesReported.set(testLineName(entry), (timesReported.get(testLineName(entry)) ?? 0) + 1);
     const isUnclear = ({ entry_file, suites }) => !suites
       || suites.some((suite, depth) => timesReported.get(testLineName({ ...suite, entry_file, suites: suites.slice(0, depth) })) !== 1);
     const tests = entries.filter(({ result }) => result !== "suite")
-      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(isUnclear(entry) ? { unclear_suite: true } : {}) }));
+      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(isUnclear(entry) ? { unclear_suite: true } : {}),
+        ...(entry.entry_file ? {} : { unknown_entry: true }) }));
     return { tests, file_failures: end.file_failures };
   } catch {
     return null;
