@@ -760,6 +760,7 @@ const PLAIN_PATH = /^(?!-)(?![^]*[^/\s.]\.\.\/)(?:\$SPEC_RALPH_WS(?![^/]))?[^$:,
 const OPTION_NAME = /^[\w-]+=/;
 const OPTION_WITHOUT_VALUE = /^--[\w-]*$/;
 const withoutQuoting = (text) => text.replace(/\\\n?|["']/g, "");
+const withoutEndSlash = (folder) => folder.replace(/(?<=.)\/$/, "");
 const isOutside = (folder) => folder === ".." || folder.startsWith("../");
 const foldersHolding = (file) => {
   const folders = [REPO_ROOT];
@@ -845,17 +846,19 @@ function treeNamesFile(syntax, src, wanted, name, place) {
   let mayReachFile = startsOutsideRepo && !place.rootIsKnown;
   const isFromRoot = (value) => Boolean(place?.rootIsKnown) && (value === WORKSPACE_ROOT || value.startsWith(`${WORKSPACE_ROOT}/`));
   const resolvePath = (folder, value) => {
-    if (isFromRoot(value)) return path.posix.join(REPO_ROOT, value.slice(WORKSPACE_ROOT.length));
-    return folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : path.posix.join(folder, value);
+    if (isFromRoot(value)) return withoutEndSlash(path.posix.join(REPO_ROOT, value.slice(WORKSPACE_ROOT.length)));
+    return folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : withoutEndSlash(path.posix.join(folder, value));
   };
   const isWanted = (resolved) => resolved === wanted || resolved === UNKNOWN_FOLDER || (Boolean(place) && isOutside(resolved));
   const isNamedFrom = (value, folders) => isName(value) && ((folders.has(UNKNOWN_FOLDER) && !isFromRoot(value)) || !withinBudget(folders.size)
     || [...folders].some((folder) => isWanted(resolvePath(folder, value))));
   const leadsFrom = (folder, value) => {
-    const target = path.posix.normalize(value).replace(/(?<=.)\/$/, "");
-    if (target.startsWith("/")) return holders.some((holder) => holder !== REPO_ROOT && target.endsWith(`/${holder}`));
-    const resolved = resolvePath(folder, target);
-    if (resolved === UNKNOWN_FOLDER) return REPO_EXIT.test(value) || (target !== REPO_ROOT && holders.some((holder) => `/${holder}`.endsWith(`/${target}`)));
+    const resolved = value.startsWith("/") ? UNKNOWN_FOLDER : resolvePath(folder, value);
+    if (resolved === UNKNOWN_FOLDER) {
+      const target = withoutEndSlash(path.posix.normalize(value));
+      if (target.startsWith("/")) return holders.some((holder) => holder !== REPO_ROOT && target.endsWith(`/${holder}`));
+      return REPO_EXIT.test(value) || (target !== REPO_ROOT && holders.some((holder) => `/${holder}`.endsWith(`/${target}`)));
+    }
     if (resolved === folder) return false;
     otherPaths.add(resolved);
     return isOutside(resolved) || holders.includes(resolved);
@@ -1078,7 +1081,7 @@ function treeNamesFile(syntax, src, wanted, name, place) {
   let folders = new Set([place?.folder ?? REPO_ROOT]);
   for (const stmt of tree.stmts) folders = after(runStatement(stmt, folders, { atTopOfLine: true }));
   mayReachFile ||= Boolean(place) && (!withinBudget(otherPaths.size * namingPaths.size)
-    || [...otherPaths].some((folder) => [...namingPaths].some((value) => path.posix.join(folder, value) === wanted)));
+    || [...otherPaths].some((folder) => [...namingPaths].some((value) => isWanted(resolvePath(folder, value)))));
   return { named, mayReachFile };
 }
 // A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each

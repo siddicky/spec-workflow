@@ -276,6 +276,14 @@ test("P-6.6 a directory option with its value attached counts when it leads to t
   ], FROM_API);
 });
 
+test("P-6.6 a directory option that leads through the workspace root's parent counts", () => {
+  assertRuns(true, [
+    'env -C "$SPEC_RALPH_WS/.." node --test _merge/web/test/t.test.mjs',
+    'env -C "${SPEC_RALPH_WS}/../_merge/web" node --test test/t.test.mjs',
+    'make --directory="$SPEC_RALPH_WS/../_merge/web" test TEST_FILE=test/t.test.mjs',
+  ], FROM_API);
+});
+
 test("P-6.6 a quoted path with a space and an expansion in it counts", () => {
   assertRuns(true, [
     'F=test/t.test.mjs; node "../clients/site checkout/$F"',
