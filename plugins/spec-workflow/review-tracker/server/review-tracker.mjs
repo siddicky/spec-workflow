@@ -4274,23 +4274,23 @@ tools.approve_review_scope = {
 const MUST_FIX = new Set(["CRITICAL", "MAJOR"]);
 const exemptReport = (r) => r?.gate_defect === true || r?.coverage === true;
 
-function reportedOnto(results, accepts) {
+function mappedReports(results, accepts) {
   return results.filter((r) => !r.abandoned && !r.dead && r.review_reconciliation && !r.review_reconciliation.error).flatMap((r) => {
     const receipt = r.review_reconciliation;
     return Object.entries(receipt.resolutions ?? {})
       .filter(([, resolution]) => accepts(resolution))
-      .map(([localId]) => receipt.findings.find((x) => x.local_id === localId))
-      .filter((reported) => MUST_FIX.has(reported?.severity));
+      .map(([localId]) => receipt.findings.find((x) => x.local_id === localId));
   });
 }
+const mustFixReports = (reports) => reports.filter((reported) => MUST_FIX.has(reported?.severity));
 const resolutionsOnto = (state, d) =>
-  reportedOnto(Object.values(state.lanes ?? {}).flatMap((l) => l.results ?? []), (resolution) =>
+  mappedReports(Object.values(state.lanes ?? {}).flatMap((l) => l.results ?? []), (resolution) =>
     ["new", "duplicate"].includes(resolution.disposition) && G.defectOf(state, resolution.finding_id)?.id === d.id);
 
 const sameReview = (state, lane, cycle) => (state.lanes?.[lane]?.results ?? []).filter((r) => r.cycle === cycle);
 function ownReportExempt(state, entry, lane, cycle, targets) {
   if (exemptReport(entry)) return true;
-  const aimed = reportedOnto(sameReview(state, lane, cycle), (resolution) => ["new", "duplicate"].includes(resolution.disposition) && targets.includes(resolution.finding_id));
+  const aimed = mustFixReports(mappedReports(sameReview(state, lane, cycle), (resolution) => ["new", "duplicate"].includes(resolution.disposition) && targets.includes(resolution.finding_id)));
   return aimed.length > 0 && aimed.every(exemptReport);
 }
 
@@ -4307,7 +4307,7 @@ function ledgerReportsExempt(state, d) {
 
 function staticOnlyAdoption(state, d, receipt) {
   if (!MUST_FIX.has(d.severity ?? d.severity_reported)) return false;
-  if (ledgerReportsExempt(state, d) && resolutionsOnto(state, d).every(exemptReport)) return false;
+  if (ledgerReportsExempt(state, d) && mustFixReports(resolutionsOnto(state, d)).every(exemptReport)) return false;
   return receipt.argv === undefined || staticReceipt(receipt.argv);
 }
 
@@ -4321,9 +4321,10 @@ function refuseUnansweredDisagreement(state, f, d) {
 }
 
 function everyReportMarkedCoverage(state, d) {
-  return state.findings
+  const ledgerReports = state.findings
     .filter((m) => d.members.includes(m.id))
-    .every((m) => m.coverage === true && (m.independent_reports ?? []).every((r) => r.from_finding || r.coverage === true));
+    .flatMap((m) => [m, ...(m.independent_reports ?? []).filter((r) => !r.from_finding)]);
+  return [...ledgerReports, ...resolutionsOnto(state, d)].every((r) => r?.coverage === true);
 }
 
 function keepsPlanAdoption(state, f, d) {
@@ -4348,7 +4349,7 @@ function receiptUnlessAdoptedByPlanLine(state, f, d, { evidence, rebaseline }) {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply. In a plan review with a deployment, evidence that cites a line of the plan as it stands now (plan:<line>) also adopts a finding whose every report is marked coverage (its own, each merged finding's and each independent re-report's); landing its fix later (force, note, cycle_fixed) then needs no new evidence unless it was reported again. A plan line never rejects a finding, and never adopts one with an unmarked report.",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply. In a plan review with a deployment, evidence that cites a line of the plan as it stands now (plan:<line>) also adopts a finding whose every report is marked coverage (its own, each merged finding's, each independent re-report's and each lane finding reconcile_review mapped onto it); landing its fix later (force, note, cycle_fixed) then needs no new evidence unless it was reported again. A plan line never rejects a finding, and never adopts one with an unmarked report.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],

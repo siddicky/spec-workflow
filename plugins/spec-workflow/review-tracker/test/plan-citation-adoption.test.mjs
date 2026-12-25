@@ -238,6 +238,74 @@ test("P-2.4 a plan line adopts a marked finding whose merged and repeated report
   }
 });
 
+const LANE_FINDING = {
+  local_id: "D1",
+  severity: "MAJOR",
+  realism: "EXPECTED",
+  scope_kind: "requirement",
+  scope_ref: "AC-1",
+  description: "GET / serves no body",
+  trigger: "GET /",
+  consequence: "the response has no body",
+  evidence: "src/server.js:1 exports a null body",
+};
+
+async function mapLaneReport(run_id, finding_id, disposition, params) {
+  const lane = "claude";
+  const reported = { ...LANE_FINDING, ...params };
+  const { output_file } = await R.call("assign_task", { run_id, lane, prompt_file: R.writePrompt() });
+  const verdict = reported.severity === "MAJOR" ? "FIX-FIRST (1 must-fix)" : "SHIP";
+  write(output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: GATED, findings: [reported] })}\nVERDICT: ${verdict}\n`);
+  await R.call("record_result", { run_id, lane, exit_code: 0 });
+  const { pending } = await R.call("reconcile_review", {
+    run_id, lane, resolutions: [{ local_id: reported.local_id, disposition, finding_id, evidence: "the same missing body" }],
+  });
+  assert.deepEqual(pending, []);
+}
+
+for (const [disposition, reporter] of [["new", "claude"], ["duplicate", "codex"]]) {
+  for (const [name, slug, report] of [
+    ["MAJOR with coverage false", "false", { coverage: false }],
+    ["MAJOR without the mark", "absent", {}],
+    ["MINOR without the mark", "minor", { severity: "MINOR" }],
+  ]) {
+    test(`P-2.4 a plan line does not adopt a marked finding once a lane's ${name} is mapped onto it as ${disposition}`, async () => {
+      const { run_id } = await R.startReview(`p24-adopt-${disposition}-${slug}`);
+      const id = await addMarked(run_id, { lane: reporter });
+      await mapLaneReport(run_id, id, disposition, report);
+      assert.ok((await refusedAdoption(run_id, id)).endsWith(UNMARKED_HINT));
+      assert.equal((await findingOf(run_id, id)).cycle_fixed, null);
+    });
+
+    test(`P-2.4 landing a fix needs a receipt once a lane's ${name} is mapped onto the adopted finding as ${disposition}`, async () => {
+      const { run_id } = await R.startReview(`p24-land-${disposition}-${slug}`);
+      const id = await addMarked(run_id, { lane: reporter });
+      await adopt(run_id, id);
+      await mapLaneReport(run_id, id, disposition, report);
+      for (const params of [{}, { evidence: CITES }]) {
+        const message = await refused(landFix(run_id, id, params));
+        assert.ok(message.includes("needs verified OrbStack evidence") && message.endsWith(UNMARKED_HINT), message);
+      }
+      await assertAdoption(run_id, id, { plan_adoption: true });
+      assert.equal((await findingOf(run_id, id)).cycle_fixed, null);
+      const receipt = await R.claimCheck(run_id, id);
+      await landFix(run_id, id, { evidence: receipt });
+      await assertAdoption(run_id, id, { plan_adoption: undefined, runtime_disposition: receipt });
+    });
+  }
+
+  test(`P-2.4 a plan line adopts a marked finding, and its fix lands, when the lane report mapped onto it as ${disposition} is marked`, async () => {
+    const { run_id } = await R.startReview(`p24-marked-${disposition}`);
+    const id = await addMarked(run_id, { lane: reporter });
+    await mapLaneReport(run_id, id, disposition, { coverage: true });
+    await adopt(run_id, id);
+    await assertAdoption(run_id, id, { plan_adoption: true });
+    await landFix(run_id, id);
+    await assertAdoption(run_id, id, { plan_adoption: true });
+    assert.equal((await findingOf(run_id, id)).cycle_fixed, 1);
+  });
+}
+
 test("P-2.5 a plan line rejects nothing, and the user's ruling still does", async () => {
   const { run_id } = await R.startReview("p25");
   const id = await addMarked(run_id);
