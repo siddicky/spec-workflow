@@ -360,15 +360,15 @@ function buildDefect(state, root, members, chains, reviews) {
   const rereported = fix ? live.filter((r) => r.seq > fix.seq) : [];
   const fixLanded = Boolean(fix) && !rereported.length;
   const authors = [...new Set(members.map((m) => m.proposed_by).filter(Boolean))];
-  const fixAtts = fix
-    ? attSources
-        .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
-        .sort((a, b) => num(a.seq) - num(b.seq))
-    : [];
+  const fixVerdicts = attSources
+    .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
+    .sort((a, b) => num(a.seq) - num(b.seq));
+  const fixAtts = fix ? fixVerdicts.filter((a) => !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq) : [];
   const latestVerdict = fixAtts.at(-1) ?? null;
   const fixAttestation = latestVerdict?.plan_lines_gone ? null : latestVerdict;
   const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
   const mustFix = isMustFixSev(severity);
+  const awaitsNewVerdict = adopted && mustFix && !fixAttestation && fixVerdicts.at(-1)?.plan_lines_gone === true;
   const late = state.confirmation_scope === "diff" && severity === "MAJOR" && resolved && scope === "outside_diff";
   const confirmedBy = fix ? (reviews.find((r) => r.target_seq !== null && r.target_seq > fix.seq) ?? null) : null;
   return {
@@ -391,6 +391,7 @@ function buildDefect(state, root, members, chains, reviews) {
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
     fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; null when that verdict cites plan lines that are gone
+    awaits_new_verdict: awaitsNewVerdict, // the last fix verdict given on this must-fix cites plan lines that are gone, and none that counts came after it
     resolved,
     accepted_by_operator: resolved && isOperatorFix(fixAttestation), // resolved on the operator's acceptance, not a lane's FIXED
     late,

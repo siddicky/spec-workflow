@@ -1573,7 +1573,7 @@ function reviewRuntimeStatus(state, defects) {
         return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
       return d.fix_attestation.stance === "FIXED" ? result("plan_citation", null) : result("blocked", null, `fix attested ${d.fix_attestation.stance}`);
     }
-    if (f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
+    if (!d.awaits_new_verdict && f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
       if (!d.must_fix && runtimeStore.evidence(state.run_id, f.runtime_disposition)?.outcome === "verified") return result("verified", f.runtime_disposition);

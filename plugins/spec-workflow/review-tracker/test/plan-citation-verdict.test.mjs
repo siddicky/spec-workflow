@@ -683,3 +683,33 @@ test("P-1.11 a standing verdict by plan line keeps its runtime status when a rev
   await R.attest(run_id, ids[3], "FIXED", "P-1.1 names the response");
   assert.deepEqual(runtimeClaim(await gateOf(run_id), ids[3]), { claim: ids[3], status: "pending", evidence_id: null, build_obligation: "P-1.1" });
 });
+
+for (const gate_rule of ["verdict", "consensus"]) {
+  test(`P-1.11 the ${gate_rule} gate holds for a new verdict when a revision restores the pin and changes the cited line`, async () => {
+    const { run_id, plan } = await R.startReview(`restored-pin-${gate_rule}`, { text: PLAN, gate_rule });
+    await R.returnReviews(run_id, GATED);
+    const [major] = await R.pinnedFindings(run_id, 1);
+    const [minor] = await R.pinnedFindings(run_id, 1, { severity: "MINOR" });
+    await R.recordRevision(run_id, plan, UNPINNED);
+    for (const id of [major, minor]) await R.attest(run_id, id, "FIXED", "plan:3 names the body", { snapshot: sha256(UNPINNED) });
+    assert.equal((await gateOf(run_id)).gate, "OPEN");
+
+    const buildObligation = (claim) => ({ claim, status: "pending", evidence_id: null, build_obligation: "P-1.1" });
+    const assertHeld = (gate) => {
+      assert.equal(gate.gate, "HELD");
+      assert.deepEqual(runtimeClaim(gate, major), { claim: major, status: "pending", evidence_id: null, reason: "awaiting fix verification" });
+      assert.deepEqual(runtimeClaim(gate, minor), buildObligation(minor));
+    };
+    assertHeld(await R.recordRevision(run_id, plan, PINNED_EDIT));
+    assert.equal(await attestIsOffered(run_id, major), true);
+    await R.attest(run_id, major, "CANNOT-VERIFY", "the plan could not be read", { force: true });
+    assertHeld(await gateOf(run_id));
+    await R.adoptOnPin(run_id, major, { force: true });
+    assertHeld(await gateOf(run_id));
+
+    await R.attest(run_id, major, "FIXED", "P-1.1 names the response", { force: true });
+    const settled = await gateOf(run_id);
+    assert.equal(settled.gate, "OPEN", JSON.stringify(settled.reasons));
+    assert.deepEqual(runtimeClaim(settled, major), buildObligation(major));
+  });
+}
