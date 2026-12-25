@@ -8,7 +8,19 @@ const TITLES = {
   not_established: "Not established",
 };
 
-const BOUNDED_MODELS_NONE = "none (spec-guard evidence is not part of the build report)";
+const LABELS = {
+  machine: "Tested",
+  reviewer_judgment: "Trusted",
+  operator_accepted: "Trusted",
+  bounded_models: "Checked within bounds",
+  unverified_assumptions: "Trusted",
+  outside_scope: "Not applicable",
+  not_established: "Not established",
+};
+
+export const BOUNDED_MODELS_TITLE = TITLES.bounded_models;
+export const BOUNDED_MODELS_LABEL = LABELS.bounded_models;
+const BOUNDED_MODELS_NONE = "none recorded (guards run after the build closes; /spec-guard writes their results here)";
 
 function bucketOf(obligation) {
   if (obligation.status === "operator_accepted") return "operator_accepted";
@@ -53,6 +65,24 @@ function outsideScopeLine(item) {
   return `- ${oneLine(item.id)}: undefined in the assumption registry; ${affectsText(item.affects)}`;
 }
 
+const sectionLines = (key, body) => [`### ${TITLES[key]}`, `Label: ${LABELS[key]}`, "", ...body];
+
+function boundedModelLine(entry) {
+  const head = `- ${oneLine(entry.id)}`;
+  if (entry.checked !== true) return `${head}: not checked: ${oneLine(entry.why)}`;
+  return `${head}: checked: ${entry.rules.map(oneLine).join(", ")}; bounds ${oneLine(entry.bounds)}; at ${oneLine(entry.commit).slice(0, 12)}`;
+}
+
+/**
+ * The bounded-models section of "Evidence by class" as markdown lines: title, label, blank line, then one line
+ * per entry, with no trailing blank. An entry is { id, checked: true, rules: string[], bounds: string,
+ * commit: string } or { id, checked: false, why: string }. Only `checked: true` renders as checked; an empty
+ * list renders the "none recorded" sentence.
+ */
+export function boundedModelsSection(entries = []) {
+  return sectionLines("bounded_models", entries.length ? entries.map(boundedModelLine) : [BOUNDED_MODELS_NONE]);
+}
+
 /**
  * Sorts every obligation into exactly one evidence class and lists the assumptions and the work outside
  * verification scope. Returns { buckets, lines }: buckets keyed machine, reviewer_judgment, operator_accepted,
@@ -82,10 +112,8 @@ export function evidenceByClass({ obligations = [], assumptions = [], waivedChec
   };
   const lines = ["## Evidence by class"];
   for (const key of Object.keys(buckets)) {
-    lines.push("", `### ${TITLES[key]}`, "");
-    if (key === "bounded_models") lines.push(BOUNDED_MODELS_NONE);
-    else if (!buckets[key].length) lines.push("none");
-    else lines.push(...buckets[key].map(render[key]));
+    if (key === "bounded_models") lines.push("", ...boundedModelsSection(buckets[key]));
+    else lines.push("", ...sectionLines(key, buckets[key].length ? buckets[key].map(render[key]) : ["none"]));
   }
   return { buckets, lines };
 }

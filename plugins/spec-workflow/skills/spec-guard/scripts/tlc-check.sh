@@ -21,6 +21,21 @@
 # string that never closes makes the pin NOT CHECKED ("<cfg>: cannot read its CONSTANTS"). A Normal.cfg with a PROPERTY or
 # PROPERTIES directive is NOT CHECKED: the guard checks safety invariants only.
 #
+# A narrowed or stopped search is never a pass. The pin is NOT CHECKED, and the reason names the construct, when:
+#   - Normal.cfg uses a directive other than SPECIFICATION, INIT, NEXT, INVARIANT(S), CONSTANT(S) and CHECK_DEADLOCK TRUE
+#     (so CONSTRAINT(S), ACTION_CONSTRAINT(S), VIEW, SYMMETRY, ALIAS, TYPE, TYPE_CONSTRAINT, CHECK_DEADLOCK FALSE and any
+#     directive not listed here).
+#     A broken config has the directives of Normal.cfg, so it needs no rule of its own.
+#   - a .tla file under the model directory uses the word ASSUME, ASSUMPTION, AXIOM or TLCSet outside comments and strings.
+#   - the normal run finished without an error but TLC left states on its queue, or did not report how many it left. A run
+#     that TLC stopped at a violation or a deadlock leaves states there by design and is not affected.
+# The first two are decided from the files, before any TLC run.
+#
+# The runner reads a .cfg or .tla file as TLC does or refuses it, also before any TLC run. The pin is NOT CHECKED when:
+#   - Normal.cfg, a broken config the pin uses or a .tla file under the model directory holds an ASCII control character
+#     other than tab, line feed and carriage return.
+#   - the path of a .tla file under the model directory holds a line break.
+#
 # Per pin, three TLC runs, each in its own private temp copy of the directory (nothing is written to the repo):
 #   1. normal   Rules + Normal.cfg. Holds only if TLC completed with no error and explored at least one state.
 #               A violated rule -> VIOLATED, with the counterexample path.
@@ -283,16 +298,30 @@ first_irregular() {
   ( cd "$1" && find . ! -type f ! -type d -print 2>/dev/null | LC_ALL=C sort | sed -n '1s#^\./##p' )
 }
 
-# cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT
-# lines; temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
+# control_character_refusal <dir> <file>: "<file> holds a control character ..." when <dir>/<file> has an ASCII control character
+# other than tab, line feed and carriage return, or nothing. TLC tells such bytes apart in a string, and some awks do not.
+control_character_refusal() {
+  [ "$(($(LC_ALL=C tr -d '\011\012\015\040-\176\200-\377' < "$1/$2" | wc -c)))" -eq 0 ] ||
+    printf '%s holds a control character other than tab, line feed and carriage return\n' "$2"
+}
+
+# tlc_text <file>: the file with one line per line TLC reads: it ends a line at a carriage return as well as at a newline
+tlc_text() {
+  LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$1"
+}
+
+# cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its comments
+# and its INVARIANT lines (a comment may open on a line that is dropped and close on one that is kept);
+# temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
 # lint -> nothing when every line of its CONSTANT(S) section is blank, a full-line \* comment or one plain "Name = value" binding
 # (the CONSTANTS header may carry that binding), else "line <n> (<the line>): <what>" and exit 4 (an allowlist, so any other form,
 # a <- or [Module] override above all, is refused);
 # norm -> the cfg without comments, one line per directive ("D <keyword> <tokens>") and one per constant ("C <name> <op value>").
-# A "double-quoted string" is one token with its internal whitespace kept, so two values are equal only when their token lists
-# are byte-identical. norm exits 3 when a CONSTANTS value cannot be tokenized (an unterminated string).
+# Tokens end where TLC ends them, so punctuation needs no space around it. A "double-quoted string" is one token with its
+# internal whitespace kept, so two values are equal only when their token lists are byte-identical. norm exits 3
+# when a CONSTANTS value cannot be tokenized (an unterminated string).
 cfg_tool() {
-  awk -v mode="$1" '
+  tlc_text "$2" | LC_ALL=C awk -v mode="$1" '
     # the position of the first double quote, (* or \* in s (0: none)
     function first_special(s,   q, a, b, m) {
       q = index(s, "\""); a = index(s, "(*"); b = index(s, "\\*"); m = 0
@@ -307,8 +336,10 @@ cfg_tool() {
       for (j = q + 1; j <= n; j++) { ch = substr(s, j, 1); if (ch == "\\") { j++; continue } if (ch == "\"") return j }
       return 0
     }
-    # tok[1..nt] = the tokens of s: a "double-quoted string" is one token, internal whitespace included; = and <- stand alone
-    function tokenize(s,   i, n, c, j, e, ch, nx, pv) {
+    # tok[1..nt] = the tokens of s. A "double-quoted string", a word, a run of comparison characters and a run of characters
+    # outside ASCII are one token each; = and <- stand alone, and so does any other character. TLC reads WF_x and SF_x as two
+    # tokens, split after the underscore.
+    function tokenize(s,   i, n, c, e, len) {
       nt = 0; lastbad = 0; n = length(s); i = 1
       while (i <= n) {
         c = substr(s, i, 1)
@@ -316,24 +347,23 @@ cfg_tool() {
         if (c == "\"") {
           e = string_end(s, i)
           if (e == 0) { lastbad = 1; tok[++nt] = substr(s, i); break }
-          tok[++nt] = substr(s, i, e - i + 1); i = e + 1; continue
+          len = e - i + 1
         }
-        if (is_eq(s, i)) { tok[++nt] = "="; i++; continue }
-        if (is_arrow(s, i)) { tok[++nt] = "<-"; i += 2; continue }
-        j = i
-        while (j <= n) {
-          ch = substr(s, j, 1)
-          if (ch == " " || ch == "\t" || ch == "\r" || ch == "\"") break
-          if (j > i && (is_eq(s, j) || is_arrow(s, j))) break
-          j++
+        else if (is_eq(s, i)) len = 1
+        else if (is_arrow(s, i)) len = 2
+        else if (index(COMPARISON, c) > 0) {
+          len = 1
+          while (i + len <= n && index(COMPARISON, substr(s, i + len, 1)) > 0 && !is_eq(s, i + len) && !is_arrow(s, i + len)) len++
         }
-        tok[++nt] = substr(s, i, j - i); i = j
+        else if (match(substr(s, i), /^[WS]F_/) || match(substr(s, i), /^[A-Za-z0-9_]+/) || match(substr(s, i), /^[^ -~\t\r]+/)) len = RLENGTH
+        else len = 1
+        tok[++nt] = substr(s, i, len); i += len
       }
     }
     function is_eq(s, j,   pv, nx) {
       if (substr(s, j, 1) != "=") return 0
       pv = substr(s, j - 1, 1); nx = substr(s, j + 1, 1)
-      return (j == 1 || index("<>=/\\#", pv) == 0) && nx != "=" && nx != ">"
+      return (j == 1 || index(COMPARISON, pv) == 0) && nx != "=" && nx != ">"
     }
     function is_arrow(s, j) { return substr(s, j, 2) == "<-" && substr(s, j - 1, 1) != "<" }
     function nonspace(s,   t) { t = s; gsub(/[ \t\r]/, "", t); return length(t) }
@@ -367,12 +397,12 @@ cfg_tool() {
       if (nm in seen) return refuse(nm " is bound twice")
       seen[nm] = 1
     }
-    # the length of the scalar value at the start of s (0: none): an integer, a bare name that is not a cfg keyword, or a
-    # "string" with no quote, backslash or brace inside. A caller checks what follows it.
+    # the length of the scalar value at the start of s (0: none): an integer, a bare name that is not a cfg keyword and
+    # that TLC reads as one token, or a "string" with no quote, backslash or brace inside. A caller checks what follows it.
     function scalar_len(s,   w) {
       if (match(s, /^"[^"\\{}]*"/)) return RLENGTH
       if (match(s, /^-?[0-9]+/)) return RLENGTH
-      if (match(s, /^[A-Za-z_][A-Za-z0-9_]*/)) { w = substr(s, 1, RLENGTH); return (w in iskw) ? 0 : RLENGTH }
+      if (match(s, /^[A-Za-z_][A-Za-z0-9_]*/)) { w = substr(s, 1, RLENGTH); return (w in iskw || w ~ /^[WS]F_/) ? 0 : RLENGTH }
       return 0
     }
     # v is one scalar, or one flat set of scalars ({} included), and nothing else: the only text whose tokens cannot differ
@@ -432,14 +462,21 @@ cfg_tool() {
       binding(f)
     }
     BEGIN {
-      n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
+      n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW TYPE TYPE_CONSTRAINT ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
       for (i = 1; i <= n; i++) iskw[kw[i]] = 1
+      COMPARISON = "<>=/\\#"
       inv = 0; incom = 0; bad = 0; sec = ""; lintmsg = ""
     }
     {
       line = $0; out = ""; startcom = incom; ncm = 0
       while (length(line) > 0) {
-        if (incom) { p = index(line, "*)"); if (p == 0) { line = ""; break } line = substr(line, p + 2); incom = 0; continue }
+        if (incom) {
+          o = index(line, "(*"); p = index(line, "*)")
+          if (o == 0 && p == 0) { line = ""; break }
+          if (o > 0 && (p == 0 || o < p)) { incom++; line = substr(line, o + 2) }
+          else { incom--; line = substr(line, p + 2) }
+          continue
+        }
         m = first_special(line)
         if (m == 0) { out = out line; line = ""; break }
         if (substr(line, m, 1) == "\"") {
@@ -473,7 +510,7 @@ cfg_tool() {
       drop = 0
       if (first != "") { drop = (startinv || first == "INVARIANT" || first == "INVARIANTS") }
       for (i = 1; i <= nt; i++) if ((tok[i] in iskw) && tok[i] != "INVARIANT" && tok[i] != "INVARIANTS") drop = 0
-      if (mode == "strip" && !drop) print $0
+      if (mode == "strip" && !drop) print out
     }
     END {
       if (mode == "names") for (i = 1; i <= nn; i++) print names[i]
@@ -499,7 +536,7 @@ cfg_tool() {
         if (name != "") print "C " name val
       }
     }
-  ' "$2"
+  '
 }
 
 # cfg_lint <cfg>: prints the refusal (nothing when the CONSTANTS section is plain Name = value lines) and returns 1 when it has one
@@ -534,6 +571,95 @@ cfg_delta() {
   ' "$TMP/delta.normal" "$TMP/delta.broken"
 }
 
+# cfg_directive_refusal <cfg>: "<directive>: <what it does to the search>" for the first directive the guard does not accept,
+# nothing when it accepts them all. A word that TLC does not read as the value of the directive before it counts as a directive:
+# a second name after SPECIFICATION, INIT or NEXT, a second value after CHECK_DEADLOCK, or anything but a plain name.
+cfg_directive_refusal() {
+  directive=$(cfg_tool norm "$1" | LC_ALL=C awk '
+    function is_name(w) { return w ~ /^[A-Za-z0-9_]+$/ && w !~ /^[WS]F_/ }
+    $1 != "D" { next }
+    $2 == "?" { print $3; exit }
+    $2 == "CHECK_DEADLOCK" { if ($3 != "TRUE") { print $2 " " $3; exit } if (NF > 3) { print $4; exit } next }
+    $2 !~ /^(SPECIFICATION|INIT|NEXT|INVARIANTS?)$/ { print $2; exit }
+    { for (i = 3; i <= NF; i++) if (!is_name($i) || (i > 3 && $2 !~ /^INVARIANT/)) { print $i; exit } }
+  ')
+  case $directive in
+    "") ;;
+    CONSTRAINT|CONSTRAINTS) echo "$directive: TLC does not search past a state outside the constraint" ;;
+    ACTION_CONSTRAINT|ACTION_CONSTRAINTS) echo "$directive: TLC leaves out every step outside the constraint" ;;
+    VIEW) echo "$directive: TLC searches only one of the states that share a view" ;;
+    SYMMETRY) echo "$directive: TLC searches only one of the states it takes as symmetric" ;;
+    ALIAS) echo "$directive: TLC reports other values than the states it searched" ;;
+    CHECK_DEADLOCK*) echo "$directive: TLC does not report a state where nothing can happen" ;;
+    *) printf '%s: not a directive the guard accepts, so the search may be narrowed\n' "$directive" ;;
+  esac
+}
+
+# tla_refused_word <tla file>: the first ASSUME, ASSUMPTION, AXIOM or TLCSet outside comments and strings, or nothing. As in
+# TLC's parser, (* *) nests, a \* comment ends at a carriage return or a newline, and a (* before the first module header
+# opens no comment in the module. A word also starts where TLC starts one: behind "WF_", "SF_", "]_", ">>_" and an operator such
+# as \in, with no space between. The operators /\, \/ and // are read whole, so "/\*" opens no comment.
+tla_refused_word() {
+  tlc_text "$1" | LC_ALL=C awk '
+    function find_word(s,   w, before) {
+      while (match(s, /[A-Za-z0-9_]+/)) {
+        before = substr(s, 1, RSTART - 1); w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        if (before ~ /(\]|>>)$/) sub(/^_/, "", w)
+        while (w ~ /^[WS]F_/) w = substr(w, 4)
+        if (before ~ /\\$/ && match(w, /(ASSUME|ASSUMPTION|AXIOM|TLCSet)$/)) w = substr(w, RSTART)
+        if (w ~ /^(ASSUME|ASSUMPTION|AXIOM|TLCSet)$/) { print w; exit }
+      }
+    }
+    function scan(s,   opened, closed, before, mark) {
+      while (s != "") {
+        if (depth > 0) {
+          opened = index(s, "(*"); closed = index(s, "*)")
+          if (opened == 0 && closed == 0) return
+          if (opened > 0 && (closed == 0 || opened < closed)) { depth++; s = substr(s, opened + 2) }
+          else { depth--; s = substr(s, closed + 2) }
+          continue
+        }
+        if (!match(s, /"|\(\*|\\\*|\\\/|\/\/|\/\\/)) { find_word(s); return }
+        before = substr(s, 1, RSTART - 1); mark = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        find_word(before)
+        if (index(mark, "/")) continue
+        if (mark == "\\*") return
+        if (mark == "(*") { depth = 1; continue }
+        if (!match(s, /^([^"\\]|\\.)*"/)) { find_word(s); return }
+        s = substr(s, RLENGTH + 1)
+      }
+    }
+    !in_module && match($0, /-----* *MODULE/) {
+      in_module = 1; header = RSTART
+      scan(substr($0, 1, header - 1)); depth = 0; scan(substr($0, header)); next
+    }
+    { scan($0) }
+  '
+}
+
+# tla_refusal <dir>: why the first refused .tla file under <dir> is refused, or nothing: "<file> uses <word>: <why>", its control
+# character, or a line break in its path, which the line-by-line lookup below cannot carry
+tla_refusal() {
+  broken_path=$(cd "$1" && LC_ALL=C find . -type f -name '*.[tT][lL][aA]' -path '*
+*' -print)
+  if [ -n "$broken_path" ]; then
+    printf '%s: the path of this .tla file holds a line break\n' "$(printf '%s' "${broken_path#./}" | tr '\n' ' ')"; return
+  fi
+  ( cd "$1" && LC_ALL=C find . -type f -name '*.[tT][lL][aA]' -print ) | LC_ALL=C sort | while IFS= read -r tla; do
+    tla=${tla#./}
+    refusal=$(control_character_refusal "$1" "$tla")
+    if [ -n "$refusal" ]; then printf '%s\n' "$refusal"; break; fi
+    word=$(tla_refused_word "$1/$tla")
+    case $word in
+      "") continue ;;
+      TLCSet) why="it can stop TLC before the search is complete" ;;
+      *) why="it rules out constant values, so nothing is checked for them" ;;
+    esac
+    printf '%s uses %s: %s\n' "$tla" "$word" "$why"
+    break
+  done
+}
+
 # classify <tlc output> <tlc exit code>: one line "kind|invariant|distinct states|reason"
 #   kind: violated | deadlock | clean | zero | error | empty
 # A run is decided only when TLC finished and its exit code agrees with what it printed. In this order:
@@ -544,6 +670,8 @@ cfg_delta() {
 #   exit 0, "No error has been found", 0 states   zero
 #   no "Finished in" line                      error: TLC did not finish
 #   violated needs exit 12, deadlock exit 11, clean exit 0 and at least 1 distinct state; any other pairing is an error
+#   a clean run whose states left on the queue are missing or not 0   error: the search is not complete. They are read from the
+#   last line that is wholly "<n> states generated, <n> distinct states found, <n> states left on queue."
 classify() {
   awk -v rc="${2:-0}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -556,6 +684,7 @@ classify() {
     /Model checking completed\. No error has been found\./ { ok = 1 }
     /^Finished in [0-9]/ { fin = 1 }
     { if (match($0, /[0-9]+ distinct states? found/)) { s = substr($0, RSTART, RLENGTH); sub(/ .*/, "", s); distinct = s + 0; sawd = 1 } }
+    /^[0-9][0-9,]* states generated, [0-9][0-9,]* distinct states found, [0-9][0-9,]* states left on queue\.$/ { queue = $(NF - 4); gsub(/,/, "", queue) }
     { if (hint == "" && $0 ~ /Encountered |configuration file|Cannot find source file|Could not parse module|is not defined|not assigned a value|File not found|Unknown operator/) hint = trim($0) }
     { if (exc == "" && $0 ~ /Exception/) exc = trim($0) }
     { if ($0 !~ /^[ \t]*$/) { last = trim($0); nb++ } }
@@ -574,7 +703,10 @@ classify() {
       if (viol != "") { if (rc == 12) print "violated|" viol "|" distinct "|"; else disagree("violated"); exit }
       if (dead) { if (rc == 11) print "deadlock||" distinct "|deadlock reached"; else disagree("deadlock"); exit }
       if (err != "") { disagree("error"); exit }
-      if (ok) { if (rc == 0 && sawd && distinct >= 1) print "clean||" distinct "|"; else disagree("clean"); exit }
+      if (ok && !(rc == 0 && sawd && distinct >= 1)) { disagree("clean"); exit }
+      if (ok && queue == "") { print "error||" distinct "|TLC did not report the states left on its queue"; exit }
+      if (ok && queue + 0 != 0) { print "error||" distinct "|TLC stopped with " queue " states left on its queue"; exit }
+      if (ok) { print "clean||" distinct "|"; exit }
       print "error||0|TLC did not complete: " (exc != "" ? exc : last)
     }
   ' "$1"
@@ -700,7 +832,13 @@ pin_refusal() {
   done
   bad=$(first_irregular "$1")
   [ -z "$bad" ] || { PREFUSE="$bad in $2 is a symlink or not a regular file; the model directory may hold regular files only"; return; }
+  PREFUSE=$(control_character_refusal "$1" Normal.cfg)
+  [ -z "$PREFUSE" ] || return
   [ -z "$(cfg_tool temporal "$1/Normal.cfg")" ] || { PREFUSE="Normal.cfg names a temporal PROPERTY: the guard checks safety invariants only"; return; }
+  narrowed=$(cfg_directive_refusal "$1/Normal.cfg")
+  [ -z "$narrowed" ] || { PREFUSE="Normal.cfg uses $narrowed"; return; }
+  PREFUSE=$(tla_refusal "$1")
+  [ -z "$PREFUSE" ] || return
   RULES=$(cfg_tool names "$1/Normal.cfg")
   [ -n "$RULES" ] || { PREFUSE="Normal.cfg names no INVARIANT"; return; }
   if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
@@ -712,6 +850,8 @@ pin_refusal() {
   # every Broken config the pin can use is validated here too, whichever rule Broken.cfg turns out to violate: a refusal that
   # the model files decide is never made after a TLC run
   for bc in Broken.cfg $(for r in $RULES; do [ -f "$1/Broken.$r.cfg" ] && printf 'Broken.%s.cfg\n' "$r"; done); do
+    PREFUSE=$(control_character_refusal "$1" "$bc")
+    [ -z "$PREFUSE" ] || return
     broken_plan "$1" "$bc"
     [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
   done

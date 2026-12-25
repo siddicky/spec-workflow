@@ -1,5 +1,5 @@
 # Plan: Guard models compared with the real code
-> Status: DRAFT
+> Status: APPROVED by user on 2026-12-25
 
 Spec: `.claude/specs/pdd-trace-replay.md` (APPROVED by user on 2026-12-24).
 
@@ -30,9 +30,9 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/pdd-guards` (local, not pushed; Spec A's build is running, its result is not in this commit) | `388f0c8f1dd976d855d32372784a84826c400d7b` |
+| repo | `feat/pdd-guards` (local, not pushed; Spec A has landed on it) | `2d95d4acd6685b895248e00c59cd98b7ecae6ff3` |
 
-The paths Spec A creates or changes (`guard-report.mjs`, the bounds rule in `guard-record.mjs`, several tests) are checked again, and this table is updated, once Spec A has landed.
+The paths Spec A creates or changes were checked again on this commit on 2026-12-25. Lines moved; no step's design changed.
 
 ## Service status
 | Service | Status | Operator's answer | Evidence | Depends on it |
@@ -59,7 +59,7 @@ A driver is started with `--runs <n>` added to its command. It prints one JSON o
 ### Step 1. Judge logged runs against a model
 Depends on: none
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/replay-trace.mjs`, `plugins/spec-workflow/review-tracker/test/helpers/replay-guard.mjs`, `plugins/spec-workflow/review-tracker/test/replay-trace.test.mjs`
-Builds on: `.claude/specs/pdd-trace-replay.evidence/trace.mjs` (the tried version), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/conformance/gen-traces.mjs` (pinnedJar, how TLC is started), `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (the pinned sha256 :75)
+Builds on: `.claude/specs/pdd-trace-replay.evidence/trace.mjs` (the tried version), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/conformance/gen-traces.mjs` (pinnedJar, how TLC is started), `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (the pinned sha256 :86)
 
 - `readModel(dir)` reads the `.tla` files without comments and strings: top-level definitions with their parameters, and the variables. A definition whose head it cannot read, a name defined twice, or `INSTANCE` is a problem that ends in `not established`.
 - `modelShape(model, cfg)` finds `Init` and `Next` from `SPECIFICATION` (which must be `Init /\ [][Next]_<vars>`) or from `INIT` and `NEXT`. The actions are the definitions named in `Next` that contain a primed variable. A definition named there that only says `UNCHANGED` changes nothing and need not be shown. A primed variable in `Next` itself, or an action reached only through another definition, is a problem that names it.
@@ -79,7 +79,7 @@ Falsifying example: a log whose input is wrong but whose end state is right, acc
 ### Step 2. Run a driver on a copy of a commit
 Depends on: step 1
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/replay-driver.mjs`, `plugins/spec-workflow/review-tracker/test/replay-driver.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (replayCounterexample :1372, how a declared command is run and limited), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (replayCounterexample :1422, how a declared command is run and limited), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath)
 
 - `runDriver({repo, commit, driverFiles, config, runs, edit})` makes one temporary folder with the copy of the commit, a copy of the driver's files, and a home, temp, state, config, cache and data folder of its own. The copy is made with `git read-tree` into an index file in that folder and `git checkout-index`. No command writes to the repo.
 - The driver runs with the copy as its working directory. A word of its command that names one of its files means the copied file. Its environment holds only: `HOME`, `TMPDIR` and the `XDG_*` folders above, `PATH` made of the folders of `node` and `git` and the system folders, and `LANG`. None of the caller's variables is passed on.
@@ -113,7 +113,7 @@ Falsifying example: a driver that logs one step 200 times and gets `agrees`.
 ### Step 4. The replay command and its results
 Depends on: steps 3, 5
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-replay.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/replay-results.mjs`, `plugins/spec-workflow/review-tracker/test/guard-replay.test.mjs`, `plugins/spec-workflow/review-tracker/test/replay-results.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (resolveCommit :1235, findRow :131, walkModel :832), `plugins/spec-workflow/skills/spec-guard/scripts/conformance/report.mjs` (verdictLine :158), `.claude/specs/guard-integrity.conformance/KI-69/conformance.json`
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (resolveCommit :1285, findRow :146, walkModel :882), `plugins/spec-workflow/skills/spec-guard/scripts/conformance/report.mjs` (verdictLine :158), `.claude/specs/guard-integrity.conformance/KI-69/conformance.json`
 
 - `node guard-replay.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>]`. Its last line is `agrees`, `disagrees: <reason>` or `not established: <reason>`. Exit 0, 1 or 2. It reads its own arguments: the recorder's `parseArgs` knows no `--repo` and takes short and aliased commits. `resolveCommit` then checks that the commit is there and is an ancestor of `HEAD`.
 - Exit 3 and nothing written: no `replay.json`, driver or `edit.json`; a `replay.json` with a missing or unknown key; no row for the entry in the known-issues file; no `Coverage.json`, or one that names more than one repo; a commit that is not 40 hex digits, not in the repo or not an ancestor of `HEAD`; no pinned checker.
@@ -133,7 +133,7 @@ Falsifying example: a driver edited after the replay, with the old result still 
 ### Step 5. A changed rule always needs approval
 Depends on: none
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`, `plugins/spec-workflow/review-tracker/test/guard-rule-baseline.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (propertyTokens :2110, propertyBaseline :2126, propertyChanged :2139, the approval block :1862-1884, the token check :1770-1782, and Spec A's rule for bounds with its baseline)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (propertyTokens :2176, propertyBaseline :2193, propertyChanged :2206, the approval block :1919-1937, the token check :1822-1839, and Spec A's rule for bounds with its baseline: decided :2185, boundsChange :2255)
 
 - The baseline of the rules and the description is the latest attempt the pinned checker decided: outcome `pass` or `failed`, readable, not in custom mode. That is the same attempt Spec A's rule for bounds uses, and one function finds it for both.
 - An attempt recorded with full definition hashes is compared by them. An older one has only a hash that ends at the first blank line of a rule, so an equal hash does not show that the rest is equal. It counts as unchanged when the shorter hashes are equal and its record names the same sha256 for `Rules.tla` as the model has now (every attempt records the sha256 of each model file). When the shorter hashes are equal and that file differs, the recording asks for approval, and the reason says `the text of Rules.tla changed since an attempt recorded without full hashes`. So a changed comment in that file asks once; after that the attempt has full hashes.
@@ -149,7 +149,7 @@ Falsifying example: a guard that failed, then passes with a weaker rule and no q
 ### Step 6. The recorder knows the replay
 Depends on: steps 4, 5
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-replay.mjs`, `plugins/spec-workflow/review-tracker/test/guard-record-replay.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (evidenceClassLines :433, renderSection :460, nextStatus :534, record :1724, the order of the reasons :2053-2064, writeAhead :2225, publishAttempts :2291)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (evidenceClassLines :483, renderSection :510, nextStatus :584, record :1774, the order of the reasons :2119-2130, writeAhead :2355, publishAttempts :2421)
 
 - `record` asks `modelAndCode` under the publication lock, after the write-ahead and before the checker. A replay writes its result before it asks for the lock, so one that ended before this reading is seen. A check can take longer than a replay waits for the lock (5 s), so `record` asks once more, still under the lock, right before it publishes a pass: in the state `disagrees` the attempt is published as blocked with the same reason. A replay that ends after that withdraws the pass itself. In the state `disagrees`, or when the conformance folder is there but cannot be read, the attempt is blocked and the checker is not run. The reason names the replay's id and run. It comes after an unreadable input or a broken model, and before drift.
 - `result.json` keeps the state and its text under `model_and_code`.
@@ -183,7 +183,7 @@ Falsifying example: a replay made before the last fix of the build, shown in tha
 ### Step 8. List past rule changes without approval
 Depends on: step 5
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-changes.mjs`, `plugins/spec-workflow/review-tracker/test/guard-changes.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (readAttempts :306, orderAttempts :755, approvalToken :262, recordedRules :2120)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (readAttempts :356, orderAttempts :805, approvalToken :283, recordedRules :2187)
 
 - `node guard-changes.mjs <specs dir>` reads every `<slug>.guards.evidence/<KI>/` in the folder and prints one line per pair of consecutive decided attempts whose rules or description differ and whose later one has no approval of its own rules and description together (`approvalToken` hashes both): `<slug> <KI>: <attempt> -> <attempt>: changed <the description, rule names>`. A rule that only one of them has is named too.
 - Two attempts are compared by the full hashes when both have them for every rule, else by the shorter ones. A pair whose shorter hashes and description are equal is left out when both records name the same sha256 for `Rules.tla`, or when the later one has an approval of its own rules and description; else the later attempt is listed as `cannot be compared: Rules.tla changed and the older hashes end at a blank line`. An attempt that cannot be read, or a pair with no hash in common, is listed as `<slug> <KI> <attempt>: cannot be compared: <why>`.
@@ -195,7 +195,7 @@ Falsifying example: an unreadable attempt between two others, silently skipped.
 ### Step 9. The three models describe today's code
 Depends on: none
 Files: `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-20`, `plugins/spec-workflow/review-tracker/test/connected-guards-current.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :8960-9195, settleCapped :10514), `plugins/spec-workflow/review-tracker/server/gate-model.mjs` (capOf :290), `.claude/specs/monotonic-gate-convergence.guards.evidence/KI-20`
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :9064-9412, settleCapped :10700), `plugins/spec-workflow/review-tracker/server/gate-model.mjs` (capOf :290), `.claude/specs/monotonic-gate-convergence.guards.evidence/KI-20`
 
 - Bring each coverage list up to date with `guard-maintain.mjs`: KI-2 loses the three exclusions in a test file that is gone; the items of KI-14 and KI-20 that the report calls `unlocated` are found again. Every other line of the report is dealt with the same way. Then `resync`, and the `bound:` and `mirrors:` comments of the models get today's commit and lines.
 - KI-20: `Normal.cfg` sets `DemoteUnanswered = "always"`, because an unanswered FIXED is lowered on every flagged run. The comments of `Attest.tla` say so. `Broken.cfg` keeps `"never"`.
@@ -208,7 +208,7 @@ Falsifying example: a rule reworded so that a changed model passes.
 ### Step 10. Connect KI-20
 Depends on: steps 4, 9
 Files: `.claude/specs/monotonic-gate-convergence.conformance/KI-20`, `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/test/helpers/realign.mjs` (createNewRulesBuild :177, drivers :232, installFakeDocker :206), `plugins/spec-workflow/review-tracker/test/helpers/env.mjs` (setupTestEnv), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :8960-9195), `.claude/specs/pdd-trace-replay.evidence/ki20-trial.mjs` (the tried version)
+Builds on: `plugins/spec-workflow/review-tracker/test/helpers/realign.mjs` (createNewRulesBuild :177, drivers :232, installFakeDocker :206), `plugins/spec-workflow/review-tracker/test/helpers/env.mjs` (setupTestEnv), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :9064-9412), `.claude/specs/pdd-trace-replay.evidence/ki20-trial.mjs` (the tried version)
 
 What every driver of steps 10 to 12 does:
 - It creates real builds with `monotonic_gate` and `plan_adherence` on, through the test helpers of the checked-out commit, with the stand-in Docker and a script as executor. It takes each step by calling the tracker's tool for it. It reads every logged value from the state file the call leaves, never from its own bookkeeping.
@@ -232,7 +232,7 @@ Falsifying example: a driver that works out `laneStatus` itself and so agrees wi
 ### Step 11. Connect KI-14
 Depends on: step 10
 Files: `.claude/specs/monotonic-gate-convergence.conformance/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/test/helpers/realign.mjs` (execRules :116), `plugins/spec-workflow/review-tracker/server/impl.mjs` (priorVerifiedPass :7122, notesOnly :9119, unconfirmedPartial :9132)
+Builds on: `plugins/spec-workflow/review-tracker/test/helpers/realign.mjs` (execRules :116), `plugins/spec-workflow/review-tracker/server/impl.mjs` (priorVerifiedPass :7238, notesOnly :9277, unconfirmedPartial :9290)
 
 - The view is every variable of the model but `notesHeld`. `verified` and `credit` come from the task's reproductions and their recorded container runs. The stand-in Docker answers each run of a reproduction with a pass, a failure or an error.
 - `others` is false when the attester leaves an earlier finding without an answer, and true when every earlier finding is answered FIXED.
@@ -247,7 +247,7 @@ Falsifying example: `others` set to whatever makes the model follow the result.
 ### Step 12. Connect KI-2
 Depends on: step 10
 Files: `.claude/specs/monotonic-gate-convergence.conformance/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `plugins/spec-workflow/review-tracker/test/replay-ki2.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (ledger_add :4137, link_duplicate :5470), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_wave_gate, settleCapped :10514), `.claude/specs/pdd-trace-replay.evidence/ki2-trial.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (ledger_add :4144, link_duplicate :5477), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_wave_gate, settleCapped :10700), `.claude/specs/pdd-trace-replay.evidence/ki2-trial.mjs`
 
 - The view is `findings`, `reports`, `seq`, `cycle`, `gated` and the definition `Gate`. The guard of KI-2 changes no variable: with and without it the same findings are settled, and only the decision differs. `Gate` is `"HELD"` when the tracker's `gate_status`, called after the step, lists an `unadjudicated_must_fix`, else `"OPEN"`. Without `Gate` in the view the model accepts the log of the code without the guard; with it the log is rejected at the link, in both directions of the link. P-8.3 checks both. Findings are numbered in the order they were added. A report's `seq` is its place among the reports, in the tracker's own event order. `st.keys` are the places of the reports that the recorded settlement names.
 - `NewFinding` is `ledger_add`, `ReReport` is `ledger_add` with `duplicate_of`, `Link` is `link_duplicate`, `WaveGate` is `record_wave_gate`, and `NextCycle` is the next wave up to `open_wave_gate`. Receipts come from the stand-in Docker.
@@ -278,7 +278,7 @@ Files:
 - `docs/development.md`, `plugins/spec-workflow/README.md`
 - `.claude-plugin/marketplace.json`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `plugins/spec-workflow/.codex-plugin/plugin.json`, `plugins/spec-workflow/.antigravity-plugin/plugin.json`, `plugins/spec-workflow/plugin.json`
 - `plugins/spec-workflow/review-tracker/test/replay-instructions.test.mjs`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/SKILL.md` (Modes, Conformance (E4, KI-69) :91-100), `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs` (P-7.3 :105, visibleLines :18)
+Builds on: `plugins/spec-workflow/skills/spec-guard/SKILL.md` (Modes, Conformance (E4, KI-69) :112-121), `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs` (P-7.3 :105, visibleLines :18)
 
 - Both guard files say how to write a driver, a view and an edit that removes the guard, with the formats above, and the rule about inputs of step 10. Both say, word for word: "A replay runs the repo's own code: run it only after the operator's Go.", "`not established` is never reported as agreeing." and "Never change a model to accept a run that breaks the rule: that run is a defect in the code."
 - `SKILL.md` has the replay command, the command of step 8, the texts of the new section line, what blocks a recording after a disagreement, and that a changed rule needs approval on every guard. Its list of evidence classes has the fourth line. Its table and its quoted text still match the recorder's own words.
@@ -446,13 +446,14 @@ One file per command. AC-8 is delivered by three steps, so its check runs at the
 - R-4: a driver is killed by hand during a replay in the real repo, and `git status`, `git worktree list` and an open build are as before.
 
 ## Review record
-- **Run:** `r-cdc6ed8d-0206-43b6-9231-4128d9ec37a2`, mode adversary, 3 of 3 cycles, all with the review strategy, confirmation scope `diff`. Gate **OPEN** at close on `680bde5fb8f821ef84842b0ad6fa8b876df20d7d4b1f3c9567ce49ed4757b548`. Not approved yet: the user approves after Spec A has landed and the preview is clean.
+- **Run:** `r-cdc6ed8d-0206-43b6-9231-4128d9ec37a2`, mode adversary, 3 of 3 cycles, all with the review strategy, confirmation scope `diff`. Gate **OPEN** at close on `680bde5fb8f821ef84842b0ad6fa8b876df20d7d4b1f3c9567ce49ed4757b548`. Approved by the user on 2026-12-25, after Spec A had landed and with a clean preview.
 - **Lanes (2, under the usual 3):** `codex` verify (gpt-6.3-astra, high, lens AC trace + check strength); `claude-blind` discover (claude-fable-5-2, high, same vendor as the plan's author). No failover. Daybreak was off for every codex run. `coverage_not_independent`: none.
 - **Findings:** 46, none open. New must-fix per cycle: 14, 11, 6. Every must-fix is attested FIXED by a lane that did not write the fix. Verdicts: FIX-FIRST from both lanes in cycles 1 and 2; in cycle 3 `claude-blind` said SHIP and `codex` FIX-FIRST.
 - **Late findings (outside the diff of their cycle, fixed and attested):** F-021, F-023, F-024, F-025, F-026, F-028, F-029, F-030, F-036, F-037, F-038, F-039, F-040, F-041. F-038 cites a line that cycle 2 had changed; it is filed as outside the diff because the missing check was missing before that change.
 - **Fixed in cycle 3, not reviewed blind:** F-036 to F-046.
 - **Fixed, never attested (MINOR or NOTE):** F-015 to F-019, F-032 to F-035 (codex judged these GENUINE in cycle 3), F-042 to F-046.
-- **For the user at approval:** AC-4.E2 and AC-6.E3 are read together: a replay that disagrees changes the entry's row and section besides its own result (F-023). A changed comment in `Rules.tla` asks for approval once on a guard recorded without full hashes (KI-3).
+- **Edits after the gate, not reviewed:** the cited line numbers of the files that Spec A changed, the research base (moved once more after the approval, to a commit with the same code), and this record. No step, pin or check changed.
+- **Told to the user at approval:** AC-4.E2 and AC-6.E3 are read together: a replay that disagrees changes the entry's row and section besides its own result (F-023). A changed comment in `Rules.tla` asks for approval once on a guard recorded without full hashes (KI-3).
 - **Weakest part:** the drivers of steps 10 to 12. Only KI-20's was tried at length, and KI-14's run time was not measured.
 - **Syntheses:** `review-run/r-cdc6ed8d-0206-43b6-9231-4128d9ec37a2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
 - **Known issues:** 3, in `.claude/specs/pdd-trace-replay.known-issues.md`.

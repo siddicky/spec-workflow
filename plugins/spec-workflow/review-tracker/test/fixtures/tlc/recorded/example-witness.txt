@@ -1,0 +1,63 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 116 and seed -2037210363178221465 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 77408] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.kP6RWd/run2/TlcWitnessCheck.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.kP6RWd/run2/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.kP6RWd/run2/Checkout.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Checkout
+Semantic processing of module Rules
+Semantic processing of module TlcWitnessCheck
+Starting... (2026-12-24 21:13:32)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-24 21:13:32.
+Error: Invariant NotWitness is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = {}
+/\ timedOut = {}
+/\ done = FALSE
+/\ recorded = {}
+/\ sent = 0
+/\ lateAfterRetry = FALSE
+
+State 2: <Send line 13, col 9 to line 17, col 55 of module Checkout>
+/\ pending = {1}
+/\ timedOut = {}
+/\ done = FALSE
+/\ recorded = {1}
+/\ sent = 1
+/\ lateAfterRetry = FALSE
+
+State 3: <Timeout line 19, col 15 to line 21, col 76 of module Checkout>
+/\ pending = {1}
+/\ timedOut = {1}
+/\ done = FALSE
+/\ recorded = {1}
+/\ sent = 1
+/\ lateAfterRetry = FALSE
+
+State 4: <Send line 13, col 9 to line 17, col 55 of module Checkout>
+/\ pending = {1, 2}
+/\ timedOut = {1}
+/\ done = FALSE
+/\ recorded = {1}
+/\ sent = 2
+/\ lateAfterRetry = FALSE
+
+State 5: <Respond line 24, col 15 to line 28, col 55 of module Checkout>
+/\ pending = {2}
+/\ timedOut = {1}
+/\ done = TRUE
+/\ recorded = {1}
+/\ sent = 2
+/\ lateAfterRetry = TRUE
+
+8 states generated, 7 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-12-24 21:13:32)
