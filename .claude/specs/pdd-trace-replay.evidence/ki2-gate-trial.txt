@@ -1,0 +1,4 @@
+lines 1 Init, 2 NewFinding, 3 Link refused, 4 WaveGate, 5 NewFinding refused, 6 NextCycle, 7 NewFinding, 8 Link, 9 ReReport, 10 WaveGate
+KI-2 with Gate: real code, code without the guard {"ms":837,"actions":["NewFinding","ReReport","Link","WaveGate","NextCycle"],"idle":["Done"],"runs":[{"ok":true},{"ok":false,"line":8}]}
+the same two logs without Gate in the view {"ms":612,"actions":["NewFinding","ReReport","Link","WaveGate","NextCycle"],"idle":["Done"],"runs":[{"ok":true},{"ok":true}]}
+other direction: real, without the guard {"ms":734,"actions":["NewFinding","ReReport","Link","WaveGate","NextCycle"],"idle":["Done"],"runs":[{"ok":true},{"ok":false,"line":8}]}

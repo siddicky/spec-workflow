@@ -1,0 +1,4 @@
+Four real runs of the tracker at bf0844b8 (Mac, 2026-12-25): one per direction of the link, on the code as it is (into.log, out.log) and on a copy in which a later original report is cappable (n-into.log, n-out.log: gate-model.mjs, covers(): isCappableReport(r) || r.kind === "original").
+Steps: 1 Init, 2 NewFinding, 3 ReReport, 4 Link refused, 5 WaveGate, 6 NextCycle, 7 NewFinding, 8 Link, 9 Link refused, 10 Link refused, 11 NewFinding, 12 Link refused, 13 WaveGate
+with Gate    into.log {"ok":true}  out.log {"ok":true}  n-into.log {"ok":false,"line":8}  n-out.log {"ok":false,"line":8}
+without Gate into.log {"ok":true}  out.log {"ok":true}  n-into.log {"ok":true}  n-out.log {"ok":true}
