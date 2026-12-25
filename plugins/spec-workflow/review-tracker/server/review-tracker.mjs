@@ -94,7 +94,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
-import { registerImplTools, planRepos, planRuntimePins } from "./impl.mjs";
+import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
@@ -1389,6 +1389,10 @@ function memoizedGatedPlan(state, memo) {
   return memo.plan;
 }
 
+function deployedReviewPlan(state, memo) {
+  return isDeployedPlanReview(state) ? memoizedGatedPlan(state, memo) : null;
+}
+
 // `memo` (optional, one per call) holds the plan and its pin ids so a loop over defects reads and parses the plan once.
 function planObligation(state, id, memo = {}) {
   if (!/^P-\d+\.\d+$/.test(id ?? "")) return false;
@@ -1407,6 +1411,10 @@ function pinDeclarationLine(plan, id) {
 
 function planLines(text) {
   return text.replace(/\n$/, "").split("\n");
+}
+
+function stepsHeadingLine(text) {
+  return visibleLines(planLines(text)).findIndex((line) => /^ {0,3}##[ \t]+steps\b/i.test(line)) + 1;
 }
 
 // The line ranges of each plan citation in the evidence: "plan:3,7-9" is one citation, [[3, 3], [7, 9]].
@@ -1573,7 +1581,7 @@ function reviewRuntimeStatus(state, defects) {
       return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
     if (d.disposition === "ADOPTED" && !d.must_fix && adoptedOnPlanLine(state, f)) return result("plan_citation", null);
     if (d.disposition === "ADOPTED" && d.fix_attestation?.plan_citation) {
-      if (!isDeployedPlanReview(state) || !memoizedGatedPlan(state, planMemo))
+      if (!deployedReviewPlan(state, planMemo))
         return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
       return d.fix_attestation.stance === "FIXED" ? result("plan_citation", null) : result("blocked", null, `fix attested ${d.fix_attestation.stance}`);
     }
@@ -2772,9 +2780,10 @@ function renderAuxPrompt(state, kind, findings, planFile) {
   const planMemo = { plan };
   const isPinned = (f) => G.defectOf(state, f.id).disposition === "ADOPTED" && planObligation(state, f.runtime_obligation, planMemo);
   const pinned = new Set(findings.filter(isPinned).map((f) => f.id));
-  const unpinned = findings.map((f) => f.id).filter((id) => !pinned.has(id));
-  if (kind === "attest" && state.runtime && unpinned.length)
-    out.push((pinned.size ? `For ${unpinned.join(", ")}: ` : "") + "This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
+  const judgedOnPlan = (f) => G.defectOf(state, f.id).disposition === "ADOPTED" && !pinned.has(f.id) && Boolean(deployedReviewPlan(state, planMemo));
+  const onReceipts = findings.filter((f) => !pinned.has(f.id) && !judgedOnPlan(f)).map((f) => f.id);
+  if (kind === "attest" && state.runtime && onReceipts.length)
+    out.push((onReceipts.length < findings.length ? `For ${onReceipts.join(", ")}: ` : "") + "This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
   for (const f of findings) {
     const d = G.defectOf(state, f.id);
     const fix = d.disposition === "ADOPTED";
@@ -2789,6 +2798,8 @@ function renderAuxPrompt(state, kind, findings, planFile) {
         : `Answer \`ATTEST ${f.id}: CONFIRM|REFUTE|CANNOT-VERIFY — evidence\` (is the claim true?).`);
       if (pinned.has(f.id)) {
         lines.push(`This finding is bound to pin ${f.runtime_obligation} of the plan. No receipt is needed or possible: the plan is not in the container. Read the plan as it stands now and cite its lines in every verdict, as plan:<line>, e.g. "ATTEST ${f.id}: PARTIAL — plan:${pinDeclarationLine(plan, f.runtime_obligation)} <what the line says>".`);
+      } else if (judgedOnPlan(f)) {
+        lines.push(`No receipt is needed: this fix is judged on the plan. Read the plan as it stands now and cite its lines in every verdict, as plan:<line>. Cite the lines that hold the fix: a FIXED counts only while those lines stand. E.g. "ATTEST ${f.id}: PARTIAL — plan:${stepsHeadingLine(plan.text) || 1} <what the line says>".`);
       } else if (state.runtime && fix) {
         // only receipts the tracker will take: a merge-recorded finding check valid on this head; otherwise a fresh replay
         let usable = [];
@@ -4647,11 +4658,17 @@ function nextActions(state) {
       action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
       action.runtime_obligation_pins = [...(planMemo.pins ??= gatedPlanPins(state))];
       action.needs = "For an existing behavior, resolve the applicable runtime_evidence entry before adjudication. For a proposed behavior, bind a pin in the gated plan.";
+      if (deployedReviewPlan(state, planMemo) && everyReportMarkedCoverage(state, G.defectOf(state, action.args.finding_id)))
+        action.needs += " This finding is marked coverage: evidence that cites a line of the plan as it stands now, plan:<line>, also adopts it, with no receipt.";
     }
     if (state.runtime && action.tool === "assign_task" && action.args.kind === "attest") {
+      const judgedOnPlan = (action.args.finding_ids ?? []).filter((id) => {
+        const defect = G.defectOf(state, id);
+        return defect?.disposition === "ADOPTED" && defect.fix_landed && !planObligation(state, defect.root.runtime_obligation, planMemo) && deployedReviewPlan(state, planMemo);
+      });
       action.runtime_evidence = (action.args.finding_ids ?? []).flatMap((id) => {
         const defect = G.defectOf(state, id);
-        if (!defect || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation, planMemo))) return [];
+        if (!defect || judgedOnPlan.includes(id) || (defect.fix_landed && planObligation(state, defect.root.runtime_obligation, planMemo))) return [];
         if (state.skeleton_stage === "pr" && !defect.fix_landed) return [];
         const verdicts = defect.fix_landed ? ["contradicted", "verified"] : ["verified", "contradicted"];
         return [{ finding_id: id, choices: choices(id, verdicts) }];
@@ -4663,8 +4680,10 @@ function nextActions(state) {
       const guidance = [];
       if (pinned.length) guidance.push(
         `Bound to a pin of the plan: ${pinned.join(", ")}; no receipt is needed or possible, because the plan is not in the container, so read the plan as it stands now and cite its lines in every verdict, as plan:<line>.`);
+      if (judgedOnPlan.length) guidance.push(
+        `Fixes with no pin: ${judgedOnPlan.join(", ")}; no receipt is needed, so read the plan as it stands now and cite its lines in every verdict, as plan:<line>. Cite the lines that hold the fix: a FIXED counts only while those lines stand.`);
       if (action.runtime_evidence.length) guidance.push(
-        (pinned.length ? `For ${action.runtime_evidence.map((entry) => entry.finding_id).join(", ")}: ` : "") +
+        (pinned.length || judgedOnPlan.length ? `For ${action.runtime_evidence.map((entry) => entry.finding_id).join(", ")}: ` : "") +
         "Before recording an attestation, use a current receipt for the chosen stance. FIXED needs a contradicted replay of the baseline assertion or the build's verified finding-check receipt.");
       if (guidance.length) action.evidence_guidance = guidance.join(" ");
     }
