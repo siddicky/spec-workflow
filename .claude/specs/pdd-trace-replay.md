@@ -58,6 +58,7 @@ This is Spec B of the pdd-kit work. Spec A (`pdd-guards`) is built first. Mutati
 | D12 | The build of this spec has its own clone and its own recipe, with Java and the pinned checker file in the image. | 4 | Operator's answer: a merge that breaks a replay shows at that merge. |
 | D13 | If a replay shows that the code breaks a rule, the build stops and asks the operator. The model is never changed to accept it. | 4, as a consequence of D7 | Otherwise updating the model would hide the defect the guard is for. |
 | D14 | Stakes as in Spec A. | 3 | Operator's answer. |
+| D15 | A driver also logs steps the code refused, and the replay disagrees when the model allows one. Added after approval; approved by the user on 2026-12-24 ("Move it into Spec B"). | Spec C, round 5 | Without them a model that allows too much is never noticed. |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
@@ -73,7 +74,7 @@ This is Spec B of the pdd-kit work. Spec A (`pdd-guards`) is built first. Mutati
 | Judge logs only on the Mac, after the build | No recipe change, but a broken replay is found only at the end | Rejected | 4 |
 
 ## Unconfirmed assumptions
-- 100 runs of the KI-14 and KI-20 drivers finish within the 600 s limit of a build check. Each run drives a real task through the tracker with a stand-in for Docker. If they do not, the plan splits them into several checks.
+- 100 runs of the KI-14 driver finish within the 600 s limit of a build check. For KI-20, a trial of the longest run took 0.9 s in the build image and 5 s on the Mac (`.claude/specs/pdd-trace-replay.evidence/driver-timing.txt`). A KI-14 run also starts a deployment per reproduction and was not measured. If it does not fit, the plan splits it into several checks.
 
 ## Assumptions
 None
@@ -208,6 +209,16 @@ ensures:
 ac: AC-13
 ensures:
   E1: "both files state these four points, and SKILL.md has the replay command and the command of AC-11"
+```
+
+**AC-14. A driver logs what the code refused.** Added after approval, see D15. Fails today: there is no log.
+```contract
+ac: AC-14
+ensures:
+  E1: "a log line can say that the code did not take an action with given inputs, and the replay disagrees when the model allows that action with those inputs at that point"
+  E2: "the drivers of KI-2, KI-14 and KI-20 each log refused steps"
+invariants:
+  I1: "a refused step never counts as an action shown by the code"
 ```
 
 ## Stakes

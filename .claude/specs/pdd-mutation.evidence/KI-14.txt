@@ -1,0 +1,27 @@
+graph run rc 0 Finished computing initial states: 1 distinct state generated at 2026-12-24 23:04:29. / Model checking completed. No error has been found. /   because two distinct states had the same fingerprint: / 503 states generated, 291 distinct states found, 0 states left on queue.
+KI-14 base {"N":"holds","W":"viol","B":"viol","g":"2d03d048980f45515cdec2bc7fdb4828","G":"231 edges"} mutants 101
+  27 unviable(err75)
+   5 killed by the rule/deadlock
+   9 killed by the rule/viol
+  10 same graph
+   9 survives: hides some and adds some
+  33 unviable(unreadable)
+   3 killed by the broken config
+   4 killed by the witness
+   1 timeout
+  same graph: rel@32:20 /\ iter < MaxIter
+  same graph: rel@57:44 /\ notesHeld' = (notesHeld \/ (stance = "PARTIAL" /\ blocks = "filed" 
+  same graph: rel@57:66 /\ notesHeld' = (notesHeld \/ (stance = "PARTIAL" /\ blocks = "filed" 
+  same graph: logic@23:9 Init == /\ iter = 0
+  same graph: logic@31:12 Iterate == /\ laneStatus = "checking"
+  same graph: logic@70:9 Done == /\ laneStatus \in {"done", "returned"} /\ UNCHANGED vars
+  same graph: logic@72:9 Next == \/ Iterate
+  same graph: bool@28:24 /\ notesHeld = FALSE
+  same graph: drop@32:1 /\ iter < MaxIter
+  same graph: drop@53:1 /\ v \in Verdicts
+  survives: hides some and adds some: rel@47:27 notesOnly == stance = "PARTIAL" /\ ~contradiction /\ blocks = "filed" 
+  survives: hides some and adds some: rel@49:43 unconfirmed == ~notesOnly /\ stance = "PARTIAL" /\ ~contradiction /\ o
+  survives: hides some and adds some: logic@43:28 LET allPass == ~verified \/ credit = "pass"
+  survives: hides some and adds some: bool@26:23 /\ verified = FALSE
+  survives: hides some and adds some: neg@49:22 unconfirmed == ~notesOnly /\ stance = "PARTIAL" /\ ~contradiction /\ o
+  timeout: arith@33:28 /\ iter' = iter + 1

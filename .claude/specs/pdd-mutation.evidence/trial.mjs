@@ -1,0 +1,34 @@
+// Trial for the pdd-mutation spec, not production code. It changes a guard model with the TLA+ rules of pdd-kit
+// (githubnext/pdd-kit at d7d96c71, MIT, packages/core/src/workflows/lib/mutants.ts) and sorts the results.
+// Usage: GUARDS=<dir of monotonic-gate-convergence.guards> W=<scratch dir> node trial.mjs KI-20 Attest repeatMiss,last
+import fs from "node:fs"; import path from "node:path"; import {spawn} from "node:child_process"; import crypto from "node:crypto";
+const [ki,mod,hist]=[process.argv[2],process.argv[3],(process.argv[4]??"").split(",")];
+const G=process.env.GUARDS+"/"+ki; const J=process.env.HOME+"/.cache/tlc/tla2tools-1.7.4.jar";
+const src=fs.readFileSync(`${G}/${mod}.tla`,"utf8"), rules=fs.readFileSync(`${G}/Rules.tla`,"utf8");
+const cfg=n=>fs.readFileSync(`${G}/${n}.cfg`,"utf8"); const norm=ki==="KI-20"?cfg("Normal").replace('"review_rule"','"always"'):cfg("Normal"), broken=cfg("Broken");
+// mask comments and strings
+const mask=[...src].map(()=>true); for(const m of src.matchAll(/\\\*[^\n]*|\(\*[\s\S]*?\*\)|"[^"\n]*"/g)) for(let i=m.index;i<m.index+m[0].length;i++) mask[i]=false;
+const ops=[["rel",/(=<|<=(?!>)|>=|(?<![=<>\\#/~[:])=(?![=<>])|#|(?<![=<\\-])<(?![=<>-])|(?<![=<>~|-])>(?![=>]))/g,{"=<":["<"],"<=":["<"],">=":[">"],"=":["#"],"#":["="],"<":["<="],">":[">="]}],
+["arith",/(?<![+\-*\\/%=<>!&|^:])([+*%]|-(?![->-]))(?![+\-*/%=>&|\\])/g,{"+":["-"],"-":["+"],"*":["+"]}],["logic",/(\/\\|\\\/)/g,{"/\\":["\\/"],"\\/":["/\\"]}],["bool",/\b(TRUE|FALSE)\b/g,{TRUE:["FALSE"],FALSE:["TRUE"]}],["neg",/(~)(?=[\s(A-Za-z])/g,{"~":[""]}]];
+const muts=[]; const add=(op,i,o,r)=>{ if(!mask[i]) return; const line=src.slice(0,i).split("\n").length; const t=src.slice(0,i)+r+src.slice(i+o.length); muts.push({id:`${op}@${line}:${i-src.lastIndexOf("\n",i-1)}${r&&op==="const"?"="+r:""}`,line,t,txt:src.split("\n")[line-1].trim().slice(0,70)}); };
+for(const [n,re,t] of ops) for(const m of src.matchAll(re)) for(const r of t[m[1]]??[]) add(n,m.index,m[1],r);
+for(const m of src.matchAll(/(?<![\w$'])(\d+)(?!\w)/g)){const v=+m[1]; for(const r of v?[v+1,v-1]:[1]) add("const",m.index,m[1],String(r));}
+{let off=0;const L=src.split("\n");L.forEach((l,k)=>{const m=/^(\s*)\/\\/.exec(l);if(m&&k&&!/==\s*$/.test(L[k-1])&&mask[off+m[1].length])add("drop",off,l+"\n","");off+=l.length+1;});}
+const LN=ki==="KI-20"?"\n \\/ Iterate /\\ last' = <<\"I\">>\n \\/ AssignAttest /\\ last' = <<\"A\">>\n \\/ \\E v \\in Verdicts : FirstMiss(v) /\\ last' = <<\"F\",v>>\n \\/ \\E v \\in Verdicts, a \\in Answers, c \\in BOOLEAN : Record(v,a,c) /\\ last' = <<\"R\",v,a,c>>":"\\/ Iterate /\\ last' = <<\"I\">>\n \\/ \\E v \\in Verdicts, b \\in Blocks, o \\in BOOLEAN : Record(v,b,o) /\\ last' = <<\"R\",v,b,o>>";
+const LM="---- MODULE L ----\nEXTENDS Rules\nVARIABLE last\nLInit == Init /\\ last = <<>>\nLNext == "+LN+"\nLSpec == LInit /\\ [][LNext]_<<vars,last>>\n====\n";
+const start=src.indexOf("\nInit ==")>0?0:0;
+const run=(dir,c,extra=[])=>new Promise(res=>{fs.mkdirSync(dir+"/tmp_"+c,{recursive:true});const p=spawn("java",["-Djava.io.tmpdir="+dir+"/tmp_"+c,"-XX:+UseSerialGC","-XX:TieredStopAtLevel=1","-cp",J,"tlc2.TLC","-workers","1","-metadir","st_"+c,...extra,"-config",c+".cfg",...(c==="L"?["-deadlock","L"]:["Rules"])],{cwd:dir});let o="";let to=false;const k=setTimeout(()=>{to=true;p.kill("SIGKILL")},20000);p.stdout.on("data",d=>o+=d);p.stderr.on("data",d=>o+=d);p.on("close",rc=>{clearTimeout(k);res({rc,o,to})})});
+const graph=f=>{let t;try{t=fs.readFileSync(f,"utf8")}catch{return null}const st={},last={},init=new Set(),E=new Set();
+ for(const l of t.split("\n")){let m;if(m=/^(-?\d+) \[label="(.*?)"(,style = filled)?\]/.exec(l)){last[m[1]]=(/last = (.*?)(\\n|$)/.exec(m[2])??[])[1];const vars=m[2].split("\\n").filter(v=>!hist.some(h=>h&&v.includes(`${h} =`))).sort().join("|");st[m[1]]=vars;if(m[3])init.add(m[1]);}}
+ for(const l of t.split("\n")){let m;if(m=/^(-?\d+) -> (-?\d+) \[label="([^"]*)"/.exec(l))E.add(st[m[1]]+" => "+last[m[2]]+" => "+st[m[2]]);}
+ return {E:[...E].sort(),S:[...init].map(i=>st[i]).sort()}};
+const h=g=>g&&crypto.createHash("md5").update(JSON.stringify(g)).digest("hex");
+async function judge(t,n){const d=path.join(process.env.W,ki+"_"+n);fs.mkdirSync(d,{recursive:true});fs.writeFileSync(`${d}/${mod}.tla`,t);fs.writeFileSync(`${d}/Rules.tla`,rules);fs.writeFileSync(`${d}/N.cfg`,norm);fs.writeFileSync(`${d}/L.tla`,LM);fs.writeFileSync(`${d}/L.cfg`,norm.replace("SPECIFICATION Spec","SPECIFICATION LSpec").replace(/INVARIANT \w+/,""));fs.writeFileSync(`${d}/B.cfg`,broken);
+ fs.writeFileSync(`${d}/W.cfg`,norm.replace(/INVARIANT \w+/,"INVARIANT NotW"));fs.writeFileSync(`${d}/Rules.tla`,rules.replace(/\n=+\s*$/,"\nNotW == ~Witness\n====\n"));
+ const N=await run(d,"N");const c=x=>x.to?"timeout":x.rc===0?"holds":x.rc===12?"viol":x.rc===11?"deadlock":x.rc>=150||/Parsing or semantic|was not able to|Fatal errors/.test(x.o)?"unreadable":"err"+x.rc;
+ let r={N:c(N)}; if(r.N==="holds"){r.W=c(await run(d,"W"));r.B=c(await run(d,"B"));const Lr=await run(d,"L",["-dump","dot,actionlabels","g.dot"]);if(n==="base")console.log("graph run rc",Lr.rc,Lr.o.split("\n").filter(l=>/rror|distinct|nknown/.test(l)).slice(0,4).join(" / "));if(process.env.ONLY&&n==="base"){console.log(Lr.o.slice(-900));console.log(fs.existsSync(d+"/g.dot")?fs.readFileSync(d+"/g.dot","utf8").slice(0,700):"no dot");process.exit()}const G2=Lr.rc===0&&!Lr.to?graph(d+"/g.dot"):null; if(!G2||!G2.E.length){r.nograph=Lr.to?"timeout":"rc"+Lr.rc;fs.rmSync(d,{recursive:true,force:true});return r;}r.g=h(G2);r.G=G2;} fs.rmSync(d,{recursive:true,force:true}); return r;}
+const base=await judge(src,"base"); console.log(ki,"base",JSON.stringify({...base,G:base.G.E.length+" edges"}),"mutants",muts.length);
+const out=[];let k=0;await Promise.all(Array.from({length:6},async()=>{while(k<muts.length){const m=muts[k++];out.push({...m,t:undefined,r:await judge(m.t,k)});}}));
+const cls=m=>{const r=m.r;if(r.N==="unreadable"||/^err/.test(r.N))return "unviable("+r.N+")";if(r.N==="timeout"||r.W==="timeout"||r.B==="timeout")return "timeout";if(r.N!=="holds")return "killed by the rule/"+r.N;if(r.W!=="viol")return "killed by the witness";if(r.B!=="viol")return "killed by the broken config";if(r.nograph)return "graph run failed: "+r.nograph;return r.g===base.g?"same graph":(()=>{const a=new Set(base.G.E),b=new Set(r.G.E);const less=[...a].some(x=>!b.has(x))||base.G.S.some(x=>!r.G.S.includes(x)),more=[...b].some(x=>!a.has(x))||r.G.S.some(x=>!base.G.S.includes(x));return "survives: "+(less&&more?"hides some and adds some":less?"hides behaviour":"only adds behaviour")})()};
+const T={};for(const m of out){(T[cls(m)]??=[]).push(m)}for(const [k2,v] of Object.entries(T)){console.log(String(v.length).padStart(4),k2)}
+for(const [k2,v] of Object.entries(T)) if(k2.startsWith("survives")||k2==="timeout"||k2==="same graph") for(const m of v.slice(0,k2==="same graph"?20:5)) console.log("  "+k2+":",m.id,m.txt);

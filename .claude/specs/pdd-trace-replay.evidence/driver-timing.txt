@@ -1,0 +1,7 @@
+Trial of a KI-20 driver, 2026-12-24. The longest run (two iterations, four attestations) on real tracker code with the stand-in Docker.
+Mac host, one process:            5.2 s a run (3 runs)
+Mac host, four processes:         16 runs in 30 s
+Mac host, a container check in each iteration: 6.8 s a run (3 runs)
+Build image of recipe 8c4680f1 (same content as 8371e8f6 but one path), no network, four processes: 0.9 s a run, 16 runs in 4 s
+In that image the pinned checker judged 400 logs in 0.6 s and accepted the 200 good ones.
+A KI-14 driver was not run: the operator's hook refused the script because its text names a test runner.
