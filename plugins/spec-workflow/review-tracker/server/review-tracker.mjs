@@ -1377,6 +1377,8 @@ function storedGatedPlan(state) {
 
 const isDeployedPlanReview = (state) => Boolean(state.runtime) && !state.gate_for && (state.skeleton_stage ?? "ralplan") === "ralplan";
 
+const adoptedOnPlanLine = (state, f) => f.plan_adoption === true && isDeployedPlanReview(state);
+
 function gatedPlanPins(state) {
   return gatedPlan(state)?.pins ?? new Set();
 }
@@ -1568,6 +1570,7 @@ function reviewRuntimeStatus(state, defects) {
     // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
     if (d.disposition === "ADOPTED" && d.accepted_by_operator)
       return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
+    if (d.disposition === "ADOPTED" && !d.must_fix && adoptedOnPlanLine(state, f)) return result("plan_citation", null);
     if (d.disposition === "ADOPTED" && d.fix_attestation?.plan_citation) {
       if (!isDeployedPlanReview(state) || !memoizedGatedPlan(state, planMemo))
         return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
@@ -4130,7 +4133,7 @@ tools.ledger_add = {
       cycle_added: { type: "integer", minimum: 1, description: "the cycle whose review reported it (default and maximum: the current cycle)" },
       duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
       gate_defect: { type: "boolean", description: "this report is a gate defect: a check meant to run tests can pass having run none, or its result is credited to another revision" },
-      coverage: { type: "boolean", description: "this report is about test coverage (a test that does not pin what it should), not the product's behaviour" },
+      coverage: { type: "boolean", description: "this report is about a test, a check or the plan's text (a test that does not pin what it should, a plan line that is wrong or missing), not the product's behaviour. In a plan review with a deployment, a finding whose every report carries this mark can be adopted on a cited plan line, with no receipt (adjudicate)" },
       test_hardening: { type: "boolean", description: "this report only argues that a wrong implementation could still pass an already-passing, non-vacuous test (never with gate_defect; on a monotonic_gate run never CRITICAL, and capped non-blocking)" },
       repro: {
         type: "string",
@@ -4317,9 +4320,35 @@ function refuseUnansweredDisagreement(state, f, d) {
   throw new ToolError(`${f.id} is rated lower by ${lanes} (${ratings}): adopting it needs a note that answers ${lanes}`);
 }
 
+function everyReportMarkedCoverage(state, d) {
+  return state.findings
+    .filter((m) => d.members.includes(m.id))
+    .every((m) => m.coverage === true && (m.independent_reports ?? []).every((r) => r.from_finding || r.coverage === true));
+}
+
+function keepsPlanAdoption(state, f, d) {
+  const reportedSince = d.reports.some((r) => r.live && r.seq > f.adjudicated_seq);
+  return adoptedOnPlanLine(state, f) && d.disposition === "ADOPTED" && !reportedSince && everyReportMarkedCoverage(state, d);
+}
+
+function receiptUnlessAdoptedByPlanLine(state, f, d, { evidence, rebaseline }) {
+  if (!rebaseline && evidence === undefined && keepsPlanAdoption(state, f, d)) return null;
+  try { return reviewRunEvidence(state, f.id, evidence, "verified"); }
+  catch (err) {
+    const plan = err instanceof ToolError && !rebaseline && isDeployedPlanReview(state) ? gatedPlan(state) : null;
+    if (!plan) throw err;
+    const lineCount = planLines(plan.text).length;
+    const marked = everyReportMarkedCoverage(state, d);
+    if (marked && citesPlanLine(evidence, [state.artifact_path], lineCount)) return null;
+    throw new ToolError(`${err.message}${marked
+      ? ` This finding is marked coverage: evidence that cites the plan as it stands now, plan:<line> (1 to ${lineCount}), or a runtime_obligation pin also adopts it.`
+      : " A runtime_obligation pin also adopts it; a plan line does not, because the finding is not marked coverage."}`, err.nextAction);
+  }
+}
+
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply.",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note). Order on a runtime run (one with a deployment): first run_claim_check with claim=<finding_id> on the current review target (verdict verified for ADOPTED, contradicted for ADJUDICATED-INVALID or STALE), then adjudicate with evidence citing the returned full E- id; prose evidence is refused. A plan-pin runtime_obligation or user_decision replaces the receipt where those apply. In a plan review with a deployment, evidence that cites a line of the plan as it stands now (plan:<line>) also adopts a finding whose every report is marked coverage (its own, each merged finding's and each independent re-report's); landing its fix later (force, note, cycle_fixed) then needs no new evidence unless it was reported again. A plan line never rejects a finding, and never adopts one with an unmarked report.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],
@@ -4368,6 +4397,7 @@ tools.adjudicate = {
       throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
     if (f.disposition && params.force === true && !params.note)
       throw new ToolError("forced re-adjudication requires a note explaining why");
+    let adoptedByPlanLine = false;
     if (state.runtime && params.user_decision !== undefined) {
       if (params.runtime_obligation !== undefined) throw new ToolError("runtime_obligation applies only to ADOPTED");
       f.runtime_disposition = null;
@@ -4380,20 +4410,24 @@ tools.adjudicate = {
         f.runtime_obligation = obligation;
         f.runtime_disposition = null;
       } else {
-        const outcome = params.disposition === "ADOPTED" ? "verified" : "contradicted";
         const existing = !params.rebaseline && params.disposition === "ADOPTED" && d.disposition === "ADOPTED" && !d.reported_again && runtimeStore.evidence(state.run_id, f.runtime_disposition);
         // 1.23.0: a re-adoption keeps its replay receipt; citing another receipt would leave adoption_evidence naming a
         // receipt the FIXED replay never uses. Say so instead of drifting silently.
         const cited = Orb.runtimeAssertion(params.evidence);
         if (existing && cited && cited !== existing.evidence_id)
           throw new ToolError(`${f.id}: its replay receipt stays ${existing.evidence_id}; cite that one, or pass rebaseline=true to replace it with ${cited}`);
-        const receipt = existing || reviewRunEvidence(state, f.id, params.evidence, outcome);
-        if (!existing && params.disposition === "ADOPTED" && state.reachability_rules && staticOnlyAdoption(state, d, receipt))
+        const receipt = existing || (params.disposition === "ADOPTED"
+          ? receiptUnlessAdoptedByPlanLine(state, f, d, params)
+          : reviewRunEvidence(state, f.id, params.evidence, "contradicted"));
+        adoptedByPlanLine = !receipt;
+        if (receipt && !existing && params.disposition === "ADOPTED" && state.reachability_rules && staticOnlyAdoption(state, d, receipt))
           throw new ToolError(`${f.id} is a ${d.severity ?? d.severity_reported} adopted on ${receipt.evidence_id} only, a static code check (inspect-only commands such as grep or sed): adopt it on a test run or on a call to the entry point as the stated caller that shows the wrong output, or rate it EDGE`);
-        f.runtime_disposition = receipt.evidence_id;
+        f.runtime_disposition = receipt?.evidence_id ?? null;
         f.runtime_obligation = null;
       }
     }
+    if (adoptedByPlanLine) f.plan_adoption = true;
+    else delete f.plan_adoption;
     // the defect's severity: the highest any report of it gave (a dismissed one: the highest reported)
     const mustFix = d.must_fix || (d.dismissed && d.reported_must_fix);
     if (params.disposition === "ADOPTED" && d.disposition !== "ADOPTED" && mustFix) {
