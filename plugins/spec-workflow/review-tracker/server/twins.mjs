@@ -327,22 +327,40 @@ export const gateTwinLines = (run, a, pin) =>
     ? [`      wrong answer: ${onOneLine(pin.wrong_answer)} (no twin was run: name the test on the merged head that would reject it)`]
     : [];
 
-function howItWasClosed(run, task, seen = []) {
-  const { kind, by_task, auto } = task.resolution;
-  const how = `${task.id} was closed ${auto ? "without a lane of its own" : "with resolve_task"} (${kind}${by_task ? ` ${by_task}` : ""})`;
-  const next = run.tasks.find((t) => t.id === by_task && t.status === "skipped" && t.resolution && !seen.includes(t.id));
-  return next ? `${how}; ${howItWasClosed(run, next, [...seen, task.id])}` : how;
+const HANDS_OVER = ["landed_by", "superseded_by"];
+
+/** The plan's task of a step and each task that took its work over by the recorded resolutions; the last one is the holder. */
+function holdersOf(run, planned) {
+  const chain = [planned];
+  for (;;) {
+    const { status, resolution } = chain.at(-1);
+    const handsOver = status === "skipped" && HANDS_OVER.includes(resolution?.kind);
+    const next = handsOver ? run.tasks.find((t) => t.id === resolution.by_task) : null;
+    if (!next || chain.includes(next)) return chain;
+    chain.push(next);
+  }
 }
+
+const howItWasClosed = ({ id, resolution: { kind, by_task, auto } }) =>
+  `${id} was closed ${auto ? "without a lane of its own" : "with resolve_task"} (${kind}${by_task ? ` ${by_task}` : ""})`;
 
 const landedLane = (run, task) => run.lanes.findLast((l) => l.task_id === task.id && ["done", "superseded"].includes(l.status)) ?? null;
 
-const hasLanded = (run, task) => task.status === "done" && landedLane(run, task)?.merged === true;
+const mergesOf = (wave) => [...(wave.verification_attempts ?? []).map((attempt) => attempt?.merge), wave.merge].filter(Boolean);
 
-/** The tasks that owe the twin and whose lane was merged, the last one to land at the end. */
-function landedOwners(run, owners) {
-  const order = (run.waves ?? []).flatMap((wave) => [...(wave.merge?.already ?? []), ...(wave.merge?.merged ?? [])]);
-  const landedAt = (task) => order.lastIndexOf(landedLane(run, task).id);
-  return owners.filter((task) => hasLanded(run, task)).sort((a, b) => landedAt(a) - landedAt(b));
+/**
+ * By lane id, the range of places the lane can have in the landing order. A merge lists the lanes it merged in order; one it
+ * found already contained can have come before or after any other of that merge.
+ */
+function landingRanges(run) {
+  const ranges = new Map();
+  let place = 0;
+  for (const { already = [], merged = [] } of (run.waves ?? []).flatMap(mergesOf)) {
+    for (const id of already) if (!ranges.has(id)) ranges.set(id, { from: place, to: place + merged.length });
+    merged.forEach((id, i) => ranges.set(id, { from: place + i, to: place + i }));
+    place += merged.length + 1;
+  }
+  return ranges;
 }
 
 const shortSha = (sha) => String(sha).slice(0, 12);
@@ -365,31 +383,51 @@ function twinOfLane(run, task, twin) {
   return { rejected: judged };
 }
 
-const handedOver = ({ handed }, ac) => Boolean(handed?.acs?.includes(ac) || handed?.checks?.some((check) => check.ac === ac));
-
 function twinOfTask(run, task, twin) {
-  if (task.resolution) return { why: howItWasClosed(run, task) };
+  if (task.resolution) return { why: howItWasClosed(task) };
+  if (task.status === "skipped") return { why: `${task.id} was skipped` };
   if (task.status !== "done") return { why: `${task.id} was still open when the build closed: ${task.status}` };
-  const { rejected, why } = twinOfLane(run, task, twin);
-  if (rejected) return { rejected };
-  const from = run.tasks.filter(({ resolution }) => resolution?.held_by === task.id && handedOver(resolution, twin.ac)).map(({ id }) => id);
-  return { why: from.length ? `${task.id} took ${twin.ac} over from ${from.join(", ")}, and ${why}` : why };
+  return twinOfLane(run, task, twin);
 }
 
-function whyNobodyOwesIt(run, { ac, steps }) {
-  const task = run.tasks.find((t) => t.source === "plan" && t.plan_step === String(steps[0]) && t.status === "skipped");
-  if (!task) return `no task holds the check of ${ac}`;
-  return task.resolution ? howItWasClosed(run, task) : `${task.id} was skipped`;
+const beforeHandOver = (task) => ({
+  ...task,
+  local_checks: [...(task.local_checks ?? []), ...(task.resolution?.handed?.checks ?? [])],
+  delivers_acs: [...(task.delivers_acs ?? []), ...(task.resolution?.handed?.acs ?? [])],
+});
+
+/** `held`, the holder's confirmed twin, unless other tasks that owe the twin landed after it: each must have confirmed it, and the last one's counts. */
+function lastLandedTwin(run, holder, twin, held) {
+  const ranges = landingRanges(run);
+  const isBefore = (a, b) => ranges.has(a.id) && ranges.has(b.id) && ranges.get(a.id).to < ranges.get(b.id).from;
+  const own = { task: holder, lane: landedLane(run, holder), ended: held };
+  const later = run.tasks
+    .filter((task) => task !== holder && owedTwins(run, beforeHandOver(task)).some(({ pin }) => pin === twin.pin))
+    .flatMap((task) => run.lanes.filter((lane) => lane.task_id === task.id && lane.merged === true).map((lane) => ({ task, lane })))
+    .filter(({ lane }) => !isBefore(lane, own.lane))
+    .map(({ task, lane }) => ({ task, lane, ended: twinOfTask(run, task, twin) }));
+  const unconfirmed = later.find(({ ended }) => ended.why);
+  if (unconfirmed) return unconfirmed.ended;
+  const landed = [own, ...later];
+  const last = landed.find((one) => landed.every((other) => other === one || isBefore(other.lane, one.lane)));
+  return last?.ended ?? { why: `the build does not record which landed last: ${landed.map(({ task, lane }) => `${lane.id} of ${task.id}`).join(", ")}` };
 }
 
 function twinOfPin(run, a, pin) {
   if (run.twins !== true) return { why: "this build did not ask for twins" };
   if (severalStepsDeliver(a)) return { why: `several steps deliver ${a.ac}` };
   if (!a.check?.cmd) return { why: `${a.ac} has no check` };
-  const twinOf = (task) => owedTwins(run, task).find((twin) => twin.pin === pin.id);
-  const owners = run.tasks.filter(twinOf);
-  const owner = landedOwners(run, owners).at(-1) ?? owners.find((task) => task.status === "done") ?? owners[0];
-  return owner ? twinOfTask(run, owner, twinOf(owner)) : { why: whyNobodyOwesIt(run, a) };
+  const planned = run.tasks.find((t) => t.source === "plan" && t.plan_step === String(a.steps[0]));
+  if (!planned) return { why: `no task of the plan delivers ${a.ac}` };
+  const chain = holdersOf(run, planned);
+  const holder = chain.at(-1);
+  if (holder.resolution) return { why: chain.map(howItWasClosed).join("; ") };
+  const twin = owedTwins(run, holder).find((owed) => owed.pin === pin.id);
+  if (!twin && holder.status === "done") return { why: `${holder.id} does not hold the check of ${a.ac}` };
+  const held = twinOfTask(run, holder, twin);
+  if (held.rejected) return lastLandedTwin(run, holder, twin, held);
+  const from = chain.slice(0, -1).map(({ id }) => id);
+  return holder.status === "done" && from.length ? { why: `${holder.id} took ${a.ac} over from ${from.join(", ")}, and ${held.why}` } : held;
 }
 
 function rejectedAt({ head_sha, failed_tests }) {
