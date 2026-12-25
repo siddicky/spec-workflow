@@ -9,16 +9,23 @@ const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])(?:\s|$)/;
 const THEMATIC_BREAK = /^[\s>]*([-*_])(?:\s*\1){2,}\s*$/;
 const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*(?:AC-\d+\b|(?<=_)AC-\d+_+(?!\w))/;
 const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
-const DECLARATION_START = /(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*AC-\d+[\s:.)*_~`\p{Pd}]*reference[\s*_~`]+step(?!\p{L})/iu;
-const STARTS_LIKE_DECLARATION = new RegExp(`^${DECLARATION_START.source}`, "iu");
+const POSSIBLE_TAG = "<\\S.*>";
+const withPossibleTag = (gap) => `${gap}(?:${POSSIBLE_TAG}${gap})?`;
+const BEFORE_ID = withPossibleTag("(?:[\\s>#*_~`+-]|\\d+[.)]|\\[[ x]\\])*");
+const AFTER_ID = withPossibleTag("[\\s:.)*_~`\\p{Pd}]*");
+const BETWEEN_WORDS = withPossibleTag("[\\s*_~`]*");
+const DECLARATION_START = `${BEFORE_ID}AC-(?:${POSSIBLE_TAG})?\\d+${AFTER_ID}reference${BETWEEN_WORDS}step(?!\\p{L})`;
+const STARTS_LIKE_DECLARATION = new RegExp(`^${DECLARATION_START}`, "isu");
+const END_OF_TAG_BEFORE_DECLARATION = new RegExp(`^.*?>(?=${DECLARATION_START})`, "isu");
+const POSSIBLE_TAG_START = /(?<!\\)<\S/;
 const TAG = HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/, "");
 const WHOLE_COMMENT = "<!--(?:-?>|[\\s\\S]*?-->)";
 const COMMENT_TO_BLOCK_END = "<!--(?:-?>|[\\s\\S]*?(?:-->|$))";
-const LINE_HTML = new RegExp(`${WHOLE_COMMENT}|${TAG}`, "g");
-const BLOCK_HTML = new RegExp(`${COMMENT_TO_BLOCK_END}|${TAG}`, "g");
-const UNESCAPED_LINE_HTML = new RegExp(`(?<![\\\\\`])(?:${LINE_HTML.source})`, "g");
-const MALFORMED_TAG = /<[/!?A-Za-z]/;
-const MALFORMED_TAG_BEFORE_DECLARATION = new RegExp(`^.*?>(?=${DECLARATION_START.source})`, "isu");
+const TEMPLATE_TAG = `(?<templateTag><[A-Za-z](?:[^>"'\\n]|"[^"\\n]*"|'[^'\\n]*')*>)`;
+const LINE_HTML = new RegExp(`${WHOLE_COMMENT}|${TAG}|${TEMPLATE_TAG}`, "g");
+const BLOCK_HTML = new RegExp(`${COMMENT_TO_BLOCK_END}|${TAG}|${TEMPLATE_TAG}`, "g");
+const UNESCAPED_LINE_HTML = new RegExp(`(?<![\\\\\`])(?:${WHOLE_COMMENT}|${TAG})`, "g");
+const CODE_SPAN = /(`+)[^`]*\1/g;
 const ORACLE_COMMAND = /^(node|python3) ([A-Za-z0-9_./-]+)$/;
 
 const problemFor = (ac, text) => `reference oracle ${ac}: ${text}`;
@@ -84,29 +91,40 @@ function parseBullet(ac, body) {
 
 const looksLikeDeclaration = (line) => (LIST_ITEM.test(line) && !THEMATIC_BREAK.test(line)) || STARTS_WITH_AC.test(line);
 
-function withoutMalformedTags(lines) {
-  let opened = false;
+function withoutTagsFromEarlierLines(lines) {
+  let maybeInTag = false;
   return lines.map((line) => {
-    const from = opened ? 0 : line.search(MALFORMED_TAG);
-    if (from < 0) return line;
-    opened = true;
-    return line.slice(0, from) + line.slice(from).replace(MALFORMED_TAG_BEFORE_DECLARATION, "");
+    const text = maybeInTag ? line.replace(END_OF_TAG_BEFORE_DECLARATION, "") : line;
+    maybeInTag ||= POSSIBLE_TAG_START.test(line);
+    return text;
   });
 }
 
-/** The lines of an HTML block with comments and tags removed; a comment with no `-->` runs to the end of the block. */
+const withoutHtml = (text, html) =>
+  text.replace(html, (match, ...rest) => (rest.at(-1).templateTag === undefined ? match.replace(/[^\n]/g, "") : match));
+
+const withLiteralTagsEscaped = (line) =>
+  line.replace(CODE_SPAN, (span) => (/AC-\d/i.test(span) ? span : span.replaceAll("<", "\\<")));
+
+/**
+ * The lines of an HTML block with comments and tags removed; a comment with no `-->` runs to the end of the block. A tag
+ * whose attributes Markdown does not know stays, for `parsePlanOracles` to judge its line with and without it.
+ */
 export function htmlBlockText(block) {
-  return withoutMalformedTags(block.replace(BLOCK_HTML, (html) => html.replace(/[^\n]/g, "")).split("\n"));
+  return withoutTagsFromEarlierLines(withoutHtml(block, BLOCK_HTML).split("\n"));
 }
 
-/** A line of indented code without the comments and tags that are whole on it. */
+/** A line of indented code without the comments and tags that are whole on it; unknown tags stay, as in `htmlBlockText`. */
 export function codeLineText(line) {
-  return withoutMalformedTags([line.replace(LINE_HTML, "")])[0];
+  return withoutHtml(line, LINE_HTML);
 }
 
-/** A line of Markdown text without comments and tags; one after a backslash or backtick is text the reader sees. */
-export function markdownLineText(line) {
-  return line.replace(UNESCAPED_LINE_HTML, "");
+/**
+ * The lines of one Markdown text block without comments and tags; one after a backslash or backtick is text the reader
+ * sees. Unknown tags stay, as in `htmlBlockText`.
+ */
+export function markdownText(lines) {
+  return withoutTagsFromEarlierLines(lines.map((line) => withLiteralTagsEscaped(line.replace(UNESCAPED_LINE_HTML, ""))));
 }
 
 function readSection(text, sources) {

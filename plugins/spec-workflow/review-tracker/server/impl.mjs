@@ -42,7 +42,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
-import { codeLineText, gitReportedPath, htmlBlockText, markdownLineText, parsePlanOracles, validateReferenceOracles } from "./reference-oracle.mjs";
+import { codeLineText, gitReportedPath, htmlBlockText, markdownText, parsePlanOracles, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -313,10 +313,16 @@ function markdownOf(lines) {
       }
     }
   }
+  for (const t of tokens) {
+    if (t.type !== "inline" || !t.map) continue;
+    for (const [i, text] of markdownText(visible.slice(...t.map)).entries()) {
+      if (!scannedForOracles.has(t.map[0] + i)) scannedForOracles.set(t.map[0] + i, text);
+    }
+  }
   const oracleLines = src.map((source, i) => ({
     source,
     read: indentedCode.has(i) ? source : visible[i],
-    scan: scannedForOracles.get(i) ?? markdownLineText(visible[i]),
+    scan: scannedForOracles.get(i) ?? markdownText([visible[i]])[0],
   }));
   return { tokens, visible, raw, oracleLines, references: env.references ?? {} };
 }

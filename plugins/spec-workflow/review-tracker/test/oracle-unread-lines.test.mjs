@@ -10,6 +10,7 @@ const env = setupTestEnv("rt-oracle-unread-");
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
+const { parsePlan } = await import("../server/impl.mjs");
 const { parseReferenceOracleSection } = await import("../server/reference-oracle.mjs");
 
 const PREVIEW_PLAN = path.join(PLUGIN_ROOT, "skills", "spec-flow", "scripts", "preview_plan.mjs");
@@ -29,6 +30,8 @@ const NOTES = "## Notes";
 const FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
 const unread = (line) =>
   `reference oracle declaration that is not read: "${line}": write it as ${FORM} in the plan's one "## Reference oracles" section, outside HTML`;
+
+const unreadable = (line) => `reference oracle section: cannot read "${line}": write ${FORM}`;
 
 const planWith = (...blocks) => `# Price plan
 > Status: APPROVED by user on 2026-12-01
@@ -201,6 +204,84 @@ describe("a declaration in another form", () => {
   );
 });
 
+const TEMPLATE_ATTRIBUTES = [
+  '@click="open"',
+  ':class="{ wide: a > b }"',
+  "#ref",
+  '[value]="price"',
+  '(click)="open()"',
+  '*ngIf="a > b"',
+  "{...props}",
+];
+const TAGGED_LINES = {
+  "before the AC id": (tag) => `${tag}AC-4: ${FIELDS}</span>`,
+  "between the AC id and its fields": (tag) => `AC-4: ${tag}${FIELDS}</span>`,
+  "around the AC number": (tag) => `AC-${tag}4</span>: ${FIELDS}`,
+  "between the words of its first field": (tag) => `AC-4: reference${tag}step 2</span>; files`,
+  "before and after the AC id": (tag) => `${tag}AC-4</span>: ${tag}${FIELDS}</span>`,
+};
+const READ_AS_WRITTEN = "P-5.4 indented code in the oracle section";
+const LINE_KINDS = {
+  "P-5.4 a paragraph under Notes": [NOTES, (line) => line],
+  "P-5.4 a list item under Notes": [NOTES, (line) => `- ${line}`],
+  "P-5.4 a task in a quote under Notes": [NOTES, (line) => `> - [ ] ${line}`],
+  "P-5.4 indented code under Notes": [NOTES, (line) => `    ${line}`],
+  [READ_AS_WRITTEN]: [SECTION, (line) => `    ${line}`],
+  "P-5.2 an HTML block under Notes": [NOTES, (line) => `<details>\n${line}\n</details>`],
+  "P-5.2 an HTML block in the oracle section": [SECTION, (line) => `<details>\n${line}\n</details>`],
+};
+
+describe("a declaration with a template tag on its line", () => {
+  for (const [kind, [heading, place]] of Object.entries(LINE_KINDS)) {
+    test(`${kind} is reported wherever the tag stands`, () => {
+      for (const [where, tagged] of Object.entries(TAGGED_LINES)) {
+        for (const attribute of TEMPLATE_ATTRIBUTES) {
+          const line = tagged(`<span ${attribute}>`);
+          const block = place(line);
+          const written = block.split("\n").find((text) => text.includes(line)).trim();
+          const { problems, referenceOracles } = parsePlan(planWith(heading, block), process.env.PATH, repo);
+          const refusedByReader = kind === READ_AS_WRITTEN && line.startsWith("AC-4");
+          assert.deepEqual(
+            problems.filter((p) => p.startsWith("reference oracle")),
+            [refusedByReader ? unreadable(written) : unread(written)],
+            `${where}: ${attribute}`,
+          );
+          assert.deepEqual(referenceOracles, []);
+        }
+      }
+    });
+  }
+
+  const tagged = `<span @click="open">AC-4: ${FIELDS}</span>`;
+  reports("P-5.4 is reported as a paragraph of the oracle section", planWith(SECTION, tagged), tagged);
+  for (const line of [`- ${tagged}`, `AC-4: <span @click="open">${FIELDS}</span>`]) {
+    test(`P-5.4 is refused by the oracle section's reader: ${line.slice(0, 32)}`, () => {
+      const shown = preview(planWith(SECTION, line));
+      assert.deepEqual(shown.problems, [unreadable(line)]);
+      assert.deepEqual(shown.oracles, []);
+    });
+  }
+  test("P-5.4 is refused by the oracle section's reader when the tag follows the AC id of a list item", () => {
+    const line = `- AC-4: <span @click="open">${FIELDS}</span>`;
+    const shown = preview(planWith(SECTION, line));
+    assert.ok(shown.problems.length > 0);
+    assert.ok(shown.problems.every((problem) => problem.includes(line)), shown.problems.join("\n"));
+    assert.deepEqual(shown.oracles, []);
+  });
+
+  const tagEnd = `@click="open">AC-4: ${FIELDS}</span>`;
+  reports("P-5.4 is reported after a tag begun on the line before in a list item", planWith(NOTES, `- <span\n  ${tagEnd}`), tagEnd);
+  reports("P-5.2 is reported after a tag begun on the line before in an HTML block", planWith(NOTES, `<div\n${tagEnd}`), tagEnd);
+  reports(
+    "P-5.2 is reported under a tag whose attribute holds the start of a comment",
+    planWith(NOTES, `<div :title="'<!--'">\n${DECLARATION}\n</div>`),
+    DECLARATION,
+  );
+  for (const line of ["AC-4: reference<br>step 2; files", '`<span @click="open">AC-4: reference step 2']) {
+    reports(`P-5.4 is reported in doubt: ${line}`, planWith(NOTES, line), line);
+  }
+});
+
 const REFUSED_PLANS = {
   "a comment after the list marker": [planWith(SECTION, `- <!-- TODO -->AC-4: ${FIELDS}`), `- <!-- TODO -->AC-4: ${FIELDS}`],
   "a declaration under <details>": [planWith(SECTION, `<details>\n${DECLARATION}\n</details>`), DECLARATION],
@@ -271,6 +352,8 @@ const MENTIONS = [
   "AC-4 uses reference step 2",
   "AC-4: reference steps are described below",
   `\`<b>\`AC-4: ${FIELDS}`,
+  `\`<b @click="open">\`AC-4: ${FIELDS}`,
+  `<b @click="open">See</b> AC-4: ${FIELDS}`,
   `<div>See AC-4: ${FIELDS}</div>`,
 ];
 
