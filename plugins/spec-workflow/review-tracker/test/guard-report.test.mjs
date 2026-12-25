@@ -204,7 +204,7 @@ test("P-14.1 a workspace pass is checked only when every repo of the build is at
   const webLater = build.commit({ "src/a.mjs": "export const a = 3;\n" }, build.members.web);
   assert.equal(build.entryFor(at({ api, web: webLater })), anotherCommit(webLater));
   assert.equal(build.entryFor(at({ api: web, web: api })), anotherCommit(web));
-  assert.equal(build.entryFor(at({ api })), anotherCommit(api));
+  assert.equal(build.entryFor(at({ api })), "- KI-2: not checked: passed on another commit (unknown)");
   assert.equal(build.entryFor(at({ api, web, other: api })), anotherCommit(api));
   assert.equal(build.entryFor({ repos: [] }), "- KI-2: not checked: passed on another commit (unknown)");
 });
@@ -409,4 +409,109 @@ test("P-14.3 a spec with no recorded attempt keeps the section written at the cl
   const before = build.report();
   build.write();
   assert.equal(build.report(), before);
+});
+
+test("P-14.1 a checked line shows the text inside a quoted constant as recorded", () => {
+  const build = makeBuild();
+  const at = `at ${short(build.run.final_head)}`;
+  assert.equal(
+    build.entryFor({ bounds: ["CONSTANTS", 'Name  =   "A  B"', "MaxAttempts =  2"] }),
+    `- KI-2: checked: AtMostOneCharge; bounds Name = "A  B", MaxAttempts = 2; ${at}`,
+  );
+  assert.equal(
+    build.entryFor({ bounds: ['CONSTANTS Names  = {"a \\"  b",', '"\t c  "}', "Max  = 2"] }),
+    `- KI-2: checked: AtMostOneCharge; bounds Names = {"a \\"  b", "\t c  "}, Max = 2; ${at}`,
+  );
+});
+
+test("P-14.3 a line break inside a quoted constant is not shown as another value and adds no heading", () => {
+  const build = makeBuild();
+  for (const lineBreak of ["\n", "\r", "\u2028"]) {
+    assert.equal(build.entryFor({ bounds: ["CONSTANTS", `Name = "A${lineBreak}## Proof"`] }), "- KI-2: not checked: the attempt cannot be read");
+  }
+});
+
+test("P-14.1 a pass by the pinned checker in a container is listed as checked", () => {
+  const build = makeBuild();
+  assert.equal(build.entryFor({ checker: { ...PINNED, mode: "container" } }), checkedAt(build.run.final_head));
+});
+
+test("P-14.2 a pass with a missing or damaged field cannot be read, and the other entries are still written", () => {
+  const build = makeBuild();
+  const head = build.run.final_head;
+  const unprintable = { toString: null };
+  const damaged = [
+    { checker: null },
+    { checker: { pinned: true } },
+    { checker: { ...PINNED, mode: "remote" } },
+    { checker: { ...PINNED, mode: unprintable } },
+    { checker: { ...PINNED, pinned: "yes" } },
+    { property: null },
+    { property: { rules: [] } },
+    { property: { rules: [{ name: "AtMostOneCharge" }, {}] } },
+    { property: { rules: [{ name: unprintable }] } },
+    { bounds: null },
+    { bounds: [] },
+    { bounds: "MaxAttempts = 2" },
+    { bounds: ["CONSTANTS", unprintable] },
+    { bounds: ["CONSTANTS", 2] },
+    { bounds: ["CONSTANTS", " "] },
+    { repos: null },
+    { repos: [null] },
+    { repos: [{ alias: null, path: build.repo.dir }] },
+    { repos: [{ alias: null, path: build.repo.dir, head: unprintable }] },
+    { repos: [{ alias: unprintable, path: build.repo.dir, head }] },
+  ];
+  build.attempt({ id: "KI-3" });
+  for (const fields of damaged) {
+    build.attempt(fields);
+    build.write();
+    assert.deepEqual(build.entries(), [
+      "- KI-2: not checked: the attempt cannot be read",
+      checkedAt(head).replace("KI-2", "KI-3"),
+    ], JSON.stringify(fields));
+  }
+});
+
+test("P-14.2 a pass on another commit names the sha of the repo that failed, or unknown", () => {
+  const build = makeBuild({ workspace: ["api", "web"] });
+  const { api, web } = build.run.final_heads;
+  const entryWith = (repos) => build.entryFor({ repos: repos.map(([alias, head]) => ({ alias, path: "/none", head })) });
+  const unknown = "- KI-2: not checked: passed on another commit (unknown)";
+  assert.equal(entryWith([["api", api], ["web", "HEAD"]]), unknown);
+  assert.equal(entryWith([["api", api], ["web", short(web)]]), unknown);
+  assert.equal(entryWith([["web", web]]), unknown);
+  assert.equal(entryWith([["api", api], ["web", UNKNOWN_COMMIT]]), anotherCommit(UNKNOWN_COMMIT));
+  assert.equal(entryWith([["api", api], ["web", web], ["other", UNKNOWN_COMMIT]]), anotherCommit(UNKNOWN_COMMIT));
+  assert.equal(entryWith([["api", api], ["web", web], ["other", "HEAD"]]), unknown);
+});
+
+test("P-14.3 a heading inside a fenced code block neither counts as a section nor ends one", () => {
+  const build = makeBuild();
+  build.attempt();
+  const [head, tail] = reportText().split(`${TITLE}\n`);
+  const following = tail.slice(tail.indexOf("### "));
+  const section = `${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}\n\n`;
+  const fences = [
+    ["```md", "```"],
+    ["~~~", "~~~~  "],
+    ["````", "````", "```\n"],
+    ["~~~", "~~~", "```\n"],
+  ];
+  for (const [open, close, inner = ""] of fences) {
+    const example = `${open}\n${inner}${TITLE}\n\n## Proof\n${close}\n\n`;
+    fs.writeFileSync(build.reportFile, `${head}${example}${TITLE}\n\n${example}none\n\n${following}${example}`);
+    build.write();
+    assert.equal(build.report(), `${head}${example}${section}${following}${example}`);
+  }
+});
+
+test("P-14.3 a fence that is never closed hides no heading, so nothing after the section is removed", () => {
+  const build = makeBuild();
+  build.attempt();
+  const [head, tail] = reportText().split(`${TITLE}\n`);
+  const following = tail.slice(tail.indexOf("### "));
+  fs.writeFileSync(build.reportFile, `${head}${TITLE}\n\n\`\`\`\nnone\n\n${following}`);
+  build.write();
+  assert.equal(build.report(), `${head}${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}\n\n${following}`);
 });

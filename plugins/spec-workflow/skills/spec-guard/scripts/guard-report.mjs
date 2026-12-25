@@ -24,6 +24,9 @@ const EVIDENCE_TITLE = "Evidence by class";
 const REPORT_TITLE_PREFIX = "# spec-ralph report: ";
 const RUN_LINE_PREFIX = "- run: ";
 const CANNOT_READ = "the attempt cannot be read";
+const PINNED_CHECKER_MODES = ["local", "container"];
+const TLA_STRING_RE = /("(?:[^"\\]|\\.)*(?:"|\\?$))/s;
+const LINE_BREAK_RE = /[\r\n\v\f\u0085\u2028\u2029]/;
 const GIT_LOCATION_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"];
 
 class Refusal extends Error {}
@@ -32,7 +35,13 @@ const refuse = (message) => { throw new Refusal(message); };
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const ownValue = (object, key) => (isObject(object) && Object.hasOwn(object, key) ? object[key] : undefined);
-const inline = (text) => String(text).replace(/[\s\u0085]+/g, " ").trim();
+const isTextList = (value) => Array.isArray(value) && value.length > 0 && value.every(isText);
+const isFullSha = (value) => typeof value === "string" && FULL_SHA_RE.test(value);
+const collapseSpace = (text) => text.replace(/[\s\u0085]+/g, " ");
+const inline = (text) => collapseSpace(String(text)).trim();
+const splitAtStrings = (text) => text.split(TLA_STRING_RE).map((part, i) => ({ part, isString: i % 2 === 1 }));
+const inlineOutsideStrings = (text) => splitAtStrings(text).map(({ part, isString }) => (isString ? part : collapseSpace(part))).join("").trim();
+const breaksLineInString = (text) => splitAtStrings(text).some(({ part, isString }) => isString && LINE_BREAK_RE.test(part));
 
 function readInput(file, what) {
   try {
@@ -83,7 +92,7 @@ function git(cwd, args) {
 }
 
 function isCommit(cwd, sha) {
-  if (typeof sha !== "string" || !FULL_SHA_RE.test(sha)) return false;
+  if (!isFullSha(sha)) return false;
   const resolved = git(cwd, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
   return resolved.ok && resolved.stdout.trim() === sha;
 }
@@ -98,13 +107,13 @@ function isBuildCommit({ path: cwd, finalHead }, head) {
 
 function commitBinding(repos, recorded) {
   const pairs = repos.map((repo) => {
-    const matches = recorded.filter((r) => (r.alias ?? null) === repo.alias);
+    const matches = recorded.filter((r) => r.alias === repo.alias);
     return { repo, head: matches.length === 1 ? matches[0].head : undefined };
   });
-  const off = pairs.find(({ repo, head }) => !isBuildCommit(repo, head));
-  const onBuild = !off && pairs.length > 0 && recorded.length === pairs.length;
-  const shownFrom = [off?.head, ...pairs.map((pair) => pair.head), ...recorded.map((r) => r.head)];
-  return { onBuild, commit: shownFrom.find((head) => typeof head === "string" && FULL_SHA_RE.test(head)) ?? "unknown" };
+  const failed = pairs.find(({ repo, head }) => !isBuildCommit(repo, head))
+    ?? recorded.find((r) => !repos.some((repo) => repo.alias === r.alias));
+  const { head } = failed ?? pairs[0] ?? {};
+  return { onBuild: !failed && pairs.length > 0, commit: isFullSha(head) ? head : "unknown" };
 }
 
 function readLatestAttempt(entryDir, slug, id) {
@@ -119,7 +128,7 @@ function readLatestAttempt(entryDir, slug, id) {
 
 function boundsText(lines) {
   return lines
-    .map((line) => inline(line).replace(/^CONSTANTS?(?:\s+|$)/, ""))
+    .map((line) => inlineOutsideStrings(line).replace(/^CONSTANTS?(?:\s+|$)/, ""))
     .filter(Boolean)
     .reduce((items, line) => {
       const startsItem = items.length === 0 || /^(?:\w+\s*(?:=|<-)|(?:ACTION_)?CONSTRAINTS?\b)/.test(line);
@@ -128,13 +137,16 @@ function boundsText(lines) {
     .join(", ") || "none";
 }
 
+const isRecordedRepo = (repo) => isObject(repo) && (repo.alias === null || isText(repo.alias)) && isText(repo.head);
+
 function passEntry(id, attempt, repos) {
   const { checker, bounds } = attempt;
   const rules = Array.isArray(attempt.property?.rules) ? attempt.property.rules.map((rule) => rule?.name) : [];
-  const readable = isObject(checker) && rules.length > 0 && rules.every(isText)
-    && Array.isArray(bounds) && Array.isArray(attempt.repos) && attempt.repos.every(isObject);
+  const readable = isObject(checker) && typeof checker.pinned === "boolean" && [...PINNED_CHECKER_MODES, "custom"].includes(checker.mode)
+    && isTextList(rules) && isTextList(bounds) && !bounds.some(breaksLineInString)
+    && Array.isArray(attempt.repos) && attempt.repos.every(isRecordedRepo);
   if (!readable) return { id, checked: false, why: CANNOT_READ };
-  if (checker.pinned !== true || checker.mode === "custom") return { id, checked: false, why: "blocked (unpinned checker)" };
+  if (!checker.pinned || !PINNED_CHECKER_MODES.includes(checker.mode)) return { id, checked: false, why: "blocked (unpinned checker)" };
   const { onBuild, commit } = commitBinding(repos, attempt.repos);
   if (!onBuild) return { id, checked: false, why: `passed on another commit (${commit.slice(0, 12)})` };
   return { id, checked: true, rules: rules.map(inline), bounds: boundsText(bounds), commit };
@@ -176,12 +188,29 @@ function checkReportIsOf(report, run, reportFile) {
   refuse(`${reportFile} is the report of run ${runId ?? "(no run line)"} of ${title ?? "(no report title)"}, not of run ${run.run_id} of ${run.slug}`);
 }
 
+function fencedLines(lines) {
+  const fenced = new Set();
+  for (let open = 0; open < lines.length; open++) {
+    const [, fence] = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(lines[open]) ?? [];
+    if (!fence) continue;
+    const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
+    const close = lines.findIndex((line, i) => i > open && closing.test(line));
+    if (close === -1) continue;
+    for (let i = open; i <= close; i++) fenced.add(i);
+    open = close;
+  }
+  return fenced;
+}
+
 function headingsOf(report) {
   const headings = [];
+  const rawLines = report.split("\n");
+  const lines = rawLines.map((line) => line.replace(/\r$/, ""));
+  const fenced = fencedLines(lines);
   let start = 0;
-  for (const line of report.split("\n")) {
-    const next = start + line.length + 1;
-    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/.exec(line.replace(/\r$/, ""));
+  for (const [i, line] of lines.entries()) {
+    const next = start + rawLines[i].length + 1;
+    const match = fenced.has(i) ? null : /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/.exec(line);
     if (match) headings.push({ level: match[1].length, text: (match[2] ?? "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim(), start, next });
     start = next;
   }
