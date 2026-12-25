@@ -163,43 +163,43 @@ function withStatus(line, status) {
 // ---- the model's own words: the rule and the bounds ----
 const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL".split(" "));
 
-// the line without its comments, read the way the checker runner (tlc-check.sh cfg_tool) reads it:
-// a block comment opens at "(*" and runs, across lines, to the first "*)" (no nesting: the first "*)" closes it);
-// "\*" outside a block comment drops the rest of the line; neither opens a comment inside a "string", which ends with its line
-// when it is never closed. state.inCom carries an open block comment to the next line.
-function stripComments(line, state) {
-  let out = "";
-  while (line.length > 0) {
-    if (state.inCom) {
-      const p = line.indexOf("*)");
-      if (p < 0) return out;
-      line = line.slice(p + 2);
-      state.inCom = false;
-      continue;
+// the lines of a cfg text without their comments, read the way the checker runner (tlc-check.sh cfg_tool) and TLC read them:
+// a line ends at a newline, a carriage return or both; block comments "(* *)" nest and run across lines; "\*" outside a block
+// comment drops the rest of the line; neither opens a comment inside a "string", which ends with its line when it is never
+// closed. depth is the number of block comments already open where the text starts.
+function stripComments(text, depth = 0) {
+  return text.split(/\r\n?|\n/).map((line) => {
+    let code = "";
+    let rest = line;
+    while (rest) {
+      const mark = (depth > 0 ? /\(\*|\*\)/ : /"(?:[^"\\]|\\[^])*(?:"|\\?$)|\(\*|\\\*/).exec(rest);
+      if (!mark) return depth > 0 ? code : code + rest;
+      const [token] = mark;
+      if (depth === 0) code += rest.slice(0, mark.index);
+      if (token === "\\*") return code;
+      rest = rest.slice(mark.index + token.length);
+      if (token === "(*") {
+        if (depth === 0) code += " ";
+        depth++;
+      } else if (depth > 0) depth--;
+      else code += token;
     }
-    const special = /"(?:[^"\\]|\\.)*(?:"|\\?$)|\(\*|\\\*/.exec(line);
-    if (!special) return out + line;
-    const [token] = special;
-    out += line.slice(0, special.index);
-    if (token === "\\*") return out;
-    line = line.slice(special.index + token.length);
-    if (token === "(*") {
-      out += " ";
-      state.inCom = true;
-    } else out += token;
-  }
-  return out;
+    return code;
+  });
+}
+
+// a line of cfg code cut before every keyword outside a "string": as in cfg_tool, a keyword starts a directive wherever it stands
+function splitAtKeywords(code) {
+  const starts = [...code.matchAll(/"(?:[^"\\]|\\[^])*(?:"|\\?$)|\w+/g)].filter(([token]) => KEYWORDS.has(token)).map((m) => m.index);
+  return [0, ...starts].map((from, i) => code.slice(from, starts[i]).trim()).filter(Boolean);
 }
 
 // Normal.cfg split into directives: [{ kw, lines: [lines without their comments], names: [tokens after the keyword] }]
 function cfgDirectives(text) {
   const out = [];
-  const state = { inCom: false };
   let cur = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const code = stripComments(raw, state).trim();
-    const toks = code.split(/[ \t\r]+/).filter(Boolean);
-    if (!toks.length) continue;
+  for (const code of stripComments(text).flatMap(splitAtKeywords)) {
+    const toks = code.split(/[ \t]+/);
     if (KEYWORDS.has(toks[0])) { cur = { kw: toks[0], lines: [], names: toks.slice(1) }; out.push(cur); }
     else if (cur) cur.names.push(...toks);
     if (cur) cur.lines.push(code);
@@ -293,18 +293,20 @@ function modelWords(snap) {
 
 // the constants of `bounds` lines (a model's, or an attempt's recorded ones): a map from name to value, the spaces outside strings
 // removed. The lines hold no comments, except those of an older attempt, which were recorded with them but without the lines that
-// held nothing else: such a line with a "*)" that nothing opens starts inside a comment.
+// held nothing else: such a line with a "*)" that nothing opens starts inside a comment, one level deep for each of them.
 function constantsOf(bounds) {
   let inConstants = true;
   let text = "";
-  for (const line of list(bounds)) {
-    const read = stripComments(String(line), { inCom: false });
-    const startsInComment = read.replace(/"(?:[^"\\]|\\.)*"/g, "").includes("*)");
-    const code = (startsInComment ? stripComments(String(line), { inCom: true }) : read).trim();
-    const [first] = code.split(/\s/, 1);
-    const opensDirective = KEYWORDS.has(first);
-    if (opensDirective) inConstants = /^CONSTANTS?$/.test(first);
-    if (inConstants) text += ` ${opensDirective ? code.slice(first.length) : code}`;
+  for (const recorded of list(bounds).map(String)) {
+    const read = stripComments(recorded);
+    const unopened = read.flatMap((line) => line.replace(/"(?:[^"\\]|\\[^])*"/g, "").match(/\*\)/g) ?? []).length;
+    for (const line of unopened ? stripComments(recorded, unopened) : read) {
+      const code = line.trim();
+      const [first] = code.split(/\s/, 1);
+      const opensDirective = KEYWORDS.has(first);
+      if (opensDirective) inConstants = /^CONSTANTS?$/.test(first);
+      if (inConstants) text += ` ${opensDirective ? code.slice(first.length) : code}`;
+    }
   }
   const pair = /([A-Za-z_]\w*)\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^"])*?)(?=\s+[A-Za-z_]\w*\s*=|\s*$)/g;
   return new Map([...text.matchAll(pair)].map(([, name, value]) => [name, value.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (_, string) => string ?? "")]));

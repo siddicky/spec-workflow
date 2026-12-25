@@ -242,7 +242,7 @@ for (const [baseline, finds] of [["pass", "nothing"], ["failed", "violation"]]) 
 
 const COMMENTED_HEADERS = {
   "a comment that ends on the header": "(* notes\nCONSTRAINT *) CONSTANTS\n",
-  "a comment that ends on the header after a second opener": "(* notes\nCONSTRAINT Old (* MaxAttempts = 9 *) CONSTANTS\n",
+  "a comment that ends on the header after a second opener": "(* notes\nCONSTRAINT Old (* MaxAttempts = 9 *) *) CONSTANTS\n",
   "a comment that holds a whole CONSTANTS section": "(*\nCONSTANTS\n  MaxAttempts = 9\n  Extra = 1\n*)\nCONSTANTS\n",
 };
 for (const [layout, header] of Object.entries(COMMENTED_HEADERS)) {
@@ -264,6 +264,24 @@ for (const [layout, header] of Object.entries(COMMENTED_HEADERS)) {
     assertRecorded(guard.record(), "pass");
     guard.setConstants("MaxAttempts = 2");
     assertRecorded(guard.record(), "pass");
+  });
+}
+
+const HIDDEN_CHANGES = {
+  "behind a nested comment that holds the old value": (maxAttempts) =>
+    `CONSTANTS\n  UseKey = TRUE\n  MaxAttempts = ${maxAttempts}\nCHECK_DEADLOCK TRUE\n(* (* *)\nCONSTANT MaxAttempts = 2\nCHECK_DEADLOCK *)\n`,
+  "after a line comment that ends in a lone carriage return": (maxAttempts) =>
+    `\\* bounds\rCONSTANTS\r  UseKey = TRUE\r  MaxAttempts = ${maxAttempts}\r`,
+  "under a CONSTANTS keyword that follows the value of the directive before it": (maxAttempts) =>
+    `CHECK_DEADLOCK\nTRUE CONSTANTS\n  UseKey = TRUE\n  MaxAttempts = ${maxAttempts}\n`,
+};
+for (const [place, constantsText] of Object.entries(HIDDEN_CHANGES)) {
+  test(`P-11.1 a constant changed ${place} is blocked`, () => {
+    const guard = makeGuard({ covered: false });
+    guard.writeConfigs(constantsText(2));
+    assertRecorded(guard.record(), "pass");
+    guard.writeConfigs(constantsText(1));
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" }));
   });
 }
 
@@ -353,6 +371,21 @@ test("P-11.3 an older attempt recorded with the end of a comment on its header k
   guard.setConstants("MaxAttempts = 2", 'Mode = "a *) b"');
   assertRecorded(guard.record(), "pass");
 });
+
+for (const [layout, bounds] of Object.entries({
+  "the end of a nested comment on its header": ["CONSTRAINT Old (* MaxAttempts = 9 *) *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"],
+  "the ends of two comments on its header": ["CONSTRAINT *) MaxAttempts = 9 *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"],
+  "lone carriage returns in its lines": ["CONSTANTS\r  \\* the bounds\r  MaxAttempts = 2\r  UseKey = TRUE"],
+})) {
+  test(`P-11.3 an older attempt recorded with ${layout} keeps its constants`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, { bounds });
+    guard.setConstants("MaxAttempts = 1");
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" }));
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
+  });
+}
 
 for (const [why, overrides] of [
   ["custom mode", { checker: { mode: "custom", jar_sha256: null, pinned: true } }],
