@@ -42,7 +42,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
-import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
+import { codeLineText, gitReportedPath, htmlBlockText, markdownLineText, parsePlanOracles, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -198,7 +198,7 @@ function stripListMarker(line) {
 // ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
 // One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
 // inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
-// the host; review F-015); only the oracle section's reader also gets indented code, to refuse a declaration in it.
+// the host; review F-015); only the oracle parser also gets the hidden lines, to refuse a declaration in them.
 // Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
@@ -215,7 +215,7 @@ const LONE_CR = "";
 const REF_DEFS = Symbol("references");
 const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
-const LINES_WITH_INDENTED_CODE = Symbol("linesWithIndentedCode");
+const ORACLE_LINES = Symbol("oracleLines");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
@@ -223,6 +223,7 @@ function markdownOf(lines) {
   const visible = [...src];
   const raw = [...src];
   const indentedCode = new Set();
+  const scannedForOracles = new Map();
   const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
@@ -234,12 +235,17 @@ function markdownOf(lines) {
   };
   let row = null; // a table cell's inline token has no map of its own: it lies on its row's line
   for (const t of tokens) {
-    if (t.type === "tr_open") row = t.map;
+    if (t.type === "tr_open") {
+      row = t.map;
+      scannedForOracles.set(row[0], "");
+    }
     if (HIDDEN_BLOCKS.has(t.type) && t.map) {
+      const blockText = t.type === "html_block" ? htmlBlockText(t.content.replaceAll(LONE_CR, "\r")) : [];
       for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
         visible[i] = "";
         raw[i] = "";
         if (t.type === "code_block") indentedCode.add(i);
+        scannedForOracles.set(i, t.type === "code_block" ? codeLineText(src[i]) : blockText[i - t.map[0]] ?? "");
       }
       continue;
     }
@@ -307,8 +313,12 @@ function markdownOf(lines) {
       }
     }
   }
-  const withIndentedCode = visible.map((line, i) => (indentedCode.has(i) ? src[i] : line));
-  return { tokens, visible, raw, withIndentedCode, references: env.references ?? {} };
+  const oracleLines = src.map((source, i) => ({
+    source,
+    read: indentedCode.has(i) ? source : visible[i],
+    scan: scannedForOracles.get(i) ?? markdownLineText(visible[i]),
+  }));
+  return { tokens, visible, raw, oracleLines, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -499,7 +509,7 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, raw, withIndentedCode, references } = markdownOf(lines);
+  const { tokens, visible, raw, oracleLines, references } = markdownOf(lines);
   const nameAt = (i) => tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase();
   const h2s = [];
   tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0) h2s.push(i); });
@@ -512,10 +522,11 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
-    Object.defineProperty(sec, LINES_WITH_INDENTED_CODE, { value: withIndentedCode.slice(from, to) });
+    Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
     out[nameAt(i)] = sec;
   });
   Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
+  Object.defineProperty(out, ORACLE_LINES, { value: oracleLines });
   Object.defineProperty(out, REF_DEFS, { value: references });
   return out;
 }
@@ -1453,11 +1464,9 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     problems.push(`reference oracles: ${oracleHeadings.length} headings start with "Reference oracles" (${oracleHeadings.map((h) => `"${h.line}"`).join(", ")}): keep one`);
   }
   const oracleSection = sectionByPrefix(secs, isOracleHeading);
-  const referenceOracles = [];
+  const { entries: referenceOracles, problems: oracleProblems } = parsePlanOracles(secs[ORACLE_LINES], oracleSection?.[ORACLE_LINES] ?? []);
+  problems.push(...oracleProblems);
   if (oracleSection) {
-    const parsedOracles = parseReferenceOracleSection(oracleSection[LINES_WITH_INDENTED_CODE].join("\n"));
-    referenceOracles.push(...parsedOracles.entries);
-    problems.push(...parsedOracles.problems);
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
     problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
   }
