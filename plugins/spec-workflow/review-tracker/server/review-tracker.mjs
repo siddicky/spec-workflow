@@ -1353,10 +1353,10 @@ function reviewDeploymentTarget(state) {
   return { ...state.runtime_baseline, key };
 }
 
-function readPlanFile(state) {
-  if (state.gate_for || !state.artifact_path) return null;
+function readPlanFile(state, file = state.artifact_path) {
+  if (state.gate_for || !file) return null;
   try {
-    const bytes = fs.readFileSync(state.artifact_path);
+    const bytes = fs.readFileSync(file);
     return { text: bytes.toString("utf8"), sha256: crypto.createHash("sha256").update(bytes).digest("hex") };
   } catch {}
   return null;
@@ -1369,6 +1369,10 @@ function parsePlan(text) {
 
 function gatedPlan(state, file = readPlanFile(state)) {
   return file && file.sha256 === gatedSnapshot(state) ? parsePlan(file.text) : null;
+}
+
+function storedGatedPlan(state) {
+  return gatedPlan(state, readPlanFile(state, snapshotCopy(state.base_dir, gatedSnapshot(state))));
 }
 
 const isDeployedPlanReview = (state) => Boolean(state.runtime) && !state.gate_for && (state.skeleton_stage ?? "ralplan") === "ralplan";
@@ -1564,16 +1568,16 @@ function reviewRuntimeStatus(state, defects) {
     // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
     if (d.disposition === "ADOPTED" && d.accepted_by_operator)
       return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
+    if (d.disposition === "ADOPTED" && d.fix_attestation?.plan_citation) {
+      if (!isDeployedPlanReview(state) || !memoizedGatedPlan(state, planMemo))
+        return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
+      return d.fix_attestation.stance === "FIXED" ? result("plan_citation", null) : result("blocked", null, `fix attested ${d.fix_attestation.stance}`);
+    }
     if (f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
       if (!d.must_fix && runtimeStore.evidence(state.run_id, f.runtime_disposition)?.outcome === "verified") return result("verified", f.runtime_disposition);
       return result("pending", f.runtime_disposition, "awaiting fix verification");
-    }
-    if (d.disposition === "ADOPTED" && d.fix_attestation.plan_citation) {
-      if (!isDeployedPlanReview(state) || !memoizedGatedPlan(state, planMemo))
-        return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
-      return d.fix_attestation.stance === "FIXED" ? result("plan_citation", null) : result("blocked", null, `fix attested ${d.fix_attestation.stance}`);
     }
     try {
       if (!runtimeStore.evidence(state.run_id, f.runtime_disposition))
@@ -2798,12 +2802,12 @@ function renderAuxPrompt(state, kind, findings, planFile) {
 }
 
 function assignedPlanFacts(state, planFile, findings) {
-  const pins = parsePlan(planFile.text)?.pins ?? new Set();
+  const gated = gatedPlan(state, planFile) ?? storedGatedPlan(state);
   return {
     snapshot: planFile.sha256,
     plan_path: state.artifact_path,
     plan_line_count: planLines(planFile.text).length,
-    pinned_finding_ids: findings.filter((f) => pins.has(f.runtime_obligation)).map((f) => f.id),
+    pinned_finding_ids: findings.filter((f) => gated?.pins.has(f.runtime_obligation)).map((f) => f.id),
   };
 }
 
@@ -3124,7 +3128,20 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
   const pinned = Boolean(plan?.pins.has(f.runtime_obligation));
   const rejectsPinnedFix = pinned && att.stance !== "FIXED";
   const takesPlanLine = Boolean(plan) && !pinned && d.disposition === "ADOPTED" && isDeployedPlanReview(state);
-  if (isFix && state.review_contract_version === 1 && !((rejectsPinnedFix || takesPlanLine) && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
+  const task = isFix && isDeployedPlanReview(state) ? recordedTask ?? latestAttestTask(state, laneName, f.id) : undefined;
+  const assignedPath = task?.snapshot ? task.plan_path : undefined;
+  const planPaths = assignedPath && !pinned ? [state.artifact_path, assignedPath] : [state.artifact_path];
+  const lineCount = plan ? planLines(plan.text).length : 0;
+  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, planPaths, lineCount);
+  const citesAssignedLine = Boolean(assignedPath) && citesPlanLine(att.evidence, [assignedPath], task.plan_line_count);
+  const citesReceipt = /\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? "");
+  const planCitation = takesPlanLine && citesLine;
+  const restsOnPlan = citesLine || citesAssignedLine;
+  const gated = gatedSnapshot(state);
+  const keepsLivePin = Boolean(task) && (plan ?? storedGatedPlan(state))?.pins.has(f.runtime_obligation) && assignedOnLivePin(state, f, task);
+  const assignedOnOtherRevision = Boolean(task?.snapshot && gated) && task.snapshot !== gated && !keepsLivePin;
+  const answersOtherRevision = assignedOnOtherRevision && (pinned || restsOnPlan);
+  if (isFix && state.review_contract_version === 1 && !((rejectsPinnedFix || takesPlanLine || answersOtherRevision) && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
   if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
@@ -3135,25 +3152,13 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
   // receipt id must still validate: a wrong or stale E- id is an error, not a downgrade.
   const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
     Orb.runtimeAssertion(att.evidence) === undefined;
-  const task = isFix && isDeployedPlanReview(state) ? recordedTask ?? latestAttestTask(state, laneName, f.id) : undefined;
-  const assignedPath = task?.snapshot ? task.plan_path : undefined;
-  const planPaths = assignedPath && !pinned ? [state.artifact_path, assignedPath] : [state.artifact_path];
-  const lineCount = plan ? planLines(plan.text).length : 0;
-  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, planPaths, lineCount);
-  const citesAssignedLine = Boolean(assignedPath) && citesPlanLine(att.evidence, [assignedPath], task.plan_line_count);
-  const citesReceipt = /\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? "");
-  const planCitation = takesPlanLine && citesLine;
-  const restsOnPlan = citesLine || citesAssignedLine || Boolean(recordedTask && !citesReceipt);
-  const gated = gatedSnapshot(state);
-  const keepsLivePin = Boolean(task) && (plan ? pinned : Boolean(f.runtime_obligation)) && assignedOnLivePin(state, f, task);
-  const assignedOnOtherRevision = Boolean(task?.snapshot) && task.snapshot !== gated && !keepsLivePin;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
+    if (takesPlanLine && !restsOnPlan && !citesReceipt)
+      throw new ToolError(`${f.id}: ${att.stance} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
     if (takesPlanLine && !recordedTask && restsOnPlan && att.snapshot === undefined)
       throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
-    if (assignedOnOtherRevision && restsOnPlan)
+    if (answersOtherRevision)
       throw new ToolError(`${f.id}: this answer was written about plan revision ${task.snapshot.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
-    if (takesPlanLine && !citesLine && !citesReceipt)
-      throw new ToolError(`${f.id}: ${att.stance} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
     if (att.snapshot !== undefined && att.snapshot !== gated) throw new ToolError("attestation snapshot is stale");
     if (rejectsPinnedFix && !citesLine)
       throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);

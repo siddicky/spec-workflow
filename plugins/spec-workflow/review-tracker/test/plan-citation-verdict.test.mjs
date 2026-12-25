@@ -574,3 +574,112 @@ for (const stance of STANCES) {
     await assertNoVerdict(run_id, id);
   });
 }
+
+const TOOLS = ["record_result", "attest"];
+
+async function refusalsThrough(tool, run_id, task, verdicts, params) {
+  if (tool === "record_result") {
+    const { applied, rejected } = await R.recordAttest(run_id, task, verdicts);
+    assert.deepEqual(applied, []);
+    return rejected;
+  }
+  const messages = [];
+  for (const [id, stance, evidence] of verdicts) messages.push(await refused(R.attest(run_id, id, stance, evidence, params)));
+  return messages;
+}
+
+const verdictsOf = (ids, evidence) => STANCES.map((stance, i) => [ids[i], stance, evidence]);
+
+for (const tool of TOOLS) {
+  test(`P-1.${tool === "attest" ? 13 : 2} ${tool} refuses the old answer when only an unrecorded draft held the pin at assignment`, async () => {
+    const { run_id, plan } = await R.startReview(`draft-pin-${tool}`);
+    const ids = await R.pinnedFindings(run_id, 3);
+    await R.recordRevision(run_id, plan, UNPINNED);
+    const draft = reviewPlan({ body: "GET / answers with a response body." });
+    write(plan, draft);
+    const task = await R.assignAttest(run_id, ids);
+    await R.recordRevision(run_id, plan, PINNED_EDIT);
+    const messages = await refusalsThrough(tool, run_id, task, verdictsOf(ids, "plan:3 specifies a response body"), { snapshot: sha256(PINNED_EDIT) });
+    assert.deepEqual(messages, ids.map((id) => staleAnswer(id, draft, PINNED_EDIT)));
+    for (const id of ids) await assertNoVerdict(run_id, id);
+  });
+
+  for (const review_contract_version of [0, 1]) {
+    test(`P-1.${tool === "attest" ? 13 : 2} ${tool} refuses an old answer with no plan line on a newly bound finding under review contract ${review_contract_version}`, async () => {
+      const { run_id, plan } = await R.startReview(`uncited-bound-${tool}-${review_contract_version}`, { text: UNPINNED, review_contract_version });
+      const ids = await R.receiptFindings(run_id, 3);
+      const answers = [undefined, "P-1.1 names the response", `${UNKNOWN_RECEIPT} prints a body`];
+      const tasks = [];
+      for (const evidence of answers) tasks.push([evidence, await R.assignAttest(run_id, ids)]);
+      await R.recordRevision(run_id, plan, PINNED_EDIT);
+      await bindToPin(run_id, ids);
+      for (const [evidence, task] of tasks) {
+        const messages = await refusalsThrough(tool, run_id, task, verdictsOf(ids, evidence));
+        assert.deepEqual(messages, ids.map((id) => staleAnswer(id, UNPINNED, PINNED_EDIT)), String(evidence));
+      }
+      for (const id of ids) await assertNoVerdict(run_id, id);
+    });
+
+    test(`P-1.3 ${tool} asks for a citation when an old answer cites neither revision under review contract ${review_contract_version}`, async () => {
+      const { run_id, plan } = await R.startReview(`uncited-old-${tool}-${review_contract_version}`, { review_contract_version });
+      const ids = await R.receiptFindings(run_id, 3);
+      const answers = [undefined, "the body is there", "plan:0", `plan:${N + 1}`, "other.md:3"];
+      const tasks = [];
+      for (const evidence of answers) tasks.push([evidence, await R.assignAttest(run_id, ids)]);
+      await R.recordRevision(run_id, plan, PINNED_EDIT);
+      assert.equal(lineCount(PINNED_EDIT), N);
+      for (const [evidence, task] of tasks) {
+        const messages = await refusalsThrough(tool, run_id, task, verdictsOf(ids, evidence));
+        assert.deepEqual(messages, STANCES.map((stance, i) =>
+          `${ids[i]}: ${stance} needs a citation of the plan as it stands now: ${WRITE_LINE}. No receipt is needed.`), String(evidence));
+      }
+      for (const id of ids) await assertNoVerdict(run_id, id);
+    });
+  }
+
+  test(`P-1.8 ${tool} refuses a plan line with the receipt message while the cycle has no gated revision`, async () => {
+    const { run_id, plan } = await R.startReview(`ungated-${tool}`);
+    await R.call("next_cycle", { run_id });
+    const ids = await R.receiptFindings(run_id, 3);
+    write(plan, PINNED_EDIT);
+    const task = await R.assignAttest(run_id, ids);
+    const messages = await refusalsThrough(tool, run_id, task, verdictsOf(ids, "plan:3 names the body"));
+    assert.equal(messages.length, ids.length);
+    for (const [i, message] of messages.entries()) {
+      assert.ok(message.startsWith(ids[i]), message);
+      assert.match(message, /OrbStack evidence/);
+    }
+    for (const id of ids) await assertNoVerdict(run_id, id);
+  });
+
+  test(`P-1.10 ${tool} keeps the live-pin rules when the file held an unrecorded draft without the pin at assignment`, async () => {
+    const { run_id, plan } = await R.startReview(`draft-unpinned-${tool}`);
+    const ids = await R.pinnedFindings(run_id, 3);
+    write(plan, UNPINNED);
+    const task = await R.assignAttest(run_id, ids);
+    await R.recordRevision(run_id, plan, PINNED_EDIT);
+    const verdicts = [[ids[0], "FIXED", "P-1.1 names the response"], [ids[1], "PARTIAL", "plan:3 names half of it"], [ids[2], "NOT-FIXED", "plan:3 names no body"]];
+    if (tool === "record_result") assert.deepEqual((await R.recordAttest(run_id, task, verdicts)).rejected, []);
+    else for (const [id, stance, evidence] of verdicts) await R.attest(run_id, id, stance, evidence);
+    for (const [id, stance] of verdicts)
+      assert.deepEqual((await R.attestationsOf(run_id, id)).map((a) => [a.stance, "plan_citation" in a]), [[stance, false]]);
+  });
+}
+
+test("P-1.11 a standing verdict by plan line keeps its runtime status when a revision restores the pin", async () => {
+  const withoutPin = reviewPlan({ extra: NOTES });
+  const { run_id, plan } = await R.startReview("restored-pin", { text: NOTED });
+  const ids = await R.pinnedFindings(run_id, 4);
+  await R.recordRevision(run_id, plan, withoutPin);
+  for (const [i, stance] of STANCES.entries())
+    await R.attest(run_id, ids[i], stance, `plan:${lineOf(withoutPin, CITED)}`, { snapshot: sha256(withoutPin) });
+  const gate = await R.recordRevision(run_id, plan, UNRELATED_EDIT);
+  assert.deepEqual(ids.slice(0, 3).map((id) => runtimeClaim(gate, id)), [
+    { claim: ids[0], status: "plan_citation", evidence_id: null },
+    { claim: ids[1], status: "blocked", evidence_id: null, reason: "fix attested PARTIAL" },
+    { claim: ids[2], status: "blocked", evidence_id: null, reason: "fix attested NOT-FIXED" },
+  ]);
+  assert.deepEqual(ids.slice(0, 3).map((id) => heldOn(gate, id)), [false, true, true]);
+  await R.attest(run_id, ids[3], "FIXED", "P-1.1 names the response");
+  assert.deepEqual(runtimeClaim(await gateOf(run_id), ids[3]), { claim: ids[3], status: "pending", evidence_id: null, build_obligation: "P-1.1" });
+});
