@@ -1,6 +1,6 @@
 # Known issues: stage 6 tracker fixes
 
-Shipped with the plan for `.claude/specs/rattle-s6-tracker-fixes.md`. Review runs `r-3c00054a-6651-4ca7-80a3-3148ba4b392c` and `r-607066a3-9836-4063-b947-975a775a107f`. KI-1, KI-2, KI-3, KI-6, KI-17, KI-18, KI-20, KI-21, KI-24, KI-28, KI-29, KI-30, KI-32, KI-36 and KI-38 can let something pass; KI-4, KI-5, KI-8 to KI-10, KI-14, KI-16, KI-19, KI-22, KI-23, KI-26, KI-27, KI-31, KI-33, KI-35, KI-37 and KI-39 to KI-42 are only too strict, give the wrong message or ask twice; KI-13 and KI-15 were fixed during the build; KI-11, KI-12, KI-25 and KI-34 are missing tests; KI-7 runs a check nobody asked for.
+Shipped with the plan for `.claude/specs/rattle-s6-tracker-fixes.md`. Review runs `r-3c00054a-6651-4ca7-80a3-3148ba4b392c` and `r-607066a3-9836-4063-b947-975a775a107f`. KI-1, KI-2, KI-3, KI-6, KI-17, KI-18, KI-20, KI-21, KI-24, KI-28, KI-29, KI-30, KI-32, KI-36 and KI-38 can let something pass; KI-4, KI-5, KI-8 to KI-10, KI-14, KI-16, KI-19, KI-22, KI-23, KI-26, KI-27, KI-31, KI-33, KI-35, KI-37 and KI-39 to KI-42 are only too strict, give the wrong message or ask twice; KI-13 and KI-15 were fixed during the build; KI-11, KI-12, KI-25 and KI-34 are missing tests; KI-7 runs a check nobody asked for. The build's plan hold PH-1 on step 1 has four parts: the live-pin status and the pin read from a draft were fixed in a later round, and the two refusal messages are KI-9 and KI-10.
 
 | KI | From | Trigger | Signal in production | Fix if it happens | Status |
 |---|---|---|---|---|---|
