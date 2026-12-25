@@ -93,6 +93,7 @@ function makeBuild({ workspace = null } = {}) {
         property: { sha256: "0".repeat(64), sentence: "One charge.", rules: [{ name: "AtMostOneCharge", definition: "AtMostOneCharge == charges <= 1" }] },
         rule_text: ["AtMostOneCharge: AtMostOneCharge == charges <= 1"],
         bounds: ["CONSTANTS", "UseKey = TRUE", "MaxAttempts = 2"],
+        bounds_without_comments: true,
         ...overrides,
       };
       fs.writeFileSync(path.join(dir, "result.json"), raw ?? JSON.stringify(result));
@@ -220,6 +221,18 @@ test("P-14.2 a pass from a custom or an unpinned checker is not checked", () => 
   const build = makeBuild();
   for (const checker of [CUSTOM, { ...PINNED, mode: "custom" }, { ...PINNED, pinned: false }]) {
     assert.equal(build.entryFor({ checker }), "- KI-2: not checked: blocked (unpinned checker)");
+  }
+});
+
+test("P-14.2 a pass without the mark of this release's recordings is not checked", () => {
+  const build = makeBuild();
+  const recordedBefore = "- KI-2: not checked: recorded before this release; record it again";
+  for (const mark of [undefined, false, "true"]) {
+    const attempt = { bounds_without_comments: mark };
+    assert.equal(build.entryFor(attempt), recordedBefore);
+    assert.equal(build.entryFor({ ...attempt, head: UNKNOWN_COMMIT }), recordedBefore);
+    assert.equal(build.entryFor({ ...attempt, checker: CUSTOM }), "- KI-2: not checked: blocked (unpinned checker)");
+    assert.equal(build.entryFor({ ...attempt, bounds: [] }), "- KI-2: not checked: the attempt cannot be read");
   }
 });
 
