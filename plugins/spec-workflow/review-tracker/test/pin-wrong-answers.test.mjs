@@ -1,0 +1,183 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { setupTestEnv, cleanChildEnv, initGitRepo, PLUGIN_ROOT, TRACKER_ROOT } from "./helpers/env.mjs";
+import { createNewRulesBuild, makeRepo, planText, runtimeFor } from "./helpers/realign.mjs";
+
+const env = setupTestEnv("rt-pin-wrong-");
+after(env.cleanup);
+
+const { tools } = await import("../server/review-tracker.mjs");
+const { parsePlan } = await import("../server/impl.mjs");
+const { pinLines } = await import("../server/contract.mjs");
+
+const CONTRACT_CHECK = path.join(TRACKER_ROOT, "bin", "contract-check.mjs");
+const PREVIEW_PLAN = path.join(PLUGIN_ROOT, "skills", "spec-flow", "scripts", "preview_plan.mjs");
+const NODE_CHECK = "[behavioral_test] [new] `node --test a.test.mjs`";
+
+const SPEC = `# Spec
+
+## Acceptance criteria
+
+**AC-1. It returns 4.**
+\`\`\`contract
+ac: AC-1
+ensures:
+  E1: "it returns 4"
+\`\`\`
+`;
+
+const planWith = (pins, { check = NODE_CHECK, steps = "1", extra = "" } = {}) => `# Plan
+> Status: APPROVED by user on 2026-12-24
+
+## Steps
+
+1. **Return 4.** Files: \`a.mjs\`, \`a.test.mjs\`.
+   Depends on: none
+2. **Use it.** Files: \`b.mjs\`.
+   Depends on: none
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | ${steps} | ${check} |
+
+## Pins
+
+${pins}
+${extra}`;
+
+const parse = (plan) => parsePlan(plan, process.env.PATH, env.root);
+
+function contractCheck(plan) {
+  const spec = path.join(env.root, "s.md");
+  const file = path.join(env.root, "s.plan.md");
+  fs.writeFileSync(spec, SPEC);
+  fs.writeFileSync(file, plan);
+  const ran = spawnSync(process.execPath, [CONTRACT_CHECK, spec, file], { encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(ran.stderr, "");
+  return { status: ran.status, ...JSON.parse(ran.stdout) };
+}
+
+const PIN = "- P-1.1 [AC-1.E1] returns 4";
+const WRONG = "  Wrong answer: returns 5";
+const NO_TWIN = "  no twin: absence, nothing runs";
+
+test("P-1.1 a wrong answer and a no-twin reason are fields of the pin, not part of its behaviour", () => {
+  const cases = [
+    ["indented line", WRONG, { wrong_answer: "returns 5" }],
+    ["nested bullet", "  - Wrong answer: returns 5", { wrong_answer: "returns 5" }],
+    ["emphasis and lower case", "  **wrong answer:** returns 5", { wrong_answer: "returns 5" }],
+    ["emphasis before the colon, in a bullet", "  * _Wrong Answer_: returns 5", { wrong_answer: "returns 5" }],
+    ["emphasis around the whole line", "  **Wrong answer: returns 5**", { wrong_answer: "returns 5" }],
+    ["code in the text", "  Wrong answer: `5`", { wrong_answer: "`5`" }],
+    ["continued", "  Wrong answer: returns 5\n  for the same input", { wrong_answer: "returns 5 for the same input" }],
+    ["text on the next line only", "  Wrong answer:\n    returns 5", { wrong_answer: "returns 5" }],
+    ["after a blank line", "\n  Wrong answer: returns 5", { wrong_answer: "returns 5" }],
+    ["after another nested bullet", "  - see the spec\n  - Wrong answer: returns 5", { wrong_answer: "returns 5" }],
+    ["no twin", NO_TWIN, { no_twin: "absence, nothing runs" }],
+    ["no twin, emphasised bullet", "  - **No twin:** absence, nothing runs", { no_twin: "absence, nothing runs" }],
+  ];
+  for (const [label, lines, fields] of cases) {
+    const plan = planWith(`- P-1.1 [AC-3.E1] returns 4\n${lines}\n- P-1.2 returns 6\n${NO_TWIN}`);
+    const expected = [
+      { id: "P-1.1", text: "[AC-3.E1] returns 4", ...fields },
+      { id: "P-1.2", text: "returns 6", no_twin: "absence, nothing runs" },
+    ];
+    const parsed = parse(plan);
+    assert.deepEqual(parsed.acs[0].pins, expected, `parsePlan: ${label}`);
+    assert.deepEqual(pinLines(plan), expected, `pinLines: ${label}`);
+    assert.deepEqual(parsed.twin_problems, [], label);
+  }
+});
+
+test("P-1.1 behaviour text that continues before the line stays in the pin", () => {
+  const plan = planWith(`${PIN}\n  for every input\n${WRONG}`);
+  for (const pin of [parse(plan).acs[0].pins[0], pinLines(plan)[0]]) {
+    assert.deepEqual(pin, { id: "P-1.1", text: "[AC-1.E1] returns 4 for every input", wrong_answer: "returns 5" });
+  }
+});
+
+test("P-1.1 a line that is not indented under the pin does not belong to it", () => {
+  const plan = planWith(`${PIN}\n\nWrong answer: returns 5`);
+  for (const pin of [parse(plan).acs[0].pins[0], pinLines(plan)[0]]) assert.deepEqual(pin, { id: "P-1.1", text: "[AC-1.E1] returns 4" });
+  assert.equal(parse(plan).twin_problems.length, 1);
+});
+
+test("P-1.2 contract-check refuses a plan with a pin that has no usable wrong answer or reason, and names the pin", () => {
+  const refused = [
+    ["no line", PIN],
+    ["empty wrong answer", `${PIN}\n  Wrong answer:`],
+    ["empty emphasised wrong answer", `${PIN}\n  **Wrong answer:**`],
+    ["empty no twin", `${PIN}\n  no twin:`],
+    ["both kinds", `${PIN}\n${WRONG}\n${NO_TWIN}`],
+    ["two wrong answers", `${PIN}\n${WRONG}\n  Wrong answer: returns 6`],
+    ["static assertion", `${PIN}\n${WRONG}`, { check: "[static_assertion] [new] `node --test a.test.mjs`" }],
+    ["a runner with no report", `${PIN}\n${WRONG}`, { check: "[behavioral_test] [new] `go test ./...`" }],
+  ];
+  for (const [label, pins, options] of refused) {
+    const plan = planWith(`${pins}\n- P-1.2 returns 6\n${NO_TWIN}`, options);
+    const result = contractCheck(plan);
+    assert.equal(result.status, 1, label);
+    assert.equal(result.ok, false, label);
+    assert.equal(result.twin_problems.length, 1, label);
+    assert.match(result.twin_problems[0], /^P-1\.1\b/, label);
+    assert.deepEqual(parse(plan).twin_problems, result.twin_problems, label);
+  }
+});
+
+test("P-1.2 contract-check accepts one valid line per pin, whether or not the check's program is installed", () => {
+  const accepted = [
+    ["wrong answer", WRONG, NODE_CHECK],
+    ["encore", WRONG, "[behavioral_test] [new] `encore test a.test.ts`"],
+    ["artisan", WRONG, "[behavioral_test] [new] `php artisan test --filter Example`"],
+    ["a file named before the command", WRONG, "[behavioral_test] [new] `a.test.mjs`: `node --test a.test.mjs`"],
+    ["no twin on a static assertion", NO_TWIN, "[static_assertion] [new] `test -f a.mjs`"],
+    ["no twin on a runner with no report", NO_TWIN, "[behavioral_test] [new] `go test ./...`"],
+  ];
+  for (const [label, line, check] of accepted) {
+    const result = contractCheck(planWith(`${PIN}\n${line}`, { check }));
+    assert.deepEqual(result.twin_problems, [], label);
+    assert.equal(result.ok, true, label);
+    assert.equal(result.status, 0, label);
+  }
+});
+
+test("P-1.2 a wrong answer needs a check that can fail only when one step delivers the criterion", () => {
+  const plan = planWith(`${PIN}\n${WRONG}`, { steps: "1, 2", check: "[static_assertion] [new] `test -f a.mjs`" });
+  assert.deepEqual(contractCheck(plan).twin_problems, []);
+});
+
+test("P-1.2 a wrong answer on a pin whose check is a reference oracle's harness is refused", () => {
+  const options = {
+    check: "[behavioral_test] [new] `node ref/harness.test.mjs`",
+    extra: "\n## Reference oracles\n\n- AC-1: reference step 2; files `ref/impl.mjs`, `ref/harness.test.mjs`; corpus `ref/corpus/`; interface `f(x)`\n",
+  };
+  assert.match(contractCheck(planWith(`${PIN}\n${WRONG}`, options)).twin_problems.join("\n"), /^P-1\.1\b.*oracle/);
+  assert.deepEqual(contractCheck(planWith(`${PIN}\n${NO_TWIN}`, options)).twin_problems, []);
+});
+
+test("P-1.3 a build starts from an approved plan whose pins have no such lines, and the preview only warns", async () => {
+  const opts = { steps: 1, extra: "\n## Pins\n\n- P-1.1 The file exists.\n" };
+  const repo = makeRepo(env.root, "old-plan-repo", { stateDir: env.stateDir });
+  const plan = path.join(env.root, "old.plan.md");
+  fs.writeFileSync(plan, planText(opts));
+
+  const parsed = parsePlan(planText(opts), process.env.PATH, repo);
+  assert.deepEqual(parsed.problems, []);
+  assert.equal(parsed.twin_problems.length, 1);
+
+  const run = await createNewRulesBuild(tools, env.root, { name: "old", repo, plan, plan_opts: opts, runtime: runtimeFor(["AC-1", "P-1.1"]) });
+  assert.equal(run.resumed, false);
+  assert.equal(run.preflight.ready, true);
+
+  const { dir } = initGitRepo(path.join(env.root, "preview"));
+  const ran = spawnSync(process.execPath, [PREVIEW_PLAN, plan, dir], { encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(ran.status, 0, ran.stderr);
+  const preview = JSON.parse(ran.stdout);
+  assert.deepEqual(preview.problems, []);
+  assert.ok(preview.warnings.some((warning) => warning.includes(parsed.twin_problems[0])), preview.warnings.join("\n"));
+});

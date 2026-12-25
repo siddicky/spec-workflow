@@ -24,6 +24,9 @@ const PIN_ID_RE = /^P-(\d+)\.(\d+)$/;
 const PIN_PROPERTY_RE = /^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i;
 const PIN_COVERS_RE = /^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i;
 const PIN_NO_TEST_RE = /^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i;
+const TWIN_LINE_RE = /^\s*([*_`]*)\s*(wrong|no)\s+(answer|twin)\s*([*_`]*)\s*:\s*([^\n]*)$/i;
+const TWIN_FIELDS = { "wrong answer": "wrong_answer", "no twin": "no_twin" };
+const TWIN_LINES = Symbol("twinLines");
 const IN_TRACE_TABLE = Symbol("inTraceTable");
 const UNMAPPED_DISPOSITION = "block: approved postcondition not discharged";
 
@@ -428,6 +431,62 @@ function parseTraceTableAcNums(lines) {
   return nums;
 }
 
+function parseTwinLine(line) {
+  const m = TWIN_LINE_RE.exec(stripListMarker(line));
+  const kind = m && `${m[2]} ${m[3]}`.toLowerCase();
+  if (!kind || !Object.hasOwn(TWIN_FIELDS, kind)) return null;
+  return { kind, unclosedEmphasis: m[4] ? "" : m[1], text: m[5].trim() };
+}
+
+function twinLineText({ unclosedEmphasis, text }) {
+  if (!unclosedEmphasis) return text;
+  const closing = [...unclosedEmphasis].reverse().join("");
+  if (text.startsWith(closing)) return text.slice(closing.length).trim();
+  return text.endsWith(closing) ? text.slice(0, -closing.length).trim() : text;
+}
+
+/**
+ * Reads the `Wrong answer: <text>` and `no twin: <reason>` lines indented under a pin, for every reader of "## Pins".
+ * `under(pin)` names the pin the next lines belong to (null: none). `take(line)` returns true when the line is such a line
+ * or continues one, so it is no part of the pin's behaviour, and keeps the pin's `wrong_answer` and `no_twin` up to date.
+ */
+export function pinTwinReader() {
+  let pin = null;
+  let open = null;
+  return {
+    under(next) {
+      pin = next;
+      open = null;
+      if (pin) Object.defineProperty(pin, TWIN_LINES, { value: [], enumerable: false });
+    },
+    take(line) {
+      if (!pin) return false;
+      if (!/^\s+\S/.test(line)) {
+        open = null;
+        if (line.trim()) pin = null;
+        return false;
+      }
+      const started = parseTwinLine(line);
+      if (started) pin[TWIN_LINES].push((open = started));
+      else if (open) open.text = `${open.text} ${stripListMarker(line).trim()}`.trim();
+      else return false;
+      const text = pin[TWIN_LINES].filter(({ kind }) => kind === open.kind).map(twinLineText).find(Boolean);
+      if (text) pin[TWIN_FIELDS[open.kind]] = text;
+      return true;
+    },
+  };
+}
+
+/** What is wrong with the twin lines of a pin read with `pinTwinReader`, or null when it has exactly one that says something. */
+export function twinLineProblem(pin) {
+  const lines = pin[TWIN_LINES];
+  if (!lines.length) return `${pin.id}: has no "Wrong answer: <what a wrong implementation gives for the same case>" line and no "no twin: <reason>" line`;
+  if (new Set(lines.map(({ kind }) => kind)).size > 1) return `${pin.id}: has both a "Wrong answer:" and a "no twin:" line; keep one`;
+  const label = lines[0].kind === "no twin" ? "no twin:" : "Wrong answer:";
+  if (lines.length > 1) return `${pin.id}: has ${lines.length} "${label}" lines; keep one`;
+  return twinLineText(lines[0]) ? null : `${pin.id}: its "${label}" line is empty`;
+}
+
 export function pinLines(planText) {
   const lines = String(planText ?? "").split(LINE_END_RE);
   const { tokens, visible } = parseMarkdown(lines);
@@ -437,11 +496,13 @@ export function pinLines(planText) {
   const traceNums = parseTraceTableAcNums(sectionMatching(secs, (k) => k.includes("ac trace")));
 
   const pins = [];
+  const twins = pinTwinReader();
   let last = null;
   for (const line of pinSection) {
     const pm = stripListMarker(line).match(PIN_LINE_RE);
     if (pm) {
       last = null;
+      twins.under(null);
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
       const im = id.match(PIN_ID_RE);
       const text = pm[2].replace(/^[*_`\s]+/, "").trim();
@@ -454,13 +515,16 @@ export function pinLines(planText) {
         enumerable: false,
       });
       pins.push((last = entry));
+      twins.under(entry);
       continue;
     }
     if (last && PIN_COVERS_RE.test(line)) continue;
     if (PIN_NO_TEST_RE.test(stripListMarker(line))) {
       last = null;
+      twins.under(null);
       continue;
     }
+    if (twins.take(line)) continue;
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) {
       last.text += ` ${line.trim()}`;
     } else {

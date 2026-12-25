@@ -39,10 +39,11 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinTwinReader, twinLineProblem, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
+import { twinRunner } from "./test-reports.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -997,10 +998,13 @@ const NO_TEST_KINDS = ["refactor", "absence", "docs"];
 // files that define success are bound by digest under "## Property files"; the model body is listed `unbound`.
 export const PROPERTY_KINDS = ["model"];
 const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
+const isPinsHeading = (name) => /^pins\b/.test(name);
+const isOracleHeading = (name) => name.startsWith("reference oracles");
 function parsePins(lines) {
   const pins = [];
   const noTest = [];
   const warnings = [];
+  const twins = pinTwinReader();
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
@@ -1024,6 +1028,7 @@ function parsePins(lines) {
       else if (!text) warnings.push(`pins: ${id} states no behaviour; ignored`);
       else if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
       else pins.push((last = { id, n: Number(im[1]), text, ...(property ? { property } : {}) }));
+      twins.under(last);
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
@@ -1038,6 +1043,7 @@ function parsePins(lines) {
     const nm = stripListMarker(line).match(/^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
+      twins.under(null);
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
       const kind = km?.[1].toLowerCase() ?? null;
       const ac = `AC-${acNum(nm[1])}`;
@@ -1046,10 +1052,49 @@ function parsePins(lines) {
       else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
       continue;
     }
+    if (twins.take(line)) continue;
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
   return { pins, noTest, warnings, marked };
+}
+
+const checkKindOf = (cell) => ["behavioral_test", "regression_check", "static_assertion"].find((kind) => cell.includes(`[${kind}]`));
+
+const isScriptPath = (span) => /^\.{0,2}\/|\.sh$/.test(span);
+const readsAsCommandLine = (span) => /\s/.test(span) || isScriptPath(span) || twinRunner(span) !== null;
+function writtenCheck(cell) {
+  const spans = spansOf(cell).filter((span) => !isTrivial(span) && !span.startsWith("-"));
+  return spans.find(readsAsCommandLine) ?? spans[0] ?? null;
+}
+
+function noFailingTestReason(cell, isOracle) {
+  if (checkKindOf(cell) === "static_assertion") return "is a [static_assertion]";
+  if (isOracle) return "is a reference oracle's harness";
+  const cmd = writtenCheck(cell);
+  if (!cmd) return "names no command";
+  return twinRunner(cmd) ? null : `\`${cmd}\` has no test report that names its tests`;
+}
+
+function twinProblemsOf(pins, rows, oracles) {
+  const oracleAcs = new Set(oracles.map(({ ac }) => acNum(ac)));
+  return pins.flatMap((pin) => {
+    const lineProblem = twinLineProblem(pin);
+    if (lineProblem) return [lineProblem];
+    const row = pin.wrong_answer && rows.find(({ ac }) => acNum(ac) === pin.n);
+    if (!row || parseStepRefs(row.delivering).length !== 1) return [];
+    const reason = noFailingTestReason(row.verified, oracleAcs.has(pin.n));
+    return reason ? [`${pin.id}: the check of ${row.ac} ${reason}, so it cannot show a failing test for a wrong answer; write "no twin: <reason>" instead`] : [];
+  });
+}
+
+/** The `twin_problems` of `parsePlan`, for a caller that has neither the plan's repo nor a PATH. */
+export function planTwinProblems(text) {
+  const secs = sections(text);
+  const { pins } = parsePins(sectionByPrefix(secs, isPinsHeading) ?? []);
+  const rows = parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []);
+  const oracles = parsePlanOracles(secs[ORACLE_LINES], sectionByPrefix(secs, isOracleHeading)?.[ORACLE_LINES] ?? []).entries;
+  return twinProblemsOf(pins, rows, oracles);
 }
 
 // "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
@@ -1122,7 +1167,7 @@ export const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export function planRuntimePins(text) {
   const secs = sections(text);
   const ids = new Set(parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []).map((row) => acNum(row.ac)));
-  return parsePins(sectionByPrefix(secs, (key) => /^pins\b/.test(key)) ?? []).pins.filter((pin) => ids.has(pin.n));
+  return parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((pin) => ids.has(pin.n));
 }
 
 export function planRepos(text) {
@@ -1303,7 +1348,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // property pins: the files each one binds (or lists unbound), parsed before the checks so a bound runner resolves
   const propFiles = parsePropertyFiles(sectionByPrefix(secs, (k) => /^property files\b/.test(k)));
   problems.push(...propFiles.problems);
-  const propertyIds = new Set(parsePins(sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? []).pins.filter((p) => p.property).map((p) => p.id));
+  const propertyIds = new Set(parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((p) => p.property).map((p) => p.id));
   const boundPaths = new Set([...propFiles.byPin].filter(([id]) => propertyIds.has(id)).flatMap(([, fs]) => fs).filter((f) => f.sha256).map((f) => f.path));
   for (const file of boundPaths) {
     const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
@@ -1344,7 +1389,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       check: check
         ? {
             cmd: withRepo(aliases && home, check),
-            check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined,
+            check_kind: checkKindOf(r.verified),
             behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined,
             ...(witnessPolarity !== undefined ? { witness_polarity: witnessPolarity } : {}),
           }
@@ -1387,7 +1432,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
   // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
-  const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k));
+  const pinLines = sectionByPrefix(secs, isPinsHeading);
   const parsedPins = parsePins(pinLines ?? []);
   warnings.push(...parsedPins.warnings);
   const pins = [];
@@ -1404,8 +1449,9 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       if (!p.property.covers.length) warnings.push(`pins: ${p.id}: a property pin with no "Covers:" line: the gate cannot tell when a wave changed the code its model describes`);
       property = { kind: p.property.kind, covers: p.property.covers, files };
     } else if (files.length) warnings.push(`"## Property files": ${p.id} is not a property pin (no [property: model] marker); its files are ignored`);
-    (a.pins ??= []).push({ id: p.id, text: p.text, ...(property ? { property } : {}) });
-    pins.push({ id: p.id, ac: a.ac, text: p.text, ...(property ? { property } : {}) });
+    const twin = { ...(p.wrong_answer ? { wrong_answer: p.wrong_answer } : {}), ...(p.no_twin ? { no_twin: p.no_twin } : {}) };
+    (a.pins ??= []).push({ id: p.id, text: p.text, ...twin, ...(property ? { property } : {}) });
+    pins.push({ id: p.id, ac: a.ac, text: p.text, ...twin, ...(property ? { property } : {}) });
   }
   for (const id of propFiles.byPin.keys())
     if (!parsedPins.pins.some((p) => p.id === id)) warnings.push(`"## Property files": ${id} is not a pin under "## Pins"; its files are ignored`);
@@ -1468,7 +1514,6 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
-  const isOracleHeading = (name) => name.startsWith("reference oracles");
   const oracleHeadings = secs[H2_HEADINGS].filter((h) => isOracleHeading(h.name));
   if (oracleHeadings.length > 1) {
     problems.push(`reference oracles: ${oracleHeadings.length} headings start with "Reference oracles" (${oracleHeadings.map((h) => `"${h.line}"`).join(", ")}): keep one`);
@@ -1476,6 +1521,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const oracleSection = sectionByPrefix(secs, isOracleHeading);
   const { entries: referenceOracles, problems: oracleProblems } = parsePlanOracles(secs[ORACLE_LINES], oracleSection?.[ORACLE_LINES] ?? []);
   problems.push(...oracleProblems);
+  const twinProblems = twinProblemsOf(parsedPins.pins, rows, referenceOracles);
+  warnings.push(...twinProblems.map((problem) => `pins: ${problem}`));
   if (oracleSection) {
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
     problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
@@ -1534,7 +1581,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, referenceOracles, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, twin_problems: twinProblems, warnings, protectedPaths, testPaths, pins, referenceOracles, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -5109,7 +5156,7 @@ export function registerImplTools(tools, H) {
   function propertyPlanProblems(planText, parsed, runtime = null) {
     const secs = sections(planText);
     const found = [];
-    const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? [];
+    const pinLines = sectionByPrefix(secs, isPinsHeading) ?? [];
     // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
     // description is prose and never counts.
     if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
