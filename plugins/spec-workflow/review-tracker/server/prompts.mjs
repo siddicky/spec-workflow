@@ -305,8 +305,9 @@ const failingLines = (files) => files.length
  * The ways a check passes falsely, one line each with the command that finds it, for the attester and the gate's reviewers.
  * Every command runs with `sh -c` from any folder.
  * @param {object} o
- * @param {{dir: string, base: string, head: string, testPaths?: string[]}[]} o.repos `base`: the run's base commit; `head`: the commit
- *   under review; `testPaths`: the plan's extra test globs
+ * @param {{dir: string, base: string, head: string, testPaths?: string[], approvedFiles?: string[]}[]} o.repos `base`: the run's base
+ *   commit; `head`: the commit under review; `testPaths`: the plan's extra test globs; `approvedFiles`: the plan and its spec, relative
+ *   to the repo (none when they are outside it). Without `approvedFiles`, every file with the plan's name counts as the plan
  * @param {string} o.planPath
  * @param {string} o.planSha256 what the build is locked to
  * @param {string[]} o.logs the logs of the checks that ran on the head, or folders that hold them
@@ -314,6 +315,7 @@ const failingLines = (files) => files.length
  */
 export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
   const added = (pattern) => changedLines(repos, { rule: `added&&t~${awkPattern(pattern)}` });
+  const approvedPaths = ({ approvedFiles }) => ["':(glob)**/.claude/specs/**'", ...(approvedFiles?.map((file) => shellQuote(`:(literal)${file}`)) ?? [shellQuote(`:(glob)**/${path.basename(planPath)}`)])];
   const without = (harmless) => `{u=t;gsub(${awkPattern(harmless)}," ",u)}`;
   const entries = [
     ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, no count, or a Node result named only by a test file (no test body ran in it)", testCounts(logs)],
@@ -322,7 +324,7 @@ export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
     ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
     ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedSetup(repos)],
     ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
-      `${changedLines(repos, { rule: "added||removed", paths: () => ["':(glob)**/.claude/specs/**'"], renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
+      `${changedLines(repos, { rule: "added||removed", paths: approvedPaths, renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
     ["The unit under test is mocked by its own test, so the test judges the mock",
       changedLines(repos, { rule: `${without(EMPTY_MOCK)}added&&(u~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
     ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion that was removed or replaced)",

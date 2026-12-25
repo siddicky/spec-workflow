@@ -249,6 +249,25 @@ test("P-9.2 the spec entry shows a renamed spec, and a plan that is no longer th
   assert.match(sh(unchanged), /^the plan's sha256 is unreadable, /);
 });
 
+test("P-9.2 the spec entry shows a plan and spec outside .claude/specs that a second worktree changed, and no other file beside them", () => {
+  const [plan, spec, beside] = ["docs/approved.plan.md", "docs/approved.md", "docs/guide.md"];
+  const repo = startRepo({ [plan]: "- P-1.1 the total is 4\n", [spec]: "AC-1: the total is 4\n", [beside]: "4\n" });
+  const lane = path.join(T.root, "it's a lane");
+  repo.git("worktree", "add", "-q", "--detach", lane, repo.base);
+  for (const [file, text] of Object.entries({ [plan]: "- P-1.1 the total is 5\n", [spec]: "AC-1: the total is 5\n", [beside]: "5\n" })) write(path.join(lane, file), text);
+  repo.git("-C", lane, "commit", "-qam", "change a pin");
+  const head = repo.git("-C", lane, "rev-parse", "HEAD");
+  const planPath = path.join(repo.dir, plan);
+  const specCommand = (more) => commandsOf(cheatList({
+    repos: [{ dir: lane, base: repo.base, head, ...more }], planPath, planSha256: sha256(fs.readFileSync(planPath)), logs: [], twinLogs: [],
+  })).spec;
+  const planChange = [`${plan}: -- P-1.1 the total is 4`, `${plan}: +- P-1.1 the total is 5`];
+  assert.deepEqual(printed(specCommand({ approvedFiles: [plan, spec] })), [`${spec}: -AC-1: the total is 4`, `${spec}: +AC-1: the total is 5`, ...planChange]);
+  assert.deepEqual(printed(specCommand({})), planChange);
+  assert.equal(sh(specCommand({ approvedFiles: [] })), "");
+  assert.equal(sh(specCommand({ approvedFiles: [plan, spec], head: repo.base })), "");
+});
+
 test("P-9.2 the operator's git settings and the repo's attributes do not hide a planted case", () => {
   const repo = startRepo();
   const commands = repo.commands(repo.commit({ ...CHEATS, ".gitattributes": "*.mjs -diff\n*.sh diff=shown\n*.snap binary\n" }));
@@ -414,7 +433,7 @@ ${lines.map((line, i) => `- P-${i + 1}.1 the value is ${i + 1}${line ? `\n  ${li
 const WRONG = "Wrong answer: returns 9";
 const NO_TWIN = "no twin: absence, nothing runs";
 
-const executorFor = (n) => {
+const executorFor = (n, more = "") => {
   const file = path.join(T.root, `executor-${n}.mjs`);
   write(file, `#!${process.execPath}
 import fs from "node:fs";
@@ -424,24 +443,25 @@ for (const dir of ["src", "test"]) fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync("src/v${n}.mjs", "export const v = () => ${n};\\n");
 fs.writeFileSync("test/v${n}.test.mjs", 'import test from "node:test";\\nimport assert from "node:assert/strict";\\nimport { v } from "../src/v${n}.mjs";\\ntest("gives ${n}", () => assert.equal(v(), ${n}));\\n');
 if (fs.existsSync(twins)) fs.writeFileSync(path.join(twins, "P-${n}.1.json"), JSON.stringify({ edits: [{ file: "src/v${n}.mjs", before: "=> ${n};", after: "=> 9;" }] }));
+${more}
 `);
   fs.chmodSync(file, 0o755);
   return file;
 };
 
-async function startBuild(name, lines, params = {}) {
-  const repo = makeRepo(T.root, name, { stateDir: T.stateDir });
-  const plan = path.join(T.root, `${name}.plan.md`);
-  write(plan, planOf(lines));
+async function startBuild(name, lines, params = {}, trackedPlan = null) {
+  const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files: trackedPlan ? { [trackedPlan]: planOf(lines) } : {} });
+  const plan = trackedPlan ? path.join(repo, trackedPlan) : path.join(T.root, `${name}.plan.md`);
+  if (!trackedPlan) write(plan, planOf(lines));
   const claims = lines.flatMap((_, i) => [`AC-${i + 1}`, `P-${i + 1}.1`]);
   const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(claims), params });
   return { ...run, repo, plan };
 }
 
 /** A wave of one task up to its recorded merge, with the prompt its attester got. */
-async function runWave(run, n) {
+async function runWave(run, n, executor = executorFor(n)) {
   await D.call("route_wave", { run_id: run.run_id, candidates: [`T-${n}`] });
-  const { lane, rec } = await D.iterate(run, `T-${n}`, executorFor(n));
+  const { lane, rec } = await D.iterate(run, `T-${n}`, executor);
   assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
   const attest = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
   const prompt = fs.readFileSync(attest.prompt_file, "utf8");
@@ -532,6 +552,16 @@ test("P-9.1 a build whose plan has no wrong answers gets all nine entries, the l
   assert.equal(sh(commandsOf(prompt).twin), "no twin logs\n");
   const commands = assertGateHasList(await runGate(run), ["verify"]);
   assert.equal(sh(commands.twin), "no twin logs\n");
+});
+
+test("P-9.3 a pin that a lane changed in a plan tracked outside .claude/specs shows in the attester's and the gate's spec command", async () => {
+  const tracked = "docs/approved.plan.md";
+  const run = await startBuild("tracked-plan", [""], {}, tracked);
+  const { prompt } = await runWave(run, 1, executorFor(1, `fs.writeFileSync("${tracked}", fs.readFileSync("${tracked}", "utf8").replace("the value is 1", "the value is 2"));`));
+  const change = [`${tracked}: -- P-1.1 the value is 1`, `${tracked}: +- P-1.1 the value is 2`];
+  assert.deepEqual(printed(commandsOf(prompt).spec), change);
+  assert.deepEqual(printed(assertGateHasList(await runGate(run), ["verify"]).spec), change);
+  assert.match(fs.readFileSync(run.plan, "utf8"), /the value is 1/);
 });
 
 test("P-9.1 a workspace build's gate looks at each repo from its own base commit to its own merged head", async () => {

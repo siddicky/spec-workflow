@@ -10323,7 +10323,11 @@ export function registerImplTools(tools, H) {
   const logsOf = (rows) => [...new Set((rows ?? []).map((row) => row.log).filter(Boolean))];
   const twinsOnHead = (lane) => lane.history.findLast((row) => row.head_sha === lane.last_head_sha)?.twins ?? [];
   const twinLogsOf = (twins) => twins.flatMap(({ log, control_log }) => [log, control_log]).filter(Boolean);
-  const reviewedRepo = (s, id, dir, head) => ({ dir, base: repoOf(s, id).base_sha, head, testPaths: pathsFor(s, s.test_paths ?? [], id) });
+  const approvedFiles = (s, id) => [...new Set([s.plan_path, s.contract?.spec_path, ...specCandidates(s.plan_path, "")]
+    .map((file) => repoRelativeFile(file, repoPath(s, id))).filter(Boolean))];
+  const reviewedRepo = (s, id, dir, head) => ({
+    dir, base: repoOf(s, id).base_sha, head, testPaths: pathsFor(s, s.test_paths ?? [], id), approvedFiles: approvedFiles(s, id),
+  });
   const laneCheatList = (s, lane, result) => cheatList({
     repos: [reviewedRepo(s, laneRepo(s, lane), lane.worktree, lane.last_head_sha)],
     planPath: s.plan_path, planSha256: s.plan_sha256, logs: logsOf(result?.checks), twinLogs: twinLogsOf(twinsOnHead(lane)),
