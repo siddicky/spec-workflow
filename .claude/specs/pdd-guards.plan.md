@@ -37,7 +37,7 @@ Stage 6 (`feat/rattle-s6`, plugin 0.44.0, tracker 1.44.0) landed on 2026-12-25 a
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/rattle-s6` (local, not pushed: `origin/main` at `991a5090` plus stage 6) | `38a8dabeb9cee9702a9b56cb7c6fd9493dccf7a5` |
+| repo | `feat/pdd-guards` (local, not pushed: stage 6 at `38a8dabe` plus files under `.claude/specs/` only) | `e09cecd1ff19582bf88e7a1185265dcb79ba3383` |
 
 ## Service status
 No step's code calls a service. The new tests use a fake Docker and a fake checker, and every command sets `REVIEW_TRACKER_REX=0`. The build's own checks and lanes use these:
