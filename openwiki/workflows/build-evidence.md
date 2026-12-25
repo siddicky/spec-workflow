@@ -1,11 +1,11 @@
 ---
 type: workflow concept
-title: Build Evidence and Acceptance Contracts
-description: How acceptance clauses acquire, retain, and lose evidence across build waves, and how to read the Proof table alongside the obligation ledger.
+title: Build Evidence and Completion
+description: How acceptance clauses and finding checks acquire evidence, what blocks completion, and what the build report actually shows.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -23,28 +23,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
   - id: openwiki-source-b6ec4c483ee9899aa11111e5
     resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
-  - id: openwiki-source-2b73277f46a9c312a9428270
-    resource: repo://plugins/spec-workflow/review-tracker/test/contract-complete.test.mjs
-  - id: openwiki-source-3ee8cb5d97860ec4e808f57a
-    resource: repo://plugins/spec-workflow/review-tracker/test/evidence-retry-reverted-dependency.test.mjs
-  - id: openwiki-source-8ac911cd78a0e60c95f328d9
-    resource: repo://plugins/spec-workflow/review-tracker/test/operator-accepted-report.test.mjs
-  - id: openwiki-source-6a14de18ad39e16e617b740f
-    resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs
-  - id: openwiki-source-a4a0361a18c432f332528dc0
-    resource: repo://plugins/spec-workflow/review-tracker/test/review-clause-handover-provenance.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
-# Build Evidence and Acceptance Contracts
+# Build Evidence and Completion
 
-An acceptance contract describes what the build must establish. Evidence belongs to an obligation at a revision, not to a criterion forever. Use `impl_status.contract_obligations` to see what counts at the current integration head and why.
+Evidence belongs to an obligation at a revision, not to a criterion forever. Use `impl_status.contract_obligations` to see what counts at the current integration head. Use `verification_obligations` for the separate dispositions of verification commands.
 
 ## Declare the obligations
 
-In the [plan format](../../docs/plan-format.md), each numbered acceptance criterion (`AC-n`) states an observable outcome and includes a fenced YAML `contract`. The contract distinguishes `requires`, `ensures`, `invariants`, and `assumes`. Each `ensures` and `invariants` clause becomes an obligation and needs a citing retained test pin. A contract can designate an `ensures` clause for review rather than machine verification.
+Each numbered acceptance criterion (`AC-n`) in the [plan format](../../docs/plan-format.md) states an observable outcome and includes a fenced YAML `contract` with `requires`, `ensures`, `invariants`, and `assumes`. Each `ensures` or `invariants` clause needs a citing test pin. An `ensures` clause can designate reviewer judgment instead of machine verification.
 
-The [contract checker](../../plugins/spec-workflow/review-tracker/bin/contract-check.mjs) takes a spec and plan and reports missing or malformed contracts, unmapped obligations, unknown citations, and assumption registry errors. Undefined assumption IDs are warnings. The [coverage check](../../plugins/spec-workflow/review-tracker/server/contract.mjs) credits only retained pins: duplicate IDs and pins outside the trace table do not add coverage. Passing establishes that the plan maps the clauses, not that the implementation satisfies them. See [Plan Review](plan-review.md) and [Verification Maps](verification-maps.md).
+The [contract checker](../../plugins/spec-workflow/review-tracker/bin/contract-check.mjs) checks the spec and plan for contract, citation, coverage, and assumption registry problems. Undefined assumption IDs are warnings. Only retained pins count toward [coverage](../../plugins/spec-workflow/review-tracker/server/contract.mjs#L479-L506): duplicate IDs and pins outside the trace table do not add coverage. Passing this check establishes the plan mapping, not the implementation outcome. See [Plan Review](plan-review.md) and [Verification Maps](verification-maps.md).
 
 ## Evaluate evidence at the integration head
 
@@ -58,39 +48,45 @@ flowchart TD
     Landing --> Ledger[Evaluate obligations at current head]
     Machine --> Ledger
     Merges[Final merge path history] --> Ledger
-    Ledger --> Close[Contract completion gate]
+    Ledger --> Close[Completion checks]
     Ledger --> Classes[Evidence by class]
-    Receipts[Last merge receipts and saved final manual receipts] --> Proof[Proof table]
+    Dispositions[Verification dispositions] --> Close
+    Dispositions --> Verified[Conditional verified obligations list]
+    Receipts[Last merge receipts and saved final manual receipts] --> Proof[Criterion Proof table]
 ```
-The ledger drives the contract completion gate and the clause-level evidence report; the criterion-level Proof table uses recorded receipts instead.
+The ledger and verification dispositions feed completion; the criterion rows in Proof read recorded receipts instead.
 
 ### Aggregate reviewer judgment across tasks
 
-For a `verify: review` clause, the tracker starts with every plan step delivering the criterion and qualifying proposed re-judges. It follows `landed_by` and `superseded_by` handovers to the current work holders. A task still open keeps the clause pending. Reviewer judgment requires a `FIXED` attestation whose snapshot matches the task's final lane head, and credit is anchored to the merge that lands the lane, not the attested commit. One landed judgment does not cover every contributing step. See [review aggregation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3488-L3616).
+For a `verify: review` clause, the tracker starts with every plan step delivering the criterion and qualifying proposed re-judges. It follows `landed_by` and `superseded_by` handovers to the current work holders. An open contributing task keeps the clause pending. Reviewer credit requires a `FIXED` attestation matching the task's final lane head and is anchored to the merge that lands the lane, not to the attested commit. One landed judgment does not cover every contributing step. See [review aggregation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3488-L3616).
 
-A waiver or an operator-accepted task can settle a review clause as `operator_accepted`, not as reviewer proof. A contributing task closed `on_base` without review, or done without a `FIXED` judgment of its final head, can leave the clause pending with `needs_rejudge`. Route a fresh proposed task explicitly for that AC. A qualifying re-judge is not a finding or failed-check repair; it must start after the work's landing or, for a closed task, after its resolution, and must itself land. A qualifying `FIXED` re-judge can replace an earlier ruling or fill a review gap; a qualifying operator-accepted re-judge can settle an unreviewed gap without supplying proof. Inheriting an AC through handovers does not make a task explicitly routed for another AC its re-judge or clear a separate waiver. See the [handover regression](../../plugins/spec-workflow/review-tracker/test/review-clause-handover-provenance.test.mjs#L65-L77).
+A waiver or operator acceptance can settle a review clause as `operator_accepted`, not as reviewer proof. A task closed `on_base` without review, or done without a `FIXED` judgment of its final head, can leave the clause pending with `needs_rejudge`. Route a fresh proposed task explicitly for that AC, not a finding or failed-check repair. It must start after the work lands (or after the resolution of a closed task) and must itself land. A qualifying `FIXED` re-judge can replace a ruling or fill a gap; an operator-accepted re-judge can settle an unreviewed gap without proof. Inheriting an AC through a handover does not make a task explicitly routed for another AC its re-judge or clear a separate waiver.
 
 ### Carry or invalidate evidence after a merge
 
-Ordinary passing tracker checks and landed reviewer judgments may carry from a recorded final wave merge. The ledger compares the obligation's dependency set with changed paths in subsequent final wave merges. A slash-terminated entry covers a directory subtree; other entries match exactly. A matching change makes the evidence stale. Carry fails closed if the origin is not a recorded final merge, the set is empty, a later final merge lacks changed paths, or the current head is not the last final merge head. An operator ruling can also go stale: if it has no landing revision, its anchor is the last final merge before the ruling sequence, or the run base if there is none. Receipt and oracle evidence require the current head rather than carrying. See the [ledger rules](../../plugins/spec-workflow/review-tracker/server/obligations.mjs#L94-L223).
+Ordinary passing tracker checks and landed reviewer judgments may carry from a recorded final wave merge. Later final merges invalidate evidence if their changed paths intersect the dependency set. Slash-terminated entries cover subtrees; other entries match exactly. Carry fails closed if the origin is not a recorded final merge, the dependency set is empty, a later final merge lacks changed paths, or the current head is not the last final merge head. A ruling without a landing revision uses the last final merge before the ruling sequence, or the run base if there is none. Receipt and oracle evidence require the current head. See the [ledger rules](../../plugins/spec-workflow/review-tracker/server/obligations.mjs#L94-L223).
 
-A verification retry at the same head as the final merge can contribute rows to that head's ledger entry, with later rows taking precedence per command. Evidence at a different, non-final retry head cannot carry. The final path list is diffed from the previous final wave merge, not from the failed attempt: if a retry reverts an attempted dependency change, the dependency may be absent from that list, but the earlier check or judgment is still stale. See the [retry regression](../../plugins/spec-workflow/review-tracker/test/evidence-retry-reverted-dependency.test.mjs#L9-L47) and [Build Waves](build-waves.md).
+The [merge ledger](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3440-L3478) groups consecutive attempts at the same head. When they share the final merge entry, later rows take precedence per command. Evidence at a different, non-final attempt head cannot carry. The final path list compares against the previous final wave merge, not the failed attempt: reverting an attempted dependency change can leave that path absent from the final diff without making the non-final attempt a valid carry origin. See [Build Waves](build-waves.md).
 
 ## Freeze the reference before verifying production
 
-The plan's `## Reference oracles` section uses one declaration bullet per AC, naming the reference step, reference and harness files, a separate corpus directory ending in `/`, and an interface. The optional positive `min cases` defaults to 100. The parser ignores ordinary prose but reports malformed list items and AC-led lines rather than silently skipping them. The reference step delivers no AC. Exactly one production step delivers the oracle-backed criterion, depends on the reference step, and does not list the reference files. Its trace check is exactly `node <harness>` or `python3 <harness>`. See [oracle parsing and validation](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L25-L175).
+The plan's `## Reference oracles` section uses one declaration bullet per AC, naming the reference step, reference and harness files, a separate corpus directory ending in `/`, and an interface. Optional positive `min cases` defaults to 100. The parser ignores ordinary prose but reports malformed list items and AC-led lines. The reference step delivers no AC. Exactly one production step delivers the oracle-backed criterion, depends on the reference step, and does not list the reference files. Its trace check is exactly `node <harness>` or `python3 <harness>`. See [oracle parsing and validation](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L25-L189).
 
-The merge that lands the reference step freezes the files at the merged head, not at attestation time. Naming a frozen path in a task does not authorize editing it: an operator must use `approve_protected_edit` for the task and path at the current integration base. An approval at an older base does not carry forward; the merge landing an approved edit freezes the reference again. The corpus is append-only and is replayed by the harness. See the [freeze tests](../../plugins/spec-workflow/review-tracker/test/reference-oracle-freeze.test.mjs) and [tracker reference](../../plugins/spec-workflow/review-tracker/README.md).
+The [landing merge](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9460-L9479) freezes the files at the merged head, not at attestation time. Naming a frozen path in a step does not authorize editing it: `approve_protected_edit` is specific to the task, path, and integration base. Approval at an older base does not carry forward; the merge landing an approved edit refreezes the reference. The corpus is append-only and replayed by the harness. See the [tracker reference](../../plugins/spec-workflow/review-tracker/README.md#L82).
 
-A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L197-L250) rejects reported counterexamples and reference files that change during the check or differ from the freeze outside approved paths. It also requires the `holds` line, a seed, at least the minimum number of cases, and a reported replay count equal to the tracked corpus size. An oracle-backed machine obligation is pending before the freeze and needs a qualifying tracker-run result at the current head and frozen digest to earn property-tested credit.
+A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L205-L250) rejects counterexamples and reference files that change during the check or differ from the freeze outside approved paths. It requires the `holds` line, a seed, at least the minimum number of cases, and a replay count equal to the tracked corpus size. An oracle-backed machine obligation is pending before the freeze and needs a qualifying tracker-run result at the current head and frozen digest to earn property-tested credit.
+
+## Distinguish dispositions from receipts
+
+A finding check (`F-NNN`) adopted through `record_wave_gate` can acquire its initial runtime receipt through `run_claim_check`. For claims without an automatic check or manual procedure, the tracker can replay the definition of a qualifying verified receipt cited by a recorded lane iteration or merge. The new target receives a fresh receipt on its own source; a stray receipt or a baseline showing the defect is not replayable proof. See [runtime replay](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2872-L2924).
+
+A [verification disposition](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2969-L3008) is computed from task landing, the latest merge's host check, and, on a runtime build, a qualifying receipt for the current integration revision. `verified` need not have a receipt on a host-only build. `waived` is an operator reason for omitting container proof, not evidence: the host check must still pass, and a pre-existing host failure does not satisfy a waiver.
 
 ## Close the build and interpret the report
 
-A hold or a violated linked assumption blocks an obligation even when evidence is present. For `close_impl_run` with `outcome: complete`, the [contract gate](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3758-L3764) treats `satisfied` and `operator_accepted` as settled and blocks on any other status. A failed merge can leave clauses violated; a passing repair wave can clear that blocker. The outstanding-contract hint is diagnostic, not itself a runnable next action.
+A hold or a violated linked assumption blocks an obligation even when evidence is present. For `close_impl_run` with `outcome: complete`, the [contract gate](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3758-L3764) treats only `satisfied` and `operator_accepted` as settled. The latest merge must also pass its checks. Verification dispositions other than `verified` and `waived` are separate blockers. On runtime builds, close also rechecks required claims on the current merged target, including claims recorded in the latest merge's runtime evidence. An operator-supplied `unprovable` reason explains why evidence is not shown locally; it is not evidence. See the [completion checks](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6330-L6408) and [plan format](../../docs/plan-format.md#L267-L281).
 
-Runtime proof is a separate completion check. The [plan format](../../docs/plan-format.md#L267-L281) distinguishes claims with automatic checks or manual procedures from claims with an operator-supplied `unprovable` reason. Completion requires qualifying receipts on the current merged target, not just a passing merge. Close also rechecks claims recorded in the latest merge's runtime evidence. An `unprovable` reason explains why a claim is not shown locally; it is not evidence.
+- **Proof** is the criterion-level view in a rules-2 report. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12586-L12619) lists claims not shown locally and their reasons, then renders one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. Criterion rows do not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace); without a reason or receipt, the row says `no proof recorded`. If any verification disposition is waived, Proof also includes a **Verified obligations** list from the computed dispositions, with receipt IDs where present.
+- **Evidence by class** is the [clause-level view](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs#L1-L90). It separates satisfied machine checks, satisfied reviewer judgments, and **Accepted by the operator**. An operator-accepted clause appears once, with its revision and ruling reason, not as reviewer proof or under **Not established**. Unsettled clauses show their status and reason. Unverified environmental assumptions are listed separately; waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show case count, seed, and a reference digest prefix: evidence from a finite run, not a general proof.
 
-- **Proof** is the criterion-level view in a rules-2 report. It lists claims not shown locally and their reasons, then shows one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. It does not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace). Without a reason or recorded receipt, the row says `no proof recorded`.
-- **Evidence by class** is the [clause-level view](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs). It separates satisfied machine checks, satisfied reviewer judgments, and **Accepted by the operator**. An operator-accepted clause appears once, with its revision and ruling reason, not as reviewer proof or under **Not established**. Other unsettled clauses appear under **Not established** with status and reason. Unverified environmental assumptions are listed separately; waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show the case count, seed, and reference digest prefix: evidence from a finite run, not a general proof.
-
-Read the two views together. A Proof receipt does not establish every clause, and a clause can remain satisfied through carried evidence without producing a new Proof receipt. Model conformance is separate: spec-guard evidence does not populate the build report's bounded-model bucket. See [Property Guards](property-guards.md).
+Read both views together. A Proof receipt does not establish every clause, and an obligation can remain satisfied through carried evidence without a new Proof receipt. Spec-guard evidence does not populate the build report's bounded-model bucket. See [Property Guards](property-guards.md).

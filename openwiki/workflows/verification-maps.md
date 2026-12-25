@@ -5,7 +5,7 @@ description: Map plan claims to automated checks, manual receipts, or operator-a
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-22T08:12:00.896Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -37,33 +37,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-map.mjs
   - id: openwiki-source-a0a2376440d96bfb99d8de3a
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
-  - id: openwiki-source-e8a4a00c23133d182ee3d787
-    resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
-  - id: openwiki-source-8d53f459267d98c4950a03cd
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
-  - id: openwiki-source-81a122f98d8c038167e33c1a
-    resource: repo://plugins/spec-workflow/review-tracker/test/preflight-deferral-probe.test.mjs
-  - id: openwiki-source-2fe1d2066591a4d3d8f25112
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
-  - id: openwiki-source-34a85c4fe60b8eaadd08479a
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-delta-equivalence.test.mjs
-  - id: openwiki-source-44d618b817e1af5f22f50bbd
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs
-  - id: openwiki-source-c5c65bf0fc2a321cfeaaa9b9
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs
-  - id: openwiki-source-ba4dfebeb0b78f377c5b4af5
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-map-independence.test.mjs
-  - id: openwiki-source-e0f2e571ba0f35df246de2b0
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-run-setup-once.test.mjs
-  - id: openwiki-source-4cd70bb8c3b343618434f881
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-22T08:12:00.896Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -236,7 +216,7 @@ The build path qualifies checks at the base and evaluates proof on the integrati
 
 If a deferred check's script already exists but needs a service a later step adds, an automatic probe can still run and fail with a connection refusal. Use a manual procedure at creation, or an operator reason when local proof is impossible. For checks that need the changed paths, read the file named by `SPEC_RALPH_CHANGED_FILES` instead of invoking `git diff`: the container snapshot has no `.git`, and the list is empty at preflight. See the [Verification plan format](../../docs/plan-format.md#verification).
 
-The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. Host and container checks use the same delta rule: compare failure signatures as a multiset, so an extra occurrence of an existing signature still counts as new. An incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit. A delta verdict is not a clean pass, and the shared comparison does not make host and container proof interchangeable: for example, a clean host result can pass while the container receipt is blocked because its expected assertion line is absent. See the [delta equivalence tests](../../plugins/spec-workflow/review-tracker/test/verification-delta-equivalence.test.mjs).
+The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. Host and container checks use the same delta rule: compare failure signatures as a multiset, so an extra occurrence of an existing signature still counts as new. An incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit. A delta verdict is not a clean pass, and the shared comparison does not make host and container proof interchangeable: for example, a clean host result can pass while the container receipt is blocked because its expected assertion line is absent. See the [container receipt decision](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1819-L1849).
 
 Leave `preflight_verification` unset for normal builds. Only at the operator's request, in an attended run, pass `preflight_verification: false` and the operator's own `preflight_bypass_reason` in both calls. This skips Verification probing, not environment or prerequisite checks. It leaves no container baseline, so a red-on-base command that needs one is refused with `no container baseline: preflight was bypassed`. Do not use bypass to work around a blocked item.
 
@@ -248,10 +228,10 @@ If merge recording returns `pending: true`, the runtime proof job is still runni
 
 To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. An evidence classification describes the execution, not the build's proof status. The report lists `unprovable` claims as “not shown locally” with their reasons, not as verified. Map QA can show that a user flow still works, but cannot substitute for any of these gates. See [Build Evidence](build-evidence.md).
 
-See the [preflight lifecycle test](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [prerequisite regression tests](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs), and [container delta tests](../../plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs). The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
+See the [preflight runner](../../plugins/spec-workflow/review-tracker/server/env-preflight.mjs#L108-L204) for disposition and prerequisite rules. The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
 
 ### Static and behavioral checks
 
-A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unknown wrapped program is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [static wrapper regression tests](../../plugins/spec-workflow/review-tracker/test/verification-static-wrapper.test.mjs) and the [test suite](../testing/test-suite.md).
+A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unrecognized tool behind a variable-path shell wrapper is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [wrapper classification rules](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1041-L1068) and the [test suite](../testing/test-suite.md).
 
-For regression coverage, see the [setup-once test](../../plugins/spec-workflow/review-tracker/test/verification-run-setup-once.test.mjs) for the Launch-to-snapshot handoff, the [credit tests](../../plugins/spec-workflow/review-tracker/test/verification-map-credit.test.mjs) for independent feature edits, stale hash prefixes, mid-run manifest changes, and residual volumes, and the [cleanup ownership tests](../../plugins/spec-workflow/review-tracker/test/verification-map-cleanup-ownership.test.mjs) for the owned-resource boundary.
+For implementation details, see [the Launch-to-snapshot handoff](../../plugins/spec-workflow/review-tracker/server/verification-run.mjs#L138-L162), [the credit guards](../../plugins/spec-workflow/review-tracker/server/verification-map.mjs#L685-L719), and [the cleanup ownership checks](../../plugins/spec-workflow/review-tracker/server/verification-cleanup.mjs#L59-L96).

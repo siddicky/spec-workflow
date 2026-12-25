@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Planning and Plan Review
+title: Plan Format and Review Gates
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -29,52 +29,22 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
-  - id: openwiki-source-3819f8de309ecbbbdcfbd053
-    resource: repo://plugins/spec-workflow/review-tracker/test/accept-fix.test.mjs
-  - id: openwiki-source-b001524c430d1dcdd95ffc31
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs
-  - id: openwiki-source-e5d4e95d8296b4496452dd15
-    resource: repo://plugins/spec-workflow/review-tracker/test/builds-on-clipped-routing.test.mjs
-  - id: openwiki-source-ea528ad27affa468ffcbf1ff
-    resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
-  - id: openwiki-source-867376aa25d14fa93130dea5
-    resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
-  - id: openwiki-source-45001b2e6e8708c4c6fe83ac
-    resource: repo://plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs
-  - id: openwiki-source-7f4f3cd459e62e268a45d1cc
-    resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs
-  - id: openwiki-source-8109aa153be36f59790ef623
-    resource: repo://plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs
-  - id: openwiki-source-f800440e0f41f4ce2c35cf79
-    resource: repo://plugins/spec-workflow/review-tracker/test/oracle-section-lines.test.mjs
-  - id: openwiki-source-4acf18a832cbe51321d8aac1
-    resource: repo://plugins/spec-workflow/review-tracker/test/pinned-verdict-citation.test.mjs
-  - id: openwiki-source-726ff348a061c998c99e61d3
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
-  - id: openwiki-source-2af751ec97abca133374c467
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs
-  - id: openwiki-source-91a502ac9eadb83f475dafd5
-    resource: repo://plugins/spec-workflow/review-tracker/test/reach-static-refusal.test.mjs
-  - id: openwiki-source-43f21f2b71d74e4e08a0ed9f
-    resource: repo://plugins/spec-workflow/review-tracker/test/reconcile-mapping-fixes.test.mjs
-  - id: openwiki-source-47224a85eb8b042f0a1dd7ea
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-deferred-lifecycle.test.mjs
-  - id: openwiki-source-49a8721f6b11baddc0bb0c39
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-obligations-parse.test.mjs
+  - id: openwiki-source-87c45e0d18792bb4bb407bc3
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-creation.test.mjs
+  - id: openwiki-source-a8f99e242e8ff00cb1999f79
+    resource: repo://plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs
   - id: openwiki-source-fce4728ddc5e02abc2e2e380
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
-  - id: openwiki-source-24921fbc2a6510b48eebaafd
-    resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
   - id: openwiki-source-9cade3496b085f2b84ecf51f
     resource: repo://plugins/spec-workflow/skills/spec-interview/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
-# Planning and Plan Review
+# Plan Format and Review Gates
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -122,7 +92,7 @@ Run the separate [contract checker](../../plugins/spec-workflow/review-tracker/b
 
 An optional `## Reference oracles` declaration is executable build input, not just a design proposal. Use it when a simpler implementation can independently check a computation and the project already has a property-testing library. Declare the AC, reference step, reference and harness files, corpus directory, minimum case count, and production interface. The reference step declares its files and delivers no AC; the sole delivering step depends directly on it. Use `node <harness>` or `python3 <harness>` as the AC check. The reference files are frozen at their landing merge; later checks compare against that reference and replay the retained counterexamples. Preview reports parsed `reference_oracles` and declaration problems; malformed declarations also block build creation. See the [authoring and harness rules](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#reference-oracles).
 
-Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+`. Indentation alone does not hide a declaration. Outside fenced code and HTML comments, other list items and malformed lines that start with an AC ID (including unbulleted or styled IDs) are problems. Ordinary prose that does not start with an AC ID and thematic breaks are ignored. Keep examples inside a fenced block; indentation alone is not a substitute for a fence in this section. Syntax and field diagnostics quote the trimmed declaration in both preview and build refusal. See the [oracle section regression tests](../../plugins/spec-workflow/review-tracker/test/oracle-section-lines.test.mjs#L94-L210).
+Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+`. Indentation alone does not hide a declaration. Outside fenced code and HTML comments, other list items and malformed lines that start with an AC ID (including unbulleted or styled IDs) are problems. Ordinary prose that does not start with an AC ID and thematic breaks are ignored. Keep examples inside a fenced block; indentation alone is not a substitute for a fence in this section. Syntax and field diagnostics quote the trimmed declaration in both preview and build refusal. See the [declaration parser](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L74-L101). The minimum case count defaults to 100 if omitted.
 
 ### Legacy model-checker pins are not accepted in new builds
 
@@ -216,12 +186,6 @@ For each AC, pin, Verification command (including deferred ones), and open plan 
 
 ## Regression checks for maintainers
 
-- [`plan-text-attest.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs) exercises the no-code path through adjudication, fix attestation, and cycle advance, including confirmation after a capped review. It contrasts that path with a repo containing code and a PR review, both of which retain the runtime contract.
-- [`monotonic-review-tracker.test.mjs`](../../plugins/spec-workflow/review-tracker/test/monotonic-review-tracker.test.mjs) exercises the saved flag and hardening validation on both structured hand-in and fallback receipt paths, rather than only the pure gate model.
-
-- [`monotonic-gate-model.test.mjs`](../../plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs) checks that unflagged runs preserve their behavior, merging hardening into a blocker cannot hide it, and a settled cap survives reload but yields to a later blocking production report.
-- [`plan-witness-polarity.test.mjs`](../../plugins/spec-workflow/review-tracker/test/plan-witness-polarity.test.mjs) checks tag order and deduplication, local and merge metadata, unchanged output for untagged plans, and same-AC pairing. It also checks that code, links, and colliding repo aliases do not supply a polarity tag.
-- [`builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) contrasts commit-tree hits and transitive `Files:` declarations with untracked paths, unrelated steps, the wrong base, and the wrong repo. The [approval test](../../plugins/spec-workflow/review-tracker/test/plan-builds-on-approval-pin.test.mjs) guards against replacing refusal with mere disclosure. The [clipped routing test](../../plugins/spec-workflow/review-tracker/test/builds-on-clipped-routing.test.mjs) and [`tamper-builds-on.test.mjs`](../../plugins/spec-workflow/review-tracker/test/tamper-builds-on.test.mjs) cover routing and tamper behavior independently of prompt clipping.
-- [`no-property-pins.test.mjs`](../../plugins/spec-workflow/review-tracker/test/no-property-pins.test.mjs#L56-L112) checks refusal of property syntax and selected checker commands, plus legacy resume. The [criterion prose](../../plugins/spec-workflow/review-tracker/test/property-plan-command-scope.test.mjs), [ordinary pin prose](../../plugins/spec-workflow/review-tracker/test/property-pin-prose-scope.test.mjs), and [manual Verification prose](../../plugins/spec-workflow/review-tracker/test/property-manual-verification-prose.test.mjs) tests check that those mentions do not trigger refusal.
-- The [deployment source table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs) tests review fallback, the strict build path, and refusal rather than discovery when an approved workspace source cannot be assembled.
-- [`cap-rule.test.mjs`](../../plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs) checks both opening with recorded `not_blind_reviewed` residue and remaining held for unresolved fixes, missing independent attestations, older fixes, or ineligible cycles.
+- [Plan parser tests](../../plugins/spec-workflow/review-tracker/test/plan-parser.test.mjs#L116-L152) contrast missing `Builds on:` paths with valid transitive `Files:` declarations.
+- [Review lifecycle tests](../../plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs#L53-L209) exercise a structured combo review through close and contrast a plan-text repository with a code-bearing repository.
+- [Build creation tests](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs#L93-L114) exercise rejection of the three legacy property forms. [Deployment tests](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs#L100-L122) cover refusal of an alternate Compose file when an approved recipe exists.

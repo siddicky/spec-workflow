@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Post-Build Property Guards and Model Conformance
+title: Post-build Property Guards
 description: How spec-guard records bounded TLA+ checks for operator-selected known issues, and what KI-69 trace replay establishes about the recorder.
 tags: [spec workflow, model checking, known issues, evidence, conformance]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-c808786681ec0f18462c3d1c
     resource: repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md
@@ -23,20 +23,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-a30734f4e7a86e92bdb913fb
     resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
-  - id: openwiki-source-27c5227e791aea95da0dc9d4
-    resource: repo://plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs
-  - id: openwiki-source-2a3a9e0f82f733924344cab7
-    resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs
-  - id: openwiki-source-387f92d90d9e7d7da7d9808c
-    resource: repo://plugins/spec-workflow/review-tracker/test/guard-record-drifted-pass.test.mjs
-  - id: openwiki-source-456b18831a25ae38ec5538c7
-    resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
-  - id: openwiki-source-e95169b911869ffb0c220252
-    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs
-  - id: openwiki-source-6aafb7cebf90d270804fce6b
-    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-named-controls-preflight.test.mjs
-  - id: openwiki-source-3549b28bc5f53ad701339dd8
-    resource: repo://plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs
+  - id: openwiki-source-3f8694856b08db2a6cc0ae11
+    resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -45,6 +33,8 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/property-checks.md
   - id: openwiki-source-6c34fc092bbebc367e3e2d1b
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/abstraction.mjs
+  - id: openwiki-source-6e81c743dc8b12ff6a2f9487
+    resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/replay.mjs
   - id: openwiki-source-e30954dd884a79f6d54439f1
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/conformance/report.mjs
   - id: openwiki-source-1093af7adddfef27cc47d330
@@ -57,7 +47,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 `/spec-guard <slug>` is an optional stage after the slug’s build closes `complete`. At that handoff, `spec-flow` lists open rows from `.claude/specs/<slug>.known-issues.md` as **deferred edge cases** (ID, trigger, and signal) and offers the guard stage. Being listed does not schedule a check: the stage starts only on direct request or on the operator’s Go through `spec-flow`, and the operator picks which known issues to check. Results go in `.claude/specs/<slug>.guards.md` and the selected rows’ Status cells.
@@ -88,7 +78,7 @@ Record once per entry with `guard-record.mjs <specs dir> <slug> <KI id> <model d
 
 The recorder runs the skill’s checker on a private model snapshot. Each attempt under `<slug>.guards.evidence/<KI id>/<attempt>/` preserves `result.json` with revision, model and config digests, property and checker identity, and available runner output and raw TLC output and exit codes. The recorder checks that the runner’s outcome line agrees with its exit status. A pass needs raw `.out` and `.rc` files for the normal run, witness, and each credited negative control; a failure needs both files for the normal run. A standalone runner result can still be decided if evidence could not be written, but the recorder will block rather than credit a result with required files missing. A new attempt does not replace earlier attempts; the issue’s section in `<slug>.guards.md` shows its result and history.
 
-The [property preflight regression](../../plugins/spec-workflow/review-tracker/test/tlc-property-preflight.test.mjs) checks that a missing `Property.md` produces `NOT CHECKED` without invoking TLC. The [full capture regression](../../plugins/spec-workflow/review-tracker/test/tlc-full-capture-preflight.test.mjs) uses stubbed Java to check that the capture workflow recreates the normal-violation and unreachable-witness output files with raw exit codes `12` and `0`, respectively. Those are TLC exit codes, not recorder statuses.
+The [guard suite](../../plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs#L29-L51) checks that a missing `Property.md` produces `NOT CHECKED` without invoking Java.
 
 **Model-only versus code-linked.** A model-only pass reports `model checked (coverage: none declared; drift not detected)`. A code-linked guard uses `Coverage.json` to name synced commits, definition anchors and hashed code ranges, and optionally patterns for writes to the state the rule observes. The model body cites the bound commit and mirrored source lines. A clean registry tells the recorder that the declared coverage still matches; it is not an implementation verifier. Once an attempt records coverage, removing the registry blocks later attempts rather than silently falling back to model-only evidence.
 
@@ -102,7 +92,7 @@ The [property preflight regression](../../plugins/spec-workflow/review-tracker/t
 
 The [monotonic-gate-convergence guard index](../../.claude/specs/monotonic-gate-convergence.guards.md#ki-20) records a failure at the original bound revision. The [property](../../.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md) models one task, one lane, up to two iterations, and one test-integrity flag per head. TLC found that a task without an agreed review rule could close `done` when a `FIXED` re-attestation left the flag unanswered a second time. The model covered KI-20’s unanswered-flag case, not its superseded-reproduction or long-command cases.
 
-The guard record says replay `not run`; the [separate investigation](../../.claude/specs/monotonic-gate-convergence-ki-20.trace.md) documents a local reproduction. The [known-issues row](../../.claude/specs/monotonic-gate-convergence.known-issues.md) now marks KI-20 fixed by the follow-up spec, while the guard index still shows the failure at the original binding. The [implementation regression tests](../../plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs) check the tracker directly: a repeated unanswered flag demotes `FIXED` to `PARTIAL`, leaving the task open below the iteration cap or returning it at the cap; answering the flag `OK` on re-attestation allows `FIXED` to close the task. These tests are separate from the recorded model outcome and do not turn it into a pass.
+The guard record says replay `not run`; the [separate investigation](../../.claude/specs/monotonic-gate-convergence-ki-20.trace.md) documents a local reproduction. The [known-issues row](../../.claude/specs/monotonic-gate-convergence.known-issues.md) marks KI-20 fixed by the follow-up spec, while the guard index still shows the failure at the original binding.
 
 ## KI-69: Does the recorder follow the publication model?
 
@@ -122,7 +112,7 @@ The [checked-in report](../../.claude/specs/guard-integrity.conformance/KI-69/Co
 
 The [comparison](../../plugins/spec-workflow/skills/spec-guard/scripts/conformance/abstraction.mjs#L95-L173) projects disk and model state onto attempts, the published section, issue Status, and the lock. It admits three narrowly defined cases: delayed non-pass section publication while Status is not guarded (AD-1), a demotion that needs no file operation because Status is already not guarded (AD-2), and a crashed holder's lock remaining on disk when the model shows no lock (AD-3). A divergence that would advertise a pass without a latest persisted pass is not admitted. The base verdict requires complete transition coverage with no discrepancies, truncation, or inconclusive traces; an admitted step is not an exact match.
 
-Run `node plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs --verify --part base` from the repository root to reproduce the deterministic base report fields without rewriting the report. Verify a single mutant (`M1`–`M6`) or `control` the same way. The harness checks shared fields and reports the first mismatch; `--expected` can point to another JSON report. Timing is excluded from verification: the separate unpaused replay supplies measurements only when exits and final projected states match the stepped replay. The [report regressions](../../plugins/spec-workflow/review-tracker/test/conformance-report.test.mjs#L215-L280) check both distinctions.
+Run `node plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs --verify --part base` from the repository root to reproduce the deterministic base report fields without rewriting the report. Verify a single mutant (`M1`–`M6`) or `control` the same way. The harness checks shared fields and reports the first mismatch; `--expected` can point to another JSON report. Timing is excluded from verification: the separate unpaused replay supplies measurements only when exits and final projected states match the stepped replay.
 
 ## Outcomes and publication
 
@@ -152,4 +142,4 @@ flowchart TD
 
 The publication lock serializes updates to the shared guards summary and known-issues file. Before creating an attempt, the write-ahead step demotes any previous `guarded` Status and publishes an in-progress blocked section. A refusal writes nothing; a lock or write-ahead failure creates no attempt, but a partial write-ahead may already have removed old credit. Final publication derives the selected issue’s section and Status from history without changing other entries. Non-pass Status changes go first; `guarded` is written **last**, after the result record and pass section, so an interruption before publication finishes does not advertise a current pass.
 
-Two focused regressions exercise those boundaries: [overlapping blocked publications](../../plugins/spec-workflow/review-tracker/test/guard-record-concurrent-publication.test.mjs) must retain both issues’ demotions and sections; [a pass record with drifted coverage](../../plugins/spec-workflow/review-tracker/test/guard-record-drifted-pass.test.mjs) must not render `model checked`. See also [Recovery](../operations/recovery.md) and the [Test Suite](../testing/test-suite.md).
+See also [Recovery](../operations/recovery.md) and the [Test Suite](../testing/test-suite.md).

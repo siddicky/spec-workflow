@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -47,20 +47,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/package.json
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
-  - id: openwiki-source-d0f3cb286fb4dd0f0357707b
-    resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
-  - id: openwiki-source-cbb86eef78984002a0315209
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
-  - id: openwiki-source-e896d4d70e023a124f48bf08
-    resource: repo://plugins/spec-workflow/review-tracker/test/launcher.sh
-  - id: openwiki-source-bc86c7a63b5a441fea61ce62
-    resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
-  - id: openwiki-source-7ba7409729c2f116d763a29c
-    resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
-  - id: openwiki-source-7ed42e1d9ce646b6b1be4455
-    resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
-  - id: openwiki-source-8f3b4a9e41433230cbe21e78
-    resource: repo://plugins/spec-workflow/review-tracker/test/strict-test-checks.test.mjs
+  - id: openwiki-source-69e7c164ca116ce427fc07c4
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
+  - id: openwiki-source-e08c4e0ab178189ce06000b3
+    resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
+  - id: openwiki-source-7ce183d918bc2d44b1682662
+    resource: repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs
   - id: openwiki-source-2da284d1849d9984ee2a07d9
     resource: repo://plugins/spec-workflow/rules/AGENTS.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -77,7 +69,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -122,7 +114,7 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.43.0"` from the tracker bundled in this checkout.** The [marketplace](../.claude-plugin/marketplace.json) and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.43.0**. The marketplace description also says tracker **1.43.0**, but only `list_runs` verifies what your session is actually running. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
+**Expect `server_version: "1.43.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), the [marketplace](../.claude-plugin/marketplace.json), and the [Claude Code](../plugins/spec-workflow/.claude-plugin/plugin.json), [Antigravity](../plugins/spec-workflow/.antigravity-plugin/plugin.json), and [Codex](../plugins/spec-workflow/.codex-plugin/plugin.json) manifests identify the **plugin** as **0.43.0**. The marketplace description also says tracker **1.43.0**, but only `list_runs` verifies what your session is actually running. The `1.8.0` in the server’s [npm package metadata](../plugins/spec-workflow/review-tracker/server/package.json) is not the live version.
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
@@ -213,8 +205,18 @@ Verification probing is on by default. A `ready` item needs no action; `baseline
 
 ## Check a contributor change
 
-For local regression checks without paid model lanes, use the [launcher fixture](../plugins/spec-workflow/review-tracker/test/launcher.sh) for Claude Code manifest startup and tool discovery, the [P-24 release tests](../plugins/spec-workflow/review-tracker/test/release.test.mjs) for marketplace and all three hosts’ manifest versions, the runtime version, and the separate skill floors, [environment-check tests](../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) for trial and approval, or the [scripted end-to-end test](../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) for build preflight and receipt enforcement with fake Docker. From the repository root, the ordinary suite starts with `zsh plugins/spec-workflow/review-tracker/test/run-all.sh`; use `RT_ONLY` to select shards by name. The suites target macOS; see [Development](../docs/development.md#platform) for Linux caveats.
+From the repository root with Node 22+, start with this offline protocol smoke test:
 
-For Codex packaging, run `SPEC_WORKFLOW_TEST_CODEX=1 node --test plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs` from the repository root with Codex and Node 22+ installed. The smoke test uses a temporary Codex home and tracker directory. It checks all nine skills, both MCP servers, and run discovery from a second session. It also checks that the Codex worker configuration does not load the operator plugin or its MCP servers. It starts no model turn.
+```sh
+zsh plugins/spec-workflow/review-tracker/test/run-all.sh schema-and-protocol.test.mjs
+```
 
-For real deployment behavior, run the separate [live OrbStack test](../plugins/spec-workflow/review-tracker/test/orbstack.mjs) with `node plugins/spec-workflow/review-tracker/test/orbstack.mjs`. It needs a running `orbstack` context and a locally available `nginx:latest` image.
+It exercises MCP stdio initialization, tool discovery, and `list_runs`, and checks that the Claude Code plugin manifest and marketplace versions agree. It does not verify installation in a host; use the fresh-session check above for that.
+
+| If you changed… | Run this named test file |
+|---|---|
+| Recipe validation, trial, or approval | [environment.test.mjs](../plugins/spec-workflow/review-tracker/test/environment.test.mjs) |
+| Deployment, preflight, or structured runtime checks | [deployments-and-preflight.test.mjs](../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) |
+| Build admission or the merge-to-close path | [build-creation.test.mjs](../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs) or [build-loop-e2e.test.mjs](../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) |
+
+Pass filenames to the wrapper or run a file directly with `node --test <path-to-test-file>`. With no filenames, the wrapper runs all `*.test.mjs` in its directory. It defaults routing to off, unsets `TYPESAFE_API_KEY`, and defaults to eight concurrent test files (override with `RT_TEST_CONCURRENCY`). The ordinary suite makes no paid model calls and uses fake Docker rather than requiring a live service. Subagents and Claude lanes must run only the explicitly named files their change touches; the test-run hook blocks broad invocations. See [Development](../docs/development.md#running-the-tests) for the subsystem list.

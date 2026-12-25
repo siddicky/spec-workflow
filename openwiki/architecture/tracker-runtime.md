@@ -5,7 +5,7 @@ description: How spec-workflow dispatches MCP calls, persists authoritative revi
 tags: [spec-workflow, mcp, run-state, orbstack, verification]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
@@ -37,25 +37,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/schema.mjs
   - id: openwiki-source-0c4efbe2ba806ad39800e339
     resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
-  - id: openwiki-source-7901cde0abce7b014956c7d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
-  - id: openwiki-source-605e254ad7fab76e8d564446
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-a03151b678f5b6dadc99332d
-    resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
-  - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
-    resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
-  - id: openwiki-source-ac1a3bacad6ffd49811950fc
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs
-  - id: openwiki-source-726ff348a061c998c99e61d3
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
-  - id: openwiki-source-1efaa2124c0c110733dbfd72
-    resource: repo://plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs
-  - id: openwiki-source-64bff691ac30a042d05e2f79
-    resource: repo://plugins/spec-workflow/review-tracker/test/schema.test.mjs
-  - id: openwiki-source-4f95244861e5dcefb10aceb8
-    resource: repo://plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+  - id: openwiki-source-87c45e0d18792bb4bb407bc3
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-creation.test.mjs
+  - id: openwiki-source-a8f99e242e8ff00cb1999f79
+    resource: repo://plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 # Review Tracker Runtime
@@ -66,7 +52,7 @@ The tracker owns workflow state; OrbStack supplies execution evidence. A lane re
 
 The [Claude plugin configuration](../../plugins/spec-workflow/.mcp.json) and [Codex plugin configuration](../../plugins/spec-workflow/codex.mcp.json) start `review-tracker` and `orbstack` through the [same shell launcher](../../plugins/spec-workflow/review-tracker/bin/review-tracker.sh). It requires Node 22 or later (`REVIEW_TRACKER_NODE` can name the binary), exports `REVIEW_TRACKER_STATE_DIR`, and replaces itself with the Node server. The packaged default is `${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker`, outside the replaceable plugin installation.
 
-In [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L6532-L6631), review handlers define the base registry, `registerImplTools` adds build handlers using shared tracker helpers, and `registerDeploymentTools` connects the deployment tools to the run/target resolver and evidence store. The normal endpoint exposes the full registry; `--orbstack` exposes only deployment tools. `--lane` is a separate hand-in surface: with `SPEC_LANE_CONFIG` it exposes `submit_review`, which writes an attempt-specific spool rather than mutating the tracker. See [Model Lanes](../integrations/model-lanes.md).
+In [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs), review handlers define the base registry, `registerImplTools` adds build handlers using shared tracker helpers, and `registerDeploymentTools` connects the deployment tools to the run/target resolver and evidence store. The normal endpoint exposes the full registry; `--orbstack` exposes only deployment tools. `--lane` is a separate hand-in surface: with `SPEC_LANE_CONFIG` it exposes `submit_review`, which writes an attempt-specific spool rather than mutating the tracker. See [Model Lanes](../integrations/model-lanes.md).
 
 MCP uses newline-delimited JSON-RPC 2.0 over stdio. `initialize` advertises protocol `2024-11-05`, `tools/list` publishes the selected registry's schemas, and `tools/call` validates arguments before invoking the handler. [Schema validation](../../plugins/spec-workflow/review-tracker/server/schema.mjs) uses strict Ajv without coercion or defaults. Extra keys are accepted where the schema allows them; a top-level null for a declared non-null property is treated as absent in the validation copy only. Invalid protocol messages and unknown methods or tools get JSON-RPC errors; argument and workflow refusals return MCP results with `isError: true`. Unexpected tool exceptions also return tool errors and log details to stderr, leaving stdout for protocol replies.
 
@@ -141,7 +127,7 @@ For an enrolled experiment, `saveRun` persists pending capture work with the tra
 - **Saved state format:** New review and build trackers carry `tracker_format: 1`. The server checks exact equality when loading run state and before `saveRun` overwrites an existing tracker. Review creation also checks before replacing a closed review. Single-repo build creation checks an open tracker before resuming it, but can archive a closed tracker of any format without resuming it. Deployment tools also check the owning tracker when it can be found and read. Missing, older and newer stamps cannot be resumed or migrated by creation. The error names the file, the format and the recorded writer release when known; use the plugin version that created the run or start a new one. Do not edit the stamp to force a resume.
 - **Build rules:** `rules: 2` pins approved recipe hashes and proof requirements at creation. Resuming a **format-compatible** open build with the same plan path and hash uses its saved rules and does not rerun the creation gate or consume a new pass. Resume can update `replan_after` and `unattended` when explicitly supplied; it does not replace the pinned recipe or proof contract. A format-compatible legacy build can resume without upgrading to rules 2. Resume validates its saved runtime configuration and refuses to add an OrbStack contract to a run that had none; a legacy rules path does not make an incompatible tracker format readable.
 
-- **Plan adherence:** `plan_adherence` is a separate opt-in, not a tracker-format stamp or a synonym for rules 2. `create_impl_run` fixes it at creation; resume reports the saved value even if the caller requests the opposite. Creation, `impl_status` and the report expose the effective boolean, and `open_wave_gate` propagates the enabled flag to the review tracker. The [flag regression](../../plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs#L68-L98) covers both directions of resume and gate propagation.
+- **Plan adherence:** `plan_adherence` is a separate opt-in, not a tracker-format stamp or a synonym for rules 2. `create_impl_run` fixes it at creation; resume reports the saved value even if the caller requests the opposite. Creation, `impl_status` and the report expose the effective boolean, and `open_wave_gate` propagates the enabled flag to the review tracker. The [build creation test](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs#L115-L160) checks that resuming with `false` leaves a previously enabled flag intact; the [gate creation handler](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L10292-L10299) passes the saved value to the review run.
 
 ## Orchestration suggests; build handlers decide
 
@@ -228,7 +214,7 @@ sequenceDiagram
 
 For a missing claim with neither an automatic check nor a manual procedure, lane and merge recording can replay the newest eligible verified receipt previously cited as proof for that claim in lane history or a wave merge. Uncited receipts and reproduction receipts do not seed replays; rules-2 builds also require the current creation-pinned approval hash. The tracker revalidates the saved check definition and runs it in the same deployment as configured checks. The result is a fresh receipt on the current target with `replayed_from` pointing to the earlier receipt. The old receipt supplies the command, not proof for the new revision.
 
-If there is no eligible seed and no applicable receipt, the refusal gives `start_deployment` before the `run_claim_check` steps. A blocked replay follows the normal lane failure rule above; at merge, it refuses the record and names the failed receipt. The [finding-check replay regression](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs) exercises both outcomes, fresh target binding, and the exclusions for uncited proof and manual procedures.
+If there is no eligible seed and no applicable receipt, the refusal gives `start_deployment` before the `run_claim_check` steps. A blocked replay follows the normal lane failure rule above; at merge, it refuses the record and names the failed receipt. The [receipt selection and replay handlers](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2809-L2979) implement these distinctions.
 
 ### Replacing a finding check
 
@@ -244,7 +230,7 @@ For runtime findings without that pin exception, the cited review receipt is nor
 
 A normal runtime `FIXED` attestation cites a `contradicted` receipt for the finding on the current review target. The service and argv must exactly match the adoption receipt, and the new expected stdout line must differ. Re-adopting an already adopted finding that has not been reported again keeps its replay receipt. If the original command prints only while the defect exists, use `adjudicate` with `disposition: "ADOPTED"`, `force: true`, a note, `rebaseline: true`, and a verified receipt from a command that prints the observed state both before and after the fix. Take that replacement baseline on the defective revision, not the fixed head. A finding bound to a live plan pin has no replay receipt to replace.
 
-If the baseline and replay are on the same source and show the same line, repeating the replay does not demonstrate a fix. The refusal identifies the baseline and, for a wave gate, lists qualifying merge-recorded finding-check receipts when available. Cite one of those parent-build receipts instead; a lane receipt or an uncredited receipt is not a substitute. The [carried-finding regression](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs) checks both the diagnostic and acceptance of the named receipt.
+If the baseline and replay are on the same source and show the same line, repeating the replay does not demonstrate a fix. The refusal identifies the baseline and, for a wave gate, lists qualifying merge-recorded finding-check receipts when available. Cite one of those parent-build receipts instead; a lane receipt or an uncredited receipt is not a substitute. See the [attestation diagnostic](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3022-L3047) and the [parent receipt eligibility check](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1436-L1450).
 
 ### Host results, container baselines, and receipts are different records
 
@@ -258,6 +244,4 @@ If the baseline and replay are on the same source and show the same line, repeat
 
 ## Focused regression tests
 
-[Workspace review baseline tests](../../plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs) cover single-repo selection without `## Repos`, rejection of a repo outside the workspace, and linked-worktree selection.
-
-[Tracker-format tests](../../plugins/spec-workflow/review-tracker/test/tracker-format.test.mjs) cover creation stamps, normal reads, and refusal without mutation for missing, older and newer formats on review replacement and deployment operations. For single-repo builds, the [closed-tracker regression](../../plugins/spec-workflow/review-tracker/test/create-impl-run-closed-legacy-tracker.test.mjs) expects archival of a closed legacy tracker and refusal of an open one. That archival expectation differs from the older closed-build assertion in `tracker-format.test.mjs`; the creation handler checks the format only for open trackers on that path. [Schema tests](../../plugins/spec-workflow/review-tracker/test/schema.test.mjs) compile published schemas and exercise stdio rejection. [Orchestration tests](../../plugins/spec-workflow/review-tracker/test/orchestration.mjs) cover cross-lane streaks and structured next actions. [Approved deployment tests](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs) reject missing or foreign approval hashes, and [gate-run tests](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs) check parent hash propagation and refusal before Docker after recipe drift, including workspace parents. The [OrbStack integration test](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs) distinguishes a lane receipt from the merge-credited receipt for a gate finding. The [gate finding claim regression](../../plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs) verifies that even a merge-credited receipt is refused if the receipt itself names a different claim.
+The [schema and protocol suite](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles the published tool schemas under strict Ajv and exercises stdio dispatch. The [build creation suite](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs) covers approval, preflight and runtime coverage refusals, as well as preserving `plan_adherence` on resume. The [review lifecycle suite](../../plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs) covers the plan-text runtime fallback. The [deployment and preflight suite](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) covers refusal of a Compose override when an approved recipe exists and retrying failed teardown.

@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments and Local Proof
+title: Approved Environments
 description: How spec-workflow approves recipes and read-only host mounts, qualifies builds in preflight, and deploys run-owned OrbStack snapshots. Explains required local proof coverage, which receipts qualify, and what the close report records.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -25,48 +25,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
-  - id: openwiki-source-7901cde0abce7b014956c7d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
-  - id: openwiki-source-605e254ad7fab76e8d564446
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-86042325bdeff8653cc40b60
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
-  - id: openwiki-source-cb0b11df169ec97a04746b69
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
-  - id: openwiki-source-91c7a8852a7da4bded7d0bdb
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs
-  - id: openwiki-source-9871435f4473db7079b38308
-    resource: repo://plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs
-  - id: openwiki-source-039c240340145cf189e8d6ee
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
-  - id: openwiki-source-8d53f459267d98c4950a03cd
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
-  - id: openwiki-source-cbb86eef78984002a0315209
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
-  - id: openwiki-source-686b584176e27c42c6ccdde8
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs
-  - id: openwiki-source-b360f423ed7a5c92997530d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-import-provenance.test.mjs
-  - id: openwiki-source-abe1bee3581ba6d068c63c8f
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-import.test.mjs
-  - id: openwiki-source-a03151b678f5b6dadc99332d
-    resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
-  - id: openwiki-source-b3796fcff5ecb7b77fa51979
-    resource: repo://plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs
-  - id: openwiki-source-a013ab626b658be44cc0c0a2
-    resource: repo://plugins/spec-workflow/review-tracker/test/proof-report.test.mjs
-  - id: openwiki-source-b72e1333f498bbcc64fe080e
-    resource: repo://plugins/spec-workflow/review-tracker/test/reach-f034-replay.test.mjs
-  - id: openwiki-source-2fe1d2066591a4d3d8f25112
-    resource: repo://plugins/spec-workflow/review-tracker/test/verification-container-delta-merge.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
-# Approved Environments and Local Proof
+# Approved Environments
 
-A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes may run**, **whether those bytes work for this build's inputs**, and **whether this particular snapshot is serving traffic**. None substitutes for the next.
+A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes and host mount paths may be used**, **whether the recipe works for this build's inputs**, and **whether the listed services are running and healthy on this particular snapshot**. None substitutes for the next.
 
 ## Obtain and approve a recipe
 
@@ -76,7 +42,7 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 | --- | --- |
 | `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode if there are no host mounts). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model and take an `alias:prefix` for each member. A failing trial or a hash mismatch at the post-trial recheck prevents any approval writes. The subsequent writes are sequential, not transactional: if a later write fails, the result lists the members already approved. |
 | `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
-| `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. Supply missing secret files separately on the target before trialling. |
+| `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. The record includes the source approval status, source and imported hashes, and the branch change. If the record cannot be written, the importer attempts to remove the new recipe but does not undo the Git exclude edit. Supply missing secret files separately on the target before trialling. |
 
 ### Opt in to read-only host mounts
 
@@ -199,7 +165,7 @@ The deployment store copies the selected target's files and verifies the snapsho
 
 The tracker’s `setup-cache` is best effort. Reuse requires a recognized lockfile, a known approved environment digest, and readable in-repo secret-file inputs. The key includes recipe and command inputs, secret names and content digests, effective PATH, platform and Node version, target HEAD, and snapshot content. A miss runs setup in scratch; the cache stores generated outputs, not the declared secret files.
 
-`secret_files` are Git-ignored, repo-relative inputs to host commands by default. A missing declared file fails its preflight check. Declared paths are excluded from snapshots and cannot be referenced by the approved Compose model. The explicit exception is `host_mounts.secrets`: the tracker injects the live file as a read-only bind after validating Compose. Trial and build preflight report a `host_mount` row per source. At deployment start the tracker checks existence and resolution again before injecting the binds, without asking Docker to create missing sources. The [build regression](../../plugins/spec-workflow/review-tracker/test/environment-host-mounts-build.test.mjs) covers read-only lane mounts and refusal before startup when a source is repointed.
+`secret_files` are Git-ignored, repo-relative inputs to host commands by default. A missing declared file fails its preflight check. Declared paths are excluded from snapshots and cannot be referenced by the approved Compose model. The explicit exception is `host_mounts.secrets`: the tracker injects the live file as a read-only bind after validating Compose. Trial and build preflight report a `host_mount` row per source. At deployment start the tracker checks existence and resolution again before injecting the binds, without asking Docker to create missing sources. A repointed source therefore prevents startup, including for lane deployments.
 
 Mounted-secret redaction is best effort: the tracker masks whole text and JSON string values of at least eight characters. For deployment output it considers current file values and, while available in memory, the values read at startup. Ordinary host binds do not receive this content masking. Keep logs private even with redaction enabled. This is a file boundary, not a sandbox for host setup commands: review the commands before approving and keep failure logs private. Use inline Compose with literal test values. The tracker rejects snapshot-escaping paths in the Compose model and external Compose resources, forces bind mounts read-only, and allows named volumes or tmpfs for container writes. Compose runs in the `orbstack` context with `--env-file /dev/null` rather than loading the checkout's `.env`. The tracker clears fixed host port numbers and binds published ports to `127.0.0.1`.
 
@@ -209,11 +175,11 @@ Each deployment is a separate Compose project stored under its run and deploymen
 
 Eligible build services get a shared `specwf-img:` tag in the resolved Compose model, not in the approved recipe. The key includes the service name, normalized build configuration, full on-disk context (before `.dockerignore` filtering), any Dockerfile outside that context, file-backed build secret digests, and service platform. Explicit images or pull policies and contexts the tracker cannot fully hash are left alone. If a previously present tag disappears and startup without a build fails, the tracker retries once with a build. Containers, networks, and volumes remain project-scoped; shared images have separate best-effort recency cleanup. Startup failure attempts teardown and is not a ready deployment. `get_deployment_status` lists current and historical deployments and can show recent service logs for a ready deployment.
 
-`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. The [direct-start regression](../../plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs) exercises this with no `REVIEW_TRACKER_STATE_DIR` override. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
+`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. This also works for a direct tracker launch without `REVIEW_TRACKER_STATE_DIR`: [preflight uses the tracker's deployment state directory](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5285-L5291), even when recipe approvals live elsewhere. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
 
 ## From runtime checks to receipts
 
-A wave gate inherits the build’s recipe, not its deployment. Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. The [ownership regression test](../../plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs) covers both a build deployment passed to its gate and an unknown ID.
+A wave gate inherits the build’s recipe, not its deployment. Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 
@@ -228,9 +194,9 @@ A receipt must match the run, target key, and current source fingerprint. A new-
 - **Configured checks** (`runtime.checks`) run automatically when proof is missing. The tracker validates all missing configured checks against the run ceiling before starting a deployment, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
 - **Manual procedures** are run by the operator rather than by automatic proof. A structured procedure only accepts a receipt matching its service, command, expected line, and observation; if it declares an artifact, the receipt must also bind that path and its digest. A procedure marked `phase: final` is not required at lane recording.
 - **Unprovable claims** with an operator reason saved at creation do not require a runtime receipt. For a Verification obligation, this waives only container proof: the host check must still pass.
-- **Replay** fills a gap in automation, not in proof. If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [finding replay tests](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs).
+- **Replay** fills a gap in automation, not in proof. If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [build replay logic](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2874-L2932).
 
-**Gate adoption has a separate evidence rule.** With `reachability_rules` enabled, a verified receipt from an inspect-only command is not enough to newly adopt a non-exempt must-fix finding. Use a test run or exercise the deployed entry point as the stated caller and observe the reported behavior. If another lane rates the finding lower, the adoption also needs a note answering that disagreement. The [F-034 regression](../../plugins/spec-workflow/review-tracker/test/reach-f034-replay.test.mjs#L228-L262) demonstrates both refusals. See [build evidence](../workflows/build-evidence.md) for how receipts are consumed.
+**Gate adoption has a separate evidence rule.** With `reachability_rules` enabled, a verified receipt from an inspect-only command is not enough to newly adopt a non-exempt must-fix finding. Use a test run or exercise the deployed entry point as the stated caller and observe the reported behavior. If another lane rates the finding lower, the adoption also needs a note answering that disagreement. The [adoption checks](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4179-L4192) distinguish these two requirements. See [build evidence](../workflows/build-evidence.md) for how receipts are consumed.
 
 ```mermaid
 sequenceDiagram
@@ -265,7 +231,7 @@ sequenceDiagram
 
 A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims with a recorded reason. The criterion table follows plan order and uses the last recorded merge’s receipt IDs and integration revision, not receipts from an earlier wave or a fresh search of the receipt store. A workspace row shows each repo as `alias@head`.
 
-A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. The [proof-report tests](../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs) cover multi-wave selection, workspace revisions, and the legacy report, which keeps QA receipts but has no Proof section.
+A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12586-L12619) for how the rows are assembled.
 
 ### When checks can share execution
 
@@ -279,4 +245,4 @@ The file-level path requires a proof batch. It accepts structured `runner` and `
 
 The step key combines service and runner selectors with a fingerprint of target, source (HEADs and content digest), resolved recipe digest, environment digest, and sorted container/image identities. Without usable image IDs the tracker cannot memoize file steps. A step result may back multiple claims in the batch, but each claim gets its own `E-*` receipt with deployment and source identity, per-step results, and reuse references where applicable. At completion the tracker selects the latest qualifying receipt per claim for the current target and source. New-rules builds additionally require the pinned, still-approved environment hash. A cached execution is therefore not transferable proof for a different revision.
 
-Focused regression coverage includes [warning-only VM diagnostics](../../plugins/spec-workflow/review-tracker/test/container-memory-preflight.test.mjs), [check ceilings and batch timeouts](../../plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs), [response-only redacted output tails](../../plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs), [runtime proof batching](../../plugins/spec-workflow/review-tracker/test/runtime-proof-batch.test.mjs) (empty and unexpected reports, wrapper fallback, Playwright bisection, and service concurrency), [approved setup versus worktree setup](../../plugins/spec-workflow/review-tracker/test/deployment-snapshot-approved-setup.test.mjs), [trial and approval checks](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs), [preflight invalidation and prerequisite failures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs), [preflight policy matching and proof after bypass](../../plugins/spec-workflow/review-tracker/test/preflight-policy.test.mjs), and [gate deployment hash binding](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs). For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).
+For the consuming workflows, see [build waves](../workflows/build-waves.md) and [PR review](../workflows/pr-review.md).

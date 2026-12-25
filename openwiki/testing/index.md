@@ -1,3 +1,3 @@
 # Files
 
-- [Tracker and Plugin Test Suite](test-suite.md) - Choose focused regressions for skill instructions, release packaging, lane holds, gates, and runtime proof. Distinguish offline fixture coverage from checks that need an installed CLI or live services.
+- [Testing the Harness](test-suite.md) - Select focused local tests for the review tracker and distinguish offline fixture coverage from live checks and runtime evidence.

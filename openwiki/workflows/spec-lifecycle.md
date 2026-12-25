@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec-to-Build Lifecycle
+title: Spec Workflow Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -21,20 +21,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
-  - id: openwiki-source-0568c9ad266c90a15d189627
-    resource: repo://plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs
-  - id: openwiki-source-ea528ad27affa468ffcbf1ff
-    resource: repo://plugins/spec-workflow/review-tracker/test/builds-on.test.mjs
-  - id: openwiki-source-71911624eb5fa76ce81f9b92
-    resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
-  - id: openwiki-source-8d53f459267d98c4950a03cd
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
-  - id: openwiki-source-cbb86eef78984002a0315209
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
-  - id: openwiki-source-055bcb41f45ac4d2b84968e3
-    resource: repo://plugins/spec-workflow/review-tracker/test/next-action-impl-run.test.mjs
-  - id: openwiki-source-d540357698bc4fb1742df1a7
-    resource: repo://plugins/spec-workflow/review-tracker/test/workflow-preflight.mjs
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -55,7 +41,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -147,7 +133,7 @@ After spec approval, auto mode still prints the full brief and, at build handoff
 
 **Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, held contract changes, operator answers to plan holds, or optional guards. A separately selected timed hold policy can send work back after the timeout; this is not an auto approval. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, a plan hold under `ask`, the wave cap, or a close other than `complete`. It pauses the run and stops if two headless sessions in a row leave the same decision pending.
 
-The [auto-mode tests](../../plugins/spec-workflow/review-tracker/test/auto-specflow.test.mjs) cover flag precedence and forwarding, capability checks, and tracker audit persistence. They also verify that enabling auto does not open a HELD gate or satisfy a blank `user_decision`.
+The [flow instructions](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#L134-L141) define flag precedence and forwarding. The [review tracker](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1638-L1645) and [build tracker](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L10998-L11004) describe `auto` as an audit flag, not an override.
 
 ### A build Go cannot answer a plan hold
 
@@ -209,9 +195,9 @@ A Verification command with recognized failures on the base can be baselined at 
 
 **Go authorizes preflight, not creation despite a failed check.** After Go for a new build, spec-ralph calls `preflight_impl_run` with the proposed `create_impl_run` arguments and `require_runtime_coverage: true` in both calls. Unlike the read-only preview, this trials the approved recipe in a temporary worktree at the base commit and probes Verification by default. Fix failed items before creation. Skipping the Verification probe, not the recipe trial, requires an explicit operator request and their reason in both calls; it is unavailable on unattended runs.
 
-`create_impl_run` requires a matching, unused pass. The record is bound to the approved recipe, base commit, `path_env`, set of repos, and Verification policy. Run preflight again if those inputs change or the pass has been consumed. A new preflight invalidates the previous pass for the affected repos even if the new attempt fails. The [environment preflight tests](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) cover this invalidation, input mismatches, and cleanup without touching the operator's checkout.
+`create_impl_run` requires a matching, unused pass. The record is bound to the approved recipe, base commit, `path_env`, set of repos, and Verification policy. Run preflight again if those inputs change or the pass has been consumed. A new preflight invalidates the previous pass for the affected repos even if the new attempt fails. The [tracker's preflight implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6178-L6188) reserves a fresh pass generation and runs the trial without touching the operator's checkout.
 
-The [skill-text tests](../../plugins/spec-workflow/review-tracker/test/skill-text.test.mjs) pin the Project state and `Builds on:` approval rules, the environment ownership boundary, and the post-build guard offer. The [Builds on tests](../../plugins/spec-workflow/review-tracker/test/builds-on.test.mjs) exercise both the preview and tracker: a path that exists only in the working directory blocks creation, while a missing line is a warning.
+The [planning instructions](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L49-L66) define the approval rule for `Builds on:`. The [plan parser tests](../../plugins/spec-workflow/review-tracker/test/plan-parser.test.mjs#L116-L154) cover unavailable paths and paths declared by transitive dependencies.
 
 ## Acceptance contracts and build evidence
 

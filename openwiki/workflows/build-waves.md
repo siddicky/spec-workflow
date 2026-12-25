@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Building in Gated Waves
+title: Gated Build Waves
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -25,71 +25,19 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
-  - id: openwiki-source-c83c0c761a4bb47ab4a27be8
-    resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-5a72974a076970a0ac908bd1
     resource: repo://plugins/spec-workflow/review-tracker/server/repro-evidence.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
-  - id: openwiki-source-3819f8de309ecbbbdcfbd053
-    resource: repo://plugins/spec-workflow/review-tracker/test/accept-fix.test.mjs
-  - id: openwiki-source-7901cde0abce7b014956c7d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
-  - id: openwiki-source-e8a4a00c23133d182ee3d787
-    resource: repo://plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs
-  - id: openwiki-source-e36eca066bfa699c6ef6f886
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
-  - id: openwiki-source-f80439c55e4a0d2699180a7b
-    resource: repo://plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs
-  - id: openwiki-source-a03151b678f5b6dadc99332d
-    resource: repo://plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs
-  - id: openwiki-source-6d07a9f529da2923318b6146
-    resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs
-  - id: openwiki-source-bbe3210e094bdf93256daa0a
-    resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs
-  - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
-    resource: repo://plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs
-  - id: openwiki-source-456b18831a25ae38ec5538c7
-    resource: repo://plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs
-  - id: openwiki-source-dc9c72142bc28d2561905450
-    resource: repo://plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs
-  - id: openwiki-source-f80af30b4e2643ef65b56792
-    resource: repo://plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs
-  - id: openwiki-source-f72f8b88de4bc24e57281e8f
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
-  - id: openwiki-source-386a25964dd0a862a2a495a1
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-notes.test.mjs
-  - id: openwiki-source-ac1a3bacad6ffd49811950fc
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-flag.test.mjs
-  - id: openwiki-source-21827d0fd8c9bf6153b336e6
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs
-  - id: openwiki-source-5bff1f4a446780428253b987
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
-  - id: openwiki-source-a013ab626b658be44cc0c0a2
-    resource: repo://plugins/spec-workflow/review-tracker/test/proof-report.test.mjs
-  - id: openwiki-source-7ba7409729c2f116d763a29c
-    resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
-  - id: openwiki-source-1efaa2124c0c110733dbfd72
-    resource: repo://plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs
-  - id: openwiki-source-af3a6500a69beca58fc1a288
-    resource: repo://plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs
-  - id: openwiki-source-6ac6b579ec2963027007b41d
-    resource: repo://plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs
-  - id: openwiki-source-b1eecab8ba5414fcec62697f
-    resource: repo://plugins/spec-workflow/review-tracker/test/repro-handover.test.mjs
-  - id: openwiki-source-09aa600086546941a265573d
-    resource: repo://plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs
-  - id: openwiki-source-cb45c682fcb2e7e008be4033
-    resource: repo://plugins/spec-workflow/review-tracker/test/set-wave-cap.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-fce4728ddc5e02abc2e2e380
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -232,18 +180,21 @@ Each picked task has a branch and worktree. The wave starts from integration; a 
 
 **A green rerun is not a new fix.** On a non-conflict lane that already has a diff, `committed: false` with `head_sha` unchanged from the iteration's `base_sha` fails the iteration as `executor`, even if every check passes. Executor exit status alone is diagnostic, not a verdict. If the entire lane diff against the wave base is empty and nothing was committed, passing checks return the task without attestation: resolve it `on_base` only if the step is already satisfied, otherwise re-plan. An empty diff with a failing check can retry if the lane is still under its iteration cap and no kept reproduction is blocked from starting. Two consecutive empty attempts return the task to routing. Conflict lanes are exempt from these no-change rules.
 
-The recorder hard-fails unauthorized changes to a check's own inputs or protected paths. Possible test weakening or disabling is different: TypeSafe, or the deterministic heuristic when TypeSafe is unavailable or explicitly bypassed, flags edits for review rather than failing the lane outright. `assign_lane_attest` sends the recorded revision and diff to a read-only reviewer from a different vendor. The reviewer answers `FLAG J-n` items and gives `FIXED`, `PARTIAL` or `NOT-FIXED`. The first unanswered flag requests re-attestation without accepting the verdict. A second miss records `unanswered_flags`: on a `monotonic_gate: true` build (or a task with an agreed `review_rule`), it demotes `FIXED` to `PARTIAL`. `FIXED` with a `PROBLEM` answer is demoted regardless of that setting. An unanswered edit or deletion flag on a kept reproduction stays open and is asked again on the next iteration; an answered flag is not carried forward as unanswered. A valid `FIXED` finishes the lane; defects send it into another attempt or back to routing when the lane cap is reached. On resume, record finished work and wait for live workers rather than launching duplicates. See [Recovery](../operations/recovery.md).
+The recorder hard-fails unauthorized changes to a check's own inputs or protected paths. Possible test weakening or disabling is different: TypeSafe, or the deterministic heuristic when TypeSafe is unavailable or explicitly bypassed, flags edits for review rather than failing the lane outright. `assign_lane_attest` sends the recorded revision and diff to a read-only reviewer from a different vendor. The reviewer answers `FLAG J-n` items and gives `FIXED`, `PARTIAL` or `NOT-FIXED`. The first unanswered flag requests re-attestation without accepting the verdict. A second miss records `unanswered_flags`: on a `monotonic_gate: true` build (or a task with an agreed `review_rule`), it demotes `FIXED` to `PARTIAL`. `FIXED` with a `PROBLEM` answer is demoted regardless of that setting. On a monotonic build, an unanswered edit or deletion flag on a kept reproduction stays open and is asked again on the next iteration; an `OK` or `PROBLEM` answer retires that flag. On an unflagged build the recorder retires reviewed reproduction flags even when unanswered. A valid `FIXED` finishes the lane; defects send it into another attempt or back to routing when the lane cap is reached. On resume, record finished work and wait for live workers rather than launching duplicates. See [Recovery](../operations/recovery.md).
 
 ### How open test-edit flags affect contract evidence
 
 This is not Verification scheduling. The tracker attributes a still-open weakening or disabling flag to the source task's ACs and to same-repo tasks that declare the file or name it in an AC check command. A matching `OK` answer for the latest reviewed iteration clears that flag from this calculation. Otherwise the flag can hold evidence for contract obligations linked to those ACs. See [flag attribution](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3396-L3441).
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 The [file matcher](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L776-L1016) inspects shell syntax without running the command. For a recognized test operand it separates pytest selectors and Vitest line selectors from the path, preserving quoted spaces. A selector naming a different directory does not match just because its filename is the same or its parameter text mentions the flagged file. The matcher follows simple relative `cd` commands across shell segments, distinguishing success and failure for `&&` and `||`. When it cannot establish folder context, it may match by basename; if the parser is unavailable, fails, or exceeds its input budget, it uses conservative text matching. This can retain a flag through [shell wrappers or stored commands](../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs), but it is not proof that the file ran. A directory operand, glob, or package script that never names the file is not generally resolved to its test files. See the [quoted selector cases](../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs).
 
 ### Plan holds: a passing check does not approve a design change
 
 Spec Ralph requests `plan_adherence: true` for fresh builds. Before creation it requires the `plan_adherence` capability (advertised by tracker 1.32.0), and before routing it checks that fresh creation echoes `true`. The flag defaults to false for direct tracker calls, is fixed at creation, survives resume unchanged, and is copied to wave gate runs.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 The attester compares the diff with the approved step's design and pin values. Before `ATTEST`, it writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>`. The recorder uses the last matching PLAN line outside reproduction test bodies. The first omission requests re-attestation on the same head without accepting the verdict. With the default `hold_policy: ask`, a second omission or a deviation holds the lane even after `FIXED`: the task stays active, the wave cannot merge or complete, and the recorder defers verdict-driven closure and regression-check promotion. The hold records the head, reason, stance, and transition that would otherwise have happened. Iteration, re-attestation, reset and task resolution cannot bypass it. Unflagged runs do not require or act on PLAN lines. See the [hold tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs).
 
 For a manual answer, ask the operator, then call `answer_plan_hold` with `run_id`, `lane_id`, `answer`, their words as `reason`, and a `decision_ref` identifying where they gave the answer:
@@ -265,12 +216,14 @@ The operator selects the hold policy independently of `--auto`, via `--hold-poli
 | `auto_policy` | `record_lane_attest` answers immediately: back to plan with iterations left; at the cap, accept and close on a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers, otherwise return to routing. Both cap outcomes record a `PH-n` known issue. |
 | `always_back` | `record_lane_attest` answers immediately: back to plan with iterations left, otherwise return to routing and record a `PH-n` known issue. Never accepts a deviation. |
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 Changing to `auto_policy` or `always_back` also answers existing holds. Changing to either of those or to `ask_timeout` can lift a pause taken for a plan hold; unrelated pauses stay in place. Decisions appear in lane history, task notes, the report's **Plan holds** section and the close result's `plan_holds`. See the [hold-policy definitions](../../plugins/spec-workflow/review-tracker/server/hold-policy.mjs) and [answer tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs).
 
 ## From a review finding to a regression check
 
 With `repro_handoff` on by default, a `PARTIAL` or `NOT-FIXED` task attester can supply a new test file and its command. The tracker stores proposals on the task, not the lane. With citations enabled, proposals outside the task’s approved requirements can be filed as notes rather than checks; an adverse verdict can still finish the lane if all its blocks become notes, none is dropped as malformed, and no test-integrity flag is unanswered or says `PROBLEM`. This path still revalidates lane receipts. On monotonic builds with container reproduction validation, notes-only closure additionally requires a `PARTIAL` verdict, passing carried reproduction checks, current lane receipts, no blocked convergence, and earlier findings either absent or all answered FIXED.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 **Lane EDGE notes are not gate findings.** On a `plan_adherence` build, an eligible `REALISM: EDGE` block is filed as a task note even if it cites Stakes, even with `repro_citations: false`, and can be filed after `FIXED`. The note keeps the trigger and production signal; a valid Stakes quote is marked `cites_stakes`. An invalid Stakes quote does not earn that marker. On unflagged builds with citations enabled, an otherwise eligible block with a valid Stakes citation retains the Stakes exception and can become a check regardless of realism. A dropped or overflow block is not a filed note and cannot substitute for one at closure. A plan hold still takes precedence over notes-only closure. See the [EDGE filing tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs).
 
 Those same monotonic container builds can close some `PARTIAL` verdicts as `accepted_on_unconfirmed`, without upgrading the attester's verdict to `FIXED`. Earlier findings must all be answered FIXED, carried verified reproductions must pass, current lane proof must qualify, and there must be no malformed blocks, contradictory verdict, or missing or problematic integrity flag. A new confirmed reproduction prevents this closure. Refuted proposals and eligible command- or test-shape non-runs can converge as notes; infrastructure failures and unresolved Stakes-cited proposals do not qualify. For example, if a receipt shows that a corrected invoice total is right and earlier findings are fixed, a remaining non-Stakes concern supported only by an eligible zero-test proposal can be filed as unconfirmed rather than becoming a regression check.
@@ -299,6 +252,7 @@ A retry does not spend an implementation wave. If it fails on the same head with
 
 **Deployment proof is separate from host checks.** `record_lane_iteration` collects proof for applicable checks on a host-pass lane result, with the task ID as fallback if there are no check-derived claims. `record_wave_merge` collects proof on the merged worktree for the applicable checks and ACs not still waiting for work, manual Verification items, and done or skipped plan tasks without a local check of their own, including steps covered only by a shared AC under current rules. It can run automatic checks after a clean merge with passing host checks; a comparable `pass*` does not prevent collection. Each recorder uses existing qualifying verified receipts and can start an approved deployment, run configured automatic checks for missing proof, and stop the deployment.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 **Replay the check, not the credit.** A finding check (`F-NNN`) or bare command claim (`check-<hash>`) without a configured automatic check or manual procedure needs a first receipt from `run_claim_check`. Once a recorded lane iteration or wave merge cites a verified receipt for that claim, a later recorder can replay its definition when proof is missing. It picks the newest eligible cited receipt for that claim, excluding reproduction receipts and, under rules 2, receipts from outside the pinned approved environment. An uncited receipt does not seed replay, and claims with manual procedures are never replayed. The replay runs in the same current-target deployment as configured automatic checks and produces a fresh receipt with `replayed_from` pointing to the prior ID. The prior receipt itself does not count on the new source. See the [finding-check replay tests](../../plugins/spec-workflow/review-tracker/test/finding-claim-replay.test.mjs).
 
 A replay that produces a qualifying `blocked` receipt can fail a lane iteration under the rule below. At merge, a replay that does not verify refuses the merge record, naming the failed receipt and its replay origin rather than describing the check as never run. For a claim with no receipt, the refusal gives `start_deployment` first in `next_action`, before the claim checks.
@@ -309,6 +263,7 @@ If a record call asks for manual evidence, use the **build run ID** with `start_
 
 `open_wave_gate` targets the merged snapshot. Outside the fix-only override, under standard policy, a small or tests/docs-only diff can use the verify lane alone; conflicts, protected-path changes and unmeasurable diffs require full review. An unchanged wave with nothing to attest can skip review lanes but still needs `record_wave_gate`. Drive the review run's `next_action`: reconcile structured reviews, cross-examine and adjudicate findings, and get carried fixes attested independently of the reporter. `record_wave_gate` can turn unresolved adopted MAJOR or CRITICAL findings into later work, optionally bundled with one owner per finding. A `finding_checks` command becomes a task check and, once fixed, a merge regression check.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 **Gate EDGE findings use reconciliation, not lane note filing.** On a `plan_adherence` gate, a Stakes finding rated `EDGE` can be mapped to a Stakes-classified `MINOR` entry with `downgrade_evidence`, or deferred with that evidence. On a runtime gate, deferral also needs a verified receipt for the lane-local claim on the current review target. Reconciliation retains the risk; an adopted entry that qualifies can be linked as a known issue rather than becoming a repair task. Merely labeling a Stakes entry `MINOR` does not qualify it. `EXPECTED` or unrated Stakes findings retain their protection, as do gate defects. Unflagged gates keep the Stakes protection even for `EDGE`. See the [gate EDGE tests](../../plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs).
 
 ### When a fix-only wave gets a focused gate
@@ -317,6 +272,7 @@ Spec Ralph requests `monotonic_gate: true` for every fresh build and stops befor
 
 A wave qualifies for the scope lock only if **every routed or merged task** is a gate-finding fix and an earlier recorded full gate reviewed the last wave containing non-fix work or followed it. A feature task routed but returned without landing still counts as non-fix work. With a non-empty measurable diff, a verify lane, and no escalation, `open_wave_gate` returns `gate_scope.fix_only: true` and runs only the verify lane, even at a policy boundary or above the standard light size cap. Conflicts, protected edits, unresolved reproductions or a replan streak can force full review; a missing verify lane, unavailable diff or missing qualifying full gate also forces full review. The reason is in `gate_scope.why`. An empty diff does not take the lock. For the lock's escalation check, eligible reproduction concerns already settled as notes and the replan streak of a done task accepted on an unconfirmed verdict do not escalate.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 The locked reviewer checks carried fixes and regressions in the fix diff. New MAJOR reports must identify their diff scope; new MAJOR coverage and outside-diff reports are refused except for Stakes or gate defects. Carried findings, in-diff regressions, CRITICAL findings, Stakes and gate defects can still block, subject to the EDGE Stakes exception above. Pure test hardening on a monotonic gate is non-blocking: for example, suggesting another assertion for an already passing and non-vacuous invoice total test does not open a new repair task when there is no demonstrated product or gate defect. Leave findings listed in `gate_status.capped_non_blocking` alone: `record_wave_gate` settles them under `capped_settled`, without adjudication or a new task. See [fix-lock tests](../../plugins/spec-workflow/review-tracker/test/monotonic-impl-fixlock.test.mjs).
 
 ### Replace an obsolete adopted finding check
@@ -327,12 +283,15 @@ Use `replace_finding_check` when the check no longer measures the adopted findin
 - **Before landing:** use the original-base baseline and a verified fix receipt on the last recorded head of the owning task’s latest lane. The owner’s executor and attester must be idle. An assigned but unrecorded merge blocks a swap.
 - **After a failed merge, before its gate opens:** use the original-base baseline and current merged-source fix receipt only if this finding’s own non-deferred check failed in that recorded merge. Follow the tracker’s `retry_wave_verification` action when offered; the swap does not retroactively pass the merge.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 For the original-base route, use `start_deployment` with the **build run ID** and `base_sha`: the run base is allowed, and `task_id` also allows the base of a wave in which that task had a lane. Base deployments use detached worktrees, not the lane or integration checkout; stop them after collecting proof. Both receipts must be verified, use the same claim, service, argv and environment, and assert different exact lines for defect and fix. Rules 2 requires the pinned approved environment. The swap updates the runtime definition, local and regression checks, and any existing merge check (or adds one for a done task). See the [original-base replacement tests](../../plugins/spec-workflow/review-tracker/test/replace-finding-check-base.test.mjs).
 
 ### Attest a landed finding with merge evidence
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 **Deploy the right snapshot.** If `start_deployment` on the gate run says its review snapshot differs from the current merged wave, check the suggested `next_action`. If the newest wave has not merged, deploy a lane with the **build** run ID and `lane_id`; for gate review, record the merge first. If the wave has merged successfully but its gate has not opened, call `open_wave_gate` with the build run ID to advance the gate snapshot, then retry deployment on the gate run. If the recorded merge failed, use the build run ID to collect replacement evidence on the merged head or original base before retrying verification. If the snapshot still differs and you need only the merged worktree, deploy it with the build run ID and no `lane_id`. Those build deployments do not advance the review cycle. See the [stale gate deployment test](../../plugins/spec-workflow/review-tracker/test/gate-run-behind-merge.test.mjs).
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 `startDeployment` makes the wave gate inherit its `rules: 2` parent's approved recipe and pinned hash, even though the gate is a separate review run. A gate `FIXED` attestation can cite the build merge's `runtime_evidence[F-NNN]` instead of replaying the adoption command on the gate run and observing a different line. These are separate paths: build replay reruns a check that demonstrates the fix, while gate replay must show that the original defect observation no longer holds. `gateFindingCheck` in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks that the `E-` receipt belongs to the parent build, was recorded by a merge for that finding, is verified for that exact claim, and matches the gated source. For example, if `F-012` concerns a rounding error in an invoice total, the independent reviewer can cite the merge's `runtime_evidence["F-012"]` for the rounding check. A receipt for another invoice claim, a lane receipt, or a check run after the merge record was written does not substitute for it. If the baseline was itself taken on the fixed source, replay on that source cannot demonstrate a change. The refusal identifies the same-source baseline and, if available, names the merge-recorded finding receipt to cite instead. See the [carried-finding regression test](../../plugins/spec-workflow/review-tracker/test/reattest-carried-finding-receipt.test.mjs). If an earlier fix landed without the required receipt, the skill asks for an explicit operator ruling via `accept_fix`, not a fabricated attestation.
 
 ## Close and hand off
@@ -345,6 +304,7 @@ See [Build Evidence](build-evidence.md) for how the tracker classifies proof. Th
 
 Close returns the branch `spec-ralph/<slug>-<run8>/integration` and its head (one per repo in a workspace), plus `report.md`. In a single repo the report is `<repo>/.spec-ralph/report.md`. The skill hands off the branch and its log for local inspection: it does not merge it into the operator's checkout, push it or open a PR. `wave_cap` and `aborted` are distinct non-complete outcomes. If the operator wants more waves, use `set_wave_cap` **before closing** the run. It works even while paused, requires a reason, and accepts an integer from 1 through 50 no lower than the current wave. Changes are audited and raise the gate's cycle cap when needed; setting the same value changes nothing. Resuming via `create_impl_run` does not change the cap.
 
+<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 For `rules: 2`, `proofSection` opens the report immediately after the title. **Not shown locally** lists all operator-given reasons separately (`none` if there are no reasons). If any Verification obligation is waived, the section also lists the verified Verification obligations separately. The **Criterion / Proof / Revision** table has one row per AC in plan order. It uses receipt IDs and the revision from the **last recorded merge** (all repo aliases and heads for a workspace), overlaid with any final manual receipts saved at successful close. It does not look up live receipts or fall back to an earlier wave's success. An excused AC shows `not shown locally: <reason>`; an AC without a recorded receipt reads `no proof recorded`. Both show `-` for the revision. Legacy reports omit `## Proof`. [proof-report.test.mjs](../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs) covers two-wave, workspace, excused, aborted, and legacy reports.
 
 ### Build receipts and verification-map credit are separate
@@ -353,13 +313,6 @@ For attended QA, run any already credited verification-map feature that covers a
 
 ## Focused regression tests
 
-- [dec15-regressions.test.mjs](../../plugins/spec-workflow/review-tracker/test/dec15-regressions.test.mjs) covers repository-scoped routing deferrals and grouped repairs that preserve all commands.
-- [ki20-ac2.test.mjs](../../plugins/spec-workflow/review-tracker/test/ki20-ac2.test.mjs) covers repeated missing reproduction flags, verdict demotion, and return at the lane cap.
-- [build-loop-e2e.test.mjs](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) follows tracker hints through an operator-accepted task, a merge-only wave, and successful close.
-- [node-zero-test-reason-matrix.test.mjs](../../plugins/spec-workflow/review-tracker/test/node-zero-test-reason-matrix.test.mjs) checks that direct, wrapped, and relayed zero-test reports are refused consistently across check kinds.
-
-- [executor-failed-iteration.test.mjs](../../plugins/spec-workflow/review-tracker/test/executor-failed-iteration.test.mjs) covers green checks on an unchanged lane head and the distinction between a missing commit and an executor exit code.
-- [repro-container-credit.test.mjs](../../plugins/spec-workflow/review-tracker/test/repro-container-credit.test.mjs) checks phase-specific receipts, stored test bytes, and container merge credit independent of host results.
-- [realign-e2e.test.mjs](../../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) follows approval, preflight, creation and refusal to complete without deployment receipts.
-- [gate-finding-check-claim.test.mjs](../../plugins/spec-workflow/review-tracker/test/gate-finding-check-claim.test.mjs) rejects a merge citation when the build receipt itself checks a different claim.
-- [repro-handover.test.mjs](../../plugins/spec-workflow/review-tracker/test/repro-handover.test.mjs) exercises task handovers and strict merge counts. [repro-merge-strict.test.mjs](../../plugins/spec-workflow/review-tracker/test/repro-merge-strict.test.mjs) covers Node file-only output, including through wrappers, and multiple AC rows sharing a reproduction command. See the [Test Suite](../testing/test-suite.md) for the wider harness.
+- The [single-repo build-loop test](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs#L37-L66) routes and attests a task, merges it, records gate review, and checks that successful close writes a Proof section.
+- The [plan-adherence build-loop test](../../plugins/spec-workflow/review-tracker/test/build-loop-plan-adherence-e2e.test.mjs#L37) exercises manual hold answers and refusal of automatic answers under `ask`.
+- The [container-failure build-loop test](../../plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs#L35) checks that passing host checks cannot mask a failing deployment check.

@@ -1,16 +1,18 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
+title: Model Lanes and Companions
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
+  - id: openwiki-source-064d3bba44cc671e44ea92f2
+    resource: repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-246cfc81e6d6d16d1827763a
@@ -73,55 +75,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
   - id: openwiki-source-7006ddb7ac0422de80402a72
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
-  - id: openwiki-source-600008be1a17a7bbbce23437
-    resource: repo://plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs
-  - id: openwiki-source-220f6d648724669c0d640cf0
-    resource: repo://plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs
-  - id: openwiki-source-86042325bdeff8653cc40b60
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-ceiling.test.mjs
-  - id: openwiki-source-d0f3cb286fb4dd0f0357707b
-    resource: repo://plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs
-  - id: openwiki-source-f4c3230a21a629cd99375291
-    resource: repo://plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs
-  - id: openwiki-source-19d1b74904cb305ae2a76b82
-    resource: repo://plugins/spec-workflow/review-tracker/test/companion-core.test.mjs
-  - id: openwiki-source-59d301d409cd52bc06679d45
-    resource: repo://plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs
-  - id: openwiki-source-5c5ea78741676ce4fb8ddd48
-    resource: repo://plugins/spec-workflow/review-tracker/test/executor-high.test.mjs
-  - id: openwiki-source-9f77fd3b252f9dcf4cefd81e
-    resource: repo://plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs
-  - id: openwiki-source-7ebe262c9641ac6a4432fb79
-    resource: repo://plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs
-  - id: openwiki-source-fe0b6dcc6d1775917851db05
-    resource: repo://plugins/spec-workflow/review-tracker/test/pinned-attest-prompt.test.mjs
-  - id: openwiki-source-f72f8b88de4bc24e57281e8f
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-edge-filing-boundaries.test.mjs
-  - id: openwiki-source-21827d0fd8c9bf6153b336e6
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-gate-edge.test.mjs
-  - id: openwiki-source-5bff1f4a446780428253b987
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-adherence-hold.test.mjs
-  - id: openwiki-source-ffa20dfc526d6a39887fafa6
-    resource: repo://plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs
-  - id: openwiki-source-fa01973cfe5052756ad6bf89
-    resource: repo://plugins/spec-workflow/review-tracker/test/reference-oracle-routing.test.mjs
-  - id: openwiki-source-efe3d98484068c7f33f22221
-    resource: repo://plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs
-  - id: openwiki-source-8252154fd50337b56cb5b135
-    resource: repo://plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs
-  - id: openwiki-source-d34bb607106e9e1388c7082e
-    resource: repo://plugins/spec-workflow/review-tracker/test/run-executor-switch.test.mjs
-  - id: openwiki-source-f1b9a9d1363c4b5948612c1b
-    resource: repo://plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs
-  - id: openwiki-source-58b0a71f534597ed2acf9114
-    resource: repo://plugins/spec-workflow/review-tracker/test/test-rex.sh
-  - id: openwiki-source-ccb47191a10a438cc1e81cf8
-    resource: repo://plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs
+  - id: openwiki-source-fa6ee2cf5a5515717771fed5
+    resource: repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -179,9 +139,35 @@ The [Codex MCP manifest](../../plugins/spec-workflow/codex.mcp.json) starts `rev
 | Build attester | `assign_lane_attest` returns a read-only, cross-vendor review command bound to the task’s recorded branch head. `record_lane_attest` consumes the task’s `ATTEST` line and any required `FLAG` or `PLAN` lines. |
 | Wave gate reviewer | Uses `assign_task` and `record_result` like plan review, but reviews the gated build snapshot. Structured findings go to the gate ledger for reconciliation; this is not the task-level `ATTEST` or `PLAN` contract. |
 
+## Unattended build dispatch
+
+[Dispatch](../../plugins/spec-workflow/review-tracker/bin/dispatch.mjs) is an MCP client of the tracker, not a second scheduler or a model router. Each round starts with `impl_status`; the run must be open, authorized for unattended work, and not paused. `--once` does only mechanical work and does not wait for newly launched workers. A decision such as a wave gate or replan goes to a separate headless decider unless disabled. The dispatcher waits for that session before making more tracker calls; already detached workers can continue running. The dispatcher does not itself switch executors or unpause a run.
+
+```mermaid
+sequenceDiagram
+    participant D as Dispatcher
+    participant T as Tracker
+    participant W as Detached worker
+    participant J as Decider session
+    D->>T: Read impl_status
+    T-->>D: Run status and next actions
+    alt Mechanical worker assignment
+        D->>T: Assign iteration, attestation, or merge
+        T-->>D: Saved launch command
+        D->>W: Launch returned command
+        D->>T: Record when worker is done
+    else Judgment needed and decider enabled
+        D->>J: Start session for one decision
+        J->>T: Act under unattended workflow rules
+        J-->>D: Session exits
+        D->>W: Launch any assigned but unstarted workers
+    end
+```
+*Figure: The unattended dispatcher drives tracker actions and launches workers without making the judgment call itself.*
+
 ## From assignment to result
 
-- **Resolve two things separately.** The tracker maps the lane ID (for example `claude-blind`) to its vendor and resolves the newest version directory under its bundled `companions/` root at assignment time. `REVIEW_TRACKER_COMPANION_ROOT` can redirect that lookup. The companion then launches the vendor executable by name on its inherited `PATH`, or uses `CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `MUSE_BIN`, or `AGY_BIN`. Finding the script does not prove the CLI is installed or authenticated. Plan review checks selected primary and backup binaries on the login PATH before creating the run; the background launch environment must also resolve them. The build runner instead passes the run's saved `path_env` to executor and check processes.
+- **Resolve two things separately.** The tracker maps the lane ID (for example `claude-blind`) to its vendor and resolves the newest version directory under its bundled `companions/` root at assignment time. `REVIEW_TRACKER_COMPANION_ROOT` can redirect that lookup. The companion separately resolves the vendor executable on its launch `PATH` or through a vendor binary override (`CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `MUSE_BIN`, or `AGY_BIN`). A live Claude lane can instead use a `clauth` profile, as described below. Finding the script does not prove the CLI is installed or authenticated. Plan review checks selected primary and backup binaries on the login PATH before creating the run; the background launch environment must also resolve them. The build runner instead passes the run's saved `path_env` to executor and check processes.
 - **Pin the approved launch.** A saved model must be an explicit ID with vendor-valid effort. The generated command passes both flags and `SPEC_APPROVED_MODEL` / `SPEC_APPROVED_EFFORT`; the wrapper checks its resolved settings before invoking the CLI. Without a model pin the companion can use its `*_COMPANION_MODEL` override or built-in default. An approved lane cannot substitute a custom command; restore the missing companion rather than silently switching providers. For a lane without a pin, a custom command requires an explicit `output_file`.
 - **Launch and inspect the attempt, not the pane.** `assign_task` checks the prompt file or renders the lane skeleton from `prompt_values`, saves the assigned revision and attempt, and returns a `node … task --read-only` command with per-attempt answer (`.md`) and diagnostics (`.err`) paths by default. The companion builds vendor-specific argv and normalizes the CLI response into an answer. Headless agy sends the prompt on stdin as stream JSON and requires a terminal success result and nonempty answer; exit zero alone is not enough. Start troubleshooting in `.err`: modeled launches log the wrapper's resolved model and effort, which the tracker can capture alongside the approved settings. Those are launch settings, not independent provider verification.
 - **Record before retrying.** Headless companions launch detached CLI groups. Wall-clock timeout, configured output-idle timeout, and cancellation trigger `SIGTERM` followed by `SIGKILL` as needed. Claude and Codex use their own group-based shutdown while parsing provider output; their close handlers kill surviving group members if shutdown was already underway. Grok, Muse, and agy use the shared supervisor, which also cleans up on normal exit, including when a grandchild keeps an output pipe open. It walks descendants outside the original group and looks for tagged orphans when a process tag is available. Timeouts exit `124`; review assignments default to a 900-second output-idle limit for Codex and agy. Call `record_result` with the actual exit code. It checks output ownership and freshness and parses the final verdict. It never accepts another lane's output, even with `force`; stale artifacts and contradicted verdicts require a forced override. A verdict already returned cannot be discarded by marking the lane dead. Without a verdict, nonzero exit (or `dead=true`) yields `dead`; on exit zero, missing or empty output yields `violated`, as does a missing required voting verdict under the verdict rule. Under consensus a nonempty review without a verdict can return, with the ledger deciding the gate.
@@ -252,7 +238,7 @@ sequenceDiagram
 
 **Live high-tier executor override.** Use `spec-settings set ralph-executor-high <model>[@<effort>]` to save a default (`off` clears it), or pass `executor_high_model` and optionally `executor_high_effort` to `create_impl_run`. The model must belong to the executor’s vendor and accept the chosen effort (default `high`); effort alone is not accepted. The saved default applies only when the build uses the matching executor and base model. Pass `executor_high_model: null` to opt out for this run. Resume keeps the saved override. `set_run_executor` can replace or clear it for new lanes; if omitted, it carries over only when the vendor and base model are unchanged. Existing pinned lanes retain their old override.
 
-After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [high-tier executor tests](../../plugins/spec-workflow/review-tracker/test/executor-high.test.mjs).
+After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [launch selection code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7795-L7805).
 
 **Executor launch cap.** Outside that override, new build runs enforce `executor_effort` as an actual launch limit on ordinary primary-executor assignments, even when routing is off or shadowed. A lane pinned by an executor switch uses its old effort ceiling instead of the new run setting. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and unpinned lanes on another vendor are exempt. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
 
@@ -260,7 +246,7 @@ After routing guards select the final tier, an eligible ordinary executor iterat
 
 ### Reference authoring reverses the default build roles
 
-For a plan step marked as a reference oracle author, the tracker selects the run's attester vendor and model before it considers visual routing. The fixed authoring settings use that vendor's build effort and no advisor. The default read-only reviewer is the run's executor; the tracker still checks that this vendor differs from the lane's actual author. Ordinary production steps keep their usual role settings. See [Build Evidence](../workflows/build-evidence.md) for how the reference is used and [reference routing tests](../../plugins/spec-workflow/review-tracker/test/reference-oracle-routing.test.mjs) for the role reversal and visual precedence.
+For a plan step marked as a reference oracle author, the tracker selects the run's attester vendor and model before it considers visual routing. The fixed authoring settings use that vendor's build effort and no advisor. The default read-only reviewer is the run's executor; the tracker still checks that this vendor differs from the lane's actual author. Ordinary production steps keep their usual role settings. See [Build Evidence](../workflows/build-evidence.md) for how the reference is used and the [assignment code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7939-L7963) for visual precedence.
 
 ### Switch the executor of an open build
 
@@ -347,6 +333,8 @@ A new tracker assignment starts a fresh CLI turn; retry and failover are new att
 
 The tracker writes lane metadata and passes `SPEC_LANE_META` only after confirming a live `REX_SESSION` (or `REX_BLOCK`); `REVIEW_TRACKER_REX=0` disables it. The companion checks again. Live review lanes share a run tab and build executors use a wave tab; a reused lane key replaces its pane. A terminal helper launches the same vendor with interactive flags and captures the answer via vendor turn-end events or supported transcript fallback, so the generated command still produces the normal output artifacts. `<output>.rex.json` records the block and outcome for the tracker to associate with the result. For agy, the companion installs a user-level `Stop` hook whose lane callback is enabled by the lane environment; the answer comes from that event or its transcript. When a session stays open after answering, Rex cleanup preserves the live CLI and its children but reaps tagged orphans. Run closure closes tracked tabs unless `REVIEW_TRACKER_REX_KEEP=1`.
 
+**Claude launcher and session environment.** In Rex, Claude uses `clauth start <profile>` when it detects a profile in `CLAUDE_CONFIG_DIR` or one is selected by `SPEC_LANE_CLAUTH_PROFILE`, and the launcher is available (`CLAUTH_BIN` or `clauth` on PATH). `SPEC_LANE_CLAUTH_PROFILE=0` disables this selection; an explicit `CLAUDE_BIN` takes precedence. The Rex launch strips inherited Claude parent-session markers, messaging variables, and `CLAUDE_EFFORT` unless `SPEC_LANE_CLAUDE_KEEP_ENV=1`. `SPEC_LANE_CLAUDE_FLAGS` replaces the default live flags; setting it to an empty string restores plan mode for read-only lanes. These switches do not change the headless launcher, which spawns `CLAUDE_BIN` or `claude` directly with the inherited environment. See the [Claude companion](../../plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L411-L480).
+
 If Rex is unavailable before a session starts, the companion can run headless. If a launch may already have started, it does **not** start a duplicate headless session. A block that closes before the CLI answers is a failed attempt, not a reason to relaunch transparently.
 
 ## Live decisions versus study measurements
@@ -355,21 +343,6 @@ Routing decisions and wrapper diagnostics describe what the tracker selected and
 
 The reviewer funnel comes from episode evaluations, not from the lane's exit status, verdict, or routing decision. The analyzer measures recognition only among episodes with artifact exposure and an applicable recognition outcome. Evidence generation and adjudication each have their own applicable denominators. Exposure and false-positive remediation use all episodes with funnel data; an empty denominator yields `null`, not zero. See [Experiment Capture](../operations/experiment-capture.md) for the offline workflow.
 
-## Tests for these boundaries
+## Test coverage
 
-- The opt-in [Codex plugin smoke test](../../plugins/spec-workflow/review-tracker/test/codex-plugin.test.mjs) checks skill discovery, both MCP servers, and recovery of the same tracker run in a fresh session. It also checks that the worker’s generated configuration hides the attended skills and servers. It does not start a model turn.
-
-- [Visual routing tests](../../plugins/spec-workflow/review-tracker/test/visual-terra-routing.test.mjs) cover Terra’s effort ladder, automatic cross-vendor attestation, screenshot-triggered visual review, and visual gate roster changes across waves.
-
-- [Executor switch tests](../../plugins/spec-workflow/review-tracker/test/run-executor-switch.test.mjs) cover refusal without writes, switching while paused, later iterations on the old lane, branch carry-over after reset or the iteration cap, resume, and the new executor’s effort cap. They also check in-place repinning of interrupted and checking lanes, preservation of iteration history, and exclusion of running lanes.
-- [Routing floor and launch-cap tests](../../plugins/spec-workflow/review-tracker/test/routing-ac06.test.mjs) distinguish tier floors from the saved primary executor cap. They check Neon model suffix resolution and replay, visual and failover exemptions, and refusal when the primary cannot run within the cap.
-- [Routing policy versions](../../plugins/spec-workflow/review-tracker/test/routing-policy-version.test.mjs) check that the same scores can select different tiers under v1 and v2, shadow keeps the fixed settings, and replay uses the recorded policy. [Companion protocol](../../plugins/spec-workflow/review-tracker/test/companion-protocol.test.mjs) checks Codex's chunked output and truncated-answer failure, Claude's answer and usage extraction, and preservation of provider failure exit codes.
-
-- [Pinned attestation prompts](../../plugins/spec-workflow/review-tracker/test/pinned-attest-prompt.test.mjs) covers pin-only and mixed batches, `next_action` guidance, and recording the plan citation for all three adopted-finding verdicts.
-- [Default gate attestation prompt](../../plugins/spec-workflow/review-tracker/test/aux-task-default-prompt-gate.test.mjs) checks that the rendered prompt offers the merge-recorded receipt, does not offer the baseline as fix evidence, and that citing the merge receipt records `FIXED`.
-- [Lane mode](../../plugins/spec-workflow/review-tracker/test/lane-mode.test.mjs) exercises the actual stdio tool surface, invalid findings, spool ingestion with a missing final line, and wrong-token fallback. [MCP wiring](../../plugins/spec-workflow/review-tracker/test/lane-mcp.test.mjs) checks role filtering and generated Claude/Codex config, not vendor enforcement.
-- [Codex read-only profile tests](../../plugins/spec-workflow/review-tracker/test/codex-readonly-profile.test.mjs) use a fake CLI to check the one-time preflight, profile arguments for fresh and resumed headless reviews, the warning and retained prompt rule on full-access fallback, and unchanged executor arguments. They do not prove sandbox enforcement by a real CLI.
-- [Antigravity companion tests](../../plugins/spec-workflow/review-tracker/test/agy-companion.test.mjs) use a fake CLI to check headless stream JSON, the appended read-only rule, shell denials without an OS sandbox, approved settings, MCP registration, and worktree config cleanup. The repository write-denial test requires macOS with `sandbox-exec`.
-- [Process-tree cleanup tests](../../plugins/spec-workflow/review-tracker/test/process-tree-cleanup.test.mjs) cover normal exit with inherited pipes still open, descendants in another process group, and tagged orphan cleanup that preserves a live CLI.
-- [Companion supervision](../../plugins/spec-workflow/review-tracker/test/companion-core.test.mjs) uses fake CLIs to check timeout exit `124`, grandchild cleanup, and repo-scoped resume. [Rex tests](../../plugins/spec-workflow/review-tracker/test/test-rex.sh) cover pane replacement, uncertain starts, result sidecars, and tab closure.
-- [Test-edit fallback](../../plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs) covers the deterministic rules and the build path that records their flags for attestation.
+The [routing and models suite](../../plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs) checks model resolution, routing modes, fallback on malformed answers, and guard ordering using synthetic inputs. These tests do not establish what a real vendor CLI ran or whether it enforced a permission boundary. See [Test Suite](../testing/test-suite.md) for the broader test layout.

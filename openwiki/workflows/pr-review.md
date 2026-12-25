@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Reviewing an External Pull Request
+title: Pull Request Review
 description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
@@ -21,23 +21,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
-  - id: openwiki-source-b001524c430d1dcdd95ffc31
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs
-  - id: openwiki-source-605e254ad7fab76e8d564446
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
-  - id: openwiki-source-cb0b11df169ec97a04746b69
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs
-  - id: openwiki-source-91c7a8852a7da4bded7d0bdb
-    resource: repo://plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs
-  - id: openwiki-source-45001b2e6e8708c4c6fe83ac
-    resource: repo://plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs
-  - id: openwiki-source-bd4901b49f86573fdee11240
-    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -56,11 +44,13 @@ sequenceDiagram
     S->>S: Check what the proposed deployment exposes to PR code
     S->>O: Show lanes, cost, deployment, checks and delivery
     O-->>S: Go for this brief
-    S->>T: Create PR run pinned to head SHA
-    T-->>S: Return role-specific PR skeletons and lane commands
+    S->>T: create_run with PR stage and pinned head SHA
+    T-->>S: Return role-specific PR skeletons
+    S->>T: assign_task with head worktree as cwd
+    T-->>S: Return lane commands
     S->>L: Launch read-only review in the head worktree
     L-->>S: Return findings bound to the head
-    S->>T: Record results for validation against the assigned snapshot
+    S->>T: record_result for validation against the assigned snapshot
     S->>T: Record original findings and map lane-local IDs
     alt Runtime review approved in the brief
         S->>T: start_deployment for the pinned worktree
@@ -203,13 +193,8 @@ When `queue_draft` is available, queue `kind=github-review` with `target {repo, 
 
 On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes and orphans, using `--rmi local` only for deployments with build services that lack a shared image tag (or if the stored Compose model cannot be read). The tracker then records `stopped` and drops the copied source. Shared content-addressed images are retained for reuse and managed separately from deployment teardown. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. After closure, the operator can stop, choose **Spec follow-up fixes**, or request a re-review when the author pushes. For fixes, pass the PR and `review.md` to `spec-flow` as the idea for `/spec-interview`; adopted findings and their receipts inform the new spec's fact base. Choosing what goes into the review draft neither opens that spec nor authorizes implementation. Re-review after an author's push starts again at the new head.
 
-## Regression coverage
+## Implementation and regression references
 
-- [Must-fix ledger fields](../../plugins/spec-workflow/review-tracker/test/ledger-add-must-fix-fields.test.mjs): checks that missing fields are reported together, unsupported scope kinds are rejected, and the rule applies to independent must-fix re-reports but not to minors.
-
-- [PR-stage contract test](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh): checks PR-specific skeleton inputs and prompt refusals, the worktree `cwd`, receipt requirements for reconciliation and adjudication, minor cross-examination, read-grade attestations, and closure while `HELD`.
-- [Deployment source decision table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs): covers approved-only selection, override refusal, and fallback when no recipe is approved. An unusable approved workspace recipe set does not fall back.
-- [Approved deployment tests](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs): distinguish approved recipe selection from worktree source selection, exercise Compose discovery without a recipe, and check that failed readiness yields no receipt.
-- [Deployment ownership refusals](../../plugins/spec-workflow/review-tracker/test/claim-check-unknown-deployment.test.mjs): covers a gate receiving its parent build’s deployment ID and a deployment ID no run holds. Both refusals direct the caller to start a deployment for the requested run.
-- [Claim-check output-tail tests](../../plugins/spec-workflow/review-tracker/test/claim-check-output-tail.test.mjs): check that blocked tool responses include bounded, redacted diagnostics without storing them, and that verified responses omit the tail.
-- [OrbStack smoke tests](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs): cover missing assertions and skipped tests, level validation and persistence, replay warnings, rejection of evidence after baseline drift, and retention of deployment records after removing the source copy.
+- [PR prompt construction and validation](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L290-L342) and the [PR review skill](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md#L57-L123) define the standalone review sequence, from pinned assignments through draft handoff.
+- The tracker implements [attestation grading](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2999-L3067), [must-fix ledger validation](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3981-L4047), and [adjudication](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4245-L4281).
+- The OrbStack store implements [approved source selection](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L616-L663), [startup and readiness](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1219-L1311), [deployment ownership checks](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1614-L1623), and [response-only check diagnostics](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1878-L1889). [Deployment regression tests](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) cover secret redaction, approved-recipe override refusal, and teardown retry.

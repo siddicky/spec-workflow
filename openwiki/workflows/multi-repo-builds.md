@@ -5,7 +5,7 @@ description: How workspace scope controls repo claims, recipe approval and prefl
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-25T08:11:52.194Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -21,6 +21,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-493013bb844a0353f5b9c092
     resource: repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs
+  - id: openwiki-source-a2344b5bfe40624b6b651164
+    resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-e579b167d76480c324eee9e3
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-2aa3f04b18c443c70a627a36
@@ -35,30 +37,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-0c4efbe2ba806ad39800e339
     resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
-  - id: openwiki-source-7901cde0abce7b014956c7d1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs
-  - id: openwiki-source-6d59c2b009d02ff2310e988a
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-saved-duplicate-alias.test.mjs
-  - id: openwiki-source-0d977756c896709c0badaae1
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-review-hash.test.mjs
-  - id: openwiki-source-bbc0ecd595e2b112170049db
-    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-union.test.mjs
-  - id: openwiki-source-71911624eb5fa76ce81f9b92
-    resource: repo://plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs
-  - id: openwiki-source-e36eca066bfa699c6ef6f886
-    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
-  - id: openwiki-source-cbb86eef78984002a0315209
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
-  - id: openwiki-source-69e7c164ca116ce427fc07c4
-    resource: repo://plugins/spec-workflow/review-tracker/test/environment.test.mjs
-  - id: openwiki-source-823597a404b9cc9ee129b1b4
-    resource: repo://plugins/spec-workflow/review-tracker/test/evidence-workspace-receipt.test.mjs
-  - id: openwiki-source-726ff348a061c998c99e61d3
-    resource: repo://plugins/spec-workflow/review-tracker/test/plan-text-attest.test.mjs
-  - id: openwiki-source-886a34dc9e6c486a418ec29f
-    resource: repo://plugins/spec-workflow/review-tracker/test/remote-ref-scope.test.mjs
-  - id: openwiki-source-341c7bfdec72563f8474c96d
-    resource: repo://plugins/spec-workflow/review-tracker/test/test-workspace.sh
+  - id: openwiki-source-2bd168582eef22316ad984fb
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-60aaec09ac2d85756feeb7a9
@@ -67,10 +47,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 ---
 
-A [workspace build](../../plugins/spec-workflow/README.md#L353-L371) has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
+A [workspace build](../../docs/multi-repo.md#L53-L61) has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
 
 ## Pick the scope before writing the plan
 
@@ -210,7 +190,7 @@ flowchart TD
   Review snapshots also consider registered repos nested under the selected roots. A Git submodule must be registered and checked out at its pinned commit; for a linked worktree, initialize it in that worktree rather than relying on the primary checkout's copy. This does not relax the workspace build's refusal of nested selected repos.
 
    For an older saved target without aliases, the tracker recovers them from the marker when all recipes are approved; a missing or ambiguous alias is a refusal, not a reason to hash the directory instead. Approving just the repos in a future build's plan can therefore block a broader review target whose other repos still lack approval. Once any target repo has an approved recipe, the whole target must use approved recipes: neither missing approvals nor union errors permit inline Compose, a Compose file override, or discovery. If none is approved, non-strict targets can still use the legacy source or discovery.
-- **Rules-2 build and its wave gate:** The build pins the per-alias recipe hashes; `start_deployment` rechecks approvals at the original checkouts, not in lane worktrees. A wave gate uses its parent build's checkouts and pinned environment even though the gate is a review run. No fallback is allowed. Re-approving different content requires a new build rather than changing the existing one. Runtime receipts count only for the right target revision and approved environment hash. For [build evidence](build-evidence.md), receipt-backed obligations use the head rule: a receipt does not carry forward when the workspace head changes, even if the delivering task's repo is unchanged. The tracker maps receipt source heads back to the selected aliases and requires a head for every selected repo before it can identify the workspace revision. For example, changing `web` while leaving `api` fixed makes an earlier workspace receipt stale, as covered by the [workspace receipt regression test](../../plugins/spec-workflow/review-tracker/test/evidence-workspace-receipt.test.mjs#L23-L63). This applies to both automated and manual receipts.
+- **Rules-2 build and its wave gate:** The build pins the per-alias recipe hashes; `start_deployment` rechecks approvals at the original checkouts, not in lane worktrees. A wave gate uses its parent build's checkouts and pinned environment even though the gate is a review run. No fallback is allowed. Re-approving different content requires a new build rather than changing the existing one. Runtime receipts count only for the right target revision and approved environment hash. For [build evidence](build-evidence.md), receipt-backed obligations use the head rule: a receipt does not carry forward when the workspace head changes, even if the delivering task's repo is unchanged. The tracker maps receipt source heads back to the selected aliases and requires a head for every selected repo before it can identify the workspace revision. For example, changing `web` while leaving `api` fixed makes an earlier workspace receipt stale; the [revision resolver](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2225-L2251) uses both heads. This applies to both automated and manual receipts.
 
 For a lane runtime deployment, the target uses that lane's worktree plus sibling repos at the wave bases; a merge deployment uses the recorded or expected merged heads for every repo. This runtime snapshot is distinct from a lane's shell access through `SPEC_RALPH_WS`.
 
@@ -234,8 +214,4 @@ After `close_impl_run`, check the workspace index again for released claims. Use
 
 ## Focused regression coverage
 
-- [Review checkout selection tests](../../plugins/spec-workflow/review-tracker/test/create-run-workspace-runtime-repo.test.mjs) cover scoping out unrelated checkouts, using a linked worktree's HEAD, and requiring a registered submodule to be initialized at its pinned commit.
-- [Workspace integration harness](../../plugins/spec-workflow/review-tracker/test/test-workspace.sh) exercises plan parsing, claims and closure, two waves with a cross-repo check, conflict deferral, check attribution versus task ownership, and port allocation across runs.
-- [Environment check tests](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L117-L257) cover static union conflicts, trial hash checks, and approving neither repo when one fails. The [setup rerun regression](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs#L286-L301) checks that setup which passes on a fresh worktree but fails on repetition blocks approval. [Preflight tests](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs#L174-L402) cover aggregated failures, one deployment with service-level diagnostics, and refusal when a pass no longer matches. The [cleanup retry test](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) checks that a failed stop remains retryable.
-- [Environment merge tests](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs#L329-L349) cover path rebasing, collisions and deterministic hashing. The [workspace review deployment test](../../plugins/spec-workflow/review-tracker/test/approved-deployment-workspace-union.test.mjs) checks that supplying a Compose file cannot bypass conflicting approved recipes; the [gate deployment test](../../plugins/spec-workflow/review-tracker/test/approved-deployment-gate-run.test.mjs#L112) covers refusal after re-approval changes a parent workspace build's recipe hash.
-- [Remote ref scope tests](../../plugins/spec-workflow/review-tracker/test/remote-ref-scope.test.mjs) distinguish unrelated changes from changes that hold the run and from unavailable verification.
+- The [Rules-2 workspace end-to-end test](../../plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs#L13-L81) uses fake Docker and scripted executors to exercise two repo-bound lanes, attestation, merge, gate opening, and close without paid lanes.
