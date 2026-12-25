@@ -21,6 +21,15 @@
 # string that never closes makes the pin NOT CHECKED ("<cfg>: cannot read its CONSTANTS"). A Normal.cfg with a PROPERTY or
 # PROPERTIES directive is NOT CHECKED: the guard checks safety invariants only.
 #
+# A narrowed or stopped search is never a pass. The pin is NOT CHECKED, and the reason names the construct, when:
+#   - Normal.cfg uses a directive other than SPECIFICATION, INIT, NEXT, INVARIANT(S), CONSTANT(S) and CHECK_DEADLOCK TRUE
+#     (so CONSTRAINT(S), ACTION_CONSTRAINT(S), VIEW, SYMMETRY, ALIAS, CHECK_DEADLOCK FALSE and any directive not listed here).
+#     A broken config has the directives of Normal.cfg, so it needs no rule of its own.
+#   - a .tla file under the model directory uses the word ASSUME, ASSUMPTION, AXIOM or TLCSet outside comments and strings.
+#   - the normal run finished without an error but TLC left states on its queue, or did not report how many it left. A run
+#     that TLC stopped at a violation or a deadlock leaves states there by design and is not affected.
+# The first two are decided from the files, before any TLC run.
+#
 # Per pin, three TLC runs, each in its own private temp copy of the directory (nothing is written to the repo):
 #   1. normal   Rules + Normal.cfg. Holds only if TLC completed with no error and explored at least one state.
 #               A violated rule -> VIOLATED, with the counterexample path.
@@ -534,6 +543,78 @@ cfg_delta() {
   ' "$TMP/delta.normal" "$TMP/delta.broken"
 }
 
+# cfg_directive_refusal <cfg>: "<directive>: <what it does to the search>" for the first directive the guard does not accept,
+# nothing when it accepts them all. TLC ends a \* comment at a carriage return as well as at a newline, so both end a line here.
+cfg_directive_refusal() {
+  LC_ALL=C tr '\r' '\n' < "$1" > "$TMP/directives.cfg" || { echo "directives that cannot be read"; return; }
+  directive=$(cfg_tool norm "$TMP/directives.cfg" | awk '
+    $1 != "D" || $2 ~ /^(SPECIFICATION|INIT|NEXT|INVARIANTS?|CONSTANTS?)$/ || $0 == "D CHECK_DEADLOCK TRUE" { next }
+    $2 == "CHECK_DEADLOCK" { print substr($0, 3); exit }
+    { print ($2 == "?" ? $3 : $2); exit }
+  ')
+  case $directive in
+    "") ;;
+    CONSTRAINT|CONSTRAINTS) echo "$directive: TLC does not search past a state outside the constraint" ;;
+    ACTION_CONSTRAINT|ACTION_CONSTRAINTS) echo "$directive: TLC leaves out every step outside the constraint" ;;
+    VIEW) echo "$directive: TLC searches only one of the states that share a view" ;;
+    SYMMETRY) echo "$directive: TLC searches only one of the states it takes as symmetric" ;;
+    ALIAS) echo "$directive: TLC reports other values than the states it searched" ;;
+    CHECK_DEADLOCK*) echo "$directive: TLC does not report a state where nothing can happen" ;;
+    *) printf '%s: not a directive the guard accepts, so the search may be narrowed\n' "$directive" ;;
+  esac
+}
+
+# tla_refused_word <tla file>: the first ASSUME, ASSUMPTION, AXIOM or TLCSet outside comments and strings, or nothing. As in
+# TLC's parser, (* *) nests, a \* comment ends at a carriage return or a newline, and a (* before the first module header
+# opens no comment in the module.
+tla_refused_word() {
+  LC_ALL=C tr '\r' '\n' < "$1" | LC_ALL=C awk '
+    function find_word(s,   w) {
+      while (match(s, /[A-Za-z0-9_]+/)) {
+        w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        if (w ~ /^(ASSUME|ASSUMPTION|AXIOM|TLCSet)$/) { print w; exit }
+      }
+    }
+    function scan(s,   opened, closed, before, mark) {
+      while (s != "") {
+        if (depth > 0) {
+          opened = index(s, "(*"); closed = index(s, "*)")
+          if (opened == 0 && closed == 0) return
+          if (opened > 0 && (closed == 0 || opened < closed)) { depth++; s = substr(s, opened + 2) }
+          else { depth--; s = substr(s, closed + 2) }
+          continue
+        }
+        if (!match(s, /"|\(\*|\\\*/)) { find_word(s); return }
+        before = substr(s, 1, RSTART - 1); mark = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        find_word(before)
+        if (mark == "\\*") return
+        if (mark == "(*") { depth = 1; continue }
+        if (!match(s, /^([^"\\]|\\.)*"/)) { find_word(s); return }
+        s = substr(s, RLENGTH + 1)
+      }
+    }
+    !in_module && match($0, /-----* *MODULE/) {
+      in_module = 1; header = RSTART
+      scan(substr($0, 1, header - 1)); depth = 0; scan(substr($0, header)); next
+    }
+    { scan($0) }
+  '
+}
+
+# tla_refusal <dir>: "<file> uses <word>: <why>" for the first .tla file under <dir> that uses a refused word, or nothing
+tla_refusal() {
+  ( cd "$1" && find . -type f -name '*.[tT][lL][aA]' -print ) | LC_ALL=C sort | while IFS= read -r tla; do
+    word=$(tla_refused_word "$1/$tla")
+    case $word in
+      "") continue ;;
+      TLCSet) why="it can stop TLC before the search is complete" ;;
+      *) why="it rules out constant values, so nothing is checked for them" ;;
+    esac
+    printf '%s uses %s: %s\n' "${tla#./}" "$word" "$why"
+    break
+  done
+}
+
 # classify <tlc output> <tlc exit code>: one line "kind|invariant|distinct states|reason"
 #   kind: violated | deadlock | clean | zero | error | empty
 # A run is decided only when TLC finished and its exit code agrees with what it printed. In this order:
@@ -544,6 +625,7 @@ cfg_delta() {
 #   exit 0, "No error has been found", 0 states   zero
 #   no "Finished in" line                      error: TLC did not finish
 #   violated needs exit 12, deadlock exit 11, clean exit 0 and at least 1 distinct state; any other pairing is an error
+#   a clean run whose last "states left on queue" count is missing or not 0   error: the search is not complete
 classify() {
   awk -v rc="${2:-0}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -556,6 +638,7 @@ classify() {
     /Model checking completed\. No error has been found\./ { ok = 1 }
     /^Finished in [0-9]/ { fin = 1 }
     { if (match($0, /[0-9]+ distinct states? found/)) { s = substr($0, RSTART, RLENGTH); sub(/ .*/, "", s); distinct = s + 0; sawd = 1 } }
+    { if (match($0, /[0-9][0-9,]* states? left on queue/)) { queue = substr($0, RSTART, RLENGTH); sub(/ .*/, "", queue); gsub(/,/, "", queue) } }
     { if (hint == "" && $0 ~ /Encountered |configuration file|Cannot find source file|Could not parse module|is not defined|not assigned a value|File not found|Unknown operator/) hint = trim($0) }
     { if (exc == "" && $0 ~ /Exception/) exc = trim($0) }
     { if ($0 !~ /^[ \t]*$/) { last = trim($0); nb++ } }
@@ -574,7 +657,10 @@ classify() {
       if (viol != "") { if (rc == 12) print "violated|" viol "|" distinct "|"; else disagree("violated"); exit }
       if (dead) { if (rc == 11) print "deadlock||" distinct "|deadlock reached"; else disagree("deadlock"); exit }
       if (err != "") { disagree("error"); exit }
-      if (ok) { if (rc == 0 && sawd && distinct >= 1) print "clean||" distinct "|"; else disagree("clean"); exit }
+      if (ok && !(rc == 0 && sawd && distinct >= 1)) { disagree("clean"); exit }
+      if (ok && queue == "") { print "error||" distinct "|TLC did not report the states left on its queue"; exit }
+      if (ok && queue + 0 != 0) { print "error||" distinct "|TLC stopped with " queue " states left on its queue"; exit }
+      if (ok) { print "clean||" distinct "|"; exit }
       print "error||0|TLC did not complete: " (exc != "" ? exc : last)
     }
   ' "$1"
@@ -701,6 +787,10 @@ pin_refusal() {
   bad=$(first_irregular "$1")
   [ -z "$bad" ] || { PREFUSE="$bad in $2 is a symlink or not a regular file; the model directory may hold regular files only"; return; }
   [ -z "$(cfg_tool temporal "$1/Normal.cfg")" ] || { PREFUSE="Normal.cfg names a temporal PROPERTY: the guard checks safety invariants only"; return; }
+  narrowed=$(cfg_directive_refusal "$1/Normal.cfg")
+  [ -z "$narrowed" ] || { PREFUSE="Normal.cfg uses $narrowed"; return; }
+  PREFUSE=$(tla_refusal "$1")
+  [ -z "$PREFUSE" ] || return
   RULES=$(cfg_tool names "$1/Normal.cfg")
   [ -n "$RULES" ] || { PREFUSE="Normal.cfg names no INVARIANT"; return; }
   if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
