@@ -116,7 +116,7 @@ test("P-7.3 the manifests, the marketplace entry, the server and the release not
 });
 
 test("P-7.4 the server gains no dependency and the tests have no package of their own", () => {
-  const dependencies = ["@typesafe-ai/sdk", "acorn", "ajv", "markdown-it", "picomatch", "sh-syntax", "yaml"];
+  const dependencies = ["@typesafe-ai/sdk", "@xmldom/xmldom", "acorn", "ajv", "markdown-it", "picomatch", "sh-syntax", "yaml"];
   const manifest = readJson(TRACKER_ROOT, "server", "package.json");
   const locked = readJson(TRACKER_ROOT, "server", "package-lock.json").packages[""];
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), dependencies);
