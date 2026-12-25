@@ -2,8 +2,9 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { setupTestEnv } from "./helpers/env.mjs";
+import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
+import { runTwins } from "../bin/twin-run.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
 after(T.cleanup);
@@ -233,4 +234,109 @@ test("P-3.6 a missing twin,one that edits a test and one that does not compile e
     assert.ok(wrongAnswers(await assign(run)).includes(row.reason));
     await D.call("reset_lane", { run_id: run.run_id, lane_id: lane.lane_id });
   }
+});
+
+let cases = 0;
+/** Runs `twins` ([{pin, edits, cmd?, ac?}]) on a lane one commit ahead of its base, that commit changing only a file no check reads. */
+async function runOnLane(files, twins, { checks, setup = [] } = {}) {
+  const root = path.join(T.root, `lane-${++cases}`);
+  const { git, dir: repo } = initGitRepo(path.join(root, "repo"), { ".gitignore": "cache/\nvendor/\n", ...files });
+  const worktree = path.join(root, "L-1");
+  git("worktree", "add", "-q", "-b", "lane", worktree);
+  fs.writeFileSync(path.join(worktree, "NOTES.md"), "no check reads this\n");
+  const inLane = (...args) => git("-C", worktree, ...args);
+  inLane("add", ".");
+  inLane("commit", "-qm", "notes");
+  const headSha = inLane("rev-parse", "HEAD");
+  for (const { pin, edits } of twins) write(path.join(root, "twins", `${pin}.json`), { edits });
+  const listed = twins.map(({ pin, ac = "AC-3", cmd = CHECK }) => ({ pin, ac, wrong_answer: "another value", cmd, files: ["src"] }));
+  const rows = await runTwins({ repo, worktree, headSha, twins: listed, dir: path.join(root, "twins"), setup,
+    checks: checks ?? listed.map(({ ac, cmd }) => ({ ac, cmd, check_kind: "behavioral_test" })),
+    pathEnv: [path.join(T.root, "programs"), path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
+    outDir: path.join(root, "out"), checkTimeoutSec: 60, setupTimeoutSec: 60 });
+  return { headSha, rows: Object.fromEntries(rows.map((row) => [row.pin, row])) };
+}
+const logText = (file) => fs.readFileSync(file, "utf8");
+
+const PAIR = "export const four = () => 4;\nexport const six = () => 6;\n";
+const PAIR_TWINS = [
+  { pin: "four", edits: [{ file: "src/pair.mjs", before: "=> 4;", after: "=> 5;" }] },
+  { pin: "six", edits: [{ file: "src/pair.mjs", before: "=> 6;", after: "=> 7;" }] },
+];
+
+test("P-3.2 each twin runs alone on the lane's head, in a worktree as setup left it", async () => {
+  const { headSha, rows } = await runOnLane({
+    "src/pair.mjs": PAIR,
+    "test/pair.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { four, six } from "../src/pair.mjs";
+test("prints what it sees", () => {
+  console.log(\`four=\${four()} six=\${six()}\`);
+  console.log(\`head=\${execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()}\`);
+  console.log(\`marker=\${fs.existsSync("cache/marker")} setup=\${fs.readFileSync("cache/setup", "utf8").trim()}\`);
+  fs.writeFileSync("cache/marker", "left by a check");
+  fs.writeFileSync("cache/setup", "left by a check");
+});
+test("gives 4", () => assert.equal(four(), 4));
+test("gives 6", () => assert.equal(six(), 6));
+`,
+  }, PAIR_TWINS.map((twin) => ({ ...twin, cmd: "node --test test/pair.test.mjs" })), { setup: ["mkdir -p cache && echo made > cache/setup"] });
+  for (const [pin, patched] of [["four", "four=5 six=6"], ["six", "four=4 six=7"]]) {
+    const row = rows[pin];
+    assert.equal(row.outcome, "rejected", row.reason);
+    assert.equal(row.head_sha, headSha);
+    assert.ok(logText(row.log).includes(patched), logText(row.log));
+    assert.ok(logText(row.control_log).includes("four=4 six=6"));
+    for (const log of [row.control_log, row.log]) {
+      assert.ok(logText(log).includes(`head=${headSha}`));
+      assert.ok(logText(log).includes("marker=false setup=made"));
+    }
+  }
+});
+
+test("P-3.2 each twin is run by the check of its own criterion", async () => {
+  const testOf = (letter, name, value) => `import test from "node:test";
+import assert from "node:assert/strict";
+import { ${name} } from "../src/pair.mjs";
+console.log("check ${letter}");
+test("gives ${value}", () => assert.equal(${name}(), ${value}));
+test("loads", () => {});
+`;
+  const { rows } = await runOnLane({ "src/pair.mjs": PAIR, "test/a.test.mjs": testOf("A", "four", 4), "test/b.test.mjs": testOf("B", "six", 6) }, [
+    { ...PAIR_TWINS[0], ac: "AC-3", cmd: "node --test test/a.test.mjs" },
+    { ...PAIR_TWINS[1], ac: "AC-4", cmd: "node --test test/b.test.mjs" },
+  ]);
+  for (const [pin, own, other, title] of [["four", "check A", "check B", "gives 4"], ["six", "check B", "check A", "gives 6"]]) {
+    const row = rows[pin];
+    assert.equal(row.outcome, "rejected", row.reason);
+    assert.equal(row.failed_tests.length, 1);
+    assert.ok(row.failed_tests[0].endsWith(title), row.failed_tests[0]);
+    for (const log of [row.control_log, row.log]) {
+      assert.ok(logText(log).includes(own));
+      assert.ok(!logText(log).includes(other));
+    }
+  }
+});
+
+test("P-3.8 a check that cannot be repeated proves nothing, and one that can is run a third time without the edits", async () => {
+  const outside = path.join(T.root, "outside-lines");
+  const twin = [{ pin: "p", edits: FIVE.edits }];
+  const once = testFile(`import fs from "node:fs";
+test("finds no line of an earlier run", () => {
+  const seen = fs.existsSync(${JSON.stringify(outside)}) ? fs.readFileSync(${JSON.stringify(outside)}, "utf8") : "";
+  fs.appendFileSync(${JSON.stringify(outside)}, "a line\\n");
+  assert.equal(seen, "");
+});`);
+  const unrepeatable = (await runOnLane({ "src/value.mjs": VALUE(4), "test/value.test.mjs": once }, twin)).rows.p;
+  assert.equal(unrepeatable.outcome, "unchecked");
+  assert.match(unrepeatable.reason, /does not pass again without the wrong answer/);
+  assert.equal(logText(outside), "a line\n".repeat(3), "the control, the patched and the third run each reached the test");
+
+  const printing = testFile('test("gives 4", () => { console.log(`value=${four()}`); assert.equal(four(), 4); });');
+  const repeatable = (await runOnLane({ "src/value.mjs": VALUE(4), "test/value.test.mjs": printing }, twin)).rows.p;
+  assert.equal(repeatable.outcome, "rejected", repeatable.reason);
+  assert.match(logText(repeatable.log), /value=5/);
+  assert.match(logText(repeatable.confirm_log), /value=4/);
 });
