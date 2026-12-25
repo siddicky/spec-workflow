@@ -29,7 +29,7 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/pdd-guards` (local, not pushed; Spec A's build is running, its result is not in this commit) | `ad4867568ad5` |
+| repo | `feat/pdd-guards` (local, not pushed; Spec A's build is running, its result is not in this commit) | `388f0c8f1dd976d855d32372784a84826c400d7b` |
 
 The paths Spec A creates or changes (`guard-report.mjs`, the bounds rule in `guard-record.mjs`, several tests) are checked again, and this table is updated, once Spec A has landed.
 
