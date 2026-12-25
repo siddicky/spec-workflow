@@ -48,8 +48,9 @@
 //     it also approves a property changed at the same time; it is then the only token --approve-property takes. It records
 //     result.json.bounds_approval ({token, constants, approved_at}), and property_approval with the property's own token on a
 //     guard with coverage.
-//     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
-//     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
+//     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`
+//     (`blocked` when the bounds changed without approval), and result.json.coverage records its state ({repos, items}), the report
+//     lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
 //     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
@@ -190,17 +191,18 @@ function stripComments(line, state) {
   return out;
 }
 
-// Normal.cfg split into directives: [{ kw, lines: [raw lines], names: [tokens after the keyword] }]
+// Normal.cfg split into directives: [{ kw, lines: [lines without their comments], names: [tokens after the keyword] }]
 function cfgDirectives(text) {
   const out = [];
   const state = { inCom: false };
   let cur = null;
   for (const raw of text.split(/\r?\n/)) {
-    const toks = stripComments(raw, state).split(/[ \t\r]+/).filter(Boolean);
+    const code = stripComments(raw, state).trim();
+    const toks = code.split(/[ \t\r]+/).filter(Boolean);
     if (!toks.length) continue;
     if (KEYWORDS.has(toks[0])) { cur = { kw: toks[0], lines: [], names: toks.slice(1) }; out.push(cur); }
     else if (cur) cur.names.push(...toks);
-    if (cur) cur.lines.push(raw.trim());
+    if (cur) cur.lines.push(code);
   }
   return out;
 }
@@ -290,12 +292,15 @@ function modelWords(snap) {
 }
 
 // the constants of `bounds` lines (a model's, or an attempt's recorded ones): a map from name to value, the spaces outside strings
-// removed. A line's comment ends with the line: `bounds` leaves out the lines that hold nothing but a comment, its end included.
+// removed. The lines hold no comments, except those of an older attempt, which were recorded with them but without the lines that
+// held nothing else: such a line with a "*)" that nothing opens starts inside a comment.
 function constantsOf(bounds) {
   let inConstants = true;
   let text = "";
   for (const line of list(bounds)) {
-    const code = stripComments(String(line), { inCom: false }).trim();
+    const read = stripComments(String(line), { inCom: false });
+    const startsInComment = read.replace(/"(?:[^"\\]|\\.)*"/g, "").includes("*)");
+    const code = (startsInComment ? stripComments(String(line), { inCom: true }) : read).trim();
     const [first] = code.split(/\s/, 1);
     const opensDirective = KEYWORDS.has(first);
     if (opensDirective) inConstants = /^CONSTANTS?$/.test(first);
@@ -1906,7 +1911,7 @@ function record(argv, own) {
     } : null;
     const propertyReason = inScope && currentToken !== null && approval === null && propertyChanged(history, model)
       ? `property changed; not approved (approve with --approve-property ${currentToken})` : null;
-    // any drift finding: the attempt is stale and the checker is not run
+    // any drift finding: the checker is not run, and the attempt is stale unless its bounds changed without approval (blocked)
     const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
@@ -2086,14 +2091,14 @@ function record(argv, own) {
         if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
-      // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
-      // runner's own NOT CHECKED reason
-      reason = blockedBefore ?? model.reason ?? coverage.reason ?? null;
+      // 1b. the coverage's own reason (model content), the bounds approval, then drift: stale; 4. checker (a holds or VIOLATED
+      // result only), 5. the runner's own NOT CHECKED reason
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? boundsReason;
       if (!reason && drifted) {
         outcome = "stale";
         reason = `covered code changed: ${coverage.lines.join("; ")}`;
       } else {
-        reason = reason ?? boundsReason ?? propertyReason ?? revision.reason ?? consistency;
+        reason = reason ?? propertyReason ?? revision.reason ?? consistency;
         if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
         if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
         outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";

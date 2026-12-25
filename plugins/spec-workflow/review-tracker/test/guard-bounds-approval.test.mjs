@@ -84,6 +84,11 @@ function makeGuard({ covered }) {
     changePropertyText() {
       fs.appendFileSync(path.join(modelDir, "Property.md"), "\nA later remark.\n");
     },
+    changeCoveredCode() {
+      fs.writeFileSync(path.join(repo.dir, "src", "a.mjs"), "export const alpha = 2;\n");
+      repo.git("add", "src/a.mjs");
+      repo.git("commit", "-qm", "Change the covered code");
+    },
     propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [["AtMostOneCharge", sha256(RULE)]]),
     record({ token, finds = "nothing" } = {}) {
       fs.rmSync(checkerLog, { force: true });
@@ -176,12 +181,17 @@ for (const covered of [true, false]) {
     assert.match(approved_at, /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(approved.result.property_approval?.token, covered ? guard.propertyToken() : undefined);
 
+    const reversal = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
+    guard.setConstants("MaxAttempts = 2");
+    assertBoundsBlocked(guard.record(), "MaxAttempts 1 -> 2", reversal);
+
+    guard.setConstants("MaxAttempts = 1");
     const again = guard.record();
     assertRecorded(again, "pass");
     assert.equal("bounds_approval" in again.result, false);
 
     guard.setConstants("MaxAttempts = 2");
-    assertBoundsBlocked(guard.record(), "MaxAttempts 1 -> 2", boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" }));
+    assertBoundsBlocked(guard.record(), "MaxAttempts 1 -> 2", reversal);
   });
 
   test(`P-11.4 a token for other constants does not start the checker (${kind})`, () => {
@@ -206,6 +216,54 @@ for (const covered of [true, false]) {
       } else assertBoundsBlocked(run, "MaxAttempts 2 -> 3", needed);
     }
     assert.ok(guard.results().every((r) => !("bounds_approval" in r)));
+  });
+}
+
+for (const [baseline, finds] of [["pass", "nothing"], ["failed", "violation"]]) {
+  test(`P-11.1 after a ${baseline} attempt, changed constants are blocked with their token when the covered code changed too`, () => {
+    const guard = makeGuard({ covered: true });
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record({ finds }), baseline);
+
+    guard.changeCoveredCode();
+    const driftOnly = guard.record();
+    assert.equal(driftOnly.exit, 4, driftOnly.output);
+    assert.equal(driftOnly.result.outcome, "stale");
+
+    guard.setConstants("MaxAttempts = 1");
+    const token = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", token);
+
+    const approved = guard.record({ token });
+    assert.equal(approved.result.outcome, "stale", approved.output);
+    assert.equal(approved.started, false);
+  });
+}
+
+const COMMENTED_HEADERS = {
+  "a comment that ends on the header": "(* notes\nCONSTRAINT *) CONSTANTS\n",
+  "a comment that ends on the header after a second opener": "(* notes\nCONSTRAINT Old (* MaxAttempts = 9 *) CONSTANTS\n",
+  "a comment that holds a whole CONSTANTS section": "(*\nCONSTANTS\n  MaxAttempts = 9\n  Extra = 1\n*)\nCONSTANTS\n",
+};
+for (const [layout, header] of Object.entries(COMMENTED_HEADERS)) {
+  const withHeader = (maxAttempts) => `${header}  UseKey = TRUE\n  MaxAttempts = ${maxAttempts}\n`;
+
+  test(`P-11.1 ${layout} does not hide a changed constant`, () => {
+    const guard = makeGuard({ covered: false });
+    guard.writeConfigs(withHeader(2));
+    assertRecorded(guard.record(), "pass");
+    guard.writeConfigs(withHeader(3));
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 3", boundsToken(guard, { MaxAttempts: "3", UseKey: "TRUE" }));
+  });
+
+  test(`P-11.3 ${layout} is no change of the constants`, () => {
+    const guard = makeGuard({ covered: false });
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
+    guard.writeConfigs(withHeader(2));
+    assertRecorded(guard.record(), "pass");
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
   });
 }
 
@@ -284,6 +342,16 @@ test("P-11.3 an older attempt's constants are still the baseline", () => {
   writeEarlierAttempt(guard);
   guard.setConstants("NF = 3", "MaxSeq = 5", "Sizes = {1, 2}");
   assertBoundsBlocked(guard.record(), "NF 4 -> 3", boundsToken(guard, { MaxSeq: "5", NF: "3", Sizes: "{1,2}", UseKey: "TRUE" }));
+});
+
+test("P-11.3 an older attempt recorded with the end of a comment on its header keeps its constants", () => {
+  const guard = makeGuard({ covered: false });
+  writeEarlierAttempt(guard, { bounds: ["CONSTRAINT *) CONSTANTS", "MaxAttempts = 2", 'Mode = "a *) b"', "UseKey = TRUE"] });
+  guard.setConstants("MaxAttempts = 1", 'Mode = "a *) b"');
+  const shrunk = boundsToken(guard, { MaxAttempts: "1", Mode: '"a *) b"', UseKey: "TRUE" });
+  assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrunk);
+  guard.setConstants("MaxAttempts = 2", 'Mode = "a *) b"');
+  assertRecorded(guard.record(), "pass");
 });
 
 for (const [why, overrides] of [
