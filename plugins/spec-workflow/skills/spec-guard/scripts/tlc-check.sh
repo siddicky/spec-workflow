@@ -23,7 +23,8 @@
 #
 # A narrowed or stopped search is never a pass. The pin is NOT CHECKED, and the reason names the construct, when:
 #   - Normal.cfg uses a directive other than SPECIFICATION, INIT, NEXT, INVARIANT(S), CONSTANT(S) and CHECK_DEADLOCK TRUE
-#     (so CONSTRAINT(S), ACTION_CONSTRAINT(S), VIEW, SYMMETRY, ALIAS, CHECK_DEADLOCK FALSE and any directive not listed here).
+#     (so CONSTRAINT(S), ACTION_CONSTRAINT(S), VIEW, SYMMETRY, ALIAS, TYPE, TYPE_CONSTRAINT, CHECK_DEADLOCK FALSE and any
+#     directive not listed here).
 #     A broken config has the directives of Normal.cfg, so it needs no rule of its own.
 #   - a .tla file under the model directory uses the word ASSUME, ASSUMPTION, AXIOM or TLCSet outside comments and strings.
 #   - the normal run finished without an error but TLC left states on its queue, or did not report how many it left. A run
@@ -292,6 +293,12 @@ first_irregular() {
   ( cd "$1" && find . ! -type f ! -type d -print 2>/dev/null | LC_ALL=C sort | sed -n '1s#^\./##p' )
 }
 
+# tlc_text <file>: the file with one line per line TLC reads: it ends a line at a carriage return as well as at a newline. A NUL,
+# at which some awks cut a line off, is printed as a "?", which no name holds either.
+tlc_text() {
+  LC_ALL=C tr '\000' '?' < "$1" | LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }'
+}
+
 # cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT
 # lines; temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
 # lint -> nothing when every line of its CONSTANT(S) section is blank, a full-line \* comment or one plain "Name = value" binding
@@ -301,7 +308,7 @@ first_irregular() {
 # A "double-quoted string" is one token with its internal whitespace kept, so two values are equal only when their token lists
 # are byte-identical. norm exits 3 when a CONSTANTS value cannot be tokenized (an unterminated string).
 cfg_tool() {
-  awk -v mode="$1" '
+  tlc_text "$2" | LC_ALL=C awk -v mode="$1" '
     # the position of the first double quote, (* or \* in s (0: none)
     function first_special(s,   q, a, b, m) {
       q = index(s, "\""); a = index(s, "(*"); b = index(s, "\\*"); m = 0
@@ -441,14 +448,20 @@ cfg_tool() {
       binding(f)
     }
     BEGIN {
-      n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
+      n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW TYPE TYPE_CONSTRAINT ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
       for (i = 1; i <= n; i++) iskw[kw[i]] = 1
       inv = 0; incom = 0; bad = 0; sec = ""; lintmsg = ""
     }
     {
       line = $0; out = ""; startcom = incom; ncm = 0
       while (length(line) > 0) {
-        if (incom) { p = index(line, "*)"); if (p == 0) { line = ""; break } line = substr(line, p + 2); incom = 0; continue }
+        if (incom) {
+          o = index(line, "(*"); p = index(line, "*)")
+          if (o == 0 && p == 0) { line = ""; break }
+          if (o > 0 && (p == 0 || o < p)) { incom++; line = substr(line, o + 2) }
+          else { incom--; line = substr(line, p + 2) }
+          continue
+        }
         m = first_special(line)
         if (m == 0) { out = out line; line = ""; break }
         if (substr(line, m, 1) == "\"") {
@@ -508,7 +521,7 @@ cfg_tool() {
         if (name != "") print "C " name val
       }
     }
-  ' "$2"
+  '
 }
 
 # cfg_lint <cfg>: prints the refusal (nothing when the CONSTANTS section is plain Name = value lines) and returns 1 when it has one
@@ -544,13 +557,17 @@ cfg_delta() {
 }
 
 # cfg_directive_refusal <cfg>: "<directive>: <what it does to the search>" for the first directive the guard does not accept,
-# nothing when it accepts them all. TLC ends a \* comment at a carriage return as well as at a newline, so both end a line here.
+# nothing when it accepts them all. A word that TLC does not read as the value of the directive before it counts as a directive:
+# a second name after SPECIFICATION, INIT or NEXT, a second value after CHECK_DEADLOCK, or anything but a plain name (TLC splits
+# "WF_x" and "SF_x" after the underscore).
 cfg_directive_refusal() {
-  LC_ALL=C tr '\r' '\n' < "$1" > "$TMP/directives.cfg" || { echo "directives that cannot be read"; return; }
-  directive=$(cfg_tool norm "$TMP/directives.cfg" | awk '
-    $1 != "D" || $2 ~ /^(SPECIFICATION|INIT|NEXT|INVARIANTS?|CONSTANTS?)$/ || $0 == "D CHECK_DEADLOCK TRUE" { next }
-    $2 == "CHECK_DEADLOCK" { print substr($0, 3); exit }
-    { print ($2 == "?" ? $3 : $2); exit }
+  directive=$(cfg_tool norm "$1" | LC_ALL=C awk '
+    function is_name(w) { return w ~ /^[A-Za-z0-9_]+$/ && w !~ /^[WS]F_/ }
+    $1 != "D" { next }
+    $2 == "?" { print $3; exit }
+    $2 == "CHECK_DEADLOCK" { if ($3 != "TRUE") { print $2 " " $3; exit } if (NF > 3) { print $4; exit } next }
+    $2 !~ /^(SPECIFICATION|INIT|NEXT|INVARIANTS?)$/ { print $2; exit }
+    { for (i = 3; i <= NF; i++) if (!is_name($i) || (i > 3 && $2 !~ /^INVARIANT/)) { print $i; exit } }
   ')
   case $directive in
     "") ;;
@@ -568,7 +585,7 @@ cfg_directive_refusal() {
 # TLC's parser, (* *) nests, a \* comment ends at a carriage return or a newline, and a (* before the first module header
 # opens no comment in the module.
 tla_refused_word() {
-  LC_ALL=C tr '\r' '\n' < "$1" | LC_ALL=C awk '
+  tlc_text "$1" | LC_ALL=C awk '
     function find_word(s,   w) {
       while (match(s, /[A-Za-z0-9_]+/)) {
         w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
@@ -625,7 +642,8 @@ tla_refusal() {
 #   exit 0, "No error has been found", 0 states   zero
 #   no "Finished in" line                      error: TLC did not finish
 #   violated needs exit 12, deadlock exit 11, clean exit 0 and at least 1 distinct state; any other pairing is an error
-#   a clean run whose last "states left on queue" count is missing or not 0   error: the search is not complete
+#   a clean run whose states left on the queue are missing or not 0   error: the search is not complete. They are read from the
+#   last line that is wholly "<n> states generated, <n> distinct states found, <n> states left on queue."
 classify() {
   awk -v rc="${2:-0}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -638,7 +656,7 @@ classify() {
     /Model checking completed\. No error has been found\./ { ok = 1 }
     /^Finished in [0-9]/ { fin = 1 }
     { if (match($0, /[0-9]+ distinct states? found/)) { s = substr($0, RSTART, RLENGTH); sub(/ .*/, "", s); distinct = s + 0; sawd = 1 } }
-    { if (match($0, /[0-9][0-9,]* states? left on queue/)) { queue = substr($0, RSTART, RLENGTH); sub(/ .*/, "", queue); gsub(/,/, "", queue) } }
+    /^[0-9][0-9,]* states generated, [0-9][0-9,]* distinct states found, [0-9][0-9,]* states left on queue\.$/ { queue = $(NF - 4); gsub(/,/, "", queue) }
     { if (hint == "" && $0 ~ /Encountered |configuration file|Cannot find source file|Could not parse module|is not defined|not assigned a value|File not found|Unknown operator/) hint = trim($0) }
     { if (exc == "" && $0 ~ /Exception/) exc = trim($0) }
     { if ($0 !~ /^[ \t]*$/) { last = trim($0); nb++ } }

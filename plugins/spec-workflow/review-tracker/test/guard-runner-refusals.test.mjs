@@ -107,6 +107,8 @@ describe("directives that narrow the search", () => {
     ["VIEW", "VIEW Small"],
     ["SYMMETRY", "SYMMETRY Small"],
     ["ALIAS", "ALIAS Small"],
+    ["TYPE", "TYPE Small"],
+    ["TYPE_CONSTRAINT", "TYPE_CONSTRAINT Small"],
     ["CHECK_DEADLOCK FALSE", "CHECK_DEADLOCK FALSE"],
   ];
   const PLACES = [
@@ -128,11 +130,46 @@ describe("directives that narrow the search", () => {
     assertRefusedBeforeChecker(runGuard({ model: appended("\\* bounds\rCONSTRAINT Small") }), "uses CONSTRAINT:");
   });
 
+  const LIVE_AFTER_COMMENT = [
+    ["a nested comment", "(* outer (* inner *) *)CONSTRAINT Small"],
+    ["a nested comment that holds a line-comment mark", "(* outer (* inner *) \\* notes *) CONSTRAINT Small"],
+    ["a nested comment that holds a quote", '(* outer (* inner *) note "bounds *) CONSTRAINT Small'],
+    ["a nested comment over several lines", "(* outer\n(* inner\n*) more\n*) CONSTRAINT Small"],
+    ["a comment that holds a NUL", "(* bounds \0 *) CONSTRAINT Small"],
+  ];
+  for (const [place, text] of LIVE_AFTER_COMMENT) {
+    test(`P-10.1 a CONSTRAINT after ${place} is refused`, () => {
+      assertRefusedBeforeChecker(runGuard({ model: appended(text) }), "Normal.cfg uses CONSTRAINT:");
+    });
+  }
+
+  const afterSpecification = (text) => inBothConfigs((cfg) => cfg.replace("SPECIFICATION Spec", `SPECIFICATION Spec${text}`));
+  for (const [place, text] of [
+    ["on the line of SPECIFICATION", " UNHEARD_OF Small"],
+    ["on the line after SPECIFICATION", "\nUNHEARD_OF Small"],
+    ["after CHECK_DEADLOCK TRUE", "\nCHECK_DEADLOCK TRUE UNHEARD_OF Small"],
+  ]) {
+    test(`P-10.1 an unknown directive ${place} is refused by its own name`, () => {
+      assertRefusedBeforeChecker(runGuard({ model: afterSpecification(text) }), "Normal.cfg uses UNHEARD_OF:");
+    });
+  }
+
+  test("P-10.1 a directive only Broken.cfg has, after a comment that a carriage return ends, is refused", () => {
+    const model = { "Broken.cfg": `${MODEL["Broken.cfg"]}\\* note\rCHECK_DEADLOCK FALSE\n` };
+    assertRefusedBeforeChecker(runGuard({ model }), "CHECK_DEADLOCK FALSE");
+  });
+
+  for (const [ending, name] of [["\r", "carriage returns"], ["\r\n", "carriage returns and newlines"]]) {
+    test(`P-10.1 a Broken.cfg whose lines end in ${name} still matches Normal.cfg`, () => {
+      assertHolds(runGuard({ model: { "Broken.cfg": MODEL["Broken.cfg"].replaceAll("\n", ending) } }));
+    });
+  }
+
   test("P-10.1 CHECK_DEADLOCK TRUE is accepted", () => {
     assertHolds(runGuard({ model: appended("CHECK_DEADLOCK TRUE") }));
   });
 
-  for (const comment of ["\\* CONSTRAINT Small", "(* CONSTRAINT Small *)", "(* bounds\nCONSTRAINT Small\n*)"]) {
+  for (const comment of ["\\* CONSTRAINT Small", "(* CONSTRAINT Small *)", "(* bounds\nCONSTRAINT Small\n*)", "(* outer (* inner *) CONSTRAINT Small *)"]) {
     test(`P-10.1 a CONSTRAINT inside the comment ${JSON.stringify(comment)} is accepted`, () => {
       assertHolds(runGuard({ model: appended(comment) }));
     });
@@ -228,6 +265,26 @@ describe("states left on the queue", () => {
   test("P-10.3 the last count decides, not one from a progress line", () => {
     const progress = "Progress(3) at 2026-12-24 21:13:32: 9 states generated, 5 distinct states found, 3 states left on queue.\n";
     assertHolds(normalRun(recorded("example-normal").replace("Model checking completed.", `${progress}Model checking completed.`)));
+  });
+
+  const beforeFinish = (output, line) => {
+    const edited = output.replace(/^Finished in/m, `${line}\nFinished in`);
+    assert.notEqual(edited, output);
+    return edited;
+  };
+
+  test("P-10.3 other text that quotes 0 states does not replace the count TLC reported", () => {
+    const output = beforeFinish(recorded("early-exit-normal"), "Diagnostic: expected 0 states left on queue before publishing.");
+    assertNotChecked(normalRun(output), "TLC stopped with 1 states left on its queue");
+  });
+
+  test("P-10.3 a statistics line quoted inside other text is not a report", () => {
+    const quoted = '"24 states generated, 13 distinct states found, 0 states left on queue."';
+    assertNotChecked(normalRun(beforeFinish(withQueue(""), quoted)), "TLC did not report the states left on its queue");
+  });
+
+  test("P-10.3 other text that quotes states left does not fail a complete search", () => {
+    assertHolds(normalRun(beforeFinish(recorded("example-normal"), "Diagnostic: 3 states left on queue at the last checkpoint.")));
   });
 
   test("P-10.4 the documented example holds, with SameKey as the constant of its negative control", () => {
