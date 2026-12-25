@@ -79,7 +79,7 @@ None
 
 ## Acceptance criteria
 
-AC-1 Fix verdicts on findings with no pin. In a plan review with a deployment, on an adopted finding whose fix has landed and that is not bound to a pin of the gated plan, FIXED, PARTIAL and NOT-FIXED are recorded without a receipt when the evidence cites at least one line of the current plan (`plan:<line>` or `<plan path>:<line>`, within the file). A verdict with neither a valid citation nor a valid receipt is refused, and the message says how to cite. A valid receipt still counts, as today. The rules for who may judge a fix do not change. A FIXED by citation says that the plan as it stands answers the finding. It does not make the build verify a behaviour; only a pin does, and the README says so. Fails today: all three are refused for want of a receipt. The tests that assert today's rule (P-5.4 and the removed-pin test in `test/pinned-verdict-citation.test.mjs`) change with it.
+AC-1 Fix verdicts on findings with no pin. In a plan review with a deployment, on an adopted finding whose fix has landed and that is not bound to a pin of the gated plan, FIXED, PARTIAL and NOT-FIXED are recorded without a receipt when the evidence cites at least one line of the current plan (`plan:<line>` or `<plan path>:<line>`, within the file). A verdict with neither a valid citation nor a valid receipt is refused, and the message says how to cite. A valid receipt still counts, as today. The rules for who may judge a fix do not change. A FIXED by citation says that the plan as it stands answers the finding. It does not make the build verify a behaviour; only a pin does, and the README says so. Fails today: all three are refused for want of a receipt.
 ```contract
 ac: AC-1
 requires:
