@@ -85,7 +85,7 @@ test("P-7.1 the tracker README states the plan-line rule and no longer the old o
 
 test("P-7.1 the attest tool says what a plan-line verdict needs", () => {
   const { description } = tools.attest;
-  includes(description, "In a plan review, FIXED, PARTIAL and NOT-FIXED on a finding with no pin cite plan:, need no receipt, and need snapshot = the sha256 of the plan the lane read.");
+  includes(description, "In a plan review, FIXED, PARTIAL and NOT-FIXED on a finding with no pin cite plan:<line>, need no receipt, and need snapshot = the sha256 of the plan the lane read.");
   includes(description, "a FIXED that cites a receipt cites a replay");
   excludes(description, "On a runtime run FIXED cites a replay");
 });
