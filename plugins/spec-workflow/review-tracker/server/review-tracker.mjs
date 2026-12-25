@@ -1146,8 +1146,11 @@ function cycleSkeletons(state) {
 const fixLocked = (state, cycle = state.cycle) => state.monotonic_gate === true && Boolean(state.fix_lock_cycles?.[String(cycle)]);
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
-  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, fixOnly: state.monotonic_gate === true && stage === "gate" && fixLocked(state), planAdherence: state.plan_adherence === true });
+  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, fixOnly: state.monotonic_gate === true && stage === "gate" && fixLocked(state), planAdherence: state.plan_adherence === true, cheatList: state.cheat_list === true });
 }
+
+const isGateOfCheatListBuild = ({ gate_for: build, skeleton_stage: stage }) =>
+  stage === "gate" && build !== undefined && loadRun(build, { kind: "implement" }).cheat_list === true;
 
 // Every skeleton handed out is also written to <base_dir>/review-run/<run_id>/c<N>/skeletons/<lane>.md, so the caller
 // copies the file into the lane's prompt instead of re-typing several KB from a tool result (a mistyped sentinel or
@@ -1727,6 +1730,7 @@ tools.create_run = {
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
       monotonic_gate: { type: "boolean", description: "default false; fixed at creation. Pure test_hardening findings are capped non-blocking, and a fix-locked cycle caps newly surfaced MAJOR coverage, test_hardening or outside_diff findings; CRITICAL, stakes, gate_defect and IN-DIFF regressions keep holding" },
       plan_adherence: { type: "boolean", description: "internal (spec-ralph): default false; fixed at creation. Set on the gate run of a build created with plan_adherence: true" },
+      cheat_list: { type: "boolean", description: "internal (spec-ralph): default false; fixed at creation. Set on the gate run of a build that has the cheat list; refused on any other run" },
       reachability_rules: { type: "boolean", description: "default false; fixed at creation. On a runtime run, adopting a CRITICAL/MAJOR on a new receipt whose command only inspects code (grep, sed and the like) is refused unless every CRITICAL/MAJOR report of it is a gate_defect or coverage report" },
     },
   },
@@ -1736,6 +1740,8 @@ tools.create_run = {
     if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
     if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
     if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
+    if (params.cheat_list !== undefined && typeof params.cheat_list !== "boolean") throw new ToolError("cheat_list must be a boolean");
+    if (params.cheat_list === true && !isGateOfCheatListBuild(params)) throw new ToolError("cheat_list is internal: only the gate run of a build that has the cheat list takes it");
     if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
@@ -2002,6 +2008,7 @@ tools.create_run = {
         ...(params.reachability_rules === true ? { reachability_rules: true } : {}),
         ...(params.monotonic_gate === true ? { monotonic_gate: true } : {}),
         ...(params.plan_adherence === true ? { plan_adherence: true } : {}),
+        ...(params.cheat_list === true ? { cheat_list: true } : {}),
         revision: 0,
         lanes,
         findings: carried ? carried.findings : [],
