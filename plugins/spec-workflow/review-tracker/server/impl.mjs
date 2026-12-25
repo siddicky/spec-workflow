@@ -2370,13 +2370,16 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
   });
 }
 
-function commandNamesFile(cmd, normFile) {
+function commandNamesFile(cmd, normFile, workspace) {
   if (!cmd || !normFile) return false;
-  if (commandRunsFile) return commandRunsFile(cmd, normFile);
+  if (commandRunsFile) return commandRunsFile(cmd, normFile, workspace);
+  const startsInOtherRepo = workspace && path.posix.relative(workspace.folder, workspace.repo).split("/")[0] === "..";
+  const unquoted = workspace ? [cmd.replace(/\\\n?|["']/g, "")] : [];
+  if (startsInOtherRepo && ![cmd, ...unquoted].some((text) => /SPEC_RALPH_WS|(?<!\.)\.\.(?![\w.])/.test(text))) return false;
   const pieces = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
   const beforeSelectors = (piece) => Array.from(piece.matchAll(/:(?=:|\d+(?::\d+)?$)/g), ({ index }) => piece.slice(0, index));
   const wanted = pieces(path.posix.basename(normFile));
-  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " "), ...unquoted].some((reading) => {
     const named = pieces(reading);
     return named.some((_, start) => wanted.every((wantedPiece, i) => {
       const piece = named[start + i] ?? "";
@@ -3447,14 +3450,19 @@ export function registerImplTools(tools, H) {
         if (!openFlags.length) continue;
 
         const flagRepo = taskRepo(s, sourceTask);
+        const checkNamesFile = (cmd, file) => {
+          if (!multi(s)) return commandNamesFile(cmd, file);
+          const alias = checkRepo(cmd);
+          const folder = alias ? repoOf(s, alias).rel : ".";
+          return commandNamesFile(cmd.replace(SR_REPO_RE, ""), file, { folder, repo: repoOf(s, flagRepo).rel });
+        };
         for (const flag of openFlags) {
           const normFile = flag.file ? path.posix.normalize(flag.file) : null;
           const affectedAcs = new Set();
           for (const t of s.tasks ?? []) {
-            if (multi(s) && taskRepo(s, t) !== flagRepo) continue;
             const matches = t.id === sourceTask.id
-              || (normFile && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
-              || (normFile && taskAcCommands(s, t).some((cmd) => commandNamesFile(cmd, normFile)));
+              || (normFile && taskRepo(s, t) === flagRepo && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
+              || (normFile && taskAcCommands(s, t).some((cmd) => checkNamesFile(cmd, normFile)));
             if (matches) {
               for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
             }
