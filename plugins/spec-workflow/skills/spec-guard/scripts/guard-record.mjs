@@ -40,6 +40,14 @@
 //     not run. --approve-property <token> is checked on every covered guard: it must equal the current token (else refused, nothing written,
 //     whether or not the property changed or a baseline exists); it records
 //     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
+//     Bounds approval (every guard, with or without coverage): the constants are the `Name = value` pairs of Normal.cfg, compared
+//     as a map with the spaces outside strings removed. When they differ from those of the latest earlier attempt that a pinned
+//     checker decided (`pass` or `failed`, never custom mode), the attempt is blocked `bounds changed; not approved: <Name> <old>
+//     -> <new>[, ...] (approve with --approve-property <token>)` and the checker is not run. That token is the approval token with
+//     the property's own token in place of the Property.md sha256 and [name, value] of each new constant in place of the rules, so
+//     it also approves a property changed at the same time; it is then the only token --approve-property takes. It records
+//     result.json.bounds_approval ({token, constants, approved_at}), and property_approval with the property's own token on a
+//     guard with coverage.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
 //     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
@@ -156,7 +164,8 @@ const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY 
 
 // the line without its comments, read the way the checker runner (tlc-check.sh cfg_tool) reads it:
 // a block comment opens at "(*" and runs, across lines, to the first "*)" (no nesting: the first "*)" closes it);
-// "\*" outside a block comment drops the rest of the line. state.inCom carries an open block comment to the next line.
+// "\*" outside a block comment drops the rest of the line; neither opens a comment inside a "string", which ends with its line
+// when it is never closed. state.inCom carries an open block comment to the next line.
 function stripComments(line, state) {
   let out = "";
   while (line.length > 0) {
@@ -167,16 +176,16 @@ function stripComments(line, state) {
       state.inCom = false;
       continue;
     }
-    const p1 = line.indexOf("(*");
-    const p2 = line.indexOf("\\*");
-    if (p2 >= 0 && (p1 < 0 || p2 < p1)) return out + line.slice(0, p2);
-    if (p1 >= 0) {
-      out += `${line.slice(0, p1)} `;
-      line = line.slice(p1 + 2);
+    const special = /"(?:[^"\\]|\\.)*(?:"|\\?$)|\(\*|\\\*/.exec(line);
+    if (!special) return out + line;
+    const [token] = special;
+    out += line.slice(0, special.index);
+    if (token === "\\*") return out;
+    line = line.slice(special.index + token.length);
+    if (token === "(*") {
+      out += " ";
       state.inCom = true;
-      continue;
-    }
-    return out + line;
+    } else out += token;
   }
   return out;
 }
@@ -278,6 +287,22 @@ function modelWords(snap) {
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
   });
   return { rules, bounds };
+}
+
+// the constants of `bounds` lines (a model's, or an attempt's recorded ones): a map from name to value, the spaces outside strings
+// removed. A line's comment ends with the line: `bounds` leaves out the lines that hold nothing but a comment, its end included.
+function constantsOf(bounds) {
+  let inConstants = true;
+  let text = "";
+  for (const line of list(bounds)) {
+    const code = stripComments(String(line), { inCom: false }).trim();
+    const [first] = code.split(/\s/, 1);
+    const opensDirective = KEYWORDS.has(first);
+    if (opensDirective) inConstants = /^CONSTANTS?$/.test(first);
+    if (inConstants) text += ` ${opensDirective ? code.slice(first.length) : code}`;
+  }
+  const pair = /([A-Za-z_]\w*)\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^"])*?)(?=\s+[A-Za-z_]\w*\s*=|\s*$)/g;
+  return new Map([...text.matchAll(pair)].map(([, name, value]) => [name, value.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (_, string) => string ?? "")]));
 }
 
 // ---- the guards file ----
@@ -1767,19 +1792,23 @@ function record(argv, own) {
   const words = model.reason ? { rules: [], bounds: [] } : modelWords(snap);
   // 1b. the coverage (Coverage.json in the model copy, model content): read-only, before the lock
   const coverage = coverageOf(copyDir, model, revision, inputReason, snap);
-  // --approve-property names the property it approves: on a covered guard (Coverage.json in the model dir, or a readable history with
-  // an attempt that recorded coverage), a token other than the current one is refused before anything is written, whatever the
-  // baseline says (also with no baseline). A history that cannot be read counts as uncovered here when Coverage.json is absent (the
-  // attempt is then blocked by the history fault). A guard with no coverage anywhere is not checked: the option changes nothing.
+  // --approve-property names what it approves: the changed bounds (with the property as it is), or the property when the bounds did
+  // not change. On a covered guard (Coverage.json in the model dir, or a readable history with an attempt that recorded coverage), a
+  // token other than the needed one is refused before anything is written, whatever the baseline says (also with no baseline). A
+  // history that cannot be read counts as uncovered here when Coverage.json is absent (the attempt is then blocked by the history
+  // fault). On a guard with no coverage anywhere a wrong token is not refused: changed bounds stay blocked, and nothing else needs one.
   const currentToken = model.reason ? null : propertyTokens(model).full;
-  const covered = () => {
-    if (!coverage.absent) return true;
-    let earlier;
-    try { earlier = readAttempts(entryDir, slug, id); } catch { return false; }
-    return lastCovered(earlier) !== null;
-  };
-  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && covered()) {
-    refuse(`--approve-property ${options.approveProperty.slice(0, 8)} does not match the current property ${currentToken.slice(0, 8)}`);
+  const constants = constantsOf(words.bounds);
+  if (options.approveProperty !== null && currentToken !== null) {
+    let earlier = [];
+    try { earlier = readAttempts(entryDir, slug, id); } catch { /* the write-ahead reports it */ }
+    const changed = boundsChange(earlier, constants, currentToken);
+    if (options.approveProperty !== (changed?.token ?? currentToken) && (!coverage.absent || lastCovered(earlier) !== null)) {
+      const given = `--approve-property ${options.approveProperty.slice(0, 8)}`;
+      refuse(changed
+        ? `${given} does not match the changed bounds: ${changed.summary} (approve with --approve-property ${changed.token})`
+        : `${given} does not match the current property ${currentToken.slice(0, 8)}`);
+    }
   }
   // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
   // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
@@ -1863,7 +1892,13 @@ function record(argv, own) {
     const property = model.property && inScope
       ? { ...model.property, rules: model.property.rules.map((r) => ({ ...r, full_definition_sha256: model.fullRules.find((f) => f.name === r.name)?.full_definition_sha256 ?? null })) }
       : model.property ?? null;
-    const approval = inScope && currentToken !== null && options.approveProperty === currentToken ? {
+    const changedBounds = currentToken === null ? null : boundsChange(history, constants, currentToken);
+    const approved = currentToken !== null && options.approveProperty === (changedBounds?.token ?? currentToken);
+    const boundsApproval = changedBounds && approved
+      ? { token: changedBounds.token, constants: Object.fromEntries(constants), approved_at: today() } : null;
+    const boundsReason = changedBounds && !approved
+      ? `bounds changed; not approved: ${changedBounds.summary} (approve with --approve-property ${changedBounds.token})` : null;
+    const approval = inScope && approved ? {
       token: currentToken,
       property_sha256: model.property.sha256,
       rules: model.fullRules.map((f) => ({ name: f.name, definition_sha256: f.full_definition_sha256 })),
@@ -1932,6 +1967,7 @@ function record(argv, own) {
         checker,
         property,
         ...(approval ? { property_approval: approval } : {}),
+        ...(boundsApproval ? { bounds_approval: boundsApproval } : {}),
         rule_text: words.rules,
         bounds: words.bounds,
         negative_controls: parsed?.controls ?? [],
@@ -2025,7 +2061,7 @@ function record(argv, own) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !propertyReason) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !boundsReason && !propertyReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
@@ -2057,7 +2093,7 @@ function record(argv, own) {
         outcome = "stale";
         reason = `covered code changed: ${coverage.lines.join("; ")}`;
       } else {
-        reason = reason ?? propertyReason ?? revision.reason ?? consistency;
+        reason = reason ?? boundsReason ?? propertyReason ?? revision.reason ?? consistency;
         if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
         if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
         outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
@@ -2115,8 +2151,9 @@ function propertyTokens(model) {
   };
 }
 
-// a credited pass: a pass from a pinned checker that is not in custom mode
-const credited = (a) => a.outcome === "pass" && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
+// a decided attempt: a pass or a failure from a pinned checker that is not in custom mode; a credited pass is one that passed
+const decided = (a) => ["pass", "failed"].includes(a.outcome) && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
+const credited = (a) => a.outcome === "pass" && decided(a);
 const recordedRules = (a) => list(obj(a.property).rules).map(obj);
 const hasFullHashes = (a) => recordedRules(a).length > 0 && recordedRules(a).every((r) => typeof r.full_definition_sha256 === "string");
 
@@ -2141,6 +2178,21 @@ function propertyChanged(history, model) {
   if (!base) return false;
   const tokens = propertyTokens(model);
   return base.token !== (base.legacy ? tokens.legacy : tokens.full);
+}
+
+// How the constants differ from those of the history's latest decided attempt: { token, summary }, the token that approves them with
+// the property of propertyToken and each difference as `<Name> <old> -> <new>`; null when they are the same or nothing was decided.
+function boundsChange(history, constants, propertyToken) {
+  const base = history.filter((a) => decided(a) && Array.isArray(a.bounds)).at(-1);
+  if (!base) return null;
+  const was = constantsOf(base.bounds);
+  const names = [...new Set([...was.keys(), ...constants.keys()])].filter((n) => was.get(n) !== constants.get(n)).sort();
+  if (!names.length) return null;
+  const shownIn = (map, name) => map.get(name) ?? "(absent)";
+  return {
+    token: approvalToken(propertyToken, [...constants]),
+    summary: names.map((n) => `${n} ${shownIn(was, n)} -> ${shownIn(constants, n)}`).join(", "),
+  };
 }
 
 // The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):

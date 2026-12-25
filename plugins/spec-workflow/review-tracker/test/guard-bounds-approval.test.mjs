@@ -1,0 +1,313 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { setupTestEnv, cleanChildEnv, initGitRepo, PLUGIN_ROOT, TRACKER_ROOT } from "./helpers/env.mjs";
+
+const env = setupTestEnv("rt-guard-bounds-");
+after(env.cleanup);
+
+const GUARD_RECORD = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-record.mjs");
+const TLC_FIXTURE = path.join(TRACKER_ROOT, "test", "fixtures", "tlc", "checkout");
+const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
+const RULE = "AtMostOneCharge == charges <= 1";
+const ZERO_TOKEN = "0".repeat(64);
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const tokenOver = (property, pairs) => sha256(JSON.stringify({ property, rules: pairs }));
+
+const stubBin = path.join(env.root, "stub-bin");
+fs.mkdirSync(stubBin);
+const stub = (name, body) => fs.writeFileSync(path.join(stubBin, name), `#!/bin/sh\n${body}`, { mode: 0o755 });
+stub("sha256sum", `echo "${PINNED_JAR_SHA256}  $1"\n`);
+stub("java", `if [ "$1" = "-version" ]; then echo 'openjdk version "21.0.1" 2023-10-17' >&2; exit 0; fi
+echo started >> "$CHECKER_LOG"
+violated() {
+  echo "Error: Invariant $1 is violated."
+  echo "Error: The behavior up to this point is:"
+  echo "State 1: <Initial predicate>"
+  echo "/\\\\ charges = 0"
+  echo ""
+  echo "3 states generated, 2 distinct states found, 1 states left on queue."
+  echo "Finished in 00s at (2026-12-25 00:00:00)"
+  exit 12
+}
+case " $* " in
+  *" Witness.cfg "*) violated NotWitness ;;
+  *" Broken.cfg "*) violated AtMostOneCharge ;;
+esac
+[ "$CHECKER_FINDS" = violation ] && violated AtMostOneCharge
+echo "Model checking completed. No error has been found."
+echo "3 states generated, 2 distinct states found, 0 states left on queue."
+echo "Finished in 00s at (2026-12-25 00:00:00)"
+`);
+const stubJar = path.join(env.root, "tla2tools.jar");
+fs.writeFileSync(stubJar, "not a real jar\n");
+
+let guards = 0;
+function makeGuard({ covered }) {
+  const root = path.join(env.root, `guard-${++guards}`);
+  const repo = initGitRepo(path.join(root, "repo"), { "src/a.mjs": "export const alpha = 1;\n" });
+  const specsDir = path.join(repo.dir, ".claude", "specs");
+  const modelDir = path.join(specsDir, "demo.guards", "KI-1");
+  const entryDir = path.join(specsDir, "demo.guards.evidence", "KI-1");
+  const checkerLog = path.join(root, "checker.log");
+  fs.cpSync(TLC_FIXTURE, modelDir, { recursive: true });
+  fs.writeFileSync(path.join(specsDir, "demo.md"), "# Demo\n> Status: APPROVED by user\n");
+  fs.writeFileSync(
+    path.join(specsDir, "demo.known-issues.md"),
+    "# Known issues\n\n| ID | Issue | Status |\n|---|---|---|\n| KI-1 | Sample issue | open |\n",
+  );
+  if (covered) {
+    fs.writeFileSync(path.join(modelDir, "Coverage.json"), JSON.stringify({
+      schema_version: 1,
+      repos: { repo: { synced: repo.head() } },
+      items: [{ repo: "repo", path: "src/a.mjs", symbol: "alpha", definition: "^export const alpha", lines: [1, 1] }],
+    }));
+  }
+  const attempts = () => (fs.existsSync(entryDir) ? fs.readdirSync(entryDir).sort() : []);
+  const guard = {
+    entryDir,
+    status: () => /\| Sample issue \| (.*) \|/.exec(fs.readFileSync(path.join(specsDir, "demo.known-issues.md"), "utf8"))[1],
+    results: () => attempts().map((a) => JSON.parse(fs.readFileSync(path.join(entryDir, a, "result.json"), "utf8"))),
+    writeConfigs(constantsText) {
+      const normal = `SPECIFICATION Spec\n${constantsText}INVARIANT AtMostOneCharge\n`;
+      assert.match(normal, /UseKey\s*=\s*TRUE/);
+      fs.writeFileSync(path.join(modelDir, "Normal.cfg"), normal);
+      fs.writeFileSync(path.join(modelDir, "Broken.cfg"), normal.replace(/(UseKey\s*=\s*)TRUE/, "$1FALSE"));
+    },
+    setConstants(...lines) {
+      guard.writeConfigs(`CONSTANTS\n${["UseKey = TRUE", ...lines].map((l) => `  ${l}\n`).join("")}`);
+    },
+    changePropertyText() {
+      fs.appendFileSync(path.join(modelDir, "Property.md"), "\nA later remark.\n");
+    },
+    propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [["AtMostOneCharge", sha256(RULE)]]),
+    record({ token, finds = "nothing" } = {}) {
+      fs.rmSync(checkerLog, { force: true });
+      const before = attempts();
+      const childEnv = cleanChildEnv({
+        HOME: env.home,
+        PATH: `${stubBin}:${process.env.PATH}`,
+        TLA2TOOLS_JAR: stubJar,
+        CHECKER_LOG: checkerLog,
+        CHECKER_FINDS: finds,
+      });
+      delete childEnv.TLC_CMD;
+      delete childEnv.TLC_FORCE_CONTAINER;
+      const args = [GUARD_RECORD, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()];
+      if (token) args.push("--approve-property", token);
+      const run = spawnSync(process.execPath, args, { encoding: "utf8", env: childEnv });
+      const added = attempts().filter((a) => !before.includes(a));
+      assert.ok(added.length <= 1);
+      return {
+        exit: run.status,
+        output: run.stdout + run.stderr,
+        started: fs.existsSync(checkerLog),
+        result: added.length ? guard.results().at(-1) : null,
+      };
+    },
+  };
+  return guard;
+}
+
+function assertRecorded(run, outcome) {
+  assert.equal(run.result?.outcome, outcome, run.output);
+  assert.equal(run.started, true);
+}
+
+function assertBoundsBlocked(run, changes, token) {
+  assert.equal(run.exit, 2, run.output);
+  assert.equal(run.started, false, "the checker must not be started");
+  assert.equal(run.result.outcome, "blocked");
+  assert.equal(run.result.reason, `bounds changed; not approved: ${changes} (approve with --approve-property ${token})`);
+  assert.equal("bounds_approval" in run.result, false);
+}
+
+const boundsToken = (guard, constants) =>
+  tokenOver(guard.propertyToken(), Object.entries(constants).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+for (const covered of [true, false]) {
+  const kind = covered ? "with Coverage.json" : "without Coverage.json";
+
+  for (const [baseline, finds] of [["pass", "nothing"], ["failed", "violation"]]) {
+    test(`P-11.1 after a ${baseline} attempt, changed and added constants are blocked (${kind})`, () => {
+      const guard = makeGuard({ covered });
+      guard.setConstants("MaxAttempts = 2");
+      assertRecorded(guard.record({ finds }), baseline);
+
+      guard.setConstants("MaxAttempts = 1");
+      const shrunk = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+      assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrunk);
+      assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrunk);
+      assert.doesNotMatch(guard.status(), /^guarded /);
+
+      guard.setConstants("MaxAttempts = 2", "Extra = 1");
+      const added = boundsToken(guard, { Extra: "1", MaxAttempts: "2", UseKey: "TRUE" });
+      assertBoundsBlocked(guard.record(), "Extra (absent) -> 1", added);
+
+      guard.setConstants("MaxAttempts = 1", "Extra = 1");
+      const both = boundsToken(guard, { Extra: "1", MaxAttempts: "1", UseKey: "TRUE" });
+      assertBoundsBlocked(guard.record(), "Extra (absent) -> 1, MaxAttempts 2 -> 1", both);
+    });
+
+    test(`P-11.1 after a ${baseline} attempt that had it, a removed constant is blocked (${kind})`, () => {
+      const guard = makeGuard({ covered });
+      guard.setConstants("MaxAttempts = 2", "Extra = 1");
+      assertRecorded(guard.record({ finds }), baseline);
+      guard.setConstants("MaxAttempts = 2");
+      assertBoundsBlocked(guard.record(), "Extra 1 -> (absent)", boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" }));
+    });
+  }
+
+  test(`P-11.2 the token runs the recording and its constants become the baseline (${kind})`, () => {
+    const guard = makeGuard({ covered });
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
+
+    guard.setConstants("MaxAttempts = 1");
+    const token = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+    const approved = guard.record({ token });
+    assertRecorded(approved, "pass");
+    const { approved_at, ...approval } = approved.result.bounds_approval;
+    assert.deepEqual(approval, { token, constants: { MaxAttempts: "1", UseKey: "TRUE" } });
+    assert.match(approved_at, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(approved.result.property_approval?.token, covered ? guard.propertyToken() : undefined);
+
+    const again = guard.record();
+    assertRecorded(again, "pass");
+    assert.equal("bounds_approval" in again.result, false);
+
+    guard.setConstants("MaxAttempts = 2");
+    assertBoundsBlocked(guard.record(), "MaxAttempts 1 -> 2", boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" }));
+  });
+
+  test(`P-11.4 a token for other constants does not start the checker (${kind})`, () => {
+    const guard = makeGuard({ covered });
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
+
+    guard.setConstants("MaxAttempts = 1");
+    const shrinkToken = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrinkToken);
+
+    guard.setConstants("MaxAttempts = 3");
+    const needed = boundsToken(guard, { MaxAttempts: "3", UseKey: "TRUE" });
+    assert.equal(new Set([shrinkToken, needed, guard.propertyToken()]).size, 3);
+    for (const token of [shrinkToken, ZERO_TOKEN, guard.propertyToken()]) {
+      const run = guard.record({ token });
+      assert.equal(run.started, false);
+      assert.match(run.output, new RegExp(needed));
+      if (covered) {
+        assert.equal(run.exit, 3, run.output);
+        assert.equal(run.result, null);
+      } else assertBoundsBlocked(run, "MaxAttempts 2 -> 3", needed);
+    }
+    assert.ok(guard.results().every((r) => !("bounds_approval" in r)));
+  });
+}
+
+test("P-11.2 the token also approves a property changed at the same time, under the property's own token", () => {
+  const guard = makeGuard({ covered: true });
+  guard.setConstants("MaxAttempts = 2");
+  assertRecorded(guard.record(), "pass");
+  guard.setConstants("MaxAttempts = 1");
+  const beforePropertyChange = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+  guard.changePropertyText();
+  const token = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
+  assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", token);
+  assert.equal(guard.record({ token: beforePropertyChange }).exit, 3);
+
+  const approved = guard.record({ token });
+  assertRecorded(approved, "pass");
+  assert.equal(approved.result.bounds_approval.token, token);
+  assert.equal(approved.result.property_approval.token, guard.propertyToken());
+  assertRecorded(guard.record(), "pass");
+});
+
+test("P-11.2 a property changed alone keeps its own reason and token", () => {
+  const guard = makeGuard({ covered: true });
+  guard.setConstants("MaxAttempts = 2");
+  assertRecorded(guard.record(), "pass");
+  guard.changePropertyText();
+  const blocked = guard.record();
+  assert.equal(blocked.started, false);
+  assert.equal(blocked.result.reason, `property changed; not approved (approve with --approve-property ${guard.propertyToken()})`);
+  const approved = guard.record({ token: guard.propertyToken() });
+  assertRecorded(approved, "pass");
+  assert.equal("bounds_approval" in approved.result, false);
+});
+
+function writeEarlierAttempt(guard, overrides = {}) {
+  const attempt = "20261215T025039Z-001";
+  const head = "144cb99f46de8201fc7c3b0e0b13315a5844dc0e";
+  fs.mkdirSync(path.join(guard.entryDir, attempt), { recursive: true });
+  fs.writeFileSync(path.join(guard.entryDir, attempt, "result.json"), JSON.stringify({
+    schema_version: 1,
+    entry: "KI-1",
+    slug: "demo",
+    attempt,
+    date: "2026-12-14",
+    outcome: "pass",
+    reason: "",
+    fix_slug: "demo-ki-1",
+    bound_by: "build",
+    repos: [{ alias: null, path: "/repo", build_head: head, head, specs_changes: [], dirty_outside_specs: false }],
+    model: [],
+    model_digest: "98e6e6560302e12fa75e63ff76578ba38ee8093171cc52f5a58e8aaa38463795",
+    configs: {},
+    coverage: null,
+    checker: { mode: "local", jar_sha256: PINNED_JAR_SHA256, pinned: true, tla2tools: "1.7.4", runtime: "openjdk version \"27.0.1.1\" 2026-11-17" },
+    property: { sha256: "0".repeat(64), sentence: "A rule.", rules: [] },
+    rule_text: [`AtMostOneCharge: ${RULE}`],
+    bounds: ["CONSTANTS", "NF = 4", "MaxSeq = 5", "Sizes = {1, 2}", "UseKey = TRUE"],
+    negative_controls: [{ rule: "AtMostOneCharge", config: "Broken.cfg", constant: "UseKey" }],
+    witness: "P-1.1: witness reached in the normal bounds: NewFinding",
+    trace: null,
+    runner: { status: 0, signal: null },
+    evidence_runs: ["normal", "witness", "broken"],
+    ...overrides,
+  }));
+}
+
+test("P-11.3 the same constants in another order and layout as an older attempt are not blocked", () => {
+  const guard = makeGuard({ covered: false });
+  writeEarlierAttempt(guard);
+  guard.writeConfigs("CONSTANT   UseKey=TRUE\nCONSTANTS\n\\* the sizes\n\tSizes = { 1,2 }\n\n  MaxSeq   =   5\nCONSTANT NF = 4\n");
+  assertRecorded(guard.record(), "pass");
+});
+
+test("P-11.3 an older attempt's constants are still the baseline", () => {
+  const guard = makeGuard({ covered: false });
+  writeEarlierAttempt(guard);
+  guard.setConstants("NF = 3", "MaxSeq = 5", "Sizes = {1, 2}");
+  assertBoundsBlocked(guard.record(), "NF 4 -> 3", boundsToken(guard, { MaxSeq: "5", NF: "3", Sizes: "{1,2}", UseKey: "TRUE" }));
+});
+
+for (const [why, overrides] of [
+  ["custom mode", { checker: { mode: "custom", jar_sha256: null, pinned: true } }],
+  ["an unpinned checker", { checker: { mode: "local", jar_sha256: "a".repeat(64), pinned: false } }],
+  ["a blocked outcome", { outcome: "blocked", reason: "NOT CHECKED" }],
+  ["no recorded bounds", { bounds: undefined }],
+]) {
+  test(`P-11.3 an earlier attempt with ${why} is no baseline`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, overrides);
+    guard.setConstants("MaxAttempts = 1");
+    assertRecorded(guard.record(), "pass");
+  });
+}
+
+test("P-11.1 spaces and comment openers inside a string constant belong to its value", () => {
+  const guard = makeGuard({ covered: false });
+  guard.setConstants('Mode = "a (* b"', "MaxAttempts = 2");
+  assertRecorded(guard.record(), "pass");
+  guard.setConstants('Mode = "a (* b"', "MaxAttempts = 1");
+  const shrunk = boundsToken(guard, { MaxAttempts: "1", Mode: '"a (* b"', UseKey: "TRUE" });
+  assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrunk);
+  guard.setConstants('Mode = "a (*  b"', "MaxAttempts = 2");
+  const respaced = boundsToken(guard, { MaxAttempts: "2", Mode: '"a (*  b"', UseKey: "TRUE" });
+  assertBoundsBlocked(guard.record(), 'Mode "a (* b" -> "a (*  b"', respaced);
+});
