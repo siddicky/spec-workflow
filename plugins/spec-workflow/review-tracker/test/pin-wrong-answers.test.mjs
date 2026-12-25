@@ -81,7 +81,6 @@ test("P-1.1 a wrong answer and a no-twin reason are fields of the pin, not part 
     ["tab indentation", "\t- Wrong answer: returns 5\n\t  for the same input", { wrong_answer: "returns 5 for the same input" }],
     ["code in the text", "  Wrong answer: `5`", { wrong_answer: "`5`" }],
     ["continued", "  Wrong answer: returns 5\n  for the same input", { wrong_answer: "returns 5 for the same input" }],
-    ["text on the next line only", "  Wrong answer:\n    returns 5", { wrong_answer: "returns 5" }],
     ["after another nested bullet", "  - see the spec\n  - Wrong answer: returns 5", { wrong_answer: "returns 5" }],
     ["no twin", NO_TWIN, { no_twin: "absence, nothing runs" }],
     ["no twin, emphasised bullet", "  - **No twin:** absence, nothing runs", { no_twin: "absence, nothing runs" }],
@@ -152,6 +151,14 @@ test("P-1.1 an odd layout is read exactly by both readers, or reported with the 
     ["covers after the line", "  Wrong answer: returns 5\n  Covers: `a.mjs`", "returns 5"],
     ["a bullet beside the pin", "  Wrong answer: returns 5\n- a note\n  about the list", "returns 5"],
     ["a heading beside the pin", "  Wrong answer: returns 5\n### More", "returns 5"],
+    ["code padded with one space", "  Wrong answer: returns ` x `", "returns ` x `"],
+    ["code padded with two spaces, continued", "  Wrong answer: returns `  x  `\n  for the same input", "returns `  x  ` for the same input"],
+    ["code padded around a backtick", "  Wrong answer: returns `` ` ``", "returns `` ` ``"],
+    ["code that is only a marker", "  Wrong answer: `*`", "`*`"],
+    ["code that is only a marker, emphasised", "  **Wrong answer:** **`_`**", "`_`"],
+    ["entity in the label", "  Wrong answer&#58; returns 5", "returns 5"],
+    ["emphasis within a word of the label", "  Wrong ans**wer**: returns 5", "returns 5"],
+    ["hard line break", "  Wrong answer: returns 5\\\n  for the same input", "returns 5 for the same input"],
   ];
   const cannotRead = (line) => `cannot read the line "${line}" under it`;
   const reported = [
@@ -175,8 +182,24 @@ test("P-1.1 an odd layout is read exactly by both readers, or reported with the 
     ["emphasis that never closes", "  **Wrong answer: returns 5", cannotRead("**Wrong answer: returns 5")],
     ["label in code", "  `Wrong answer: returns 5`", cannotRead("`Wrong answer: returns 5`")],
     ["HTML in the text", "  Wrong answer: returns Promise<string>", cannotRead("Wrong answer: returns Promise<string>")],
+    ["table without outer pipes", "  Wrong answer: returns 5\n  Input | Output\n  --- | ---\n  zero | 5", cannotRead("--- | ---")],
+    ["aligned table without outer pipes", "  Wrong answer: Input | Output\n  :--|--:\n  zero | 5", cannotRead(":--|--:")],
+    ["label in a quote", "  > Wrong answer: returns 5", cannotRead("> Wrong answer: returns 5")],
+    ["value, then the other label with emphasis inside", "  Wrong answer: returns 5\n  no t**win**: absence", "has both"],
+    ["value, then the other label with an entity", "  no twin: absence\n  Wrong answer&#58; returns 5", "has both"],
+    ["value, then the same label with emphasis inside", "  Wrong answer: returns 5\n  Wrong ans**wer**: returns 6", 'has 2 "Wrong answer:" lines'],
+    ["value, then the other label in a quote", "  Wrong answer: returns 5\n  > no twin: absence", "has both"],
+    ["empty, then the other label with emphasis inside", "  Wrong answer:\n  no t**win**: absence", "has both"],
+    ["empty, then the other label with an entity", "  no twin:\n  Wrong answer&#58; returns 5", "has both"],
+    ["empty, then the same label with an entity", "  Wrong answer:\n  Wrong answer&#58; returns 5", 'has 2 "Wrong answer:" lines'],
   ];
   const withoutValue = [
+    ["text on the next line only", "  Wrong answer:\n    returns 5", "is empty"],
+    ["text on the next two lines only", "  - no twin:\n    absence,\n    nothing runs", "is empty"],
+    ["emphasis opened on the label's line, text on the next", "  **Wrong answer:\n  returns 5**", "is empty"],
+    ["empty, then a table without outer pipes", "  Wrong answer:\n  Input | Output\n  --- | ---\n  zero | 5", "is empty"],
+    ["empty, then an aligned table without outer pipes", "  no twin:\n  Input | Output\n  :--|--:\n  zero | 5", "is empty"],
+    ["only a blank in code", "  Wrong answer: ` `", "is empty"],
     ["empty, then a heading", "  Wrong answer:\n  ### Notes", "is empty"],
     ["empty, then a fence", `  no twin:\n  ${FENCE}\n  5\n  ${FENCE}`, "is empty"],
     ["empty, then covers", "  Wrong answer:\n  Covers: `a.mjs`\n  returns 5", "is empty"],
@@ -196,12 +219,14 @@ test("P-1.1 an odd layout is read exactly by both readers, or reported with the 
   for (const [label, lines, value] of readExactly) {
     assert.deepEqual(read(label, lines), { pin: { id: "P-1.1", text: "returns 4", wrong_answer: value }, twin_problems: [] }, label);
   }
-  for (const [label, lines, message] of [...reported, ...withoutValue]) {
-    const { twin_problems } = read(label, lines);
+  const readRefused = ([label, lines, message]) => {
+    const { pin, twin_problems } = read(label, lines);
     assert.equal(twin_problems.length, 1, label);
     assert.ok(twin_problems[0].startsWith("P-1.1: ") && twin_problems[0].includes(message), `${label}: ${twin_problems[0]}`);
-  }
-  for (const [label, lines] of withoutValue) assert.deepEqual(read(label, lines).pin, { id: "P-1.1", text: "returns 4" }, label);
+    return pin;
+  };
+  reported.forEach(readRefused);
+  for (const entry of withoutValue) assert.deepEqual(readRefused(entry), { id: "P-1.1", text: "returns 4" }, entry[0]);
 });
 
 test("P-1.2 every line that begins a pin needs its own line, whatever the plan does with that pin", () => {
@@ -220,12 +245,36 @@ test("P-1.2 every line that begins a pin needs its own line, whatever the plan d
   }
 });
 
+test("P-1.2 the pins of every Pins section are checked, in order, and the build still uses the pins of one", () => {
+  const cases = [
+    ["two equal headings", "## Pins", "P-1.2"],
+    ["two different headings", "## Pins for edge cases", "P-1.1"],
+  ];
+  const problemIds = (plan) => {
+    const { twin_problems } = contractCheck(plan);
+    assert.deepEqual(parse(plan).twin_problems, twin_problems);
+    return twin_problems.map((problem) => problem.split(":")[0]);
+  };
+  for (const [label, heading, built] of cases) {
+    const withLines = (first, second) => planWith(`${PIN}\n${first}\n\n${heading}\n\n- P-1.2 returns 6\n${second}`);
+    assert.deepEqual(problemIds(withLines(WRONG, NO_TWIN)), [], label);
+    assert.deepEqual(problemIds(withLines("", NO_TWIN)), ["P-1.1"], label);
+    assert.deepEqual(problemIds(withLines(WRONG, "  no twin:")), ["P-1.2"], label);
+    assert.deepEqual(problemIds(withLines("", "")), ["P-1.1", "P-1.2"], label);
+    for (const pins of [parse(withLines(WRONG, NO_TWIN)).acs[0].pins, pinLines(withLines(WRONG, NO_TWIN))]) {
+      assert.deepEqual(pins.map(({ id }) => id), [built], label);
+    }
+  }
+});
+
 test("P-1.2 the first span that runs something decides, and no later one replaces it", () => {
   const EXAMPLE = "(example: `node --test a.test.mjs`)";
   const accepted = [
     ["tag, flag and file names before the command", "`[behavioral_test]` `--test` `a.mjs` `test/a.test.mjs` `node --test a.test.mjs`"],
     ["trivial command before it", "[behavioral_test] `true`, then `node --test a.test.mjs`"],
     ["a test file's path that labels its command", "[behavioral_test] `./a.test.mjs`: `node --test a.test.mjs`"],
+    ["a source file named before its command", "[behavioral_test] source file `src/answer.mjs`: `node --test a.test.mjs`"],
+    ["files named before their command", "[behavioral_test] [new] files `src/a.mjs`, `src/b.mjs`: `node --test a.test.mjs`"],
   ];
   const refused = [
     ["test file run by its path", `[behavioral_test] run \`../a.test.mjs\` ${EXAMPLE}`],
@@ -237,6 +286,17 @@ test("P-1.2 the first span that runs something decides, and no later one replace
     ["true or another command", `[behavioral_test] \`true \\|\\| go test ./...\` ${EXAMPLE}`],
     ["static tag in code", "`[static_assertion]` `node --test a.test.mjs`"],
     ["no command", "[behavioral_test] `a.test.mjs`"],
+    ["run before a test file's path", "[behavioral_test] run `./scripts/check.test.mjs`: `node --test a.test.mjs`"],
+    ["execute before a file", "[behavioral_test] execute `scripts/check.test.mjs`: `node --test a.test.mjs`"],
+    ["via before a file", "[behavioral_test] via `check.mjs`, `node --test a.test.mjs`"],
+    ["run before a tag and a file", "run [behavioral_test] `scripts/check.mjs`: `node --test a.test.mjs`"],
+    ["a word between the file and the next span", "[behavioral_test] `check.mjs` or `node --test a.test.mjs`"],
+    ["a dash between the file and the next span", "[behavioral_test] `check.mjs` - `node --test a.test.mjs`"],
+    ["shell script before a colon", "[behavioral_test] file `scripts/check.sh`: `node --test a.test.mjs`"],
+    ["program with no extension before a colon", "[behavioral_test] file `scripts/check`: `node --test a.test.mjs`"],
+    ["program with a version before a colon", "[behavioral_test] `python3.12`: `node --test a.test.mjs`"],
+    ["home path before a colon", "[behavioral_test] file `~/check.mjs`: `node --test a.test.mjs`"],
+    ["a test file's path before a comma", "[behavioral_test] `./a.test.mjs`, `node --test a.test.mjs`"],
   ];
   const problemsWith = (check) => contractCheck(planWith(`${PIN}\n${WRONG}`, { check })).twin_problems;
   for (const [label, check] of accepted) assert.deepEqual(problemsWith(check), [], label);

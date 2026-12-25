@@ -25,11 +25,13 @@ const PIN_PROPERTY_RE = /^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i;
 const PIN_COVERS_RE = /^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i;
 const PIN_NO_TEST_RE = /^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i;
 const TWIN_KINDS = [
-  { field: "wrong_answer", label: "Wrong answer:", begins: /^[*_`\s]*wrong[*_`]*\s+[*_`]*answer[*_`\s]*:/i },
-  { field: "no_twin", label: "no twin:", begins: /^[*_`\s]*no[*_`]*\s+[*_`]*twin[*_`\s]*:/i },
+  { field: "wrong_answer", label: "Wrong answer:", begins: /^wrong\s+answer\s*:/i },
+  { field: "no_twin", label: "no twin:", begins: /^no\s+twin\s*:/i },
 ];
-const TWIN_TEXT_RE = /^([*_]*)(?:wrong\s+answer|no\s+twin)\s*:\s*\1\s*(.*)$/i;
-const MARKERS_ONLY_RE = /^[*_`\s]*$/;
+const TWIN_TEXT_RE = /^([*_]*)(?:wrong\s+answer|no\s+twin)\s*:\s*\1\s*([^\n]*)$/i;
+const MARKERS_RE = /[*_`~\p{Cf}]/gu;
+const BLOCK_PREFIX_RE = /^(?:[\s#>|]|(?:[-*+]|\d{1,9}[.)])\s)+/;
+const TABLE_DELIMITER_RE = /^[-|:\s]*-[-|:\s]*$/;
 const BLOCK_START_RE = /^(?:[#>|<]|`{3}|~{3}|(?:[-*+]|\d+[.)])(?:\s|$)|[-=*_\s]+$)/;
 const SOURCE_LINES = Symbol("sourceLines");
 const IN_TRACE_TABLE = Symbol("inTraceTable");
@@ -440,37 +442,63 @@ const TAB_STOP = 4;
 const columnAfter = (prefix) => [...prefix].reduce((column, char) => column + (char === "\t" ? TAB_STOP - (column % TAB_STOP) : 1), 0);
 const indentOf = (line) => columnAfter(line.match(/^\s*/)[0]);
 
+// markdown-it's own rule drops a space from each side of a code span, and its tokens do not say that it did.
+function codeAsWritten(state, silent) {
+  const [run] = /^`*/.exec(state.src.slice(state.pos, state.posMax));
+  if (!run) return false;
+  const span = /^(`+)(?!`)([^]*?[^`])\1(?!`)/.exec(state.src.slice(state.pos, state.posMax));
+  if (!silent && span) {
+    const token = state.push("code_inline", "code", 0);
+    token.markup = run;
+    token.content = span[2].replaceAll("\n", " ");
+  } else if (!silent) state.pending += run;
+  state.pos += (span?.[0] ?? run).length;
+  return true;
+}
+
+const TWIN_MD = new MarkdownIt({ html: true });
+TWIN_MD.inline.ruler.at("backticks", codeAsWritten);
+const twinTokens = (source) => TWIN_MD.parseInline(source.replaceAll("\r", LONE_CR), {})[0].children;
+
 const textOfToken = ({ type, markup, content }) => {
-  if (type === "text") return content;
-  if (/^(?:em|strong|link)_(?:open|close)$/.test(type)) return "";
-  if (type !== "code_inline") return null;
-  const pad = /^`|`$/.test(content) ? " " : "";
-  return `${markup}${pad}${content}${pad}${markup}`;
+  if (type === "text") return content.replaceAll(LONE_CR, "\r");
+  if (type === "code_inline") return `${markup}${content.replaceAll(LONE_CR, "\r")}${markup}`;
+  if (type === "softbreak" || type === "hardbreak") return " ";
+  return /^(?:em|strong|link)_(?:open|close)$/.test(type) ? "" : null;
 };
 
-function twinValue(source) {
-  const parts = MD.parseInline(source, {})[0].children.map(textOfToken);
-  const value = parts.includes(null) ? null : TWIN_TEXT_RE.exec(parts.join(""))?.[2].trim();
-  if (value === undefined || value === null) return null;
-  return MARKERS_ONLY_RE.test(value) ? "" : value;
+function twinLabel(line) {
+  const tokens = twinTokens(line.replace(BLOCK_PREFIX_RE, "").trim());
+  const text = tokens.map((token) => textOfToken(token) ?? "").join("").replace(MARKERS_RE, "").trim();
+  const kind = TWIN_KINDS.find(({ begins }) => begins.test(text));
+  if (!kind) return null;
+  const hasCode = tokens.some(({ type, content }) => type === "code_inline" && content.trim());
+  return { kind, isEmpty: !hasCode && !text.replace(kind.begins, "").trim() };
+}
+
+function twinValue({ isEmpty, source }) {
+  if (isEmpty) return "";
+  const parts = twinTokens(source).map(textOfToken);
+  return parts.includes(null) ? null : TWIN_TEXT_RE.exec(parts.join(""))?.[2].trim() ?? null;
 }
 
 function twinLineProblem({ id, twins, unread }) {
   if (!twins.length) return `${id}: has no "Wrong answer: <what a wrong implementation gives for the same case>" line and no "no twin: <reason>" line`;
-  const [{ kind, source }] = twins;
-  if (twins.some((twin) => twin.kind !== kind)) return `${id}: has both a "Wrong answer:" and a "no twin:" line; keep one`;
+  const [twin] = twins;
+  const { kind } = twin;
+  if (twins.some((other) => other.kind !== kind)) return `${id}: has both a "Wrong answer:" and a "no twin:" line; keep one`;
   if (twins.length > 1) return `${id}: has ${twins.length} "${kind.label}" lines; keep one`;
-  const value = twinValue(source);
-  if (value === "") return `${id}: its "${kind.label}" line is empty`;
-  const line = value === null ? source : unread;
+  const value = twinValue(twin);
+  if (value === "") return `${id}: its "${kind.label}" line is empty; write its text on the same line`;
+  const line = value === null ? twin.source.replaceAll("\n", " ") : unread;
   return line ? `${id}: cannot read the line "${line}" under it` : null;
 }
 
 function twinFields({ twins }) {
   const fields = {};
-  for (const { kind, source } of twins) {
-    const value = twinValue(source);
-    if (value) fields[kind.field] ??= value;
+  for (const twin of twins) {
+    const value = twinValue(twin);
+    if (value) fields[twin.kind.field] ??= value;
   }
   return fields;
 }
@@ -498,7 +526,7 @@ export function readPinTwins(visible, source) {
   const cannotRead = (line) => { if (pin) pin.unread ??= line; };
   visible.forEach((line, i) => {
     const written = source[i].trim();
-    const isBlock = BLOCK_START_RE.test(written);
+    const isBlock = BLOCK_START_RE.test(written) || TABLE_DELIMITER_RE.test(written);
     isUnder &&= indentOf(source[i]) > pin.indent;
     if (!line.trim()) {
       if (written && isUnder && isAfterTwin) cannotRead(written);
@@ -507,9 +535,9 @@ export function readPinTwins(visible, source) {
       return;
     }
     const text = stripListMarker(line).trimStart();
-    const kind = TWIN_KINDS.find(({ begins }) => begins.test(text));
-    if (kind) {
-      open = { kind, source: stripListMarker(source[i]).trim(), column: columnAfter(line.slice(0, line.length - text.length)) };
+    const label = twinLabel(line);
+    if (label) {
+      open = { ...label, source: stripListMarker(source[i]).trim(), column: columnAfter(line.slice(0, line.length - text.length)) };
       isAfterTwin = true;
       taken.add(i);
       if (isUnder) pin.twins.push(open);
@@ -521,7 +549,7 @@ export function readPinTwins(visible, source) {
       return;
     }
     if (open && !isBlock && indentOf(line) >= open.column) {
-      open.source += ` ${written}`;
+      open.source += `\n${written}`;
       taken.add(i);
       return;
     }
