@@ -801,3 +801,59 @@ test("P-1.11 a verdict older than the one whose line is gone does not close the 
   const { attest_task_open } = await R.attest(run_id, other, "FIXED", "plan:3 names the response", { lane: "claude", snapshot: sha256(edited) });
   assert.deepEqual(attest_task_open, { task_id: task.task_id, finding_ids: [id, other], remaining: [id] });
 });
+
+const linkInto = (run_id, survivor, duplicate, params = {}) =>
+  R.call("link_duplicate", { run_id, finding_id: duplicate, duplicate_of: survivor, reason: "same root cause", force: true, ...params });
+
+for (const gate_rule of ["verdict", "consensus"]) {
+  for (const [name, when, order] of [
+    ["linked-before", "after the link and before the edit", ["link", "withdraw", "edit"]],
+    ["linked-after", "after the link and after the edit", ["link", "edit", "withdraw"]],
+    ["unlinked", "on the surviving finding before the link", ["withdraw", "link", "edit"]],
+  ]) {
+    test(`P-1.11 the ${gate_rule} gate holds for a new verdict when the lane that judged a merged finding withdraws ${when}`, async () => {
+      const { run_id, plan } = await R.startReview(`${name}-${gate_rule}`, { text: UNPINNED_NOTED, gate_rule });
+      const snapshot = sha256(UNPINNED_NOTED);
+      const edited = reviewPlan({ body: "GET / answers without a body.", extra: NOTES });
+      await R.returnReviews(run_id, snapshot);
+      const survivor = await R.addFinding(run_id);
+      const duplicate = await R.addFinding(run_id);
+      for (const id of [survivor, duplicate]) await R.adoptOnReceipt(run_id, id);
+      await R.attest(run_id, survivor, "FIXED", "plan:3 names the body", { lane: "claude", snapshot });
+      await R.attest(run_id, duplicate, "FIXED", `plan:${lineOf(UNPINNED_NOTED, SECOND)}`, { snapshot });
+      assert.equal((await gateOf(run_id)).gate, "OPEN");
+
+      const steps = {
+        link: async () => linkInto(run_id, survivor, duplicate, { evidence: await R.claimCheck(run_id, duplicate) }),
+        edit: () => R.recordRevision(run_id, plan, edited),
+        withdraw: () => R.attest(run_id, survivor, "CANNOT-VERIFY", "the plan could not be read", { force: true }),
+      };
+      for (const step of order) await steps[step]();
+
+      const gate = await gateOf(run_id);
+      assert.equal(gate.gate, "HELD");
+      assert.deepEqual([runtimeClaim(gate, survivor).status, runtimeClaim(gate, survivor).reason], ["pending", "awaiting fix verification"]);
+      assert.equal(await attestIsOffered(run_id, survivor), true);
+
+      await R.attest(run_id, survivor, "FIXED", `plan:${lineOf(edited, SECOND)}`, { snapshot: sha256(edited), force: true });
+      const settled = await gateOf(run_id);
+      assert.equal(settled.gate, "OPEN", JSON.stringify(settled.reasons));
+    });
+  }
+}
+
+test("P-1.11 the consensus gate holds when the only lane that judged a merged finding on a live pin withdraws on the surviving one", async () => {
+  const { run_id } = await R.startReview("linked-live-pin", { gate_rule: "consensus" });
+  await R.returnReviews(run_id, GATED);
+  const survivor = await R.addFinding(run_id);
+  const duplicate = await R.addFinding(run_id);
+  for (const id of [survivor, duplicate]) await R.adoptOnPin(run_id, id);
+  await R.attest(run_id, duplicate, "FIXED", "P-1.1 names the response");
+  await linkInto(run_id, survivor, duplicate);
+  assert.equal((await gateOf(run_id)).gate, "OPEN");
+
+  await R.attest(run_id, survivor, "CANNOT-VERIFY", "the plan could not be read", { force: true });
+  const gate = await gateOf(run_id);
+  assert.equal(gate.gate, "HELD");
+  assert.equal(heldOn(gate, survivor), true);
+});
