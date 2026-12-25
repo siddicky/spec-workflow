@@ -159,7 +159,61 @@ test("P-3.5 a rejected twin lets the lane go to its attester, and the same resul
   assert.ok(containerRuns() > before);
 });
 
-test("P-3.6 a missing twin, one that edits a test and one that does not compile each fail the iteration with the row's reason", async () => {
+test("P-3.4 an iteration that changes only the twin file, with no commit, is judged by its twins", async () => {
+  const run = await startBuild();
+  const sameValue = { edits: [{ file: "src/value.mjs", before: "=> 4;", after: "=> 2 + 2;" }] };
+  const first = await iterate(run, { ...GREEN, twins: { "P-1.1": sameValue } });
+  assert.deepEqual((await record(run, first)).failing.map((f) => f.ac), ["twin P-1.1"]);
+  const state = read(run.state_file);
+
+  const unchanged = await iterate(run, { twins: { "P-1.1": sameValue } });
+  assert.equal(unchanged.result.committed, false);
+  assert.deepEqual((await record(run, unchanged)).failing.map((f) => f.ac), ["twin P-1.1", "executor"], "the same bytes written again are no change");
+
+  const afterOtherFailure = await iterate(run, { twins: { "P-1.1": FIVE } });
+  assert.equal(afterOtherFailure.result.twins[0].outcome, "rejected");
+  assert.deepEqual((await record(run, afterOtherFailure)).failing.map((f) => f.ac), ["executor"], "the iteration before it did not fail on twins alone");
+
+  write(run.state_file, state);
+  fs.writeFileSync(path.join(twinsDirOf(first), "P-1.1.json"), JSON.stringify(sameValue));
+  const corrected = await iterate(run, { twins: { "P-1.1": FIVE } });
+  assert.equal(corrected.result.committed, false);
+  assert.equal(corrected.result.head_sha, first.result.head_sha);
+  const rec = await record(run, corrected);
+  assert.deepEqual(rec.failing, []);
+  assert.equal(rec.lane_status, "attesting");
+});
+
+const outsideService = (name) => {
+  const down = path.join(T.root, name);
+  fs.writeFileSync(down, "");
+  const connect = `import fs from "node:fs";\ntest("connects", () => { if (fs.existsSync(${JSON.stringify(down)})) throw new Error("connect ECONNREFUSED 127.0.0.1:5432"); });\n`;
+  return { connect, start: () => fs.rmSync(down) };
+};
+
+for (const [outcome, body] of [["rejected", STRONG], ["accepted", WEAK]])
+  test(`P-3.7 the rerun of spoiled checks runs the twins, and its ${outcome} row is the one recorded`, async () => {
+    const run = await startBuild();
+    const service = outsideService(`service-down-${outcome}`);
+    const lane = await iterate(run, { files: { ...GREEN.files, "test/value.test.mjs": body + service.connect }, twins: GREEN.twins });
+    assert.equal(lane.result.all_passed, false);
+    assert.equal(lane.result.twins, undefined);
+    service.start();
+    const rerun = await D.call("rerun_lane_checks", { run_id: run.run_id, lane_id: lane.lane_id, reason: "the database was down", accept_unclassified: true });
+    await D.runShellAsync(rerun.command);
+    const [row] = read(path.join(rerun.out_dir, "result.json")).twins;
+    assert.equal(row.outcome, outcome, row.reason);
+    const rec = await record(run, lane);
+    const recorded = laneOf(run, lane).history.at(-1);
+    assert.equal(recorded.twins.length, 1);
+    assert.equal(recorded.twins[0].outcome, outcome);
+    assert.equal(recorded.twins[0].log, row.log);
+    assert.deepEqual(read(lane.resultFile).twins, [row]);
+    assert.deepEqual(rec.failing, outcome === "rejected" ? [] : [{ ac: "twin P-1.1", cmd: CHECK, exit: null, reason: row.reason }]);
+    assert.equal(rec.lane_status, outcome === "rejected" ? "attesting" : "checking");
+  });
+
+test("P-3.6 a missing twin,one that edits a test and one that does not compile each fail the iteration with the row's reason", async () => {
   const edit = (file, before, after) => ({ "P-1.1": { edits: [{ file, before, after }] } });
   const cases = [
     { twins: {}, outcome: "refused", reason: /missing/ },
