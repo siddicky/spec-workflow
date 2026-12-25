@@ -213,6 +213,7 @@ const LONE_CR = "";
 // hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
+const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
 const LINES_WITH_INDENTED_CODE = Symbol("linesWithIndentedCode");
 function markdownOf(lines) {
@@ -499,8 +500,10 @@ const tail = (text, lines = 60, chars = 4000) => {
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
   const { tokens, visible, raw, withIndentedCode, references } = markdownOf(lines);
-  const heads = [];
-  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
+  const nameAt = (i) => tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase();
+  const h2s = [];
+  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0) h2s.push(i); });
+  const heads = h2s.filter((i) => tokens[i].markup === "##");
   const out = {};
   heads.forEach((i, k) => {
     const next = heads[k + 1];
@@ -510,8 +513,9 @@ function sections(text) {
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
     Object.defineProperty(sec, LINES_WITH_INDENTED_CODE, { value: withIndentedCode.slice(from, to) });
-    out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
+    out[nameAt(i)] = sec;
   });
+  Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
   Object.defineProperty(out, REF_DEFS, { value: references });
   return out;
 }
@@ -1443,7 +1447,12 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
-  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
+  const isOracleHeading = (name) => name.startsWith("reference oracles");
+  const oracleHeadings = secs[H2_HEADINGS].filter((h) => isOracleHeading(h.name));
+  if (oracleHeadings.length > 1) {
+    problems.push(`reference oracles: ${oracleHeadings.length} headings start with "Reference oracles" (${oracleHeadings.map((h) => `"${h.line}"`).join(", ")}): keep one`);
+  }
+  const oracleSection = sectionByPrefix(secs, isOracleHeading);
   const referenceOracles = [];
   if (oracleSection) {
     const parsedOracles = parseReferenceOracleSection(oracleSection[LINES_WITH_INDENTED_CODE].join("\n"));
