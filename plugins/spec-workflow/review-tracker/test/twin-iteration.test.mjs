@@ -573,8 +573,8 @@ test("P-3.3 shared entry files with default isolation cannot borrow a control pa
 });
 
 test("P-3.3 a failure that is also there without the edits does not accept the twin when its test file is unknown", async () => {
-  const cmd = `node --test ${NO_ISOLATION} test/value.test.mjs`;
-  const files = { "src/value.mjs": VALUE(4), "test/value.test.mjs": testFile('test("gives 3", () => assert.equal(3, 4));') };
+  const cmd = `node --test ${NO_ISOLATION} test/value.test.mjs test/other.test.mjs`;
+  const files = { "src/value.mjs": VALUE(4), "test/other.test.mjs": testFile(),"test/value.test.mjs": testFile('test("gives 3", () => assert.equal(3, 4));') };
   const measured = await runOnLane(files, nodeTwin(cmd));
   const checks = [{ ac: "AC-3", cmd, check_kind: "behavioral_test", delta_of: 0, baseline_sigs: failureSignatures(measured.rows.p.control_log) }];
   const { rows } = await runOnLane(files, nodeTwin(cmd), { checks });
@@ -589,20 +589,20 @@ test("P-3.3 a test file that Node runs without its test runner rejects the twin,
 });
 
 let reporters = 0;
-/** What readTestLines reads from the report of a Node process started with `execArgv` and `main` that sends these events. */
-async function readEvents(events, { execArgv, main }) {
+/** What readTestLines reads from the report of a Node process started with `execArgv` and the arguments `named` that sends these events. */
+async function readEvents(events, { execArgv, named }) {
   const dir = path.join(T.root, `reporter-${++reporters}`);
   const { files } = nodeReportFlags(dir, "", (file) => pathToFileURL(file).href, path.join, undefined, { testLines: true });
   for (const { path: file, source } of files) write(file, source);
-  const own = { execArgv: process.execArgv, main: process.argv[1] };
+  const own = { execArgv: process.execArgv, argv: process.argv };
   let reporter;
   try {
     process.execArgv = execArgv;
-    process.argv[1] = main;
+    process.argv = [process.execPath, ...named];
     reporter = (await import(pathToFileURL(files[0].path).href)).default;
   } finally {
     process.execArgv = own.execArgv;
-    process.argv[1] = own.main;
+    process.argv = own.argv;
   }
   let text = "";
   for await (const line of reporter(events)) text += line;
@@ -619,18 +619,26 @@ const HELPER_IN_A = { name: "/repo/helper.mjs:4:9 /repo/a.test.mjs > gives 4", r
 const HELPER_UNKNOWN = { name: "/repo/helper.mjs:4:9 gives 4", result: "passed", unknown_entry: true };
 
 test("P-3.3 the test file that ran a test is read from what Node 22 and Node 24 say of it", async () => {
-  const runner = { execArgv: ["--test"], main: A };
+  const runner = { execArgv: ["--test"], named: [A, B] };
   for (const only of [announced(A), announced(A, A)])
     assert.deepEqual(await readEvents([only, ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_IN_A], `Node 22, one file: ${only.data.name}`);
   assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_UNKNOWN], "Node 22, two files");
   assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A, A), ...passed(HELPER, A)], runner), [IN_A, HELPER_IN_A], "Node 24");
 });
 
-test("P-3.3 without isolation the test file that ran a test is unknown, also when a config file started the runner", async () => {
+test("P-3.3 without isolation the test file that ran a test is known only when the command names one file", async () => {
   const events = [...passed(A), ...passed(HELPER)];
-  for (const execArgv of [["--test", NO_ISOLATION], ["--experimental-config-file=node.json"], ["--experimental-default-config-file"]])
-    assert.deepEqual(await readEvents(events, { execArgv, main: A }), [{ ...IN_A, unknown_entry: true }, HELPER_UNKNOWN], execArgv.join(" "));
-  assert.deepEqual(await readEvents(events, { execArgv: [], main: A }), [IN_A, HELPER_IN_A], "run directly");
+  const unknown = [{ ...IN_A, unknown_entry: true }, HELPER_UNKNOWN];
+  const only = path.join(fs.realpathSync(T.root), "only.test.mjs");
+  const pattern = path.join(path.dirname(only), "[a].test.mjs");
+  for (const file of [only, pattern]) write(file, STRONG);
+  const inOnly = [A, HELPER].map((file) => ({ name: `${file}:4:9 ${only} > gives 4`, result: "passed" }));
+  for (const execArgv of [["--test", NO_ISOLATION], ["--experimental-config-file=node.json"], ["--experimental-default-config-file"]]) {
+    for (const named of [[], [A, B], [only, B], [path.dirname(only)], [pattern], [A]])
+      assert.deepEqual(await readEvents(events, { execArgv, named }), unknown, [...execArgv, ...named].join(" "));
+    assert.deepEqual(await readEvents(events, { execArgv, named: [only] }), inOnly, `${execArgv.join(" ")} with one file`);
+  }
+  assert.deepEqual(await readEvents(events, { execArgv: [], named: [A, "an argument"] }), [IN_A, HELPER_IN_A], "run directly");
 });
 
 const FAILED = '<failure message="expected 5 to be 4">AssertionError</failure>';

@@ -93,7 +93,9 @@ function resultOf({ type, data }) {
 }
 const mayBeRunner = runner || args.some((arg) => /^--(?:experimental-)?(?:default-)?config-file(?:=|$)/.test(arg));
 const realPath = (file) => { try { return fs.realpathSync(file); } catch { return file; } };
-const mainFile = mayBeRunner || !process.argv[1] ? null : realPath(process.argv[1]);
+const isOneFile = (pattern) => !/[*?!{}()[\\]\\\\]/.test(pattern) && Boolean(fs.statSync(pattern, { throwIfNoEntry: false })?.isFile());
+const [, main, ...others] = process.argv;
+const mainFile = main && (!mayBeRunner || (others.length === 0 && isOneFile(main))) ? realPath(main) : null;
 const announcesFile = ({ type, data }) => type === "test:enqueue" && data.nesting === 0 && fileLocation(data) && path.resolve(data.name) === data.file;
 export default async function* (source) {
   if (!owner) { for await (const _ of source); return; }
@@ -180,7 +182,8 @@ function testLineName({ entry_file, suites, title, ...test }) {
   return `${placeOf(test)} ${[...from, ...(suites ?? []).map((suite) => `${suite.title} (${placeOf(suite)})`), title].join(" > ")}`;
 }
 // Node names the file that ran a test (`entryFile`) from version 24 on, and only when each test file has its own process. Node 22
-// announces those files instead. A runner that shares one process does neither. A config file can start a runner without `--test`.
+// announces those files instead. A runner that shares one process does neither, so the file is known only when the command names
+// just one. A config file can start a runner without `--test`.
 function entryFileOf({ entry_file, file }, { main_file, test_files = [] }) {
   if (entry_file ?? main_file) return entry_file ?? main_file;
   if (test_files.length === 1) return test_files[0];
