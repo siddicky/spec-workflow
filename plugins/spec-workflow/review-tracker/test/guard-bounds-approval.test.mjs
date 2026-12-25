@@ -571,3 +571,118 @@ test("P-11.1 spaces and comment openers inside a string constant belong to its v
   const respaced = boundsToken(guard, { MaxAttempts: "2", Mode: '"a (*  b"', UseKey: "TRUE" });
   assertBoundsBlocked(guard.record(), 'Mode "a (* b" -> "a (*  b"', respaced);
 });
+
+const UNLINTED_HEADER = "CHECK_DEADLOCK\nTRUE CONSTANTS\nUseKey = TRUE\n";
+
+for (const [place, neighbour, name, value] of [
+  ["a string", 'Mode = "standard"', "Mode", '"standard"'],
+  ["a set", "Sizes = {1}", "Sizes", "{1}"],
+]) {
+  test(`P-11.1 a constant changed right next to ${place} is blocked under its own name`, () => {
+    const guard = makeGuard({ covered: false });
+    guard.writeConfigs(`${UNLINTED_HEADER}${neighbour}MaxAttempts = 2\n`);
+    assertRecorded(guard.record(), "pass");
+    guard.writeConfigs(`${UNLINTED_HEADER}${neighbour}MaxAttempts = 1\n`);
+    const token = boundsToken(guard, { MaxAttempts: "1", [name]: value, UseKey: "TRUE" });
+    assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", token);
+  });
+}
+
+function assertUnreadable(run, text) {
+  assert.equal(run.exit, 2, run.output);
+  assert.equal(run.started, false, "the checker must not be started");
+  assert.equal(run.result.outcome, "blocked");
+  assert.ok(run.result.reason.startsWith(`the constants of Normal.cfg cannot be read: ${text}; `), run.result.reason);
+  assert.match(run.result.reason, /one plain Name = value per line/);
+  assert.doesNotMatch(run.output, /--approve-property|[0-9a-f]{64}/);
+  assert.equal("bounds_approval" in run.result, false);
+  assert.equal("property_approval" in run.result, false);
+}
+
+test("P-11.1 a substitution under a CONSTANTS keyword that follows another value is blocked on the first recording", () => {
+  const guard = makeGuard({ covered: false });
+  for (const limit of ["Limit2", "Limit1"]) {
+    guard.writeConfigs(`${UNLINTED_HEADER}MaxAttempts <- ${limit}\n`);
+    assertUnreadable(guard.record(), `MaxAttempts <- ${limit}`);
+  }
+});
+
+test("P-11.4 no token approves constants that cannot be read", () => {
+  for (const covered of [true, false]) {
+    const guard = makeGuard({ covered });
+    guard.setConstants("MaxAttempts = 2");
+    assertRecorded(guard.record(), "pass");
+    guard.writeConfigs(`${UNLINTED_HEADER}MaxAttempts <- Limit1\n`);
+    for (const token of [guard.propertyToken(), boundsToken(guard, { UseKey: "TRUE" }), ZERO_TOKEN]) {
+      assertUnreadable(guard.record({ token }), "MaxAttempts <- Limit1");
+    }
+  }
+});
+
+test("P-11.1 constants that cannot be read are blocked when the covered code changed too", () => {
+  const guard = makeGuard({ covered: true });
+  guard.changeCoveredCode();
+  guard.writeConfigs(`${UNLINTED_HEADER}MaxAttempts <- Limit1\n`);
+  assertUnreadable(guard.record(), "MaxAttempts <- Limit1");
+});
+
+test("P-11.1 an older attempt whose constants cannot be read is blocked until the constants are approved", () => {
+  const guard = makeGuard({ covered: false });
+  olderAttempt(guard, COMMON_BOUNDS, `${UNLINTED_HEADER}MaxAttempts <- Limit2\n`);
+  guard.setConstants("MaxAttempts = 2");
+  const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
+  const unknown = "the constants of attempt 20261215T025039Z-001 cannot be read; the constants are now MaxAttempts = 2, UseKey = TRUE";
+  assertBoundsBlocked(guard.record(), unknown, token);
+  assertRecorded(guard.record({ token }), "pass");
+});
+
+const ODD_TEXTS_READ = [
+  ['Mode = "a = b"Sizes={ 1 , "x y" }MaxAttempts=2', { MaxAttempts: "2", Mode: '"a = b"', Sizes: '{1,"x y"}' }],
+  ["MaxAttempts = -2 Extra = Large", { Extra: "Large", MaxAttempts: "-2" }],
+  ["Sizes = {}\n\n\tMaxAttempts\t=\t2", { MaxAttempts: "2", Sizes: "{}" }],
+  ['Mode = "CONSTANT Extra = 1"\nCONSTANT MaxAttempts = 2', { MaxAttempts: "2", Mode: '"CONSTANT Extra = 1"' }],
+  ["MaxAttempts = 2(* was 3 *)Extra = 1", { Extra: "1", MaxAttempts: "2" }],
+  ["MaxAttempts = 2 TYPE Extra = 1", { MaxAttempts: "2" }],
+  ["MaxAttempts = 2 TYPE_CONSTRAINT Extra = 1", { MaxAttempts: "2" }],
+];
+const ODD_TEXTS_UNREAD = [
+  ["MaxAttempts <- [Checkout]Limit2"],
+  ["MaxAttempts <-[Checkout] Limit2"],
+  ["[Checkout] MaxAttempts = 2"],
+  ["MaxAttempts = 1 + 1", "+ 1"],
+  ["MaxAttempts = 1..2"],
+  ["MaxAttempts = 2Extra = 1"],
+  ["MaxAttempts = 2, Extra = 1"],
+  ["MaxAttempts == 2"],
+  ["MaxAttempts = 2\nMaxAttempts = 1", "MaxAttempts = 1 (MaxAttempts is bound twice)"],
+  ["MaxAttempts = 2\nCONSTANT UseKey = FALSE", "UseKey = FALSE (UseKey is bound twice)"],
+  ["MaxAttempts"],
+  ["MaxAttempts =\n2", "MaxAttempts ="],
+  ["MaxAttempts = CONSTANT Extra = 1", "MaxAttempts ="],
+  ["MaxAttempts\u00a0= 2"],
+  ["WF_Extra = 1"],
+  ["MaxAttempts = SF_Extra"],
+  ["Sizes = {1 2}"],
+  ["Sizes = {1, {2}}"],
+  ["Sizes = {1, 2"],
+  ['Mode = "standard\nMaxAttempts = 2\nOther = "x"', 'Mode = "standard'],
+  ['Mode = "a\\"MaxAttempts = 2"'],
+  ['Mode = "{1}"'],
+  ['Mode = "\ufffd"'],
+];
+test("P-11.1 every token of an odd constants text is read exactly or blocks the attempt", () => {
+  for (const [text, constants] of ODD_TEXTS_READ) {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard);
+    guard.writeConfigs(`${UNLINTED_HEADER}${text}\n`);
+    const all = { ...constants, UseKey: "TRUE" };
+    const now = Object.entries(all).map(([name, value]) => `${name} = ${value}`).join(", ");
+    const summary = `the Normal.cfg of attempt 20261215T025039Z-001 was not found; the constants are now ${now}`;
+    assertBoundsBlocked(guard.record(), summary, boundsToken(guard, all));
+  }
+  for (const [text, named = text] of ODD_TEXTS_UNREAD) {
+    const guard = makeGuard({ covered: false });
+    guard.writeConfigs(`${UNLINTED_HEADER}${text}\n`);
+    assertUnreadable(guard.record(), named);
+  }
+});

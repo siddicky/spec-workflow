@@ -41,7 +41,9 @@
 //     whether or not the property changed or a baseline exists); it records
 //     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
 //     Bounds approval (every guard, with or without coverage): the constants are the `Name = value` pairs of Normal.cfg, compared
-//     as a map with the spaces outside strings removed. When they differ from those of the latest earlier attempt that a pinned
+//     as a map with the spaces outside strings removed. When a CONSTANT or CONSTANTS section holds anything but such pairs, or a
+//     name twice, the attempt is blocked `the constants of Normal.cfg cannot be read: <text>; ...`, a first recording too: the
+//     checker is not run and no token is offered. When they differ from those of the latest earlier attempt that a pinned
 //     checker decided (`pass` or `failed`, never custom mode), the attempt is blocked `bounds changed; not approved: <Name> <old>
 //     -> <new>[, ...] (approve with --approve-property <token>)` and the checker is not run. That token is the approval token with
 //     the property's own token in place of the Property.md sha256 and [name, value] of each new constant in place of the rules, so
@@ -50,9 +52,10 @@
 //     guard with coverage. result.json.bounds_without_comments is true when bounds holds Normal.cfg's lines without their comments.
 //     An older attempt's bounds are never read for its constants: they come from the Normal.cfg it was made with, found by the
 //     sha256 in its configs, which is the model's Normal.cfg now or a version of it in git (the index or a commit). When none has
-//     that sha256, the attempt is blocked the same way, with the new constants in place of the changes.
+//     that sha256, or the constants in it cannot be read, the attempt is blocked the same way, with the new constants in place of
+//     the changes.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`
-//     (`blocked` when the bounds changed without approval), and result.json.coverage records its state ({repos, items}), the report
+//     (`blocked` when the bounds changed without approval or cannot be read), and result.json.coverage records its state ({repos, items}), the report
 //     lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
@@ -164,7 +167,7 @@ function withStatus(line, status) {
 }
 
 // ---- the model's own words: the rule and the bounds ----
-const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL".split(" "));
+const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW TYPE TYPE_CONSTRAINT ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL".split(" "));
 const BOUNDS_KEYWORD = /^(?:CONSTANTS?|CONSTRAINTS?|ACTION_CONSTRAINTS?)$/;
 
 // the lines of a cfg text without their comments, read the way the checker runner (tlc-check.sh cfg_tool) and TLC read them:
@@ -192,24 +195,27 @@ function stripComments(text) {
   });
 }
 
-// a line of cfg code cut before every keyword outside a "string": as in cfg_tool, a keyword starts a directive wherever it stands
-function splitAtKeywords(code) {
-  const starts = [...code.matchAll(/"(?:[^"\\]|\\[^])*(?:"|\\?$)|\w+/g)].filter(([token]) => KEYWORDS.has(token)).map((m) => m.index);
-  return [0, ...starts].map((from, i) => code.slice(from, starts[i]).trim()).filter(Boolean);
-}
-
-// Normal.cfg split into directives: [{ kw, lines: [lines without their comments], names: [tokens after the keyword] }]
-function cfgDirectives(text) {
+// Cfg lines without comments, split into directives: [{ kw, lines: [its lines, keyword included], body: [its lines without the
+// keyword] }]. As in cfg_tool, a keyword outside a "string" starts a directive wherever it stands on its line, and WF_ and SF_ are
+// tokens of their own. Text before the first keyword is a directive whose kw is null.
+const CFG_WORD = /"(?:[^"\\]|\\[^])*(?:"|\\?$)|[WS]F_|\w+/g;
+function directivesOf(codeLines) {
   const out = [];
-  let cur = null;
-  for (const code of stripComments(text).flatMap(splitAtKeywords)) {
-    const toks = code.split(/[ \t]+/);
-    if (KEYWORDS.has(toks[0])) { cur = { kw: toks[0], lines: [], names: toks.slice(1) }; out.push(cur); }
-    else if (cur) cur.names.push(...toks);
-    if (cur) cur.lines.push(code);
+  for (const code of codeLines) {
+    const keywords = [...code.matchAll(CFG_WORD)].filter(([word]) => KEYWORDS.has(word));
+    const pieces = [{ kw: null, from: 0 }, ...keywords.map((m) => ({ kw: m[0], from: m.index }))];
+    pieces.forEach(({ kw, from }, i) => {
+      const line = code.slice(from, pieces[i + 1]?.from).replace(/^[ \t]+|[ \t]+$/g, "");
+      if (!line) return;
+      if (kw !== null || !out.length) out.push({ kw, lines: [], body: [] });
+      const directive = out[out.length - 1];
+      directive.lines.push(line);
+      directive.body.push(line.slice(kw?.length ?? 0));
+    });
   }
   return out;
 }
+const cfgDirectives = (text) => directivesOf(stripComments(text));
 
 // the definition of a rule in Rules.tla: the `<name> ==` line and its indented continuation lines, verbatim; null when absent
 function ruleDefinition(tlaLines, name) {
@@ -279,35 +285,49 @@ export function approvalToken(propertySha, rules) {
   return sha256(JSON.stringify({ property: propertySha, rules: sorted }));
 }
 
-const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
+const invariantNames = (directives) => directives.filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS")
+  .flatMap((d) => d.body).flatMap((line) => line.split(/[ \t]+/).filter(Boolean));
 
 // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
-const boundsLines = (cfgText) => cfgDirectives(cfgText).filter((d) => BOUNDS_KEYWORD.test(d.kw)).flatMap((d) => d.lines);
+const boundsLines = (directives) => directives.filter((d) => BOUNDS_KEYWORD.test(d.kw)).flatMap((d) => d.lines);
 
 function modelWords(snap) {
-  const cfg = snap.text("Normal.cfg");
-  const names = invariantNames(cfg);
-  const bounds = boundsLines(cfg);
+  const directives = cfgDirectives(snap.text("Normal.cfg"));
+  const names = invariantNames(directives);
   const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
   });
-  return { rules, bounds };
+  return { rules, bounds: boundsLines(directives), constants: readConstants(directives) };
 }
 
-// the constants bound by bounds lines without comments: a map from name to value, the spaces outside strings removed
-function constantsOf(lines) {
-  let inConstants = true;
-  let text = "";
-  for (const code of lines) {
-    const [first] = code.split(/\s/, 1);
-    const opensDirective = KEYWORDS.has(first);
-    if (opensDirective) inConstants = /^CONSTANTS?$/.test(first);
-    if (inConstants) text += ` ${opensDirective ? code.slice(first.length) : code}`;
+// One `Name = value` binding. The value is what value_ok of tlc-check.sh accepts: a whole number, a plain name, a "string" without a
+// quote, backslash or brace inside, or one flat set of these. A string holding U+FFFD is not read: it stands for any undecodable byte.
+const CFG_NAME = String.raw`(?![WS]F_)[A-Za-z_]\w*`;
+const CFG_STRING = String.raw`"[^"\\{}\n\uFFFD]*"`;
+const CFG_SCALAR = String.raw`(?:${CFG_STRING}|-?[0-9]+|${CFG_NAME})`;
+const CFG_SET = String.raw`\{[ \t]*(?:${CFG_SCALAR}[ \t]*(?:,[ \t]*${CFG_SCALAR}[ \t]*)*)?\}`;
+const BINDING = new RegExp(String.raw`(${CFG_NAME})[ \t]*=[ \t]*(${CFG_STRING}|${CFG_SET}|(?:-?[0-9]+|${CFG_NAME})(?=[ \t\n]|$))[ \t\n]*`, "y");
+
+// The constants of a cfg's directives: { constants: a map from name to value, the spaces outside strings removed } when every
+// CONSTANT and CONSTANTS section is bindings from its first to its last character and each name is bound once, else { unread: the
+// text that breaks this }.
+function readConstants(directives) {
+  const constants = new Map();
+  for (const { kw, body } of directives) {
+    if (kw === null) return { unread: body[0] };
+    if (!/^CONSTANTS?$/.test(kw)) continue;
+    const text = body.join("\n").replace(/^[ \t\n]+/, "");
+    BINDING.lastIndex = 0;
+    for (let at = 0; at < text.length; at = BINDING.lastIndex) {
+      const [binding, name, value] = BINDING.exec(text) ?? [];
+      if (binding === undefined) return { unread: text.slice(at).split("\n", 1)[0] };
+      if (constants.has(name)) return { unread: `${binding.trim()} (${name} is bound twice)` };
+      constants.set(name, value.replace(/("[^"]*")|[ \t]+/g, (_, string) => string ?? ""));
+    }
   }
-  const pair = /([A-Za-z_]\w*)\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^"])*?)(?=\s+[A-Za-z_]\w*\s*=|\s*$)/g;
-  return new Map([...text.matchAll(pair)].map(([, name, value]) => [name, value.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (_, string) => string ?? "")]));
+  return { constants };
 }
 
 // ---- the guards file ----
@@ -1006,7 +1026,7 @@ function checkModelContent(modelDir, snap) {
   }
   const unresolved = digest.find((e) => e.sha256 === null);
   if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
-  const names = invariantNames(snap.text("Normal.cfg"));
+  const names = invariantNames(cfgDirectives(snap.text("Normal.cfg")));
   const propText = snap.bytes.get("Property.md");
   const prop = parseProperty(propText.toString("utf8"));
   for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
@@ -1794,17 +1814,20 @@ function record(argv, own) {
   const model = checkModel(modelDir, snap);
   const revision = checkRevision(run);
   const modelBefore = snap.entries;
-  const words = model.reason ? { rules: [], bounds: [] } : modelWords(snap);
+  const words = model.reason ? { rules: [], bounds: [], constants: { constants: new Map() } } : modelWords(snap);
+  const unreadConstants = words.constants.unread === undefined ? null
+    : `the constants of Normal.cfg cannot be read: ${words.constants.unread}; write each constant once, as one plain Name = value per line`;
   // 1b. the coverage (Coverage.json in the model copy, model content): read-only, before the lock
   const coverage = coverageOf(copyDir, model, revision, inputReason, snap);
   // --approve-property names what it approves: the changed bounds (with the property as it is), or the property when the bounds did
   // not change. On a covered guard (Coverage.json in the model dir, or a readable history with an attempt that recorded coverage), a
   // token other than the needed one is refused before anything is written, whatever the baseline says (also with no baseline). A
   // history that cannot be read counts as uncovered here when Coverage.json is absent (the attempt is then blocked by the history
-  // fault). On a guard with no coverage anywhere a wrong token is not refused: changed bounds stay blocked, and nothing else needs one.
+  // fault). Constants that cannot be read have no token, so any token then leaves the attempt blocked with what cannot be read.
+  // On a guard with no coverage anywhere a wrong token is not refused: changed bounds stay blocked, and nothing else needs one.
   const currentToken = model.reason ? null : propertyTokens(model).full;
-  const current = { modelDir, normalSha: snap.entry("Normal.cfg")?.sha256 ?? null, constants: constantsOf(words.bounds) };
-  if (options.approveProperty !== null && currentToken !== null) {
+  const current = { modelDir, normalSha: snap.entry("Normal.cfg")?.sha256 ?? null, constants: words.constants.constants };
+  if (options.approveProperty !== null && currentToken !== null && unreadConstants === null) {
     let earlier = [];
     try { earlier = readAttempts(entryDir, slug, id); } catch { /* the write-ahead reports it */ }
     const changed = boundsChange(earlier, current, currentToken);
@@ -1897,12 +1920,13 @@ function record(argv, own) {
     const property = model.property && inScope
       ? { ...model.property, rules: model.property.rules.map((r) => ({ ...r, full_definition_sha256: model.fullRules.find((f) => f.name === r.name)?.full_definition_sha256 ?? null })) }
       : model.property ?? null;
-    const changedBounds = currentToken === null ? null : boundsChange(history, current, currentToken);
-    const approved = currentToken !== null && options.approveProperty === (changedBounds?.token ?? currentToken);
+    const approvable = currentToken !== null && unreadConstants === null;
+    const changedBounds = !approvable ? null : boundsChange(history, current, currentToken);
+    const approved = approvable && options.approveProperty === (changedBounds?.token ?? currentToken);
     const boundsApproval = changedBounds && approved
       ? { token: changedBounds.token, constants: Object.fromEntries(current.constants), approved_at: today() } : null;
-    const boundsReason = changedBounds && !approved
-      ? `bounds changed; not approved: ${changedBounds.summary} (approve with --approve-property ${changedBounds.token})` : null;
+    const boundsReason = unreadConstants ?? (changedBounds && !approved
+      ? `bounds changed; not approved: ${changedBounds.summary} (approve with --approve-property ${changedBounds.token})` : null);
     const approval = inScope && approved ? {
       token: currentToken,
       property_sha256: model.property.sha256,
@@ -1911,7 +1935,7 @@ function record(argv, own) {
     } : null;
     const propertyReason = inScope && currentToken !== null && approval === null && propertyChanged(history, model)
       ? `property changed; not approved (approve with --approve-property ${currentToken})` : null;
-    // any drift finding: the checker is not run, and the attempt is stale unless its bounds changed without approval (blocked)
+    // any drift finding: the checker is not run, and the attempt is stale unless its bounds block it
     const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
@@ -2214,15 +2238,15 @@ function normalCfgInGit(modelDir, sha) {
   return null;
 }
 
-// The constants an attempt was made with (a map from name to value), or null when they are not known. The bounds of an attempt
-// without bounds_without_comments were written by a reader that got some comments wrong, so its Normal.cfg is read instead.
+// The constants an attempt was made with, as readConstants gives them, or null when its Normal.cfg is not found. The bounds of an
+// attempt without bounds_without_comments were written by a reader that got some comments wrong, so its Normal.cfg is read instead.
 function constantsOfAttempt(attempt, current) {
-  if (attempt.bounds_without_comments === true) return constantsOf(attempt.bounds.map(String));
+  if (attempt.bounds_without_comments === true) return readConstants(directivesOf(attempt.bounds.map(String)));
   const sha = obj(attempt.configs)["Normal.cfg"];
   if (typeof sha !== "string") return null;
-  if (sha === current.normalSha) return current.constants;
+  if (sha === current.normalSha) return { constants: current.constants };
   const text = normalCfgInGit(current.modelDir, sha);
-  return text === null ? null : constantsOf(boundsLines(text));
+  return text === null ? null : readConstants(cfgDirectives(text));
 }
 
 // How the current constants differ from those of the history's latest decided attempt: { token, summary }, the token that approves
@@ -2233,10 +2257,12 @@ function boundsChange(history, current, propertyToken) {
   if (!base) return null;
   const { constants } = current;
   const token = approvalToken(propertyToken, [...constants]);
-  const was = constantsOfAttempt(base, current);
-  if (was === null) {
+  const read = constantsOfAttempt(base, current);
+  const was = read?.constants;
+  if (!was) {
     const now = [...constants].map(([name, value]) => `${name} = ${value}`).sort().join(", ") || "(none)";
-    return { token, summary: `the Normal.cfg of attempt ${base.attempt} was not found; the constants are now ${now}` };
+    const why = read ? `the constants of attempt ${base.attempt} cannot be read` : `the Normal.cfg of attempt ${base.attempt} was not found`;
+    return { token, summary: `${why}; the constants are now ${now}` };
   }
   const names = [...new Set([...was.keys(), ...constants.keys()])].filter((n) => was.get(n) !== constants.get(n)).sort();
   if (!names.length) return null;
