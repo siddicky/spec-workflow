@@ -365,7 +365,8 @@ function buildDefect(state, root, members, chains, reviews) {
         .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
         .sort((a, b) => num(a.seq) - num(b.seq))
     : [];
-  const fixAttestation = fixAtts.at(-1) ?? null;
+  const latestVerdict = fixAtts.at(-1) ?? null;
+  const fixAttestation = latestVerdict?.plan_lines_gone ? null : latestVerdict;
   const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
   const mustFix = isMustFixSev(severity);
   const late = state.confirmation_scope === "diff" && severity === "MAJOR" && resolved && scope === "outside_diff";
@@ -389,7 +390,7 @@ function buildDefect(state, root, members, chains, reviews) {
     fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
-    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it
+    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; null when that verdict cites plan lines that are gone
     resolved,
     accepted_by_operator: resolved && isOperatorFix(fixAttestation), // resolved on the operator's acceptance, not a lane's FIXED
     late,
