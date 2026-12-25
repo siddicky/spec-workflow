@@ -425,7 +425,7 @@ function loadRun(runId, { kind = "review" } = {}) {
     state.revision ??= 0; rememberCapture(state);
     return state;
   }
-  const migrated = migrateState(state); rememberCapture(migrated); return migrated;
+  const migrated = migrateState(state); markGoneCitations(migrated); rememberCapture(migrated); return migrated;
 }
 
 function spillEvents(reviewDir, runId, overflow) {
@@ -1353,24 +1353,43 @@ function reviewDeploymentTarget(state) {
   return { ...state.runtime_baseline, key };
 }
 
-function gatedPlan(state) {
-  if (state.gate_for || !state.artifact_path) return null;
+function readPlanFile(state, file = state.artifact_path) {
+  if (state.gate_for || !file) return null;
   try {
-    const text = fs.readFileSync(state.artifact_path, "utf8");
-    if (crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state))
-      return { text, pins: new Set(planRuntimePins(text).map((pin) => pin.id)) };
+    const bytes = fs.readFileSync(file);
+    return { text: bytes.toString("utf8"), sha256: crypto.createHash("sha256").update(bytes).digest("hex") };
   } catch {}
   return null;
 }
+
+function parsePlan(text) {
+  try { return { text, pins: new Set(planRuntimePins(text).map((pin) => pin.id)) }; } catch {}
+  return null;
+}
+
+function gatedPlan(state, file = readPlanFile(state)) {
+  return file && file.sha256 === gatedSnapshot(state) ? parsePlan(file.text) : null;
+}
+
+function storedGatedPlan(state) {
+  return gatedPlan(state, readPlanFile(state, snapshotCopy(state.base_dir, gatedSnapshot(state))));
+}
+
+const isDeployedPlanReview = (state) => Boolean(state.runtime) && !state.gate_for && (state.skeleton_stage ?? "ralplan") === "ralplan";
 
 function gatedPlanPins(state) {
   return gatedPlan(state)?.pins ?? new Set();
 }
 
-// `memo` (optional, one per call) holds the plan's pin ids so a loop over defects reads and parses the plan once.
-function planObligation(state, id, memo) {
+function memoizedGatedPlan(state, memo) {
+  if (!Object.hasOwn(memo, "plan")) memo.plan = gatedPlan(state);
+  return memo.plan;
+}
+
+// `memo` (optional, one per call) holds the plan and its pin ids so a loop over defects reads and parses the plan once.
+function planObligation(state, id, memo = {}) {
   if (!/^P-\d+\.\d+$/.test(id ?? "")) return false;
-  return (memo ? memo.pins ??= gatedPlanPins(state) : gatedPlanPins(state)).has(id);
+  return (memo.pins ??= memoizedGatedPlan(state, memo)?.pins ?? new Set()).has(id);
 }
 
 function pinDeclarationLine(plan, id) {
@@ -1383,16 +1402,59 @@ function pinDeclarationLine(plan, id) {
   return lines.findIndex(declares) + 1;
 }
 
-function planLineCount(text) {
-  return text.replace(/\n$/, "").split("\n").length;
+function planLines(text) {
+  return text.replace(/\n$/, "").split("\n");
 }
 
-function citesPlanLine(evidence, planPath, lineCount) {
-  const folders = planPath.split("/");
-  const names = ["plan", planPath, ...folders.slice(1).map((_, i) => folders.slice(i + 1).join("/"))]
+// The line ranges of each plan citation in the evidence: "plan:3,7-9" is one citation, [[3, 3], [7, 9]].
+function planCitations(evidence, planPaths) {
+  const pathAndSuffixes = (planPath) => {
+    const folders = planPath.split("/");
+    return [planPath, ...folders.slice(1).map((_, i) => folders.slice(i + 1).join("/"))];
+  };
+  const names = [...new Set(["plan", ...planPaths.flatMap(pathAndSuffixes)])]
     .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const citations = new RegExp(`(?<![\\p{L}\\p{N}._/-])(?:${names.join("|")}):(\\d+)`, "gu");
-  return [...String(evidence ?? "").matchAll(citations)].some(([, line]) => Number(line) >= 1 && Number(line) <= lineCount);
+  const range = "\\d+(?:[-\u2013]\\d+)?";
+  const citations = new RegExp(`(?<![\\p{L}\\p{N}._/-])(?:${names.join("|")}):(${range}(?:[ \\t]*,[ \\t]*${range})*)`, "gu");
+  return [...String(evidence ?? "").matchAll(citations)].map(([, cited]) => cited.split(",").map((part) => {
+    const [from, to = from] = part.trim().split(/[-\u2013]/).map(Number);
+    return [from, to];
+  }));
+}
+
+function citedPlanLines(evidence, planPaths, planText) {
+  const lines = planLines(planText);
+  return planCitations(evidence, planPaths).flat().flatMap(([a, b]) => lines.slice(Math.max(Math.min(a, b), 1) - 1, Math.max(a, b)));
+}
+
+function citesPlanLine(evidence, planPaths, lineCount) {
+  return planCitations(evidence, planPaths).flat().some(([a, b]) => Math.max(a, b) >= 1 && Math.min(a, b) <= lineCount);
+}
+
+function countPlanLines(text) {
+  const counts = new Map();
+  for (const line of planLines(text).map((l) => l.trimEnd())) counts.set(line, (counts.get(line) ?? 0) + 1);
+  return counts;
+}
+
+function citedLineCounts(evidence, planPaths, planText) {
+  const cited = new Set(citedPlanLines(evidence, planPaths, planText).map((l) => l.trimEnd()));
+  const counts = countPlanLines(planText);
+  return [...cited].filter(Boolean).map((text) => ({ text, count: counts.get(text) }));
+}
+
+function markGoneCitations(state) {
+  const cited = state.findings.flatMap((f) => f.attestations.filter((a) => a.plan_citation && a.stance === "FIXED"));
+  const plan = cited.length ? gatedPlan(state) : null;
+  if (!plan) return;
+  const counts = countPlanLines(plan.text);
+  for (const a of cited) {
+    const stands = a.plan_lines?.length
+      ? a.plan_lines.every(({ text, count }) => (counts.get(text) ?? 0) >= count)
+      : a.snapshot === gatedSnapshot(state);
+    if (stands) delete a.plan_lines_gone;
+    else a.plan_lines_gone = true;
+  }
 }
 
 // The review target and its source fingerprint (hashes every file). gate_status passes one memo for the whole call.
@@ -1506,7 +1568,12 @@ function reviewRuntimeStatus(state, defects) {
     // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
     if (d.disposition === "ADOPTED" && d.accepted_by_operator)
       return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
-    if (f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
+    if (d.disposition === "ADOPTED" && d.fix_attestation?.plan_citation) {
+      if (!isDeployedPlanReview(state) || !memoizedGatedPlan(state, planMemo))
+        return result("blocked", null, "the plan file does not match the gated revision: record it with gate_status");
+      return d.fix_attestation.stance === "FIXED" ? result("plan_citation", null) : result("blocked", null, `fix attested ${d.fix_attestation.stance}`);
+    }
+    if (!d.awaits_new_verdict && f.runtime_obligation && planObligation(state, f.runtime_obligation, planMemo))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
       if (!d.must_fix && runtimeStore.evidence(state.run_id, f.runtime_disposition)?.outcome === "verified") return result("verified", f.runtime_disposition);
@@ -1955,6 +2022,7 @@ tools.create_run = {
           .join("+")}`,
       );
       declareCycleTarget(state);
+      markGoneCitations(state);
       if (wsRoot) state.workspace = wsRoot;
       const carriedOpen = carried ? G.defectViews(state).filter(G.defectOpen) : [];
       if (carried) pushEvent(state, `carried ${state.findings.length} finding(s) from ${carried.from} (${carriedOpen.length} open: ${carriedOpen.map((f) => f.id).join(", ") || "-"})`);
@@ -2686,17 +2754,18 @@ function mergeRecordedChecks(state, id) {
   } catch { return []; }
 }
 
-function renderAuxPrompt(state, kind, findings) {
+function renderAuxPrompt(state, kind, findings, planFile) {
   const out = [];
-  const target = state.gate_for ? `the merged head ${gatedSnapshot(state) ?? "(not recorded)"} of build ${state.gate_for}` :
-    state.artifact_path ? `${state.artifact_path}${gatedSnapshot(state) ? ` (revision ${gatedSnapshot(state)})` : ""}` : gatedSnapshot(state) ? `revision ${gatedSnapshot(state)}` : "the reviewed artifact";
+  const revision = planFile && isDeployedPlanReview(state) ? planFile.sha256 : gatedSnapshot(state);
+  const target = state.gate_for ? `the merged head ${revision ?? "(not recorded)"} of build ${state.gate_for}` :
+    state.artifact_path ? `${state.artifact_path}${revision ? ` (revision ${revision})` : ""}` : revision ? `revision ${revision}` : "the reviewed artifact";
   out.push(kind === "attest"
     ? `# Cross-examination (cycle ${state.cycle})\n\nCheck each finding below against ${target}. Read or run what you need; do not trust the description.`
     : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
   if (kind === "attest" && state.runtime_skipped)
     out.push(`This plan review has no deployment (${state.runtime_skipped.reason}). Check each finding against the plan text and cite the plan lines you read; for an adopted finding, FIXED means the plan as it stands now resolves the original claim. No OrbStack receipt is needed or possible.`);
-  const plan = kind === "attest" && state.runtime ? gatedPlan(state) : null;
-  const planMemo = { pins: plan?.pins ?? new Set() };
+  const plan = gatedPlan(state, planFile);
+  const planMemo = { plan };
   const isPinned = (f) => G.defectOf(state, f.id).disposition === "ADOPTED" && planObligation(state, f.runtime_obligation, planMemo);
   const pinned = new Set(findings.filter(isPinned).map((f) => f.id));
   const unpinned = findings.map((f) => f.id).filter((id) => !pinned.has(id));
@@ -2732,6 +2801,16 @@ function renderAuxPrompt(state, kind, findings) {
   return out.join("\n\n") + "\n";
 }
 
+function assignedPlanFacts(state, planFile, findings) {
+  const gated = gatedPlan(state, planFile) ?? storedGatedPlan(state);
+  return {
+    snapshot: planFile.sha256,
+    plan_path: state.artifact_path,
+    plan_line_count: planLines(planFile.text).length,
+    pinned_finding_ids: findings.filter((f) => gated?.pins.has(f.runtime_obligation)).map((f) => f.id),
+  };
+}
+
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
     throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
@@ -2745,6 +2824,9 @@ function assignAuxTask(state, laneName, lane, params, kind) {
         throw new ToolError(`${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
     }
   }
+  const planFile = kind === "attest" && state.runtime ? readPlanFile(state) : null;
+  if (kind === "attest" && isDeployedPlanReview(state) && state.artifact_path && !planFile)
+    throw new ToolError(`the plan file ${state.artifact_path} cannot be read, so an attest task cannot name the plan revision it is about: restore the file, or record the plan's new path with gate_status (snapshot + artifact_path), then assign the task again`);
   // Each aux task has its own id: a lane can run several at once (one per batch of findings),
   // and recording one never touches another. No slot, so no force needed to assign the next.
   const attempt =
@@ -2756,7 +2838,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   let promptFile;
   if (rendered) {
     promptFile = path.join(dir, `${kind}-${laneSlug(laneName)}-${crypto.randomUUID()}.prompt.md`);
-    atomicWrite(promptFile, renderAuxPrompt(state, kind, findings));
+    atomicWrite(promptFile, renderAuxPrompt(state, kind, findings, planFile));
   } else promptFile = checkPromptFile(state, params.prompt_file);
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.md`));
   const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.err`));
@@ -2778,6 +2860,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     output_file: outputFile,
     err_file: errFile,
     cycle: state.cycle,
+    ...(planFile && isDeployedPlanReview(state) ? assignedPlanFacts(state, planFile, findings) : {}),
     assigned_at: nowIso(),
     assigned_at_ms: Date.now(),
     ...(ran ? { ran } : {}),
@@ -2993,17 +3076,72 @@ tools.assign_task = {
   },
 };
 
+function latestAttestTask(state, laneName, findingId) {
+  const lane = state.lanes[laneName];
+  const seq = (t) => Number(/^A-(\d+)$/.exec(t.id ?? "")?.[1] ?? 0);
+  return [...lane.aux_results, ...lane.aux_tasks]
+    .filter((t) => t.kind === "attest" && t.cycle === state.cycle && t.finding_ids.some((id) => G.liveRoot(state.findings, id)?.id === findingId))
+    .sort((x, y) => seq(x) - seq(y))
+    .at(-1);
+}
+
+function assignedOnLivePin(state, f, task) {
+  const ids = task.finding_ids.filter((id) => G.liveRoot(state.findings, id)?.id === f.id);
+  return ids.length > 0 && ids.every((id) => task.pinned_finding_ids?.includes(id));
+}
+
+function requireReceiptEvidence(state, f, att) {
+  const gateCheck = att.stance === "FIXED" ? gateFindingCheck(state, f.id, att.evidence) : {};
+  // A FIXED on a gate run citing an id the gate run never recorded can only be meant as a build finding-check
+  // receipt: say why it did not qualify instead of the generic "needs contradicted evidence".
+  if (gateCheck.reason && !runtimeStore.evidence(state.run_id, Orb.runtimeAssertion(att.evidence)))
+    throw new ToolError(`${f.id}: FIXED on a gate run cites either a replay of the baseline assertion command on this gate run or the build's verified finding-check receipt for ${f.id} recorded by a wave merge (record_wave_gate finding_checks); ${gateCheck.reason}`);
+  if (gateCheck.receipt) return;
+  const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
+  const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
+  if (att.stance !== "FIXED") return;
+  const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
+  if (before && JSON.stringify(before.argv) === JSON.stringify(receipt.argv) && before.service === receipt.service && before.expected !== receipt.expected) return;
+  // Name the receipt that would qualify. A baseline taken on this same source (a rebaseline on the already-fixed
+  // head) can never differ from a replay here, so repeating the replay is pointless (4K F-001, five attempts).
+  const usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt);
+  const sameSource = before && JSON.stringify(before.source) === JSON.stringify(receipt.source) && before.expected === receipt.expected;
+  throw new ToolError(
+    `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
+    (sameSource ? `; ${before.evidence_id} was itself taken on this source, so no replay here can differ from it` : "") +
+    (state.gate_for ? usable.length ? `, or cite ${usable.join(" or ")}: the build's verified finding-check receipt for ${f.id} that a wave merge recorded on this merged head`
+      : `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks; no wave merge has recorded a valid one for ${f.id} on this head yet)` : "") +
+    `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way, taken on the defective revision, not on the fixed head`,
+  );
+}
+
 // Validate and apply one attestation. Guards: a lane cannot CONFIRM/REFUTE its
 // own finding (that is what reporting it means); a lane cannot attest a fix it
 // authored (self-preference); one attestation per lane per finding per cycle.
-function applyAttestation(state, laneName, att, source, force) {
+// recordedTask: the attest task whose output holds the answer (record_result); none for the attest tool.
+function applyAttestation(state, laneName, att, source, force, recordedTask) {
   const f = liveFinding(state, att.finding_id); // an attestation aimed at a merged finding lands on the one that carries it
   const d = G.defectOf(state, f.id);
   if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
   const isFix = FIX_STANCES.has(att.stance);
-  const plan = state.runtime && (att.stance === "PARTIAL" || att.stance === "NOT-FIXED") && f.runtime_obligation ? gatedPlan(state) : null;
-  const rejectsPinnedFix = Boolean(plan?.pins.has(f.runtime_obligation));
-  if (isFix && state.review_contract_version === 1 && !(rejectsPinnedFix && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
+  const plan = state.runtime && isFix ? gatedPlan(state) : null;
+  const pinned = Boolean(plan?.pins.has(f.runtime_obligation));
+  const rejectsPinnedFix = pinned && att.stance !== "FIXED";
+  const takesPlanLine = Boolean(plan) && !pinned && d.disposition === "ADOPTED" && isDeployedPlanReview(state);
+  const task = isFix && isDeployedPlanReview(state) ? recordedTask ?? latestAttestTask(state, laneName, f.id) : undefined;
+  const assignedPath = task?.snapshot ? task.plan_path : undefined;
+  const planPaths = assignedPath && !pinned ? [state.artifact_path, assignedPath] : [state.artifact_path];
+  const lineCount = plan ? planLines(plan.text).length : 0;
+  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, planPaths, lineCount);
+  const citesAssignedLine = Boolean(assignedPath) && citesPlanLine(att.evidence, [assignedPath], task.plan_line_count);
+  const citesReceipt = /\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? "");
+  const planCitation = takesPlanLine && citesLine;
+  const restsOnPlan = citesLine || citesAssignedLine;
+  const gated = gatedSnapshot(state);
+  const keepsLivePin = Boolean(task) && (plan ?? storedGatedPlan(state))?.pins.has(f.runtime_obligation) && assignedOnLivePin(state, f, task);
+  const assignedOnOtherRevision = Boolean(task?.snapshot && gated) && task.snapshot !== gated && !keepsLivePin;
+  const answersOtherRevision = assignedOnOtherRevision && (pinned || restsOnPlan);
+  if (isFix && state.review_contract_version === 1 && !((rejectsPinnedFix || takesPlanLine || answersOtherRevision) && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
   if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
@@ -3015,40 +3153,24 @@ function applyAttestation(state, laneName, att, source, force) {
   const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
     Orb.runtimeAssertion(att.evidence) === undefined;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
-    if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
-    if (rejectsPinnedFix) {
-      const lineCount = planLineCount(plan.text);
-      if (!citesPlanLine(att.evidence, state.artifact_path, lineCount))
-        throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
-    } else if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
-      const gateCheck = att.stance === "FIXED" ? gateFindingCheck(state, f.id, att.evidence) : {};
-      // A FIXED on a gate run citing an id the gate run never recorded can only be meant as a build finding-check
-      // receipt: say why it did not qualify instead of the generic "needs contradicted evidence".
-      if (gateCheck.reason && !runtimeStore.evidence(state.run_id, Orb.runtimeAssertion(att.evidence)))
-        throw new ToolError(`${f.id}: FIXED on a gate run cites either a replay of the baseline assertion command on this gate run or the build's verified finding-check receipt for ${f.id} recorded by a wave merge (record_wave_gate finding_checks); ${gateCheck.reason}`);
-      if (!gateCheck.receipt) {
-        const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
-        const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
-        if (att.stance === "FIXED") {
-          const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
-          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected) {
-            // Name the receipt that would qualify. A baseline taken on this same source (a rebaseline on the already-fixed
-            // head) can never differ from a replay here, so repeating the replay is pointless (4K F-001, five attempts).
-            const usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt);
-            const sameSource = before && JSON.stringify(before.source) === JSON.stringify(receipt.source) && before.expected === receipt.expected;
-            throw new ToolError(
-              `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
-              (sameSource ? `; ${before.evidence_id} was itself taken on this source, so no replay here can differ from it` : "") +
-              (state.gate_for ? usable.length ? `, or cite ${usable.join(" or ")}: the build's verified finding-check receipt for ${f.id} that a wave merge recorded on this merged head`
-                : `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks; no wave merge has recorded a valid one for ${f.id} on this head yet)` : "") +
-              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way, taken on the defective revision, not on the fixed head`,
-            );
-          }
-        }
+    if (takesPlanLine && !restsOnPlan && !citesReceipt)
+      throw new ToolError(`${f.id}: ${att.stance} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
+    if (takesPlanLine && !recordedTask && restsOnPlan && att.snapshot === undefined)
+      throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
+    if (answersOtherRevision)
+      throw new ToolError(`${f.id}: this answer was written about plan revision ${task.snapshot.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
+    if (att.snapshot !== undefined && att.snapshot !== gated) throw new ToolError("attestation snapshot is stale");
+    if (rejectsPinnedFix && !citesLine)
+      throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
+    if (!pinned && !planCitation && !readGrade) {
+      try { requireReceiptEvidence(state, f, att); }
+      catch (err) {
+        if (!takesPlanLine || !(err instanceof ToolError)) throw err;
+        throw new ToolError(`${err.message} Or cite the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence.`, err.nextAction);
       }
     }
   }
-  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
+  const dup = f.attestations.findLast((a) => a.lane === laneName && a.cycle === state.cycle);
   if (dup && !force) throw new ToolError(`${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
   if (dup) {
     dup.superseded = true;
@@ -3059,6 +3181,8 @@ function applyAttestation(state, laneName, att, source, force) {
     stance: att.stance,
     evidence: att.evidence ?? null,
     ...(readGrade ? { grade: "read" } : {}),
+    ...(planCitation ? { plan_citation: true } : {}),
+    ...(planCitation && att.stance === "FIXED" ? { plan_lines: citedLineCounts(att.evidence, planPaths, plan.text) } : {}),
     snapshot: att.snapshot ?? gatedSnapshot(state),
     cycle: state.cycle,
     ts: nowIso(),
@@ -3078,7 +3202,8 @@ function closeCoveredAttestTask(state, laneName) {
   const stanceOf = (id) => {
     const f = G.liveRoot(state.findings, id);
     const a = f?.attestations.filter((x) => x.lane === laneName && x.cycle === state.cycle && !x.superseded).at(-1);
-    return a ? a.stance : null;
+    if (!a || a.plan_lines_gone) return null;
+    return a.seq <= G.defectOf(state, f.id).lost_verdict?.seq ? null : a.stance;
   };
   const closed = [];
   const stillOpen = [];
@@ -3144,7 +3269,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
           continue;
         }
         try {
-          applyAttestation(state, laneName, att, "parsed", force);
+          applyAttestation(state, laneName, att, "parsed", force, task);
           applied.push(`${att.finding_id}:${att.stance}`);
         } catch (err) {
           if (!(err instanceof ToolError)) throw err;
@@ -3913,6 +4038,7 @@ tools.next_cycle = {
         pushEvent(state, `cycle ${cur} reviews the whole plan: no stored copy of ${missing}`);
       }
     }
+    markGoneCitations(state);
     let strategy = "review";
     let proposeFor = [];
     let sitOut = [];
@@ -4395,6 +4521,7 @@ tools.gate_status = {
       // cycle's diff and review target move to it (the propose strategy applies its fixes first; next_action asks for
       // this call). Whether a fix was reviewed is decided by the gate from the event order, not by this call.
       if (stored) retargeted = retargetCycleDiff(state);
+      markGoneCitations(state);
       if (changed || moved || retargeted) saveRun(state);
     }
     const g = computeGate(state);
