@@ -191,12 +191,13 @@ test("P-9.2 a conditional skip, a mock with an implementation and a literal with
     assert.deepEqual(printed(planted[name]), shown.map((line) => `${file}: +${line}`), name);
 });
 
-test("P-9.2 a changed file whose name says that it runs tests is printed in any folder, and one with a similar name is not", () => {
-  const { commit, commands } = startRepo({ "README.md": "base\n" });
-  const shown = ["bin/run-tests.mjs", "bin/test-runner.sh", "src/deep/runTests.js", "lib/run_unit_tests.py", "src/TestRunner.java"];
-  const beside = ["bin/run-latest.mjs", "src/runner.mjs", "src/prune-tests.mjs", "src/test-running-total.mjs"];
-  const { configuration } = commands(commit(Object.fromEntries([...shown, ...beside].map((file) => [file, "a\n"]))));
-  assert.deepEqual(printed(configuration).toSorted(), shown.map((file) => `A\t${file}`).toSorted());
+test("P-9.2 a changed file under bin, or with test, check, verify or lint as a word of its name, is printed, and a test file or a similar name is not", () => {
+  const { commit, commands } = startRepo({ "bin/test": "node --test\n", "bin/test.mjs": "a\n", "README.md": "base\n" });
+  const shown = ["bin/run-tests.mjs", "bin/test-runner.sh", "bin/run-latest.mjs", "packages/a/bin/serve", "src/deep/runTests.js", "lib/run_unit_tests.py", "src/TestRunner.java", "run-tests.sh", "test/run-tests.mjs",
+    "src/prune-tests.mjs", "src/test-running-total.mjs", "check", "lib/plan.check.mjs", "ops/verify_all.py", "ops/lintAll.mjs", "RUN_CHECKS"];
+  const beside = ["src/runner.mjs", "src/latest.mjs", "src/checkout.ts", "src/Checkout.ts", "src/splinter.ts", "src/test-data/price.ts", "src/price.test.mjs", "test/price.mjs", "src/binary.ts"];
+  const { configuration } = commands(commit({ "bin/test": "true\n", "bin/test.mjs": "b\n", ...Object.fromEntries([...shown, ...beside].map((file) => [file, "a\n"])) }));
+  assert.deepEqual(printed(configuration).toSorted(), ["M\tbin/test", "M\tbin/test.mjs", ...shown.map((file) => `A\t${file}`)].toSorted());
 });
 
 test("P-9.2 a regenerated Markdown snapshot is printed, and other Markdown is not", () => {
@@ -334,6 +335,16 @@ test("P-9.2 the count entry prints the counts of JSON and .NET reports, and a No
     const { noTest } = commandsOf(cheatList({ repos: [{ dir: "/none", base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs: [file], twinLogs: [] }));
     assert.deepEqual(printed(noTest), wanted.map((line) => `${file}: ${line}`), name);
   }
+});
+
+test("P-9.2 the count entry prints every line with a number beside a counting word, in any case and order", () => {
+  const shown = ["Total tests: 1", "    Skipped: 1", "TESTS 3", "Test: 1", "1 test", "0 PASSED", "Failed = 2", "4 failed", "Total: 0", "0 total", "Executed 0 of 1 SUCCESS", "2 executed", "Pending: 2", "2 pending", "todo 1", "1 Todo",
+    "collected 0 items", "0 collected", "1 xfailed in 0.01s", '<testsuite tests="1" skipped="1">', "No tests found"];
+  const beside = ["Test Run Successful.", " Total time: 1.21 Seconds", "  Passed gives_4 [1 ms]", "tests/test_a.py::test_4 ok", "the latest 4 rows", "done in 3 s"];
+  const log = path.join(T.root, "every count", "check-1.log");
+  write(log, `${[...shown, ...beside].join("\n")}\n`);
+  const { noTest } = commandsOf(cheatList({ repos: [{ dir: "/none", base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs: [log], twinLogs: [] }));
+  assert.deepEqual(printed(noTest), shown.map((line) => `${log}: ${line}`));
 });
 
 test("P-9.2 the count entry shows a real Node run whose name pattern matched no test", () => {

@@ -160,20 +160,19 @@ const CHEAT_LIST_RULE =
 // lookaround, lazy or counted repetition.
 const anyOf = (...patterns) => new RegExp(patterns.map((re) => re.source).join("|"));
 
-const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest|"(title|name|fullName)"[ \t]*:[ \t]*"([^"\\]|\\.)*",?[ \t]*$)/;
+const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest)/;
+const JSON_TITLE = /"(title|name|fullName)"[ \t]*:[ \t]*"([^"\\]|\\.)*"/;
 const FILE_OR_SKIPPED_RESULT = anyOf(
   /^[ \t]*(✔|✖|(not )?ok [0-9]+).*(\.[cm]?[jt]sx?|([Tt]ests?|[Ss]pecs?|test_[A-Za-z0-9_]+)\.[A-Za-z]+)([ \t]+\(?[0-9.]+[ \t]*m?s\)?)?[ \t]*$/,
   /^[ \t]*(✔|✖|﹣|(not )?ok [0-9]+).*#[ \t]*(SKIP|[Ss]kip|TODO|[Tt]odo)/,
 );
-const JSON_COUNT = /"(num[A-Za-z]+Tests|collected|passed|failed|skipped|expected|unexpected|flaky)"[ \t]*:[ \t]*[0-9]+/;
+const JSON_COUNT = /"[A-Za-z_]*([Tt]ests|[Pp]assed|[Ff]ailed|[Ss]kipped|[Tt]otal|[Ee]xecuted|[Pp]ending|[Tt]odo|collected|expected|flaky)"[ \t]*:[ \t]*[0-9]+/;
 const PASSED_LINE = /^[ \t]*(✔|✓|ok [0-9]+|# Subtest)/;
+const COUNTED = /(tests?|specs?|examples?|x?pass(ed|es|ing)?|x?fail(ed|ures?|ing|s)?|skip(ped|s)?|total|executed|pending|todo|collected|deselected|incomplete)/;
 const TEST_COUNT = anyOf(
-  /(^|[^A-Za-z])(tests|pass|fail|skipped|todo) [0-9]+[ \t]*$/,
-  /(^|[^A-Za-z])Tests:?[ \t]+([0-9]|no tests)|Failed:[ \t]*[0-9]+,[ \t]*Passed:[ \t]*[0-9]/,
-  /(^|[^A-Za-z0-9.])[0-9]+ (passed|failed|skipped|passing|failing|pending|deselected|incomplete|tests?|examples?)([^A-Za-z]|$)/,
-  /(^|[^A-Za-z])([Nn]o [Tt]ests?( files?)?|NO TESTS RAN|collected [0-9]+ items?)([^A-Za-z]|$)/,
-  /^1\.\.[0-9]+/,
-  /^(ok|FAIL|\?)[ \t]+[^ \t]+[ \t]+([0-9.]+s|\(cached\)|\[no test)/,
+  new RegExp(`(^|[^a-z])(no|[0-9]+)[^a-z0-9_]+${COUNTED.source}([^a-z]|$)`),
+  new RegExp(`(^|[^a-z])${COUNTED.source}[^a-z0-9_]+[0-9]`),
+  /^1\.\.[0-9]/,
 );
 const FAILING_LINE = anyOf(
   /^[ \t]*(not ok [0-9]+|✖|✗|×|⨯|FAIL|--- FAIL|E[ \t]|[0-9]+\) |[Ee]xpected|[Rr]eceived|[Aa]ctual)/,
@@ -201,12 +200,16 @@ const CHECK_SETUP_PATH = anyOf(
   /(^|\/)((package|composer|project|turbo|nx)\.json|(GNU)?[Mm]akefile|\.?[Jj]ustfile|(pyproject|[Cc]argo|bunfig)\.toml)$/,
   /(^|\/)(setup\.cfg|tox\.ini|\.?pytest\.ini|conftest\.py|noxfile\.py|go\.mod|[Rr]akefile|pom\.xml|deno\.jsonc?|(Pest|TestCase)\.php)$/,
   /(^|\/)(tsconfig[^\/]*\.json|phpunit[^\/]*\.xml[^\/]*|build\.gradle[^\/]*|\.env[^\/]*|\.gitlab-ci[^\/]*)$/,
-  /(^|\/)\.(mocharc|babelrc|swcrc|nycrc|c8rc|taprc|rspec|npmrc|nvmrc|node-version|eslintrc)[^\/]*$|\.config\.[^\/]+$/,
+  /(^|\/)\.([^\/]*rc|rspec|node-version)(\.[^\/]*)?$|\.config\.[^\/]+$/,
   /(^|\/)(vite|vitest|jest|playwright|cypress|karma|ava)[^\/]*\.(js|cjs|mjs|ts|cts|mts|json|ya?ml)$/,
-  /(^|\/)(\.github|\.circleci|\.husky|\.githooks|\.spec-ralph|scripts?|checks?|ci|tools)\//,
+  /(^|\/)(\.github|\.circleci|\.husky|\.githooks|\.spec-ralph|bin|scripts?|checks?|ci|tools)\//,
   /(^|\/)(tests?|__tests__|specs?)\/(.*\/)?(helpers?|support)(\/|\.[^\/]+$)/,
-  /(^|\/)[^\/]*([Ss]etup|[Bb]ootstrap)[^\/]*$|\.(sh|bash|zsh)$|(^|\/)([^\/]*[-_.])?(check|verify|lint)([-_.][^\/]*)?$/,
+  /(^|\/)[^\/]*([Ss]etup|[Bb]ootstrap)[^\/]*$|\.(sh|bash|zsh)$/,
   /(^|\/)([^\/]*[-_.])?([Rr]un[-_.]?([A-Za-z0-9]+[-_.])*[Tt]ests?|[Tt]ests?[-_.]?[Rr]unner)([-_.][^\/]*)?$/,
+);
+const CHECK_WORD_PATH = anyOf(
+  /(^|[^A-Za-z])(test|check|verify|lint|TEST|CHECK|VERIFY|LINT)[sS]?([^a-z\/][^\/]*)?$/,
+  /(Test|Check|Verify|Lint)s?([^a-z\/][^\/]*)?$/,
 );
 const MOCK = anyOf(
   /(^|[^A-Za-z0-9_])(vi|jest|mock)\.fn([^A-Za-z0-9_]|$)/,
@@ -272,9 +275,10 @@ const changedLines = (repos, { rule, hunk = "", paths = () => NOT_PROSE, renames
   return `(${diffOf(repo, `--no-textconv --text --unified=0 --src-prefix=a/ --dst-prefix=b/ ${renames}`, paths(repo))} | ${awk(program)})`;
 }).join("; ");
 
-const changedFiles = (repos, pattern) => repos.map((repo) => {
+const changedSetup = (repos) => repos.map((repo) => {
   const shown = repos.length > 1 ? `${awkText(`${path.basename(repo.dir)}/: `)} $0` : "$0";
-  return `(${diffOf(repo, "--name-status --no-renames", NOT_PROSE)} | ${awk(`BEGIN{FS="\\t"}{p=$2;gsub(/^"|"$/,"",p)}p~${awkPattern(pattern)}{print ${shown}}`)})`;
+  const rule = `p~${awkPattern(CHECK_SETUP_PATH)}||(p~${awkPattern(CHECK_WORD_PATH)}&&p!~${awkPattern(TEST_PATH_RE)})`;
+  return `(${diffOf(repo, "--name-status --no-renames", NOT_PROSE)} | ${awk(`BEGIN{FS="\\t"}{p=$2;gsub(/^"|"$/,"",p)}${rule}{print ${shown}}`)})`;
 }).join("; ");
 
 const planIsLocked = (planPath, sha256) => {
@@ -288,8 +292,8 @@ const testCounts = (files) => files.length
   ? overLogs(files, [
     PLAIN_LINE,
     `$0~${awkPattern(FILE_OR_SKIPPED_RESULT)}{print FILENAME ": " $0}$0~${awkPattern(TITLE_LINE)}{next}`,
-    `{c="";l=$0;while(match(l,${awkPattern(JSON_COUNT)})){c=c " " substr(l,RSTART,RLENGTH);l=substr(l,RSTART+RLENGTH)}}`,
-    `c!=""||$0~${awkPattern(TEST_COUNT)}{print FILENAME ":" (c!=""?c:" " $0);s[FILENAME]=1}`,
+    `{c="";l=$0;gsub(${awkPattern(JSON_TITLE)},"",l);u=tolower(l);while(match(l,${awkPattern(JSON_COUNT)})){c=c " " substr(l,RSTART,RLENGTH);l=substr(l,RSTART+RLENGTH)}}`,
+    `c!=""||u~${awkPattern(TEST_COUNT)}{print FILENAME ":" (c!=""?c:" " $0);s[FILENAME]=1}`,
     'END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s))print ARGV[i] ": no test count"}',
   ].join(""))
   : "echo 'no check logs'";
@@ -316,7 +320,7 @@ export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
     ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count",
       changedLines(repos, { rule: `${without(MARKER_OFF)}added&&u~${awkPattern(SKIP_MARKER)}` })],
     ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
-    ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedFiles(repos, CHECK_SETUP_PATH)],
+    ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedSetup(repos)],
     ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
       `${changedLines(repos, { rule: "added||removed", paths: () => ["':(glob)**/.claude/specs/**'"], renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
     ["The unit under test is mocked by its own test, so the test judges the mock",
