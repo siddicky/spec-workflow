@@ -35,7 +35,6 @@ const MARKERS_RE = /[*_`~\p{Cf}]/gu;
 const BLOCK_PREFIX_RE = /^(?:[\s#>|]|(?:[-*+]|\d{1,9}[.)]|\[[xX]\])\s)+/;
 const TABLE_DELIMITER_RE = /^[-|:\s]*-[-|:\s]*$/;
 const BLOCK_START_RE = /^(?:[#>|<]|`{3}|~{3}|(?:[-*+]|\d+[.)])(?:\s|$)|[-=*_\s]+$)/;
-const SOURCE_LINES = Symbol("sourceLines");
 const IN_TRACE_TABLE = Symbol("inTraceTable");
 const UNMAPPED_DISPOSITION = "block: approved postcondition not discharged";
 
@@ -390,7 +389,7 @@ export function pinCitations(pinText) {
   return { cites: m[1].split(/\s*,\s*/), rest: m[2].trim() };
 }
 
-function extractH2Sections(tokens, visible, lines) {
+function extractH2Sections(tokens, visible) {
   const heads = [];
   tokens.forEach((t, i) => {
     if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i);
@@ -402,7 +401,7 @@ function extractH2Sections(tokens, visible, lines) {
     const from = tokens[i].map[1];
     const to = next === undefined ? visible.length : tokens[next].map[0];
     const name = tokens[i + 1]?.content.replaceAll(LONE_CR, "\r").trim().toLowerCase() ?? "";
-    out[name] = Object.defineProperty(visible.slice(from, to), SOURCE_LINES, { value: lines.slice(from, to) });
+    out[name] = visible.slice(from, to);
   }
   return out;
 }
@@ -477,7 +476,30 @@ const renderedText = (token) => {
 const textFromFirstWord = (tokens) => tokens.map(renderedText).join("").replace(MARKERS_RE, "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 /** Whether a heading's source, as Markdown renders it, begins with the word "pins" after any characters that are no letter or digit. */
-export const isRenderedPinsHeading = (source, references) => /^pins\b/i.test(textFromFirstWord(twinTokens(source, references)));
+const isRenderedPinsHeading = (source, references) => /^pins\b/i.test(textFromFirstWord(twinTokens(source, references)));
+
+/**
+ * Every "Pins" section of a plan, in the plan's order, for every reader of its pins. A section ends at the next h2 heading; an
+ * underlined heading does not end one that a "##" heading started.
+ * @param {{tokens: object[], visible: string[], lines: string[], references: object}} plan its markdown-it block tokens, its
+ *   lines without their hidden regions, the same lines as written, and its link reference definitions
+ * @returns {{visible: string[], source: string[]}[]}
+ */
+export function pinsSectionsOf({ tokens, visible, lines, references }) {
+  const ranges = [];
+  let open = null;
+  tokens.forEach((token, i) => {
+    if (token.type !== "heading_open" || token.tag !== "h2" || token.level !== 0) return;
+    const startsSection = token.markup === "##";
+    if (open?.startsSection && !startsSection) return;
+    if (open) open.to = token.map[0];
+    const { content } = tokens[i + 1];
+    const isPins = /^pins\b/i.test(content.replaceAll(LONE_CR, "\r").trim()) || isRenderedPinsHeading(content, references);
+    open = isPins ? { startsSection, from: token.map[1], to: lines.length } : null;
+    if (open) ranges.push(open);
+  });
+  return ranges.map(({ from, to }) => ({ visible: visible.slice(from, to), source: lines.slice(from, to) }));
+}
 
 function twinLabel(line, references) {
   const tokens = twinTokens(line.replace(BLOCK_PREFIX_RE, "").trim(), references);
@@ -609,18 +631,22 @@ export function readPinTwins(visible, source, references) {
   return { pins, taken };
 }
 
+/**
+ * The pins of every "Pins" section of a plan, in the plan's order. A repeated id stays in the list, so that `contractCoverage`
+ * can check what it cites; only the id's first declaration covers a clause.
+ */
 export function pinLines(planText) {
   const lines = String(planText ?? "").split(LINE_END_RE);
   const { tokens, visible, references } = parseMarkdown(lines);
-  const secs = extractH2Sections(tokens, visible, lines);
-  const pinSection = sectionMatching(secs, (k) => /^pins\b/.test(k));
-  if (!pinSection) return [];
-  const traceNums = parseTraceTableAcNums(sectionMatching(secs, (k) => k.includes("ac trace")));
+  const traceNums = parseTraceTableAcNums(sectionMatching(extractH2Sections(tokens, visible), (k) => k.includes("ac trace")));
+  return pinsSectionsOf({ tokens, visible, lines, references }).flatMap((section) => pinsOfSection(section, references, traceNums));
+}
 
+function pinsOfSection({ visible, source }, references, traceNums) {
   const pins = [];
-  const twins = readPinTwins(pinSection, pinSection[SOURCE_LINES], references);
+  const twins = readPinTwins(visible, source, references);
   let last = null;
-  for (const [i, line] of pinSection.entries()) {
+  for (const [i, line] of visible.entries()) {
     if (twins.taken.has(i)) continue;
     const pm = stripListMarker(line).match(PIN_LINE_RE);
     if (pm) {

@@ -39,7 +39,7 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, isRenderedPinsHeading, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinsSectionsOf, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
@@ -540,18 +540,7 @@ function sections(text) {
     Object.defineProperty(sec, REF_DEFS, { value: references });
     out[nameAt(i)] = sec;
   });
-  const pinsRanges = [];
-  let open = null;
-  for (const i of h2s) {
-    const startsSection = tokens[i].markup === "##";
-    if (open?.startsSection && !startsSection) continue;
-    if (open) open.to = tokens[i].map[0];
-    open = isPinsHeading(nameAt(i)) || isRenderedPinsHeading(tokens[i + 1].content, references)
-      ? { startsSection, from: tokens[i].map[1], to: lines.length } : null;
-    if (open) pinsRanges.push(open);
-  }
-  const pinsSections = pinsRanges.map(({ from, to }) => ({ visible: visible.slice(from, to), source: lines.slice(from, to) }));
-  Object.defineProperty(out, PINS_SECTIONS, { value: pinsSections });
+  Object.defineProperty(out, PINS_SECTIONS, { value: pinsSectionsOf({ tokens, visible, lines, references }) });
   Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
   Object.defineProperty(out, ORACLE_LINES, { value: oracleLines });
   Object.defineProperty(out, REF_DEFS, { value: references });
@@ -1014,7 +1003,6 @@ const NO_TEST_KINDS = ["refactor", "absence", "docs"];
 // files that define success are bound by digest under "## Property files"; the model body is listed `unbound`.
 export const PROPERTY_KINDS = ["model"];
 const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
-const isPinsHeading = (name) => /^pins\b/.test(name);
 const isOracleHeading = (name) => name.startsWith("reference oracles");
 /** What every "Pins" section of a plan says, in the plan's order. `marked`: the pins with a property marker of any kind. */
 function parsePins(secs) {
@@ -2094,14 +2082,13 @@ export function planStakes(s) {
   return s.stakes ?? [];
 }
 
-/** The plan's pins by id, for a build whose stored pins do not hold it; empty when the plan's bytes changed. */
-function planPinFields(s) {
+/** The pins of the approved plan, in its order; null when the plan's file is gone or its bytes changed. */
+function approvedPins(s) {
   try {
     const text = fs.readFileSync(s.plan_path, "utf8");
-    if (!s.plan_sha256 || sha256(text) !== s.plan_sha256) return new Map();
-    return new Map(parsePins(sections(text)).pins.map((pin) => [pin.id, pin]));
+    return s.plan_sha256 && sha256(text) === s.plan_sha256 ? parsePins(sections(text)).pins : null;
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -12919,7 +12906,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", ...TW.twinReportSection(s, s.twins === true ? undefined : planPinFields(s)), "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, approvedPins(s)), "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));

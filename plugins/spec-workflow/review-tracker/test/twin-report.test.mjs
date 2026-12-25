@@ -2,8 +2,10 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
+import { contractCoverage, pinLines } from "../server/contract.mjs";
 import { gateTwinLines, twinReportSection } from "../server/twins.mjs";
 
 const T = setupTestEnv("rt-twin-report-");
@@ -419,4 +421,77 @@ test("P-7.1 a build from before the update takes a repeated pin's lines from its
   write(run.state_file, state);
   const [first] = linesUnder(await closeWith(run, "aborted"), HEADING);
   assert.equal(first, "- P-1.1: not run (this build did not ask for twins)");
+});
+
+test("P-7.2 a lane that a merge only found already contained is never taken as landed after another", () => {
+  const [L1, L2] = [firstLane.lane_id, secondLane.lane_id];
+  const lineOf = (merges, isRetried) => lineAfter((s, find) => {
+    shareCheck(find);
+    confirmLater(find);
+    s.waves = merges.map((merge, i) => ({ n: i + 1, merge }));
+    if (isRetried) s.waves.forEach(retryMerge);
+  });
+  for (const isRetried of [false, true]) {
+    for (const [first, second] of [[L1, L2], [L2, L1]]) {
+      const unproven = [{ merged: [first], already: [] }, { merged: [], already: [second] }];
+      assert.equal(lineOf(unproven, isRetried), `not run (the build does not record which landed last: ${L1} of T-1, ${L2} of T-2)`);
+      const proven = [{ merged: [], already: [first] }, { merged: [second], already: [] }];
+      assert.ok(lineOf(proven, isRetried).startsWith(`rejected at ${headOf(second === L1 ? "T-1" : "T-2")} (`));
+    }
+  }
+});
+
+const MORE_PINS = "\n## Pins for edge cases\n\n- P-1.3 the first value is a number\n  Wrong answer: returns a string\n- P-1.4 nothing is written\n  no twin: nothing runs\n- P-1.5 the first value is whole\n";
+
+test("P-7.1 a report lists the approved plan's pins in its order, also those the build did not store, and the stored ones once the plan changed", async () => {
+  const run = await startBuild("resumed");
+  const approved = `${planText()}${MORE_PINS}`;
+  const plan_path = path.join(T.root, "resumed-approved.plan.md");
+  write(plan_path, approved);
+  const stored = { ...stateOf(run), plan_path, plan_sha256: createHash("sha256").update(approved).digest("hex") };
+  const reportOf = async (state) => {
+    write(run.state_file, state);
+    const lines = linesUnder(await closeWith(run, "aborted"), HEADING);
+    assert.deepEqual(stateOf(run).acs, stored.acs);
+    return lines;
+  };
+  for (const twins of [true, undefined]) {
+    const state = { ...stored, twins };
+    const ofStored = [
+      `- P-1.1: not run (${twins ? "T-1 was still open when the build closed: pending" : "this build did not ask for twins"})`,
+      "- P-1.2: no twin: absence, nothing runs",
+      `- P-2.1: not run (${twins ? "several steps deliver AC-2" : "this build did not ask for twins"})`,
+      "- P-2.2: no twin: absence, nothing runs",
+    ];
+    assert.deepEqual(await reportOf(state), [
+      ...ofStored,
+      "- P-1.3: not run (this build did not read it)",
+      "- P-1.4: no twin: nothing runs",
+      "- P-1.5: no wrong answer in the plan",
+    ]);
+    assert.deepEqual(await reportOf({ ...state, plan_sha256: "0".repeat(64) }), ofStored);
+    assert.deepEqual(await reportOf({ ...state, plan_path: `${plan_path}.gone` }), ofStored);
+  }
+});
+
+test("P-7.2 a confirmed twin counts only for the declaration of the pin that the approved plan holds", () => {
+  const state = stateOf(landed);
+  const stored = state.acs[0].pins[0];
+  const lineFor = (approved) => twinReportSection(state, [approved])[2];
+  assert.match(lineFor({ ...stored }), /^- P-1\.1: rejected at /);
+  for (const other of [{ text: "the first value is even" }, { wrong_answer: "returns 7" }]) {
+    assert.equal(lineFor({ ...stored, ...other }), "- P-1.1: not run (this build read another declaration of it)");
+  }
+});
+
+test("P-7.1 the contract check reads the pins of every Pins section, and a clause counts as covered by a pin's first declaration", () => {
+  const contracts = { "AC-1": { requires: {}, ensures: { E1: "gives 4", E2: "prints nothing" }, invariants: {} } };
+  const plan = (second) => `## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | x |\n\n## Pins\n\n- P-1.1 [AC-1.E1] gives 4\n\n## **Pins** for output\n\n${second}\n`;
+  const coverage = (second) => {
+    const { unmapped, unknown } = contractCoverage(contracts, pinLines(plan(second)));
+    return [unmapped.map(({ id }) => id), unknown];
+  };
+  assert.deepEqual(coverage("- P-1.2 [AC-1.E2] prints nothing"), [[], []]);
+  assert.deepEqual(coverage("- P-1.1 [AC-1.E2] prints nothing"), [["AC-1.E2"], []]);
+  assert.deepEqual(coverage("- P-1.2 [AC-1.E9] prints nothing"), [["AC-1.E2"], [{ pin: "P-1.2", cite: "AC-1.E9" }]]);
 });

@@ -350,13 +350,13 @@ const mergesOf = (wave) => [...(wave.verification_attempts ?? []).map((attempt) 
 
 /**
  * By lane id, the range of places the lane can have in the landing order. A merge lists the lanes it merged in order; one it
- * found already contained can have come before or after any other of that merge.
+ * found already contained can have landed at any time up to that merge.
  */
 function landingRanges(run) {
   const ranges = new Map();
   let place = 0;
   for (const { already = [], merged = [] } of (run.waves ?? []).flatMap(mergesOf)) {
-    for (const id of already) if (!ranges.has(id)) ranges.set(id, { from: place, to: place + merged.length });
+    for (const id of already) if (!ranges.has(id)) ranges.set(id, { from: 0, to: place + merged.length });
     merged.forEach((id, i) => ranges.set(id, { from: place + i, to: place + i }));
     place += merged.length + 1;
   }
@@ -413,8 +413,12 @@ function lastLandedTwin(run, holder, twin, held) {
   return last?.ended ?? { why: `the build does not record which landed last: ${landed.map(({ task, lane }) => `${lane.id} of ${task.id}`).join(", ")}` };
 }
 
-function twinOfPin(run, a, pin) {
+/** `stored`: `{a, pin}`, the criterion and the pin as the build stored them; undefined when it stored no such pin. */
+function twinOfPin(run, approved, stored) {
+  if (!stored) return { why: "this build did not read it" };
   if (run.twins !== true) return { why: "this build did not ask for twins" };
+  const { a, pin } = stored;
+  if (["text", "wrong_answer"].some((field) => pin[field] !== approved[field])) return { why: "this build read another declaration of it" };
   if (severalStepsDeliver(a)) return { why: `several steps deliver ${a.ac}` };
   if (!a.check?.cmd) return { why: `${a.ac} has no check` };
   const planned = run.tasks.find((t) => t.source === "plan" && t.plan_step === String(a.steps[0]));
@@ -435,9 +439,9 @@ function rejectedAt({ head_sha, failed_tests }) {
   return `rejected at ${shortSha(head_sha)} (${first}${others.length ? ` and ${others.length} more` : ""})`;
 }
 
-function reportedTwin(run, a, pin) {
+function reportedTwin(run, pin, stored) {
   if (pin.wrong_answer) {
-    const { rejected, why } = twinOfPin(run, a, pin);
+    const { rejected, why } = twinOfPin(run, pin, stored);
     return rejected ? rejectedAt(rejected) : `not run (${why})`;
   }
   return pin.no_twin ? `no twin: ${pin.no_twin}` : "no wrong answer in the plan";
@@ -447,10 +451,12 @@ function reportedTwin(run, a, pin) {
  * The report's section on twins: one line per pin of the plan; none for a plan without pins. `rejected` stands only where the
  * lane that landed ran the twin on its last attested head, saw it rejected and had it confirmed there.
  * @param {object} run a build's state
- * @param {Map<string, {wrong_answer?: string, no_twin?: string}>} written what the plan says under each pin, for a build whose
- *   stored pins do not hold it
+ * @param {{id: string, text: string, wrong_answer?: string, no_twin?: string}[] | null} approved the approved plan's pins, in its
+ *   order; null when the plan cannot be read any more, and the stored pins are listed
  */
-export function twinReportSection(run, written = new Map()) {
-  const lines = (run.acs ?? []).flatMap((a) => (a.pins ?? []).map((pin) => `- ${pin.id}: ${onOneLine(reportedTwin(run, a, { ...written.get(pin.id), ...pin }))}`));
+export function twinReportSection(run, approved = null) {
+  const stored = new Map((run.acs ?? []).flatMap((a) => (a.pins ?? []).map((pin) => [pin.id, { a, pin }])));
+  const pins = approved ?? [...stored.values()].map(({ pin }) => pin);
+  const lines = pins.map((pin) => `- ${pin.id}: ${onOneLine(reportedTwin(run, pin, stored.get(pin.id)))}`);
   return lines.length ? ["## Must-fail twins", "", ...lines, ""] : [];
 }
