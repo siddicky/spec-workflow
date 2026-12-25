@@ -365,10 +365,11 @@ function buildDefect(state, root, members, chains, reviews) {
     .sort((a, b) => num(a.seq) - num(b.seq));
   const fixAtts = fix ? fixVerdicts.filter((a) => !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq) : [];
   const latestVerdict = fixAtts.at(-1) ?? null;
-  const fixAttestation = latestVerdict?.plan_lines_gone ? null : latestVerdict;
-  const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
   const mustFix = isMustFixSev(severity);
-  const awaitsNewVerdict = adopted && mustFix && !fixAttestation && fixVerdicts.at(-1)?.plan_lines_gone === true;
+  const lostVerdict = (mustFix ? fixVerdicts : fixAtts.slice(-1)).findLast((a) => a.plan_lines_gone) ?? null;
+  const fixAttestation = latestVerdict && (!lostVerdict || num(latestVerdict.seq) > num(lostVerdict.seq)) ? latestVerdict : null;
+  const awaitsNewVerdict = adopted && mustFix && Boolean(lostVerdict) && !fixAttestation;
+  const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
   const late = state.confirmation_scope === "diff" && severity === "MAJOR" && resolved && scope === "outside_diff";
   const confirmedBy = fix ? (reviews.find((r) => r.target_seq !== null && r.target_seq > fix.seq) ?? null) : null;
   return {
@@ -390,8 +391,9 @@ function buildDefect(state, root, members, chains, reviews) {
     fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
-    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; null when that verdict cites plan lines that are gone
-    awaits_new_verdict: awaitsNewVerdict, // the last fix verdict given on this must-fix cites plan lines that are gone, and none that counts came after it
+    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; null unless it was recorded after lost_verdict
+    lost_verdict: lostVerdict, // must-fix: the last fix verdict, by any lane and withdrawn or not, that cites plan lines that are gone; otherwise the latest verdict when it does
+    awaits_new_verdict: awaitsNewVerdict, // must-fix with a lost_verdict and no verdict that counts after it
     resolved,
     accepted_by_operator: resolved && isOperatorFix(fixAttestation), // resolved on the operator's acceptance, not a lane's FIXED
     late,

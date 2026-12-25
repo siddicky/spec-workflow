@@ -3202,7 +3202,8 @@ function closeCoveredAttestTask(state, laneName) {
   const stanceOf = (id) => {
     const f = G.liveRoot(state.findings, id);
     const a = f?.attestations.filter((x) => x.lane === laneName && x.cycle === state.cycle && !x.superseded).at(-1);
-    return a && !a.plan_lines_gone ? a.stance : null;
+    if (!a || a.plan_lines_gone) return null;
+    return a.seq <= G.defectOf(state, f.id).lost_verdict?.seq ? null : a.stance;
   };
   const closed = [];
   const stillOpen = [];

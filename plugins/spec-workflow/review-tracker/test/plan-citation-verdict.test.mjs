@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { claimsOf, createNewRulesBuild, drivers, execRules, makeRepo, refused, write } from "./helpers/realign.mjs";
-import { PINS_SECTION, PLAN_NAME, lineCount, lineOf, reviewPlan, setupPlanReviews, sha256 } from "./helpers/plan-review.mjs";
+import { PIN, PINS_SECTION, PLAN_NAME, lineCount, lineOf, reviewPlan, setupPlanReviews, sha256 } from "./helpers/plan-review.mjs";
 
 const R = await setupPlanReviews("rt-plan-citation-");
 after(R.cleanup);
@@ -713,3 +713,60 @@ for (const gate_rule of ["verdict", "consensus"]) {
     assert.deepEqual(runtimeClaim(settled, major), buildObligation(major));
   });
 }
+
+const UNPINNED_NOTED = reviewPlan({ extra: NOTES });
+
+async function judgedByTwoLanes(name, lostLane, params) {
+  const { run_id, plan } = await R.startReview(name, { text: NOTED, ...params });
+  await R.returnReviews(run_id, sha256(NOTED));
+  const [id] = await R.pinnedFindings(run_id, 1);
+  await R.recordRevision(run_id, plan, UNPINNED_NOTED);
+  for (const lane of ["claude", "codex"]) {
+    const line = lane === lostLane ? 3 : lineOf(UNPINNED_NOTED, SECOND);
+    await R.attest(run_id, id, "FIXED", `plan:${line}`, { lane, snapshot: sha256(UNPINNED_NOTED) });
+  }
+  assert.equal((await gateOf(run_id)).gate, "OPEN");
+  return { run_id, plan, id };
+}
+
+for (const gate_rule of ["verdict", "consensus"]) {
+  for (const [name, when, lostLane, withdrawnFirst, pins] of [
+    ["before-pin", "before the edit, which restores the pin", "claude", true, PINS_SECTION],
+    ["after-pin", "after the edit, which restores the pin", "codex", false, PINS_SECTION],
+    ["after", "after the edit, which restores no pin", "codex", false, ""],
+  ]) {
+    test(`P-1.11 the ${gate_rule} gate holds for a new verdict when the newer of two lanes withdraws ${when}`, async () => {
+      const { run_id, plan, id } = await judgedByTwoLanes(`withdrawn-${name}-${gate_rule}`, lostLane, { gate_rule });
+      const withdraw = async () => {
+        await R.attest(run_id, id, "CANNOT-VERIFY", "the plan could not be read", { force: true });
+        return gateOf(run_id);
+      };
+      const assertHeld = (gate) => {
+        assert.equal(gate.gate, "HELD");
+        assert.deepEqual(runtimeClaim(gate, id), { claim: id, status: "pending", evidence_id: null, reason: "awaiting fix verification" });
+      };
+      if (withdrawnFirst) assert.equal((await withdraw()).gate, "OPEN");
+      const edited = reviewPlan({ body: "GET / answers without a body.", extra: pins + NOTES });
+      assertHeld(await R.recordRevision(run_id, plan, edited));
+      if (!withdrawnFirst) assertHeld(await withdraw());
+      assert.equal(await attestIsOffered(run_id, id), true);
+
+      await R.attest(run_id, id, "FIXED", `plan:${lineOf(edited, SECOND)}`, { snapshot: sha256(edited), force: true });
+      const settled = await gateOf(run_id);
+      assert.equal(settled.gate, "OPEN", JSON.stringify(settled.reasons));
+      assert.deepEqual(runtimeClaim(settled, id), pins
+        ? { claim: id, status: "pending", evidence_id: null, build_obligation: PIN }
+        : { claim: id, status: "plan_citation", evidence_id: null });
+    });
+  }
+}
+
+test("P-1.11 a verdict older than the one whose line is gone does not close the task that asks for a new one", async () => {
+  const { run_id, plan, id } = await judgedByTwoLanes("p111-older-task", "codex");
+  const [other] = await R.receiptFindings(run_id, 1);
+  const edited = reviewPlan({ body: "GET / answers without a body.", extra: NOTES });
+  await R.recordRevision(run_id, plan, edited);
+  const task = await R.assignAttest(run_id, [id, other], { lane: "claude" });
+  const { attest_task_open } = await R.attest(run_id, other, "FIXED", "plan:3 names the response", { lane: "claude", snapshot: sha256(edited) });
+  assert.deepEqual(attest_task_open, { task_id: task.task_id, finding_ids: [id, other], remaining: [id] });
+});
