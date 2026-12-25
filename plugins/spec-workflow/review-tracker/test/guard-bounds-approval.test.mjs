@@ -46,6 +46,8 @@ echo "Finished in 00s at (2026-12-25 00:00:00)"
 const stubJar = path.join(env.root, "tla2tools.jar");
 fs.writeFileSync(stubJar, "not a real jar\n");
 
+const normalCfg = (constantsText) => `SPECIFICATION Spec\n${constantsText}INVARIANT AtMostOneCharge\n`;
+
 let guards = 0;
 function makeGuard({ covered }) {
   const root = path.join(env.root, `guard-${++guards}`);
@@ -72,8 +74,23 @@ function makeGuard({ covered }) {
     entryDir,
     status: () => /\| Sample issue \| (.*) \|/.exec(fs.readFileSync(path.join(specsDir, "demo.known-issues.md"), "utf8"))[1],
     results: () => attempts().map((a) => JSON.parse(fs.readFileSync(path.join(entryDir, a, "result.json"), "utf8"))),
+    stageNormal(constantsText) {
+      const normal = normalCfg(constantsText);
+      fs.writeFileSync(path.join(modelDir, "Normal.cfg"), normal);
+      repo.git("add", "-f", path.join(modelDir, "Normal.cfg"));
+      return sha256(normal);
+    },
+    commitNormal(constantsText) {
+      const sha = guard.stageNormal(constantsText);
+      repo.git("commit", "-qm", "Change the bounds");
+      return sha;
+    },
+    loseCommittedNormal() {
+      const blob = repo.git("rev-parse", "HEAD:.claude/specs/demo.guards/KI-1/Normal.cfg");
+      fs.rmSync(path.join(repo.dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    },
     writeConfigs(constantsText) {
-      const normal = `SPECIFICATION Spec\n${constantsText}INVARIANT AtMostOneCharge\n`;
+      const normal = normalCfg(constantsText);
       assert.match(normal, /UseKey\s*=\s*TRUE/);
       fs.writeFileSync(path.join(modelDir, "Normal.cfg"), normal);
       fs.writeFileSync(path.join(modelDir, "Broken.cfg"), normal.replace(/(UseKey\s*=\s*)TRUE/, "$1FALSE"));
@@ -348,23 +365,56 @@ function writeEarlierAttempt(guard, overrides = {}) {
   }));
 }
 
+const olderAttempt = (guard, bounds, constantsText) =>
+  writeEarlierAttempt(guard, { bounds, configs: { "Normal.cfg": guard.commitNormal(constantsText) } });
+
+const KI_2_BOUNDS = ["CONSTANTS", "NF = 4", "MaxSeq = 5", "Sizes = {1, 2}", "UseKey = TRUE"];
+const KI_2_CONSTANTS = "CONSTANTS\n  NF = 4\n  MaxSeq = 5\n  Sizes = {1, 2}\n  UseKey = TRUE\n";
+
 test("P-11.3 the same constants in another order and layout as an older attempt are not blocked", () => {
   const guard = makeGuard({ covered: false });
-  writeEarlierAttempt(guard);
+  olderAttempt(guard, KI_2_BOUNDS, KI_2_CONSTANTS);
   guard.writeConfigs("CONSTANT   UseKey=TRUE\nCONSTANTS\n\\* the sizes\n\tSizes = { 1,2 }\n\n  MaxSeq   =   5\nCONSTANT NF = 4\n");
   assertRecorded(guard.record(), "pass");
 });
 
 test("P-11.3 an older attempt's constants are still the baseline", () => {
   const guard = makeGuard({ covered: false });
-  writeEarlierAttempt(guard);
+  olderAttempt(guard, KI_2_BOUNDS, KI_2_CONSTANTS);
   guard.setConstants("NF = 3", "MaxSeq = 5", "Sizes = {1, 2}");
   assertBoundsBlocked(guard.record(), "NF 4 -> 3", boundsToken(guard, { MaxSeq: "5", NF: "3", Sizes: "{1,2}", UseKey: "TRUE" }));
 });
 
+for (const [place, arrange] of [
+  ["behind later commits of it", (guard) => {
+    const sha = guard.commitNormal(KI_2_CONSTANTS);
+    guard.commitNormal("CONSTANTS\n  NF = 3\n  UseKey = TRUE\n");
+    guard.commitNormal("CONSTANTS\n  NF = 2\n  UseKey = TRUE\n");
+    return sha;
+  }],
+  ["in the index", (guard) => guard.stageNormal(KI_2_CONSTANTS)],
+]) {
+  test(`P-11.3 an older attempt's Normal.cfg is found ${place}`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, { bounds: KI_2_BOUNDS, configs: { "Normal.cfg": arrange(guard) } });
+    guard.setConstants("MaxSeq = 5", "NF = 3", "Sizes = {1, 2}");
+    assertBoundsBlocked(guard.record(), "NF 4 -> 3", boundsToken(guard, { MaxSeq: "5", NF: "3", Sizes: "{1,2}", UseKey: "TRUE" }));
+    guard.setConstants("MaxSeq = 5", "NF = 4", "Sizes = {1, 2}");
+    assertRecorded(guard.record(), "pass");
+  });
+}
+
+test("P-11.3 a Normal.cfg unchanged since an older attempt is not blocked when git does not have it", () => {
+  const guard = makeGuard({ covered: false });
+  guard.writeConfigs(KI_2_CONSTANTS);
+  writeEarlierAttempt(guard, { bounds: KI_2_BOUNDS, configs: { "Normal.cfg": sha256(normalCfg(KI_2_CONSTANTS)) } });
+  assertRecorded(guard.record(), "pass");
+});
+
 test("P-11.3 an older attempt recorded with the end of a comment on its header keeps its constants", () => {
   const guard = makeGuard({ covered: false });
-  writeEarlierAttempt(guard, { bounds: ["CONSTRAINT *) CONSTANTS", "MaxAttempts = 2", 'Mode = "a *) b"', "UseKey = TRUE"] });
+  const bounds = ["CONSTRAINT *) CONSTANTS", "MaxAttempts = 2", 'Mode = "a *) b"', "UseKey = TRUE"];
+  olderAttempt(guard, bounds, `(* notes\n${bounds.join("\n")}\n`);
   guard.setConstants("MaxAttempts = 1", 'Mode = "a *) b"');
   const shrunk = boundsToken(guard, { MaxAttempts: "1", Mode: '"a *) b"', UseKey: "TRUE" });
   assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", shrunk);
@@ -372,14 +422,14 @@ test("P-11.3 an older attempt recorded with the end of a comment on its header k
   assertRecorded(guard.record(), "pass");
 });
 
-for (const [layout, bounds] of Object.entries({
-  "the end of a nested comment on its header": ["CONSTRAINT Old (* MaxAttempts = 9 *) *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"],
-  "the ends of two comments on its header": ["CONSTRAINT *) MaxAttempts = 9 *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"],
-  "lone carriage returns in its lines": ["CONSTANTS\r  \\* the bounds\r  MaxAttempts = 2\r  UseKey = TRUE"],
-})) {
+for (const [layout, opener, bounds] of [
+  ["the end of a nested comment on its header", "(* notes\n", ["CONSTRAINT Old (* MaxAttempts = 9 *) *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"]],
+  ["the ends of two comments on its header", "(* notes (* more\n", ["CONSTRAINT *) MaxAttempts = 9 *) CONSTANTS", "MaxAttempts = 2", "UseKey = TRUE"]],
+  ["lone carriage returns in its lines", "", ["CONSTANTS\r  \\* the bounds\r  MaxAttempts = 2\r  UseKey = TRUE"]],
+]) {
   test(`P-11.3 an older attempt recorded with ${layout} keeps its constants`, () => {
     const guard = makeGuard({ covered: false });
-    writeEarlierAttempt(guard, { bounds });
+    olderAttempt(guard, bounds, `${opener}${bounds.join("\n")}\n`);
     guard.setConstants("MaxAttempts = 1");
     assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" }));
     guard.setConstants("MaxAttempts = 2");
@@ -393,7 +443,7 @@ for (const [layout, bounds, unchanged] of [
 ]) {
   test(`P-11.3 unchanged constants run after an older attempt whose first line starts in a comment that holds ${layout}`, () => {
     const guard = makeGuard({ covered: false });
-    writeEarlierAttempt(guard, { bounds });
+    olderAttempt(guard, bounds, `(*\n${bounds.join("\n")}\n`);
     guard.setConstants(...unchanged);
     assertRecorded(guard.record(), "pass");
   });
@@ -401,13 +451,42 @@ for (const [layout, bounds, unchanged] of [
 
 test("P-11.1 a constant removed since an older attempt whose first line starts in a comment that holds a line comment mark is blocked", () => {
   const guard = makeGuard({ covered: false });
-  writeEarlierAttempt(guard, { bounds: ["\\* retired settings *) CONSTANTS Extra = 1", "UseKey = TRUE", "MaxAttempts = 2"] });
+  const bounds = ["\\* retired settings *) CONSTANTS Extra = 1", "UseKey = TRUE", "MaxAttempts = 2"];
+  olderAttempt(guard, bounds, `(*\n${bounds.join("\n")}\n`);
   guard.setConstants("MaxAttempts = 2");
   assertBoundsBlocked(guard.record(), "Extra 1 -> (absent)", boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" }));
 });
 
+const COMMON_BOUNDS = ["CONSTANTS", "UseKey = TRUE", "MaxAttempts = 2"];
+const COMMON_CONSTANTS = `${COMMON_BOUNDS.join("\n")}\n`;
+
+for (const [change, tail, bounds, added, summary] of [
+  ["removed after a lone carriage return", "\\* bounds\rExtra = 1\n", COMMON_BOUNDS, false, "Extra 1 -> (absent)"],
+  ["removed after a nested comment that closes on a second CONSTANTS header", "CHECK_DEADLOCK TRUE\n(* outer (* inner *)\nnotes\n*) CONSTANTS Extra = 1\n", COMMON_BOUNDS, false, "Extra 1 -> (absent)"],
+  ["added that stood only in a comment", "CHECK_DEADLOCK TRUE\n(* (* *)\nCONSTANT Extra = 1\nCHECK_DEADLOCK *)\n", [...COMMON_BOUNDS, "CONSTANT Extra = 1"], true, "Extra (absent) -> 1"],
+]) {
+  test(`P-11.1 a constant ${change} since an older attempt is blocked`, () => {
+    const guard = makeGuard({ covered: false });
+    olderAttempt(guard, bounds, `${COMMON_CONSTANTS}${tail}`);
+    guard.setConstants("MaxAttempts = 2", ...(added ? ["Extra = 1"] : []));
+    const constants = { MaxAttempts: "2", UseKey: "TRUE", ...(added ? { Extra: "1" } : {}) };
+    assertBoundsBlocked(guard.record(), summary, boundsToken(guard, constants));
+  });
+}
+
+function assertBlockedUntilApproved(guard) {
+  const notFound = "the Normal.cfg of attempt 20261215T025039Z-001 was not found; the constants are now MaxAttempts = 2, UseKey = TRUE";
+  guard.setConstants("MaxAttempts = 2");
+  const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
+  assertBoundsBlocked(guard.record(), notFound, token);
+  assertBoundsBlocked(guard.record({ token: ZERO_TOKEN }), notFound, token);
+  assertRecorded(guard.record({ token }), "pass");
+  assertRecorded(guard.record(), "pass");
+}
+
+const AMBIGUOUS_LINE = "MaxAttempts = 2 \\* was *) Extra = 1";
 for (const [doubt, line] of [
-  ["that holds other constants when it starts in a comment", "MaxAttempts = 2 \\* was *) Extra = 1"],
+  ["that holds other constants when it starts in a comment", AMBIGUOUS_LINE],
   ["whose string may be the end of a comment", 'Mode = "a *) Extra = 1 (* b"'],
   ["that holds other constants when it starts in a nested comment", "old *) Extra = 1 \\* older *) MaxAttempts = 2"],
   ["that no checker accepts in either reading", "*)"],
@@ -415,24 +494,49 @@ for (const [doubt, line] of [
   test(`P-11.1 an older attempt's line ${doubt} is blocked until the constants are approved`, () => {
     const guard = makeGuard({ covered: false });
     writeEarlierAttempt(guard, { bounds: ["CONSTANTS", "UseKey = TRUE", line] });
-    guard.setConstants("MaxAttempts = 2");
-    const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
-    const unsure = `line 3 of attempt 20261215T025039Z-001 cannot be read with certainty: ${line}; the constants are now MaxAttempts = 2, UseKey = TRUE`;
-    assertBoundsBlocked(guard.record(), unsure, token);
-    assertBoundsBlocked(guard.record({ token: ZERO_TOKEN }), unsure, token);
-    assertRecorded(guard.record({ token }), "pass");
-    assertRecorded(guard.record(), "pass");
+    assertBlockedUntilApproved(guard);
   });
 }
 
 test("P-11.1 an older attempt that recorded two values of a constant is blocked until the constants are approved", () => {
   const guard = makeGuard({ covered: false });
   writeEarlierAttempt(guard, { bounds: ["CONSTANTS", "UseKey = TRUE", "MaxAttempts = 1", "CONSTANT MaxAttempts = 2"] });
-  guard.setConstants("MaxAttempts = 2");
-  const token = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
-  const unsure = "attempt 20261215T025039Z-001 recorded MaxAttempts as 1 and as 2; the constants are now MaxAttempts = 2, UseKey = TRUE";
-  assertBoundsBlocked(guard.record(), unsure, token);
-  assertRecorded(guard.record({ token }), "pass");
+  assertBlockedUntilApproved(guard);
+});
+
+for (const [why, arrange] of [
+  ["that git does not have", (guard) => {
+    guard.commitNormal("CONSTANTS\n  UseKey = TRUE\n  MaxAttempts = 3\n");
+    return { "Normal.cfg": sha256(normalCfg(COMMON_CONSTANTS)) };
+  }],
+  ["whose object git has lost", (guard) => {
+    const sha = guard.commitNormal(COMMON_CONSTANTS);
+    guard.loseCommittedNormal();
+    return { "Normal.cfg": sha };
+  }],
+  ["whose sha256 it did not record", (guard) => {
+    guard.commitNormal(COMMON_CONSTANTS);
+    return {};
+  }],
+]) {
+  test(`P-11.1 an older attempt with a Normal.cfg ${why} is blocked until the constants are approved, though its lines are the same`, () => {
+    const guard = makeGuard({ covered: false });
+    writeEarlierAttempt(guard, { bounds: COMMON_BOUNDS, configs: arrange(guard) });
+    assertBlockedUntilApproved(guard);
+  });
+}
+
+test("P-11.3 a line of an older attempt is read as it stands in its Normal.cfg, in the code or in a comment", () => {
+  const bounds = ["CONSTANTS", "UseKey = TRUE", AMBIGUOUS_LINE];
+  const inCode = makeGuard({ covered: false });
+  olderAttempt(inCode, bounds, `${bounds.join("\n")}\n`);
+  inCode.setConstants("MaxAttempts = 2");
+  assertRecorded(inCode.record(), "pass");
+
+  const inComment = makeGuard({ covered: false });
+  olderAttempt(inComment, bounds, `CONSTANTS\nUseKey = TRUE\n(*\n${AMBIGUOUS_LINE}\n`);
+  inComment.setConstants("MaxAttempts = 2");
+  assertBoundsBlocked(inComment.record(), "Extra 1 -> (absent), MaxAttempts (absent) -> 2", boundsToken(inComment, { MaxAttempts: "2", UseKey: "TRUE" }));
 });
 
 test("P-11.3 a string constant that holds comment marks is no doubt about an attempt recorded without comments", () => {

@@ -48,8 +48,9 @@
 //     it also approves a property changed at the same time; it is then the only token --approve-property takes. It records
 //     result.json.bounds_approval ({token, constants, approved_at}), and property_approval with the property's own token on a
 //     guard with coverage. result.json.bounds_without_comments is true when bounds holds Normal.cfg's lines without their comments.
-//     An older attempt has its lines with comments: when one cannot be read with certainty, the attempt is blocked the same way,
-//     with that line and the new constants in place of the changes.
+//     An older attempt's bounds are never read for its constants: they come from the Normal.cfg it was made with, found by the
+//     sha256 in its configs, which is the model's Normal.cfg now or a version of it in git (the index or a commit). When none has
+//     that sha256, the attempt is blocked the same way, with the new constants in place of the changes.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`
 //     (`blocked` when the bounds changed without approval), and result.json.coverage records its state ({repos, items}), the report
 //     lines and the new writers (null without Coverage.json).
@@ -168,9 +169,9 @@ const BOUNDS_KEYWORD = /^(?:CONSTANTS?|CONSTRAINTS?|ACTION_CONSTRAINTS?)$/;
 
 // the lines of a cfg text without their comments, read the way the checker runner (tlc-check.sh cfg_tool) and TLC read them:
 // a line ends at a newline, a carriage return or both; block comments "(* *)" nest and run across lines; "\*" outside a block
-// comment drops the rest of the line; neither opens a comment inside a "string", which ends with its line when it is never
-// closed. depth is the number of block comments already open where the text starts.
-function stripComments(text, depth = 0) {
+// comment drops the rest of the line; neither opens a comment inside a "string", which ends with its line when it is never closed.
+function stripComments(text) {
+  let depth = 0;
   return text.split(/\r\n?|\n/).map((line) => {
     let code = "";
     let rest = line;
@@ -280,12 +281,13 @@ export function approvalToken(propertySha, rules) {
 
 const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
 
+// the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
+const boundsLines = (cfgText) => cfgDirectives(cfgText).filter((d) => BOUNDS_KEYWORD.test(d.kw)).flatMap((d) => d.lines);
+
 function modelWords(snap) {
   const cfg = snap.text("Normal.cfg");
-  const dirs = cfgDirectives(cfg);
   const names = invariantNames(cfg);
-  // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
-  const bounds = dirs.filter((d) => BOUNDS_KEYWORD.test(d.kw)).flatMap((d) => d.lines);
+  const bounds = boundsLines(cfg);
   const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
@@ -294,8 +296,8 @@ function modelWords(snap) {
   return { rules, bounds };
 }
 
-// the constants bound by bounds lines without comments, in order: [[name, value]], the spaces outside strings removed
-function bindingsOf(lines) {
+// the constants bound by bounds lines without comments: a map from name to value, the spaces outside strings removed
+function constantsOf(lines) {
   let inConstants = true;
   let text = "";
   for (const code of lines) {
@@ -305,40 +307,7 @@ function bindingsOf(lines) {
     if (inConstants) text += ` ${opensDirective ? code.slice(first.length) : code}`;
   }
   const pair = /([A-Za-z_]\w*)\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^"])*?)(?=\s+[A-Za-z_]\w*\s*=|\s*$)/g;
-  return [...text.matchAll(pair)].map(([, name, value]) => [name, value.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (_, string) => string ?? "")]);
-}
-
-// The code of one bounds line of an older attempt, cut before its keywords, or null when it cannot be known. Older attempts recorded
-// their lines with comments but left out the lines that held nothing else, so a line may start outside a comment or inside one (or
-// inside nested ones). A reading is wrong when it leaves no code, when the first line does not begin with a bounds keyword (neither
-// was ever recorded), or when a "*)" or an unclosed string is left in the code (the checker decides no such model).
-function olderBoundsLine(line, isFirst) {
-  const readings = new Map();
-  for (let depth = line.split("*)").length - 1; depth >= 0; depth--) {
-    const code = stripComments(line, depth).flatMap(splitAtKeywords);
-    if (!code.length || (isFirst && !BOUNDS_KEYWORD.test(code[0].split(/\s/, 1)[0]))) continue;
-    if (code.some((part) => /"|\*\)/.test(part.replace(/"(?:[^"\\]|\\[^])*"/g, "")))) continue;
-    readings.set(JSON.stringify(code), code);
-  }
-  return readings.size === 1 ? [...readings.values()][0] : null;
-}
-
-// the constants an attempt recorded (a map from name to value), and each doubt about them: a line of an older attempt that cannot be
-// read with certainty, or a constant it recorded with two values, one of them from a comment
-function recordedConstants(attempt) {
-  if (attempt.bounds_without_comments === true) return { constants: new Map(bindingsOf(attempt.bounds.map(String))), doubts: [] };
-  const lines = attempt.bounds.map(String);
-  const read = lines.map((line, i) => olderBoundsLine(line, i === 0));
-  const bindings = bindingsOf(read.flatMap((code) => code ?? []));
-  const constants = new Map(bindings);
-  return {
-    constants,
-    doubts: [
-      ...lines.flatMap((line, i) => (read[i] ? [] : [`line ${i + 1} of attempt ${attempt.attempt} cannot be read with certainty: ${inline(line)}`])),
-      ...bindings.filter(([name, value]) => constants.get(name) !== value)
-        .map(([name, value]) => `attempt ${attempt.attempt} recorded ${name} as ${value} and as ${constants.get(name)}`),
-    ],
-  };
+  return new Map([...text.matchAll(pair)].map(([, name, value]) => [name, value.replace(/("(?:[^"\\]|\\.)*")|\s+/g, (_, string) => string ?? "")]));
 }
 
 // ---- the guards file ----
@@ -1834,11 +1803,11 @@ function record(argv, own) {
   // history that cannot be read counts as uncovered here when Coverage.json is absent (the attempt is then blocked by the history
   // fault). On a guard with no coverage anywhere a wrong token is not refused: changed bounds stay blocked, and nothing else needs one.
   const currentToken = model.reason ? null : propertyTokens(model).full;
-  const constants = new Map(bindingsOf(words.bounds));
+  const current = { modelDir, normalSha: snap.entry("Normal.cfg")?.sha256 ?? null, constants: constantsOf(words.bounds) };
   if (options.approveProperty !== null && currentToken !== null) {
     let earlier = [];
     try { earlier = readAttempts(entryDir, slug, id); } catch { /* the write-ahead reports it */ }
-    const changed = boundsChange(earlier, constants, currentToken);
+    const changed = boundsChange(earlier, current, currentToken);
     if (options.approveProperty !== (changed?.token ?? currentToken) && (!coverage.absent || lastCovered(earlier) !== null)) {
       const given = `--approve-property ${options.approveProperty.slice(0, 8)}`;
       refuse(changed
@@ -1928,10 +1897,10 @@ function record(argv, own) {
     const property = model.property && inScope
       ? { ...model.property, rules: model.property.rules.map((r) => ({ ...r, full_definition_sha256: model.fullRules.find((f) => f.name === r.name)?.full_definition_sha256 ?? null })) }
       : model.property ?? null;
-    const changedBounds = currentToken === null ? null : boundsChange(history, constants, currentToken);
+    const changedBounds = currentToken === null ? null : boundsChange(history, current, currentToken);
     const approved = currentToken !== null && options.approveProperty === (changedBounds?.token ?? currentToken);
     const boundsApproval = changedBounds && approved
-      ? { token: changedBounds.token, constants: Object.fromEntries(constants), approved_at: today() } : null;
+      ? { token: changedBounds.token, constants: Object.fromEntries(current.constants), approved_at: today() } : null;
     const boundsReason = changedBounds && !approved
       ? `bounds changed; not approved: ${changedBounds.summary} (approve with --approve-property ${changedBounds.token})` : null;
     const approval = inScope && approved ? {
@@ -2217,17 +2186,57 @@ function propertyChanged(history, model) {
   return base.token !== (base.legacy ? tokens.legacy : tokens.full);
 }
 
-// How the constants differ from those of the history's latest decided attempt: { token, summary }, the token that approves them with
-// the property of propertyToken and each difference as `<Name> <old> -> <new>`; null when they are the same or nothing was decided.
-// When that attempt's constants are in doubt, the summary gives each doubt and the new constants instead.
-function boundsChange(history, constants, propertyToken) {
+// The text of the model's Normal.cfg that has this sha256, among the versions git has of it: the index and every commit that touches
+// it. null when none has it or git fails.
+function normalCfgInGit(modelDir, sha) {
+  const run = (args, input) => {
+    const r = spawnSync("git", args, { cwd: modelDir, input, maxBuffer: 256 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const commits = run(["rev-list", "--all", "--full-history", "--", "Normal.cfg"]);
+  if (commits === null) return null;
+  const versions = ["", ...commits.toString("utf8").split("\n").filter(Boolean)].map((commit) => `${commit}:./Normal.cfg\n`);
+  const out = run(["cat-file", "--batch"], versions.join(""));
+  if (out === null) return null;
+  // each version is `<object> <type> <size>`, a newline, its bytes and a newline; one that is not there is a single `... missing` line
+  for (let at = 0; at < out.length;) {
+    const headEnd = out.indexOf("\n", at);
+    if (headEnd < 0) return null;
+    const head = out.toString("utf8", at, headEnd);
+    at = headEnd + 1;
+    if (head.endsWith(" missing")) continue;
+    const size = /^[0-9a-f]+ [a-z]+ (\d+)$/.exec(head)?.[1];
+    if (size === undefined) return null;
+    const bytes = out.subarray(at, at + Number(size));
+    if (sha256(bytes) === sha) return bytes.toString("utf8");
+    at += Number(size) + 1;
+  }
+  return null;
+}
+
+// The constants an attempt was made with (a map from name to value), or null when they are not known. The bounds of an attempt
+// without bounds_without_comments were written by a reader that got some comments wrong, so its Normal.cfg is read instead.
+function constantsOfAttempt(attempt, current) {
+  if (attempt.bounds_without_comments === true) return constantsOf(attempt.bounds.map(String));
+  const sha = obj(attempt.configs)["Normal.cfg"];
+  if (typeof sha !== "string") return null;
+  if (sha === current.normalSha) return current.constants;
+  const text = normalCfgInGit(current.modelDir, sha);
+  return text === null ? null : constantsOf(boundsLines(text));
+}
+
+// How the current constants differ from those of the history's latest decided attempt: { token, summary }, the token that approves
+// them with the property of propertyToken and each difference as `<Name> <old> -> <new>`; null when they are the same or nothing was
+// decided. When that attempt's constants are not known, the summary says so and gives the current ones.
+function boundsChange(history, current, propertyToken) {
   const base = history.filter((a) => decided(a) && Array.isArray(a.bounds)).at(-1);
   if (!base) return null;
+  const { constants } = current;
   const token = approvalToken(propertyToken, [...constants]);
-  const { constants: was, doubts } = recordedConstants(base);
-  if (doubts.length) {
+  const was = constantsOfAttempt(base, current);
+  if (was === null) {
     const now = [...constants].map(([name, value]) => `${name} = ${value}`).sort().join(", ") || "(none)";
-    return { token, summary: `${doubts.join(", ")}; the constants are now ${now}` };
+    return { token, summary: `the Normal.cfg of attempt ${base.attempt} was not found; the constants are now ${now}` };
   }
   const names = [...new Set([...was.keys(), ...constants.keys()])].filter((n) => was.get(n) !== constants.get(n)).sort();
   if (!names.length) return null;
