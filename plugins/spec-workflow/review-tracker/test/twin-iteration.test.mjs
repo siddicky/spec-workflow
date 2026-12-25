@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
+import { failureSignatures } from "../bin/check-delta.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
@@ -339,4 +340,110 @@ test("finds no line of an earlier run", () => {
   assert.equal(repeatable.outcome, "rejected", repeatable.reason);
   assert.match(logText(repeatable.log), /value=5/);
   assert.match(logText(repeatable.confirm_log), /value=4/);
+});
+
+const nodeTwin = (cmd = CHECK) => [{ pin: "p", cmd, edits: FIVE.edits }];
+
+test("P-3.3 a Node test that passed without the edits and fails with them rejects the twin, and is named", async () => {
+  const { rows } = await runOnLane({ "src/value.mjs": VALUE(4), "test/value.test.mjs": STRONG }, nodeTwin());
+  assert.equal(rows.p.outcome, "rejected", rows.p.reason);
+  assert.equal(rows.p.failed_tests.length, 1);
+  assert.match(rows.p.failed_tests[0], /gives 4$/);
+});
+
+test("P-3.3 a check judged against its baseline accepts the twin when only the old failure is left", async () => {
+  const oldFailure = testFile('test("gives 3", () => assert.equal(3, 4));', 'test("is a number", () => assert.equal(typeof four(), "number"));');
+  const files = { "src/value.mjs": VALUE(4), "test/value.test.mjs": oldFailure };
+  const measured = await runOnLane(files, nodeTwin());
+  assert.match(measured.rows.p.reason, /^the check does not pass without the wrong answer/);
+  const checks = [{ ac: "AC-3", cmd: CHECK, check_kind: "behavioral_test", delta_of: 0, baseline_sigs: failureSignatures(measured.rows.p.control_log) }];
+  const { rows } = await runOnLane(files, nodeTwin(), { checks });
+  assert.equal(rows.p.outcome, "accepted", rows.p.reason);
+});
+
+test("P-3.3 a Node test that did not pass without the edits proves nothing when it fails with them", async () => {
+  const files = {
+    "src/value.mjs": VALUE(4),
+    "test/suite.test.mjs": testFile(`import { describe } from "node:test";
+describe("first", () => { test("gives 4", { skip: four() === 4 }, () => assert.equal(four(), 4)); });
+describe("second", () => { test("gives 4", () => {}); });`),
+    "test/skips.test.mjs": testFile('test("gives 4", { skip: four() === 4 }, () => assert.equal(four(), 4));'),
+    "test/passes.test.mjs": testFile('test("gives 4", () => {});'),
+    "test/a.test.mjs": testFile('if (four() === 4) test("gives 4", () => assert.equal(four(), 4));'),
+    "test/b.test.mjs": testFile('if (four() !== 4) test("gives 4", () => assert.equal(four(), 4));'),
+  };
+  const twins = [
+    { pin: "other-suite", cmd: "node --test test/suite.test.mjs" },
+    { pin: "other-file", cmd: "node --test test/skips.test.mjs test/passes.test.mjs" },
+    { pin: "moved", cmd: "node --test test/a.test.mjs test/b.test.mjs" },
+  ].map((twin) => ({ ...twin, edits: FIVE.edits }));
+  const { rows } = await runOnLane(files, twins);
+  for (const row of Object.values(rows)) {
+    assert.equal(row.outcome, "unchecked", `${row.pin}: ${row.reason}`);
+    assert.match(row.reason, /the failed test is new, skipped or unclear in the control run/, row.pin);
+  }
+});
+
+const FAILED = '<failure message="expected 5 to be 4">AssertionError</failure>';
+const SKIPPED = "<skipped/>";
+const OK = ["ok", ""];
+// Per test file, the testcases [name, child] a stand-in runner reports for the right answer and for the wrong one.
+const REPORTS = {
+  "value.test": [[["gives 4", ""], OK], [["gives 4", FAILED], OK]],
+  "new.test": [[OK], [["gives 4", FAILED], OK]],
+  "skipped.test": [[["gives 4", SKIPPED], OK], [["gives 4", FAILED], OK]],
+  "twice.test": [[["gives 4", ""], ["gives 4", SKIPPED]], [["gives 4", FAILED], ["gives 4", SKIPPED]]],
+  "more.test": [[["gives 4", ""], OK], [["gives 4", ""], ["gives 4", FAILED], OK]],
+};
+const SUMMARY = {
+  vitest: " Test Files  1 passed (1)\n      Tests  2 passed (2)\n",
+  phpunit: "OK (2 tests, 2 assertions)\n",
+  php: "  Tests:    2 passed (2 assertions)\n",
+  pytest: "===== 2 passed in 0.01s =====\n",
+};
+const standIn = (summary) => `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const reports = ${JSON.stringify(REPORTS)};
+const [right, wrong] = reports[Object.keys(reports).find((name) => args.some((arg) => arg.includes(name))) ?? "value.test"];
+const cases = fs.readFileSync("src/answer.txt", "utf8").trim() === "4" ? right : wrong;
+const joined = args.map((arg) => /^--(?:outputFile\\.junit|junitxml)=(.+)$/.exec(arg)?.[1]).find(Boolean);
+const file = joined ?? args[args.indexOf("--log-junit") + 1];
+const xml = cases.map(([name, child]) => \`<testcase classname="suite" name="\${name}">\${child}</testcase>\`).join("");
+fs.writeFileSync(file, \`<testsuites><testsuite name="s">\${xml}</testsuite></testsuites>\`);
+const failed = xml.includes("<failure");
+process.stdout.write(failed ? "1 failed\\n" : ${JSON.stringify(summary)});
+process.exitCode = failed ? 1 : 0;
+`;
+function installRunners() {
+  const programs = path.join(T.root, "programs");
+  const byProgram = { vitest: SUMMARY.vitest, npx: SUMMARY.vitest, encore: SUMMARY.vitest, phpunit: SUMMARY.phpunit, php: SUMMARY.php, pytest: SUMMARY.pytest };
+  for (const [name, summary] of Object.entries(byProgram)) {
+    write(path.join(programs, name), standIn(summary));
+    fs.chmodSync(path.join(programs, name), 0o755);
+  }
+  return programs;
+}
+const ANSWER = [{ file: "src/answer.txt", before: "4", after: "5" }];
+
+test("P-3.3 a test that passed in a runner's JUnit file and fails with the edits rejects the twin, for every runner", async () => {
+  const programs = installRunners();
+  const cmds = ["vitest run value.test.ts", "npx vitest run value.test.ts", "encore test value.test.ts", "vendor/bin/phpunit", "php artisan test", "pytest"];
+  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, cmds.map((cmd, i) => ({ pin: `r${i}`, cmd, edits: ANSWER })),
+    { setup: [`mkdir -p vendor/bin && cp ${programs}/phpunit vendor/bin/phpunit`] });
+  for (const [i, cmd] of cmds.entries()) {
+    assert.equal(rows[`r${i}`].outcome, "rejected", `${cmd}: ${rows[`r${i}`].reason}`);
+    assert.equal(rows[`r${i}`].failed_tests.length, 1, cmd);
+    assert.match(rows[`r${i}`].failed_tests[0], /gives 4/, cmd);
+  }
+});
+
+test("P-3.3 a failed name that is new, skipped or unclear in the control's JUnit file proves nothing", async () => {
+  installRunners();
+  const pins = ["new", "skipped", "twice", "more"];
+  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, pins.map((pin) => ({ pin, cmd: `vitest run ${pin}.test.ts`, edits: ANSWER })));
+  for (const pin of pins) {
+    assert.equal(rows[pin].outcome, "unchecked", `${pin}: ${rows[pin].reason}`);
+    assert.match(rows[pin].reason, /new, skipped or unclear in the control run: .*gives 4/, pin);
+  }
 });
