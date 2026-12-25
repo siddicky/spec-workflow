@@ -34,7 +34,7 @@ The runner refuses a model that narrows or stops the search. It decides this fro
 - In a configuration: the directives `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, `SYMMETRY`, `ALIAS`, `POSTCONDITION`, `PROPERTY` and `CHECK_DEADLOCK FALSE`. The list is not complete: any directive other than `SPECIFICATION`, `INIT`, `NEXT`, `INVARIANT`, `INVARIANTS`, `CONSTANT`, `CONSTANTS` and `CHECK_DEADLOCK TRUE` is refused.
 - In the model (every `.tla` file, outside comments and strings): the words `ASSUME`, `ASSUMPTION`, `AXIOM` and `TLCSet`.
 
-A normal run that TLC ended with states left on its queue, or without saying how many are left, is `NOT CHECKED` too.
+A normal run without any violation is `NOT CHECKED` too when TLC ended it with states left on its queue, or without saying how many are left. A normal run that found a violation reads `VIOLATED`, whatever is left on its queue: report the counterexample.
 
 ## Where to observe the rule
 
