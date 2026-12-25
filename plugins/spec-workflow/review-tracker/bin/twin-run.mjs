@@ -80,6 +80,36 @@ const RUNS_THROUGH_SCRIPTS = /(?:^|[\s"'`(;&|/])(?:npm|pnpm|yarn|bun|g?make|just
 const SCRIPT_MANIFEST = /(?:^|\/)(?:package|composer)\.json$/;
 const RECIPE_FILE = /(?:^|\/)(?:(?:GNU)?[Mm]akefile|\.?[Jj]ustfile)$/;
 
+const RECIPE_VARIABLE = /^(?:(?:export|override)\s+)*[\w.-]+\s*(?:::{0,2}|[?+!])?=/;
+const RECIPE_EXPRESSION = /\{\{|\$[({][\w-]+\s/;
+
+// The lines of a Makefile or justfile, as { line, knowsFolder }. A recipe that one shell runs as a whole is one line, since a `cd` in it lasts.
+function recipeLines(text) {
+  const oneShell = /^\.ONESHELL\s*:/m.test(text);
+  const movesRecipes = /working-directory/.test(text);
+  const lines = [];
+  let body = null;
+  const add = (line, isRecipe) => {
+    const knowsFolder = !movesRecipes && !RECIPE_EXPRESSION.test(line) && (isRecipe || !RECIPE_VARIABLE.test(line));
+    return lines[lines.push({ line, knowsFolder }) - 1];
+  };
+  for (const raw of text.replace(/\\\r?\n\s*/g, " ").split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const line = raw.replace(/^\s+[@+-]*/, "");
+    if (line === raw) {
+      body = null;
+      add(line, false);
+    } else if (body) {
+      body.line += `\n${line}`;
+      body.knowsFolder &&= !RECIPE_EXPRESSION.test(line);
+    } else {
+      const added = add(line, true);
+      if (oneShell || line.startsWith("#!")) body = added;
+    }
+  }
+  return lines;
+}
+
 function scriptSources(cwd, rev, tracked) {
   const packageScripts = (text) => {
     try {
@@ -91,7 +121,7 @@ function scriptSources(cwd, rev, tracked) {
   return tracked.filter((rel) => SCRIPT_MANIFEST.test(rel) || RECIPE_FILE.test(rel)).map((latin1) => {
     const file = Buffer.from(latin1, "latin1").toString("utf8");
     const text = Buffer.from(blobAt(cwd, rev, file), "latin1").toString("utf8");
-    return { file, lines: SCRIPT_MANIFEST.test(file) ? packageScripts(text) : text.split("\n").map((line) => line.replace(/^\s+[@+-]*/, "")) };
+    return { file, lines: SCRIPT_MANIFEST.test(file) ? packageScripts(text).map((line) => ({ line, knowsFolder: true })) : recipeLines(text) };
   });
 }
 
@@ -100,10 +130,25 @@ function standsIn(text, rel) {
   return new RegExp(`(?<![\\w-])${literal}(?![\\w-])`).test(text);
 }
 
-function namedByScript(source, rel) {
-  const fromFolder = path.posix.relative(path.posix.dirname(source.file), rel);
-  const inFolder = !fromFolder.startsWith("../");
-  return source.lines.some((line) => standsIn(line, rel) || standsIn(line, fromFolder) || (inFolder && commandRunsFile(line, fromFolder)));
+const FOLDER_OPTION = /(?:^|\s)(?:-[CF]|--(?:prefix|dir|cwd|directory|chdir|filter|workspace)|workspace)(?=[\s=]|$)/;
+const RECIPES_ELSEWHERE = /(?:^|\s)(?:-[fd]|--(?:file|makefile|justfile|working-directory))/;
+
+// Whether a command line that starts in `folder` (from the repo root, null when unknown) names `rel`. Where nothing tells for certain
+// which folder a command runs in, the file's base name is enough.
+function lineNames(line, folder, rel) {
+  const name = path.posix.basename(rel);
+  const unquoted = line.replace(/["'\\]/g, "");
+  if (!unquoted.includes(name)) return false;
+  if (folder === null || FOLDER_OPTION.test(line)) return standsIn(unquoted, name);
+  return commandRunsFile(folder === "." ? line : `cd ${shellQuote(`./${folder}`)} || exit\n${line}`, rel);
+}
+
+function namedByScript({ file, lines }, rel, cmd) {
+  const folder = path.posix.dirname(file);
+  const fromFolder = path.posix.relative(folder, rel);
+  const startsElsewhere = RECIPE_FILE.test(file) && RECIPES_ELSEWHERE.test(cmd);
+  return lines.some(({ line, knowsFolder }) => standsIn(line, rel) || standsIn(line, fromFolder)
+    || lineNames(line, knowsFolder && !startsElsewhere ? folder : null, rel));
 }
 
 function mayEdit(files, rel) {
@@ -127,8 +172,8 @@ function editRules({ worktree, headSha, checks, setup, testGlobs }) {
     const mode = entry.endsWith(`\t${rel}`) ? entry.split(" ")[0] : null;
     if (mode === "120000") refuse("is a symbolic link");
     if (mode !== "100644" && mode !== "100755") refuse("is not a regular file tracked at the lane's head");
-    if (inputs.has(rel) || [...commands, twin].some(({ cmd }) => commandRunsFile(cmd, rel))) refuse("is named by a check or setup command");
-    const script = RUNS_THROUGH_SCRIPTS.test(twin.cmd) ? scripts().find((source) => namedByScript(source, rel)) : null;
+    if (inputs.has(rel) || [...commands, twin].some(({ cmd }) => lineNames(cmd, ".", rel))) refuse("is named by a check or setup command");
+    const script = RUNS_THROUGH_SCRIPTS.test(twin.cmd) ? scripts().find((source) => namedByScript(source, rel, twin.cmd)) : null;
     if (script) refuse(`stands in ${script.file}, which the check runs`);
     if (!mayEdit(twin.files, rel)) refuse("is not among the files this twin may edit");
   };
@@ -226,6 +271,14 @@ function twinWorktree({ repo, worktree, headSha, setup, secretFiles, pathEnv, ex
   return { dir, ready, remove, forget: () => { clean = null; } };
 }
 
+function utf8Text(bytes) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 function runProblem(run) {
   if (run.timed_out) return "it timed out";
   if (run.exit === 126 || run.exit === 127) return `it could not start (exit ${run.exit})`;
@@ -235,16 +288,17 @@ function runProblem(run) {
 
 function tally(tests) {
   const byName = new Map();
-  for (const { name, result } of tests) {
-    const counts = byName.get(name) ?? { passed: 0, failed: 0, skipped: 0, error: 0, total: 0 };
+  for (const { name, result, file_failure } of tests) {
+    const counts = byName.get(name) ?? { passed: 0, failed: 0, skipped: 0, error: 0, fileFailures: 0, total: 0 };
     counts[result]++;
+    counts.fileFailures += file_failure ? 1 : 0;
     counts.total++;
     byName.set(name, counts);
   }
   return byName;
 }
-const ranATest = (tests) => tests.some(({ result }) => result === "passed" || result === "failed");
-const countsAsPassed = (control, patched) => Boolean(control) && control.passed === control.total && control.total >= patched.total;
+const ranATest = (tests) => tests.some(({ result, file_failure }) => (result === "passed" || result === "failed") && !file_failure);
+const countsAsPassed = (control, patched) => Boolean(control) && control.passed === control.total && control.total >= patched.total && !patched.fileFailures;
 
 function judgePatched(control, patched) {
   const before = tally(control.tests);
@@ -320,7 +374,7 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
   };
 
   const realDir = path.join(fs.realpathSync(path.dirname(tree.dir)), path.basename(tree.dir));
-  const fromRoot = (tests) => tests?.map(({ name, result }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${tree.dir}/`, ""), result }));
+  const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${tree.dir}/`, ""), ...test }));
 
   const runTwin = async (twin, row) => {
     const check = checks.find((c) => c.cmd === twin.cmd && c.ac === twin.ac) ?? checks.find((c) => c.cmd === twin.cmd)
@@ -339,7 +393,7 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
         const parsed = readTestLines(lines);
         return { ...run, tests: fromRoot(parsed?.tests), fileFailures: parsed?.file_failures ?? 0 };
       }
-      return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(fs.readFileSync(report, "utf8"))) : null, fileFailures: 0 };
+      return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
     };
     const whyNotPassed = (run) => {
       const problem = runProblem(run);

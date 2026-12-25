@@ -36,18 +36,51 @@ const TAP_OUTPUT = `export default async function* (source) {
   yield* tap(marked(source));
 }
 `;
-const MODULE_LOAD_ERROR_CODES = ["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "ERR_PACKAGE_IMPORT_NOT_DEFINED",
-  "ERR_INVALID_PACKAGE_CONFIG", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_MODULE_SPECIFIER", "ERR_UNSUPPORTED_DIR_IMPORT",
-  "ERR_UNSUPPORTED_ESM_URL_SCHEME", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "ERR_UNKNOWN_BUILTIN_MODULE", "ERR_UNKNOWN_FILE_EXTENSION",
-  "ERR_UNKNOWN_MODULE_FORMAT", "ERR_IMPORT_ATTRIBUTE_MISSING", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
-  "ERR_REQUIRE_ESM", "ERR_REQUIRE_ASYNC_MODULE", "ERR_REQUIRE_CYCLE_MODULE", "ERR_INVALID_TYPESCRIPT_SYNTAX", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
-  "ERR_DLOPEN_FAILED"];
-const TEST_LINES_OUTPUT = `const moduleLoadErrorCodes = new Set(${JSON.stringify(MODULE_LOAD_ERROR_CODES)});
+/**
+ * Whether the failure of a test says that code did not load (a syntax error, a missing import), so no assertion judged a value.
+ * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself.
+ * An assertion's own message is not searched for load phrases; an error it quotes on a line of its own is.
+ * @param {{type?: string, code?: string, message?: string, text?: string}} failure `text`: what the runner printed for the failure
+ */
+export function isLoadFailure({ type = "", code = "", message = "", text = "" }) {
+  const loadCodes = new Set(["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+    "ERR_INVALID_PACKAGE_CONFIG", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_MODULE_SPECIFIER", "ERR_UNSUPPORTED_DIR_IMPORT",
+    "ERR_UNSUPPORTED_ESM_URL_SCHEME", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "ERR_UNKNOWN_BUILTIN_MODULE", "ERR_UNKNOWN_FILE_EXTENSION",
+    "ERR_UNKNOWN_MODULE_FORMAT", "ERR_IMPORT_ATTRIBUTE_MISSING", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+    "ERR_REQUIRE_ESM", "ERR_REQUIRE_ASYNC_MODULE", "ERR_REQUIRE_CYCLE_MODULE", "ERR_INVALID_TYPESCRIPT_SYNTAX", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+    "ERR_DLOPEN_FAILED"]);
+  const loadType = /(?:^|[.\\])(?:SyntaxError|IndentationError|TabError|ParseError|CompileError|ImportError|ModuleNotFoundError)$/;
+  const loadPhrase = new RegExp(["Cannot find (?:module|package)\\b", "Failed to resolve (?:import|entry)\\b", "Could not resolve [\"']", "Failed to load url\\b",
+    "Failed to parse source\\b", "Transform failed\\b", "Parse failure\\b", "\\[PARSE_ERROR\\]", "Failed to fetch dynamically imported module",
+    "error loading dynamically imported module", "Importing a module script failed", "does not provide an export named", "is not exported by [\"']",
+    "Unknown file extension", "is not defined by \"exports\"", "Missing \"[^\"]*\" specifier in", "No module named\\b", "cannot import name\\b",
+    "(?:Class|Interface|Trait|Enum) \"[^\"]*\" not found", "Failed opening required", "syntax error, unexpected"].join("|"));
+  const isAssertion = (name) => /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
+  const errorHead = /^(?:E\s+|Caused by: )?([\w.\\$]*(?:Error|Exception))(?: \[(\w+)\])?(?::|\s*$)/;
+  if (loadType.test(type) || loadCodes.has(code)) return true;
+  let asserting = isAssertion(type) || /^assert\s/.test(message);
+  for (const line of [message, text].join("\n").split(/\r?\n/)) {
+    const [, name, shownCode] = errorHead.exec(line) ?? [];
+    if (name) {
+      if (loadType.test(name) || loadCodes.has(shownCode)) return true;
+      asserting = isAssertion(name);
+    }
+    if (!asserting && (loadPhrase.test(line) || loadCodes.has(/\bcode: ["'](\w+)["']/.exec(line)?.[1]))) return true;
+  }
+  return false;
+}
+const TEST_LINES_OUTPUT = `${isLoadFailure}
 function isLoadError(thrown) {
-  const seen = new Set();
-  for (let error = thrown; Object(error) === error && error.code !== "ERR_ASSERTION" && !seen.has(error); error = error.cause) {
-    if (error.name === "SyntaxError" || moduleLoadErrorCodes.has(error.code)) return true;
-    seen.add(error);
+  const errors = new Set([thrown]);
+  for (const error of errors) {
+    if (!(error instanceof Error)) {
+      if (isLoadFailure({ message: typeof error === "string" ? error : String(Object(error).message ?? "") })) return true;
+      continue;
+    }
+    if (isLoadFailure({ type: String(error.name), code: String(error.code), message: String(error.message) })) return true;
+    if (error.cause !== undefined) errors.add(error.cause);
+    if (error.actual instanceof Error) errors.add(error.actual);
+    if (Array.isArray(error.errors)) for (const each of error.errors) errors.add(each);
   }
   return false;
 }

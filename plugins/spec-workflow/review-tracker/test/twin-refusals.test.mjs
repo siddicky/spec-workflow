@@ -48,6 +48,16 @@ const comparedRun = (cases) => {
   return { exit: failed ? 1 : 0, console: failed ? OLD_FAILURE : VITEST_OK, xml: report(...cases.map(([title, child]) => vitestCase(title, child))) };
 };
 
+const failure = (type, message, text = `${type}: ${message}`) => `<failure type="${type}" message="${message}">${text}</failure>`;
+// What the one test of a file reports with the wrong answer, after it passed with the right one.
+const LAZY = {
+  "syntax.test.mjs": failure("SyntaxError", "Unexpected token ';'"),
+  "missing.test.mjs": failure("Error", "Cannot find module './nope.mjs' imported from 'src/value.mjs'"),
+  "value.lazy.test.mjs": failure("AssertionError", "expected 5 to be 4 // Object.is equality"),
+  "runtime.test.mjs": failure("TypeError", "Cannot read properties of null (reading 'four')"),
+};
+const oneCase = (exit, xml, encoding) => ({ exit, console: exit ? FAKE_LOG : VITEST_OK, xml, encoding });
+
 // What each stand-in program does for src/answer.txt "4" (the lane's code) and for any other answer (the wrong one).
 const RUNS = {
   "vitest value.test.mjs": {
@@ -68,6 +78,12 @@ const RUNS = {
     wrong: { exit: 1, console: FAKE_LOG, xml: report(vitestCase("gives 4", FAILURE)).slice(0, -20) },
   },
   ...Object.fromEntries(Object.entries(COMPARED).map(([file, [right, wrong]]) => [`vitest ${file}`, { right: comparedRun(right), wrong: comparedRun(wrong) }])),
+  ...Object.fromEntries(Object.entries(LAZY).map(([file, child]) => [`vitest ${file}`, { right: oneCase(0, report(vitestCase("gives 4"))), wrong: oneCase(1, report(vitestCase("gives 4", child))) }])),
+  "vitest titled.test.mjs": {
+    right: oneCase(0, report(testcase('classname="titled.test.mjs" name="titled.test.mjs"'))),
+    wrong: oneCase(1, report(testcase('classname="titled.test.mjs" name="titled.test.mjs"', failure("Error", "Failed to resolve import './nope.mjs'")))),
+  },
+  "vitest latin1.test.mjs": { right: oneCase(0, report(vitestCase("gives 4"))), wrong: oneCase(1, report(vitestCase("gives 4", failure("AssertionError", "\u00e9"))), "latin1") },
   phpunit: {
     right: { exit: 0, console: "OK (2 tests, 2 assertions)\n", xml: report(phpCase("gives4"), phpCase("ok")) },
     wrong: { exit: 2, console: FAKE_LOG, xml: report(phpCase("gives4", '<error type="ParseError">syntax error</error>'), phpCase("ok")) },
@@ -85,7 +101,7 @@ const runs = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(T.root, "runs
 const run = (runs[name + " " + args.find((a) => a.endsWith(".test.mjs"))] ?? runs[name])[fs.readFileSync("src/answer.txt", "utf8").trim() === "4" ? "right" : "wrong"];
 const at = args.findIndex((a) => a === "--log-junit");
 const file = at >= 0 ? args[at + 1] : args.map((a) => a.match(/^--(?:outputFile\\.junit|junitxml)=(.+)$/)?.[1]).find(Boolean);
-if (run.xml !== null) fs.writeFileSync(file, run.xml);
+if (run.xml !== null) fs.writeFileSync(file, run.xml, run.encoding);
 process.stdout.write(run.console);
 process.exitCode = run.exit;
 `;
@@ -222,6 +238,48 @@ test("P-4.2 every file that says how checks run is refused, and so is a file a s
   for (const row of rows.slice(names.length)) assertRow(row, "refused", /named by a check or setup command/);
 });
 
+test("P-4.2 a script is found wherever the line that names it changes folder, and a file no line names is run", async () => {
+  const text = "// colour: right\n";
+  const byScript = {
+    "scripts/chained.mjs": "cd ../scripts && node --test chained.mjs",
+    "scripts/listed.mjs": "cd ../scripts; node listed.mjs",
+    "scripts/subshell.mjs": "(cd ../scripts && node subshell.mjs)",
+    "scripts/variable.mjs": 'cd "$SCRIPTS" && node variable.mjs',
+    "scripts/substituted.mjs": "cd $(dirname ../scripts/x) && node substituted.mjs",
+    "scripts/option.mjs": "npm --prefix ../scripts exec node option.mjs",
+    "web/gen/beneath.mjs": "cd gen && node beneath.mjs",
+  };
+  const byRecipe = ["scripts/continued.mjs", "scripts/assigned.mjs", "scripts/expanded.mjs", "scripts/function.mjs"];
+  const byJust = ["scripts/shebang.mjs", "scripts/interpolated.mjs"];
+  const unnamed = ["scripts/near.mjs", "src/chained.mjs", "src/continued.mjs"];
+  const lane = makeLane({
+    ...Object.fromEntries([...Object.keys(byScript), ...byRecipe, ...byJust, ...unnamed].map((file) => [file, text])),
+    "web/package.json": JSON.stringify({ scripts: Object.fromEntries(Object.values(byScript).map((line, i) => [`s${i}`, line])) }),
+    "web/Makefile": `CHECK := assigned.mjs
+check:
+	@cd ../scripts && \\
+	  node continued.mjs
+	cd ../scripts && node $(CHECK)
+	cd $(SCRIPTS) && node expanded.mjs
+	node $(addprefix ../scripts/,function.mjs)
+`,
+    "web/justfile": `check:
+  #!/bin/sh
+  cd ../scripts
+  node shebang.mjs
+
+other:
+  cd {{scripts}} && node interpolated.mjs
+`,
+  });
+  const twins = (files, cmd) => files.map((file) => ({ pin: `${cmd.split(" ")[0]}-${file.replaceAll("/", "-")}`, cmd, files: ["."], edits: [{ file, before: "right", after: "wrong" }] }));
+  const [npm, make] = ["npm --prefix web test", "make -C web check"];
+  const refused = [[Object.keys(byScript), npm, /stands in web\/package\.json/], [byRecipe, make, /stands in web\/Makefile/], [byJust, make, /stands in web\/justfile/]];
+  for (const [files, cmd, reason] of refused)
+    for (const row of Object.values(await run(lane, twins(files, cmd)))) assertRow(row, "refused", reason);
+  for (const row of Object.values(await run(lane, [...twins(unnamed, npm), ...twins(unnamed.slice(0, 1), make)]))) assertRow(row, "accepted");
+});
+
 test("P-4.3 a Node run in which no assertion failed anew proves nothing", async () => {
   const lane = makeLane({
     "test/broken.test.mjs": CALC_TEST.replace("four(), 4)", "four(), 6)"),
@@ -282,6 +340,65 @@ test("gives 4", async () => {
       assert.match(rows[`${name}-${kind}`].failed_tests[0], /gives 4$/);
     }
   }
+});
+
+test("P-4.3 an assertion that only reports a load error proves nothing", async () => {
+  const cmd = "node --test test/asserted.test.mjs";
+  const lane = makeLane({
+    "test/asserted.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+test("loads", () => assert.doesNotReject(() => import("../src/calc.mjs").then(({ four }) => four().toFixed())));
+`,
+  });
+  const rows = await run(lane, [
+    { pin: "syntax", cmd, edits: [{ ...FOUR_IS_FIVE, after: "=> ;" }] },
+    { pin: "missing", cmd, edits: [{ file: "src/calc.mjs", before: "export const four = () => 4;", after: 'export { four } from "./nope.mjs";' }] },
+    { pin: "runtime", cmd, edits: [{ ...FOUR_IS_FIVE, after: "=> null;" }] },
+  ]);
+  for (const pin of ["syntax", "missing"]) assertRow(rows[pin], "unchecked", /must make an assertion fail/);
+  assertRow(rows.runtime, "rejected");
+});
+
+test("P-4.3 a Vitest test whose lazy import does not load proves nothing, while a wrong value or a runtime error there rejects", async () => {
+  const rows = await run(makeLane({}), [...Object.keys(LAZY), "titled.test.mjs", "latin1.test.mjs"].map((file) => ({ pin: file.split(".")[0], cmd: `vitest run ${file}`, edits: [ANSWER_IS_FIVE] })));
+  for (const pin of ["syntax", "missing"]) assertRow(rows[pin], "unchecked", /must make an assertion fail/);
+  assertRow(rows.titled, "unchecked");
+  assertRow(rows.latin1, "unchecked", /no readable report/);
+  for (const pin of ["value", "runtime"]) {
+    assertRow(rows[pin], "rejected");
+    assert.deepEqual(rows[pin].failed_tests, ["a.test.mjs | gives 4"]);
+  }
+  for (const pin of ["syntax", "missing", "titled", "latin1"]) assert.deepEqual(rows[pin].failed_tests, []);
+});
+
+test("P-4.3 readJUnit reads a failure to load as an error for every runner, and an ordinary failure as failed", () => {
+  const resultOf = (child) => readJUnit(report(vitestCase("gives 4", child)))[0].result;
+  const pytest = (message, text) => `<failure message="${message}">def test_a():\n&gt;       assert four() == 4\n${text}\n\ntest_a.py:3: Failed</failure>`;
+  const didNotLoad = {
+    "a syntax error": failure("SyntaxError", "Unexpected token"),
+    "an unresolved import": failure("Error", "Failed to resolve import &quot;./nope.mjs&quot; from &quot;src/a.mjs&quot;. Does the file exist?"),
+    "a failed transform": failure("Error", "Transform failed with 1 error:&#10;/src/a.ts:1:2: ERROR: Unexpected &quot;;&quot;"),
+    "a printed code": failure("Error", "it broke", "Error: it broke\nSerialized Error: { code: 'ERR_MODULE_NOT_FOUND' }"),
+    "a cause": failure("Error", "calc is not available", "Error: calc is not available\n\nCaused by: SyntaxError: Unexpected token"),
+    "a cause of an assertion": failure("AssertionError", "promise rejected instead of resolving", "AssertionError: promise rejected\n\nCaused by: Error: Cannot find module './nope.mjs'"),
+    "a second failure": `${failure("AssertionError", "expected 5 to be 4")}${failure("SyntaxError", "Unexpected token")}`,
+    "PHPUnit, a ParseError": failure("ParseError", "", "syntax error, unexpected token"),
+    "PHPUnit, a ParseError behind a response": failure("PHPUnit\\Framework\\ExpectationFailedException", "", "Expected response status code [200] but received 500.\n\nParseError: syntax error, unexpected token"),
+    "pytest, a missing module": pytest("ModuleNotFoundError: No module named 'nope'", "E   ModuleNotFoundError: No module named 'nope'"),
+    "pytest, a missing name": pytest("ImportError: cannot import name 'four'", "E   ImportError: cannot import name 'four'"),
+    "pytest, a syntax error": pytest("  File &quot;a.py&quot;, line 1&#10;SyntaxError: invalid syntax", "E   SyntaxError: invalid syntax"),
+    "pytest, a cause": pytest("RuntimeError: no calc", "E   ModuleNotFoundError: No module named 'nope'\n\nE   RuntimeError: no calc"),
+  };
+  const failed = {
+    "an assertion": failure("AssertionError", "expected 5 to be 4"),
+    "a runtime error": failure("TypeError", "four is not a function"),
+    "an assertion about a load message": failure("AssertionError", "expected 'Cannot find module x' to be 'No module named x'"),
+    "PHPUnit": failure("PHPUnit\\Framework\\ExpectationFailedException", "", "ATest::gives4\nFailed asserting that 5 matches expected 4."),
+    "pytest": pytest("assert 5 == 4", "E   assert 5 == 4\nE    +  where 5 = four()"),
+    "pytest, a runtime error": pytest("TypeError: unsupported operand", "E   TypeError: unsupported operand"),
+  };
+  for (const [label, child] of Object.entries(didNotLoad)) assert.equal(resultOf(child), "error", label);
+  for (const [label, child] of Object.entries(failed)) assert.equal(resultOf(child), "failed", label);
 });
 
 test("P-4.3 a check that exits 0 when only a hook ran proves nothing", async () => {
@@ -384,6 +501,23 @@ test("P-4.5 twinRunner names the report of each runner, and nothing for a comman
     assert.equal(twinRunner(cmd), null, cmd);
 });
 
+test("P-4.5 twinRunner reads a package runner's options, and never takes another runner for Node", () => {
+  for (const cmd of ["pnpm --filter web exec vitest run a.test.ts", "pnpm --filter=web vitest run a.test.ts", "pnpm -C web -s exec vitest run a.test.ts", "npx --yes --package vitest vitest run a.test.ts",
+    "bunx --bun vitest run a.test.ts", "yarn --cwd web run vitest run a.test.ts", "yarn workspace web vitest run a.test.ts", "SR_REPO=web cd packages && CI=1 pnpm -F web exec vitest run a.test.ts"]) {
+    const runner = twinRunner(cmd);
+    assert.equal(runner?.kind, "junit", cmd);
+    assert.deepEqual(runner.flags("/r/x.xml"), ["--reporter=default", "--reporter=junit", "--outputFile.junit=/r/x.xml"], cmd);
+  }
+  for (const run of ["pnpm --filter web exec vitest run a.test.ts", "pnpm run vitest run a.test.ts", "pnpm vitest run a.test.ts", "yarn run vitest run a.test.ts", "yarn vitest run a.test.ts", "npx vitest run a.test.ts", "bunx vitest run a.test.ts"])
+    for (const cmd of [`${run} | tee log`, `${run} || true`, `${run}; echo done`, `${run} -- b.test.ts`, `${run} && node --test b.test.mjs`]) assert.equal(twinRunner(cmd), null, cmd);
+  for (const cmd of ["pnpm --an-unknown-option web vitest run a.test.ts", "pnpm -r exec vitest run a.test.ts", "npx -c 'vitest run a.test.ts'", "echo 'node --test a.test.mjs'", "echo node --test a.test.mjs", "printf 'npm test'",
+    "git commit -m 'node --test a.test.mjs'", "sh -c 'vitest run a.test.ts'", "sh -c \"echo 'node --test a.test.mjs'\"", "true # node --test a.test.mjs", "node build.mjs 'node --test'"])
+    assert.equal(twinRunner(cmd), null, cmd);
+  for (const cmd of ["sh -c 'node --test a.test.mjs'", "bash -euc 'cd web && npm test'", "NODE_ENV=test env A=1 node --test a.test.mjs", "node --import ./setup.mjs a.test.mjs", "pnpm exec node --test a.test.mjs", "npx c8 node --test",
+    "npm --prefix web test", "pnpm --filter web test", "echo start && node --test a.test.mjs", "node --test a.test.mjs || true"])
+    assert.deepEqual(twinRunner(cmd), { kind: "node" }, cmd);
+});
+
 test("P-4.5 readJUnit reads the recorded Vitest report, and nothing from a broken one", () => {
   const tests = readJUnit(FIXTURE);
   assert.deepEqual(tests.map((t) => t.result), ["failed", "passed", "skipped", "failed", "failed"]);
@@ -402,6 +536,40 @@ test("P-4.5 readJUnit reads nothing from a report with a character or reference 
     assert.equal(read("", forbidden), null, `in a name: ${JSON.stringify(forbidden)}`);
   }
   for (const text of ["<![CDATA[\u001b[31m]]>", "<![CDATA[x]]>&#0;<![CDATA[y]]>"]) assert.equal(read(text), null, JSON.stringify(text));
+});
+
+test("P-4.5 readJUnit reads nothing from a report that breaks a well-formedness rule of XML 1.0", () => {
+  const one = '<testcase name="x"/>';
+  const wellFormed = [`<a>${one}</a>`, `<?xml version='1.0' encoding="UTF-8" standalone='yes' ?>\n<!-- c --><?p i?>\n<a b = '1' c="&lt;&#10;>">${one}<é à=""/></a >\n<!-- - --><?q?>\n`, `<a>]] > ]]&gt;<![CDATA[<b> & ]]]]>${one}</a>`, `<a\n>${one}</a>`];
+  for (const xml of wellFormed) assert.deepEqual(readJUnit(xml), [{ name: "x", result: "passed" }], xml);
+  const malformed = {
+    "a CDATA end in text": `<a>]]>${one}</a>`,
+    "a space XML does not know after the root": `<a>${one}</a>\u00a0`,
+    "a space XML does not know before the root": `\u2003<a>${one}</a>`,
+    "a space XML does not know in a tag": `<a\u0085b="1">${one}</a>`,
+    "text before the root": `x<a>${one}</a>`,
+    "text after the root": `<a>${one}</a>x`,
+    "a reference after the root": `<a>${one}</a>&#32;`,
+    "CDATA after the root": `<a>${one}</a><![CDATA[ ]]>`,
+    "an end tag after the root": `<a>${one}</a></a>`,
+    "a second root": `<a>${one}</a><b/>`,
+    "< in an attribute value": `<a b="<">${one}</a>`,
+    "a repeated attribute": `<a b="1" b="2">${one}</a>`,
+    "attributes without a space between": `<a b="1"c="2">${one}</a>`,
+    "-- in a comment": `<a><!-- b -- c -->${one}</a>`,
+    "a comment that ends in --->": `<a><!-- b --->${one}</a>`,
+    "an undefined entity": `<a>&nbsp;${one}</a>`,
+    "an undefined entity in an attribute": `<a b="&nbsp;">${one}</a>`,
+    "a declaration after a space": ` <?xml version="1.0"?><a>${one}</a>`,
+    "a declaration inside the root": `<a><?xml version="1.0"?>${one}</a>`,
+    "a second declaration": `<?xml version="1.0"?><?xml version="1.0"?><a>${one}</a>`,
+    "a declaration without a version": `<?xml encoding="UTF-8"?><a>${one}</a>`,
+    "a slash apart from its >": `<a><b / >${one}</a>`,
+    "tags that cross": `<a><b>${one}</a></b>`,
+    "an open root": `<a>${one}`,
+    "an open CDATA section": `<a>${one}<![CDATA[</a>`,
+  };
+  for (const [rule, xml] of Object.entries(malformed)) assert.equal(readJUnit(xml), null, rule);
 });
 
 test("P-4.6 a wrong answer a test rejects is rejected, one no test notices is accepted, and each run starts clean", async () => {
