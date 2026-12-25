@@ -1,6 +1,6 @@
 # Known issues: stage 6 tracker fixes
 
-Shipped with the plan for `.claude/specs/rattle-s6-tracker-fixes.md`. Review runs `r-3c00054a-6651-4ca7-80a3-3148ba4b392c` and `r-607066a3-9836-4063-b947-975a775a107f`. KI-1, KI-2, KI-3 and KI-6 can let something pass; KI-4, KI-5, KI-8 to KI-10 and KI-13 to KI-15 are only too strict or give the wrong message; KI-11 and KI-12 are missing tests; KI-7 runs a check nobody asked for.
+Shipped with the plan for `.claude/specs/rattle-s6-tracker-fixes.md`. Review runs `r-3c00054a-6651-4ca7-80a3-3148ba4b392c` and `r-607066a3-9836-4063-b947-975a775a107f`. KI-1, KI-2, KI-3 and KI-6 can let something pass; KI-4, KI-5, KI-8 to KI-10 and KI-13 to KI-16 are only too strict or give the wrong message; KI-11 and KI-12 are missing tests; KI-7 runs a check nobody asked for.
 
 | KI | From | Trigger | Signal in production | Fix if it happens | Status |
 |---|---|---|---|---|---|
@@ -19,3 +19,4 @@ Shipped with the plan for `.claude/specs/rattle-s6-tracker-fixes.md`. Review run
 | KI-13 | build step 5, review 1 | A line outside the oracle section starts with a padded code span that holds HTML-looking text, followed by an AC id and `reference step`. It is reported as an unread declaration. Too strict. | The preview refuses a plan and quotes a line whose first visible text is a code example. | Leave code spans alone when tags are taken out of a line. | open |
 | KI-14 | build step 5, review 1 | A note starts with an AC id and a word such as `reference step2`, `reference step_by_step` or `reference_step`. It is reported as an unread declaration. Too strict. | The preview refuses a plan and quotes such a note. | Ask for `reference step` as whole words, with a space between them. | open |
 | KI-15 | build step 5, review 1 | In an HTML block after a tag with an unusual attribute, or in an unfinished comment in indented code, text up to a later `>` is taken for a tag, and an AC id with `reference step` follows. It is reported as an unread declaration. Too strict. | The preview refuses a plan and quotes prose or comment text as a declaration. | End the search for a tag's `>` at the tag. | open |
+| KI-16 | build step 1, review 6 | A MINOR or NOTE was adopted on a pin, and a later gated plan no longer has that pin. The finding holds the gate until a lane judges the fix, and again when a line that verdict cites is changed. Too strict. | `OrbStack evidence pending` names a MINOR or NOTE finding while the gate is HELD. | Let a finding below MAJOR without a verdict pass the runtime check, as one adopted on a receipt does. | open |
