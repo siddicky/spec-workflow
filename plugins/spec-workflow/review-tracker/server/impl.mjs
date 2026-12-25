@@ -218,7 +218,6 @@ const REF_DEFS = Symbol("references");
 const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
 const ORACLE_LINES = Symbol("oracleLines");
-const SOURCE_LINES = Symbol("sourceLines");
 const PINS_SECTIONS = Symbol("pinsSections");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
@@ -537,7 +536,6 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
-    Object.defineProperty(sec, SOURCE_LINES, { value: lines.slice(from, to) });
     Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
     Object.defineProperty(sec, REF_DEFS, { value: references });
     out[nameAt(i)] = sec;
@@ -1018,14 +1016,17 @@ export const PROPERTY_KINDS = ["model"];
 const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
 const isPinsHeading = (name) => /^pins\b/.test(name);
 const isOracleHeading = (name) => name.startsWith("reference oracles");
-function parsePins(lines) {
-  const pins = [];
-  const noTest = [];
-  const warnings = [];
-  const twins = readPinTwins(lines, lines[SOURCE_LINES] ?? lines, lines[REF_DEFS] ?? {});
-  const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
+/** What every "Pins" section of a plan says, in the plan's order. `marked`: the pins with a property marker of any kind. */
+function parsePins(secs) {
+  const parsed = { pins: [], noTest: [], warnings: [], marked: [] };
+  for (const section of secs[PINS_SECTIONS]) addPinsOfSection(parsed, section, secs[REF_DEFS]);
+  return parsed;
+}
+
+function addPinsOfSection({ pins, noTest, warnings, marked }, { visible, source }, references) {
+  const twins = readPinTwins(visible, source, references);
   let last = null;
-  for (const [i, line] of lines.entries()) {
+  for (const [i, line] of visible.entries()) {
     if (twins.taken.has(i)) continue;
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
@@ -1072,7 +1073,6 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings, marked };
 }
 
 const isTag = (span) => /^\[[\w-]+\]$/.test(span);
@@ -1197,7 +1197,7 @@ export const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export function planRuntimePins(text) {
   const secs = sections(text);
   const ids = new Set(parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []).map((row) => acNum(row.ac)));
-  return parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((pin) => ids.has(pin.n));
+  return parsePins(secs).pins.filter((pin) => ids.has(pin.n));
 }
 
 export function planRepos(text) {
@@ -1378,7 +1378,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // property pins: the files each one binds (or lists unbound), parsed before the checks so a bound runner resolves
   const propFiles = parsePropertyFiles(sectionByPrefix(secs, (k) => /^property files\b/.test(k)));
   problems.push(...propFiles.problems);
-  const propertyIds = new Set(parsePins(sectionByPrefix(secs, isPinsHeading) ?? []).pins.filter((p) => p.property).map((p) => p.id));
+  const propertyIds = new Set(parsePins(secs).pins.filter((p) => p.property).map((p) => p.id));
   const boundPaths = new Set([...propFiles.byPin].filter(([id]) => propertyIds.has(id)).flatMap(([, fs]) => fs).filter((f) => f.sha256).map((f) => f.path));
   for (const file of boundPaths) {
     const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
@@ -1462,8 +1462,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
   // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
-  const pinLines = sectionByPrefix(secs, isPinsHeading);
-  const parsedPins = parsePins(pinLines ?? []);
+  const parsedPins = parsePins(secs);
   warnings.push(...parsedPins.warnings);
   const pins = [];
   for (const p of parsedPins.pins) {
@@ -2095,12 +2094,12 @@ export function planStakes(s) {
   return s.stakes ?? [];
 }
 
-/** What the plan says under each pin, for a build whose stored pins do not hold it; empty when the plan's bytes changed. */
+/** The plan's pins by id, for a build whose stored pins do not hold it; empty when the plan's bytes changed. */
 function planPinFields(s) {
   try {
     const text = fs.readFileSync(s.plan_path, "utf8");
     if (!s.plan_sha256 || sha256(text) !== s.plan_sha256) return new Map();
-    return new Map(writtenPins(sections(text)).map(({ id, fields }) => [id, fields]));
+    return new Map(parsePins(sections(text)).pins.map((pin) => [pin.id, pin]));
   } catch {
     return new Map();
   }
@@ -5232,10 +5231,9 @@ export function registerImplTools(tools, H) {
   function propertyPlanProblems(planText, parsed, runtime = null) {
     const secs = sections(planText);
     const found = [];
-    const pinLines = sectionByPrefix(secs, isPinsHeading) ?? [];
     // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
     // description is prose and never counts.
-    if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
+    if (parsePins(secs).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
     if (Object.keys(secs).some((k) => /^property files\b/.test(k))) found.push('a "## Property files" section');
     // only the commands the build would run are read, never plan text: the check picked for each criterion (parsed.acs[].check.cmd),
     // the commands picked from the Verification section (parsed.verification[].cmd; a manual bullet supplies none), and the
