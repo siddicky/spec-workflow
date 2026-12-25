@@ -1,6 +1,6 @@
 // Shared support for the tests of the realigned build rules: a temp repo with an approved environment recipe, a plan writer,
-// the one function that creates a new-rules build, lane / merge / gate drivers modelled on the reproduction suite's
-// (test/repro-handoff.mjs), and an installer for the fake `docker` (test/fixtures/fake-docker/docker).
+// the one function that creates a new-rules build, lane / merge / gate drivers,
+// and an installer for the fake `docker` (test/fixtures/fake-docker/docker).
 //
 // Every directory is made under os.tmpdir() (resolved to its real path: the repo path a message carries is the real one),
 // never under the repo or the working directory. New-rules tests never call the old-rules setter.
@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { recordApproval, loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../../server/environment.mjs";
 import { commandClaim } from "../../server/orbstack.mjs";
@@ -227,7 +227,7 @@ export function receiptsOf(stateDir, runId) {
   return fs.readdirSync(dir).filter((f) => /^E-[0-9a-f]{32}\.json$/.test(f)).map((f) => read(path.join(dir, f)));
 }
 
-// ---- lane, merge and gate drivers (modelled on test/repro-handoff.mjs)
+// ---- lane, merge and gate drivers
 
 export const drivers = (tools) => {
   const call = (name, args) => tools[name].run(args);
@@ -235,8 +235,33 @@ export const drivers = (tools) => {
     const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 120000, env: { ...process.env, ...env } });
     assert.equal(ran.status, 0, ran.stderr);
   };
+  const runShellAsync = (command, env = {}) =>
+    new Promise((resolve, reject) => {
+      const child = spawn("/bin/sh", ["-c", command], {
+        env: { ...process.env, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stderr = "";
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, 120000);
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        if (timedOut) reject(new Error(`runShellAsync timed out after 120000ms: ${stderr}`));
+        else if (code !== 0) reject(new Error(`runShellAsync failed (code=${code}, signal=${signal}): ${stderr}`));
+        else resolve();
+      });
+    });
   return {
     call,
+    runShellAsync,
     // assign a lane for the task, run the real lane-iter under a fake executor, record the iteration
     iterate: async (run, task, executor) => {
       const lane = await call("assign_lane_iteration", { run_id: run.run_id, task_id: task });

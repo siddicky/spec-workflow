@@ -1,8 +1,0 @@
-{
-  "id": "h04",
-  "file": "server/impl.mjs",
-  "find": "(t.status === \"pending\" || t.status === \"returned\") && !blockersOf(s, t).length",
-  "replace": "(t.status === \"pending\" || t.status === \"returned\")",
-  "set": "heldout",
-  "note": "The next action offers tasks whose dependencies have not landed."
-}

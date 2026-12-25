@@ -1,9 +1,0 @@
-{
-  "name": "review-tracker-tests",
-  "private": true,
-  "type": "module",
-  "description": "Test-only dependencies for the review-tracker suites",
-  "dependencies": {
-    "fast-check": "4.11.0"
-  }
-}

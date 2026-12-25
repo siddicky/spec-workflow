@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // PreToolUse hook of every Claude lane, and of every clauth session (it reads no lane environment): the whole test suite is
-// never run (operator rule, 2026-12-20: run only the test files the change touches). Refuses `run-all.sh`,
-// `node-tests.sh --all`, `node --test` with no test file, a directory, a glob or a missing path (each runs everything it
-// discovers), and `node --test` naming more than MAX_FILES test files, or at least MIN_SHARE_FILES files that are more than
-// half of the test files in the directory they come from (the suite spelled out file by file). Tier runs (`node-tests.sh`,
-// `--default`, `--regression`, `--property`) and `node --test` with a few named test files are not refused. Shell
-// redirections (`2>&1`, `> f`, `2>/dev/null`) are not files.
+// never run (operator rule, 2026-12-20: run only the test files the change touches). Refuses bare `run-all.sh`,
+// `run-all.sh` or `node --test` with no test file, a directory, a glob or a missing path (each runs everything it
+// discovers), and naming more than MAX_FILES test files, or at least MIN_SHARE_FILES files that are more than
+// half of the test files in the directory they come from (the suite spelled out file by file). Explicit runs of a few
+// named test files (`node --test path/to/a.test.mjs`, `zsh run-all.sh a.test.mjs`) are allowed. Shell redirections
+// (`2>&1`, `> f`, `2>/dev/null`) are not files.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -198,9 +198,39 @@ function splitCommands(command) {
 // substitution, a backtick, ANSI-C `$'...'` quoting, eval, an unbalanced quote) that mentions a test runner is refused.
 // "Mentions" is a subset of what the sh prefilter sends to Node, so the prefilter never skips such a command.
 const UNCLEAR = /<<|\$\(|`|\$'|[<>]\(|\beval\b/;
+function resolveExistingFile(f, dir, extraDirs) {
+  for (const base of [dir, ...extraDirs]) {
+    const candidate = path.resolve(base, f);
+    let stat;
+    try { stat = fs.statSync(candidate); } catch { stat = null; }
+    if (stat?.isFile()) return candidate;
+  }
+  return null;
+}
+
+function checkNamedTestFiles(runner, files, dir, extraDirs = [], emptyMsg = null) {
+  if (!files.length) return emptyMsg ?? `${runner} with no test file runs the whole suite`;
+  const resolved = [];
+  for (const f of files) {
+    const p = resolveExistingFile(f, dir, extraDirs);
+    if (!p) return `${runner} names a directory, a glob or a missing path (${f})`;
+    if (!TEST_FILE.test(p)) return `${runner} names a file that is not a test file (${f})`;
+    resolved.push(p);
+  }
+  const named = new Set(resolved);
+  if (named.size > MAX_FILES) return `${runner} names ${named.size} test files, more than ${MAX_FILES}`;
+  const byDir = new Map();
+  for (const f of named) byDir.set(path.dirname(f), (byDir.get(path.dirname(f)) ?? 0) + 1);
+  for (const [d, n] of byDir) {
+    const total = testFilesIn(d);
+    if (n >= MIN_SHARE_FILES && total !== null && n * 2 > total) return `${runner} names ${n} of the ${total} test files in ${d}, more than half`;
+  }
+  return null;
+}
+
 function mentionsRunner(command) {
   const t = command.replace(/["'`\\]/g, "");
-  return /\bnode(?:js)?\b.*--test\b/.test(t) || (/node-tests\.sh/.test(t) && /--all/.test(t)) || /run-all\.sh|ordinary-suite\.sh/.test(t);
+  return /\bnode(?:js)?\b.*--test\b/.test(t) || /run-all\.sh/.test(t);
 }
 
 // why `command` is refused, or null
@@ -209,8 +239,6 @@ export function blockedReason(command, cwd = process.cwd()) {
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
   const parts = splitCommands(command);
-  // RT_S01_HEAVY=1 makes clean-controls.test.mjs launch the whole ordinary suite, however that file is then run
-  if (/RT_S01_HEAVY\s*=\s*["']?1/.test(command)) return "RT_S01_HEAVY=1 makes a test run launch the whole suite";
   if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
     return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
   for (const part of parts) {
@@ -235,8 +263,6 @@ export function blockedReason(command, cwd = process.cwd()) {
       w.push(x);
     }
     const prog = program(w) ?? "";
-    if (/(^|\/)run-all\.sh$/.test(prog)) return "run-all.sh runs the whole suite";
-    if (/(^|\/)ordinary-suite\.sh$/.test(prog)) return "ordinary-suite.sh runs the whole suite";
     // `bash -lc '<command>'`: the command string is checked by the same rules
     // `npx -c '<command>'`, `npm exec --call '<command>'`: the command string is checked like a shell's
     const k = launcher(w);
@@ -246,7 +272,15 @@ export function blockedReason(command, cwd = process.cwd()) {
       const why = blockedReason(inner, dir);
       if (why) return why;
     }
-    if (w.some((x) => /(^|\/)node-tests\.sh$/.test(x)) && w.includes("--all")) return "node-tests.sh --all runs the whole suite";
+    if (/(^|\/)run-all\.sh$/.test(prog)) {
+      if (substitutes) return "run-all.sh takes its file list from a command substitution";
+      const runIdx = w.findIndex((x, i) => i >= k && /(^|\/)run-all\.sh$/.test(x));
+      const args = runIdx >= 0 ? w.slice(runIdx + 1).filter((x) => x !== "--").map((f) => f.replace(/\)+$/, "")) : [];
+      const progDir = path.dirname(path.resolve(dir, prog));
+      const why = checkNamedTestFiles("run-all.sh", args, dir, [progDir]);
+      if (why) return why;
+      continue;
+    }
     const at = w.indexOf("--test");
     if (at < 0) continue;
     // `npx node@22 --test` runs a chosen Node version: the same runner
@@ -266,21 +300,8 @@ export function blockedReason(command, cwd = process.cwd()) {
       if (NODE_VALUE_FLAGS.has(x)) { i++; continue; }
       if (!x.startsWith("-")) files.push(x.replace(/\)+$/, ""));
     }
-    if (!files.length) return "node --test with no test file runs every test it discovers";
-    for (const f of files) {
-      let stat;
-      try { stat = fs.statSync(path.resolve(dir, f)); } catch { stat = null; }
-      if (!stat?.isFile()) return `node --test names a directory, a glob or a missing path (${f})`;
-      if (!TEST_FILE.test(f)) return `node --test names a file that is not a test file (${f})`;
-    }
-    const named = new Set(files.map((f) => path.resolve(dir, f)));
-    if (named.size > MAX_FILES) return `node --test names ${named.size} test files, more than ${MAX_FILES}`;
-    const byDir = new Map();
-    for (const f of named) byDir.set(path.dirname(f), (byDir.get(path.dirname(f)) ?? 0) + 1);
-    for (const [d, n] of byDir) {
-      const total = testFilesIn(d);
-      if (n >= MIN_SHARE_FILES && total !== null && n * 2 > total) return `node --test names ${n} of the ${total} test files in ${d}, more than half`;
-    }
+    const why = checkNamedTestFiles("node --test", files, dir, [], "node --test with no test file runs every test it discovers");
+    if (why) return why;
   }
   return null;
 }

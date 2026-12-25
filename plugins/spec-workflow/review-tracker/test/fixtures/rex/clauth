@@ -1,4 +1,0 @@
-#!/bin/zsh
-# Fake clauth for test-rex.sh: logs "start <profile>" and runs the fake claude with the rest, as clauth start does.
-print -r -- "$1 $2" >> ${FAKE_CLAUTH_LOG:?}
-exec ${0:A:h}/claude "${@[3,-1]}"
