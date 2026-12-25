@@ -98,6 +98,45 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `flagged-directory-option.test.mjs` | A flagged file reached through a directory option (`pnpm -C`, `make -C`) |
 | `flagged-quoted-expansion.test.mjs` | A flagged file reached through a quoted path with a space and an expansion |
 | `flagged-workspace-parent-option.test.mjs` | A flagged file reached through a directory option that leads through the workspace root's parent |
+| `guard-instructions.test.mjs` | The rules and refused constructs in both guard texts, the report command in "Record it", every gate placeholder in the spec-ralph skill |
+| `guard-runner-refusals.test.mjs` | `tlc-check.sh`: refused directives and model words, states left on the queue, the documented example |
+| `guard-bounds-approval.test.mjs` | `guard-record.mjs`: changed constants are blocked until their token is given, older attempts as the baseline |
+| `guard-conformance-current.test.mjs` | The committed KI-69 conformance report is bound to the recorder that ships |
+| `guard-report.test.mjs` | `guard-report.mjs`: which attempts read as checked, the refusals, and that the rest of the report stays as it was |
+| `evidence-labels.test.mjs` | The title and label of each "Evidence by class" section, the bounded-models section |
+| `pin-wrong-answers.test.mjs` | `Wrong answer:` and `no twin:` lines in `parsePlan` and `pinLines`, `twin_problems` and the exit code of `contract-check.mjs`, old plans |
+| `pin-twin-bare-pin-boundary.test.mjs` | A pin written on its own line needs its own declaration |
+| `pin-twin-block-boundaries.test.mjs` | Markdown structure does not fill an empty declaration |
+| `pin-twin-borrowed-value.test.mjs` | A second declaration or a table does not fill an empty one |
+| `pin-twin-command-span.test.mjs` | `contract-check.mjs` judges the command written for the criterion, not an example beside it |
+| `pin-twin-duplicate-id.test.mjs` | Each written pin needs its own line, also when an id is reused |
+| `pin-twin-emphasis.test.mjs` | Emphasis and continuation lines together |
+| `pin-twin-explicit-command.test.mjs` | A later runner example does not replace the written check |
+| `pin-twin-inline-code-literals.test.mjs` | Inline code in a wrong answer keeps its literal text |
+| `pin-twin-kind-tag.test.mjs` | A kind tag inside a test selector does not replace the declared one |
+| `pin-twin-repeated-section.test.mjs` | Pins under repeated `## Pins` headings |
+| `pin-twin-scoping.test.mjs` | A declaration belongs to its own pin only |
+| `pin-twin-trivial-path.test.mjs` | An explicit path or a negated command is not replaced by a later example |
+| `pin-twin-value-emphasis.test.mjs` | Markdown emphasis is removed from the value |
+| `pin-twin-wrapped-code-padding.test.mjs` | Spaces inside inline code that wraps over two lines |
+| `pin-twin-wrapped-duplicate.test.mjs` | A reused id whose behaviour wraps needs its own declaration |
+| `pin-twin-wrapper-path-selection.test.mjs` | The written check decides when the cell also has paths and examples |
+| `plan-review-wrong-answers.test.mjs` | The plan review's question about every pin's wrong answer, and which prompts do not have it |
+| `cheat-list.test.mjs` | Each command of the list finds a planted case; the list in the attester's and the gate prompts |
+| `twin-refusals.test.mjs` | `runTwins` and `lane-iter`: `refused` and `unchecked` twins, `twinRunner`, `readJUnit` |
+| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run |
+| `twin-iteration.test.mjs` | A build asks for twins and judges them: prompts, outcomes, reruns, iterations without a commit |
+| `twin-compat.test.mjs` | Builds without wrong answers, builds open before the update, plans whose pins all say `no twin` |
+| `twin-attest.test.mjs` | The attester's twins section, `TWIN` lines, and every route that must not close a task |
+| `twin-reply-fences.test.mjs` | Quoted `TWIN` lines do not count as answers |
+| `twin-report.test.mjs` | `## Must-fail twins` in the report, and the gate's line for a criterion several steps deliver |
+| `twin-report-all-pins.test.mjs` | Pins of every `## Pins` section in the report and the gate |
+| `twin-report-provenance.test.mjs` | Which lane's twin counts after a hand-over or a retried merge check |
+| `twin-report-resumed-pins.test.mjs` | Pins that an older build did not store |
+| `twin-junit-invalid-characters.test.mjs` | `readJUnit` refuses characters that XML forbids |
+| `twin-junit-wellformed.test.mjs` | `readJUnit` refuses text that is not well-formed |
+| `twin-node22-entry-attribution.test.mjs` | Which test file ran a test in a Node 22 report |
+| `twin-wrapped-junit-routing.test.mjs` | `twinRunner` for package-runner commands and for commands that run no test |
 
 For the Orca companion plugin:
 

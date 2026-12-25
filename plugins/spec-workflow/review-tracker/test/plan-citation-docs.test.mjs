@@ -104,15 +104,15 @@ test("P-7.2 the five known issues, and no other row of their files, name this sp
 
 test("P-7.3 the manifests, the marketplace entry, the server and the release notes agree on the version", async () => {
   for (const dir of ["", ".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
-    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.44.0", dir || "plugin root");
+    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.45.0", dir || "plugin root");
   }
   const entry = readJson(REPO_ROOT, ".claude-plugin", "marketplace.json").plugins.find((plugin) => plugin.name === "spec-workflow");
-  assert.equal(entry.version, "0.44.0");
-  includes(entry.description, "(tracker 1.44.0)");
-  assert.equal((await tools.list_runs.run({})).server_version, "1.44.0");
+  assert.equal(entry.version, "0.45.0");
+  includes(entry.description, "(tracker 1.45.0)");
+  assert.equal((await tools.list_runs.run({})).server_version, "1.45.0");
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
-  assert.match(releases[0], /^## 0\.44\.0 .*\(review-tracker 1\.44\.0\)$/);
-  assert.match(releases[1], /^## 0\.43\.0 /);
+  assert.match(releases[0], /^## 0\.45\.0 .*\(review-tracker 1\.45\.0\)$/);
+  assert.match(releases[1], /^## 0\.44\.0 /);
 });
 
 test("P-7.4 the server gains no dependency and the tests have no package of their own", () => {
