@@ -73,10 +73,15 @@ test("P-1.1 a wrong answer and a no-twin reason are fields of the pin, not part 
     ["emphasis and lower case", "  **wrong answer:** returns 5", { wrong_answer: "returns 5" }],
     ["emphasis before the colon, in a bullet", "  * _Wrong Answer_: returns 5", { wrong_answer: "returns 5" }],
     ["emphasis around the whole line", "  **Wrong answer: returns 5**", { wrong_answer: "returns 5" }],
+    ["emphasis around the whole line, closed on the next", "  **Wrong answer: returns 5\n  for the same input**", { wrong_answer: "returns 5 for the same input" }],
+    ["emphasis inside the label", "  **Wrong** answer: returns 5", { wrong_answer: "returns 5" }],
+    ["emphasis around the value", "  Wrong answer: **returns 5**", { wrong_answer: "returns 5" }],
+    ["emphasis closed against the text", "  **Wrong answer:**returns 5", { wrong_answer: "returns 5" }],
+    ["markers that are not emphasis", "  **Wrong answer:** returns 2 * 3 for `a_b*`", { wrong_answer: "returns 2 * 3 for `a_b*`" }],
+    ["tab indentation", "\t- Wrong answer: returns 5\n\t  for the same input", { wrong_answer: "returns 5 for the same input" }],
     ["code in the text", "  Wrong answer: `5`", { wrong_answer: "`5`" }],
     ["continued", "  Wrong answer: returns 5\n  for the same input", { wrong_answer: "returns 5 for the same input" }],
     ["text on the next line only", "  Wrong answer:\n    returns 5", { wrong_answer: "returns 5" }],
-    ["after a blank line", "\n  Wrong answer: returns 5", { wrong_answer: "returns 5" }],
     ["after another nested bullet", "  - see the spec\n  - Wrong answer: returns 5", { wrong_answer: "returns 5" }],
     ["no twin", NO_TWIN, { no_twin: "absence, nothing runs" }],
     ["no twin, emphasised bullet", "  - **No twin:** absence, nothing runs", { no_twin: "absence, nothing runs" }],
@@ -107,6 +112,31 @@ test("P-1.1 a line that is not indented under the pin does not belong to it", ()
   assert.equal(parse(plan).twin_problems.length, 1);
 });
 
+test("P-1.1 a line after a blank line, or no deeper than the pin's bullet, is neither the pin's field nor its behaviour", () => {
+  const detached = [
+    ["after a blank line", `${PIN}\n\n${WRONG}`],
+    ["level with an indented pin", `  ${PIN}\n${WRONG}\n    for the same input`],
+    ["bullet beside an indented pin", `  ${PIN}\n  - Wrong answer: returns 5\n    for the same input`],
+  ];
+  for (const [label, pins] of detached) {
+    const parsed = parse(planWith(pins));
+    for (const pin of [parsed.acs[0].pins[0], pinLines(planWith(pins))[0]]) assert.deepEqual(pin, { id: "P-1.1", text: "[AC-1.E1] returns 4" }, label);
+    assert.equal(parsed.twin_problems.length, 1, label);
+    assert.match(parsed.twin_problems[0], /^P-1\.1:/, label);
+  }
+});
+
+test("P-1.1 a pin written after a wrong answer is still a pin", () => {
+  const plan = planWith(`${PIN}\n  - Wrong answer: returns 5\n- P-1.2 returns 6\n${NO_TWIN}\n  - P-1.3 returns 7\n    no twin: absence`);
+  for (const pins of [parse(plan).acs[0].pins, pinLines(plan)]) {
+    assert.deepEqual(pins, [
+      { id: "P-1.1", text: "[AC-1.E1] returns 4", wrong_answer: "returns 5" },
+      { id: "P-1.2", text: "returns 6", no_twin: "absence, nothing runs" },
+      { id: "P-1.3", text: "returns 7", no_twin: "absence" },
+    ]);
+  }
+});
+
 test("P-1.2 contract-check refuses a plan with a pin that has no usable wrong answer or reason, and names the pin", () => {
   const refused = [
     ["no line", PIN],
@@ -117,6 +147,10 @@ test("P-1.2 contract-check refuses a plan with a pin that has no usable wrong an
     ["two wrong answers", `${PIN}\n${WRONG}\n  Wrong answer: returns 6`],
     ["static assertion", `${PIN}\n${WRONG}`, { check: "[static_assertion] [new] `node --test a.test.mjs`" }],
     ["a runner with no report", `${PIN}\n${WRONG}`, { check: "[behavioral_test] [new] `go test ./...`" }],
+    ["only emphasis markers", `${PIN}\n  **Wrong answer: **`],
+    ["a wrapper with an example", `${PIN}\n${WRONG}`, { check: "[behavioral_test] [new] `./scripts/check.py` (replaces `node --test a.test.mjs`)" }],
+    ["a file, then a runner with no report", `${PIN}\n${WRONG}`, { check: "[behavioral_test] [new] `a.test.mjs`: `go test ./...`, not `node --test a.test.mjs`" }],
+    ["a repeated id with no line", `${PIN}\n${WRONG}\n- P-1.1 returns 4 for one`],
   ];
   for (const [label, pins, options] of refused) {
     const plan = planWith(`${pins}\n- P-1.2 returns 6\n${NO_TWIN}`, options);

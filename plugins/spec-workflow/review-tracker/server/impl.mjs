@@ -1002,12 +1002,14 @@ const isPinsHeading = (name) => /^pins\b/.test(name);
 const isOracleHeading = (name) => name.startsWith("reference oracles");
 function parsePins(lines) {
   const pins = [];
+  const written = [];
   const noTest = [];
   const warnings = [];
   const twins = pinTwinReader();
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
+    if (twins.continues(line)) continue;
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
@@ -1026,9 +1028,12 @@ function parsePins(lines) {
       }
       if (!im) warnings.push(`pins: "${line.trim().slice(0, 80)}" is not a pin (ids look like P-<AC number>.<n>, e.g. P-3.1); ignored`);
       else if (!text) warnings.push(`pins: ${id} states no behaviour; ignored`);
-      else if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
-      else pins.push((last = { id, n: Number(im[1]), text, ...(property ? { property } : {}) }));
-      twins.under(last);
+      const pin = im && text ? { id, n: Number(im[1]), text, ...(property ? { property } : {}) } : null;
+      twins.under(pin, line);
+      if (!pin) continue;
+      if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
+      else pins.push((last = pin));
+      written.push(pin);
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
@@ -1056,17 +1061,20 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings, marked };
+  return { pins, written, noTest, warnings, marked };
 }
 
-const checkKindOf = (cell) => ["behavioral_test", "regression_check", "static_assertion"].find((kind) => cell.includes(`[${kind}]`));
+const checkKindOf = (cell) => ["behavioral_test", "regression_check", "static_assertion"].find((kind) => textOutsideSpans(cell).includes(`[${kind}]`));
 
-const isScriptPath = (span) => /^\.{0,2}\/|\.sh$/.test(span);
-const readsAsCommandLine = (span) => /\s/.test(span) || isScriptPath(span) || twinRunner(span) !== null;
-function writtenCheck(cell) {
-  const spans = spansOf(cell).filter((span) => !isTrivial(span) && !span.startsWith("-"));
-  return spans.find(readsAsCommandLine) ?? spans[0] ?? null;
+const TEST_FILE_NAME = /^test_.*\.\w+$|(?:[._](?:test|spec)|(?:Test|Spec)s?)\.\w+$/;
+function namesOnlyAFile(span) {
+  if (/\s/.test(span) || /\.(?:ba|z)?sh$/.test(span)) return false;
+  const name = path.basename(span);
+  const isRunByPath = /^\.{0,2}\//.test(span);
+  return TEST_FILE_NAME.test(name) || (/\.\w+$/.test(name) && !isRunByPath);
 }
+const isTag = (span) => /^\[[\w-]+\]$/.test(span);
+const writtenCheck = (cell) => spansOf(cell).find((span) => !isTrivial(span) && !isTag(span) && !span.startsWith("-") && !namesOnlyAFile(span)) ?? null;
 
 function noFailingTestReason(cell, isOracle) {
   if (checkKindOf(cell) === "static_assertion") return "is a [static_assertion]";
@@ -1091,10 +1099,10 @@ function twinProblemsOf(pins, rows, oracles) {
 /** The `twin_problems` of `parsePlan`, for a caller that has neither the plan's repo nor a PATH. */
 export function planTwinProblems(text) {
   const secs = sections(text);
-  const { pins } = parsePins(sectionByPrefix(secs, isPinsHeading) ?? []);
+  const { written } = parsePins(sectionByPrefix(secs, isPinsHeading) ?? []);
   const rows = parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []);
   const oracles = parsePlanOracles(secs[ORACLE_LINES], sectionByPrefix(secs, isOracleHeading)?.[ORACLE_LINES] ?? []).entries;
-  return twinProblemsOf(pins, rows, oracles);
+  return twinProblemsOf(written, rows, oracles);
 }
 
 // "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
@@ -1521,7 +1529,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const oracleSection = sectionByPrefix(secs, isOracleHeading);
   const { entries: referenceOracles, problems: oracleProblems } = parsePlanOracles(secs[ORACLE_LINES], oracleSection?.[ORACLE_LINES] ?? []);
   problems.push(...oracleProblems);
-  const twinProblems = twinProblemsOf(parsedPins.pins, rows, referenceOracles);
+  const twinProblems = twinProblemsOf(parsedPins.written, rows, referenceOracles);
   warnings.push(...twinProblems.map((problem) => `pins: ${problem}`));
   if (oracleSection) {
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
@@ -13031,14 +13039,17 @@ export function codeSpans(line) {
 function spansOf(cell) {
   return codeSpans(cell).map((c) => c.text.trim()).filter(Boolean);
 }
+function textOutsideSpans(s) {
+  let rest = "", at = 0;
+  for (const c of codeSpans(s)) { rest += s.slice(at, c.start); at = c.end; }
+  return rest + s.slice(at);
+}
 // A line that holds nothing but non-empty code spans (optionally as a list item), separated by spaces, commas or semicolons.
 function spansOnly(line) {
   const s = stripListMarker(line);
   const spans = codeSpans(s);
   if (!spans.length || spans.some((c) => !c.text.length)) return false;
-  let rest = "", at = 0;
-  for (const c of spans) { rest += s.slice(at, c.start); at = c.end; }
-  return /^[\s,;]*$/.test(rest + s.slice(at));
+  return /^[\s,;]*$/.test(textOutsideSpans(s));
 }
 // parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
 // {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
