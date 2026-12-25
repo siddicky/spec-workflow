@@ -2374,11 +2374,12 @@ function commandNamesFile(cmd, normFile, workspace) {
   if (!cmd || !normFile) return false;
   if (commandRunsFile) return commandRunsFile(cmd, normFile, workspace);
   const startsInOtherRepo = workspace && path.posix.relative(workspace.folder, workspace.repo).split("/")[0] === "..";
-  if (startsInOtherRepo && !/SPEC_RALPH_WS|(?<!\.)\.\.(?![\w.])/.test(cmd)) return false;
+  const unquoted = workspace ? [cmd.replace(/\\\n?|["']/g, "")] : [];
+  if (startsInOtherRepo && ![cmd, ...unquoted].some((text) => /SPEC_RALPH_WS|(?<!\.)\.\.(?![\w.])/.test(text))) return false;
   const pieces = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
   const beforeSelectors = (piece) => Array.from(piece.matchAll(/:(?=:|\d+(?::\d+)?$)/g), ({ index }) => piece.slice(0, index));
   const wanted = pieces(path.posix.basename(normFile));
-  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " "), ...unquoted].some((reading) => {
     const named = pieces(reading);
     return named.some((_, start) => wanted.every((wantedPiece, i) => {
       const piece = named[start + i] ?? "";

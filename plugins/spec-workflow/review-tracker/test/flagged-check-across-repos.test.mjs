@@ -267,6 +267,52 @@ test("P-6.6 a folder that holds the flagged file counts however the command pass
   ], FROM_API);
 });
 
+test("P-6.6 a directory option with its value attached counts when it leads to the flagged file", () => {
+  assertRuns(true, [
+    "pnpm -C./../web exec vitest run test/t.test.mjs",
+    'pnpm -C"./../web" exec vitest run test/t.test.mjs',
+    "make -C./../web test TEST_FILE=test/t.test.mjs",
+    "cd .. && make -Cweb test TEST_FILE=test/t.test.mjs",
+  ], FROM_API);
+});
+
+test("P-6.6 a quoted path with a space and an expansion in it counts", () => {
+  assertRuns(true, [
+    'F=test/t.test.mjs; node "../clients/site checkout/$F"',
+    'F=test/t.test.mjs; node "$SPEC_RALPH_WS/clients/site checkout/$F"',
+    'F=test/t.test.mjs; node "${SPEC_RALPH_WS}/clients/site checkout/$F"',
+    'pnpm -C "../clients/site checkout/$PKG" exec vitest run test/t.test.mjs',
+    "TEST_FILE=test/t.test.mjs bash -c 'make -C \"../clients/site checkout\" test'",
+  ], { folder: "api", repo: "clients/site checkout" });
+});
+
+test("P-6.6 a parent folder spelled with quotes, a backslash or a line continuation leaves the repo", () => {
+  assertRuns(true, [
+    String.raw`node .\./web/test/t.test.mjs`,
+    "cd .'.'/web && node test/t.test.mjs",
+    "node .\\\n./web/test/t.test.mjs",
+  ], FROM_API);
+});
+
+test("P-6.6 a word that is not worked out counts once the shell has left its repo", () => {
+  assertRuns(true, [
+    "cd .. && pnpm -C $D exec vitest run test/t.test.mjs",
+    'RUN="pnpm -C web exec vitest run"; cd .. && $RUN test/t.test.mjs',
+    "TEST_FILE=test/t.test.mjs bash -c 'make -C./../web test'",
+    "pnpm -C ../web/src exec vitest run ../test/t.test.mjs",
+  ], FROM_API);
+});
+
+test("P-6.6 options and paths worked out to other places do not count", () => {
+  assertRuns(false, [
+    "cd .. && grep -q x web/routes.txt && node --test api/test/t.test.mjs",
+    'grep -q x "$SPEC_RALPH_WS/web/routes.txt" >/dev/null 2>&1 && node --test test/t.test.mjs',
+    'test -f "../clients/my lib/routes.txt" && node test/t.test.mjs',
+    "pnpm -C ../lib build && node test/t.test.mjs",
+    "node ../api/test/t.test.mjs:12",
+  ], FROM_API);
+});
+
 test("P-6.6 a command that starts in the flag's repo or in the workspace root is followed from there", () => {
   assertRuns(true, ["node test/t.test.mjs", "cd ../api && node ../web/test/t.test.mjs"], { folder: "web", repo: "web" });
   assertRuns(false, ["cd ../api && node test/t.test.mjs"], { folder: "web", repo: "web" });
