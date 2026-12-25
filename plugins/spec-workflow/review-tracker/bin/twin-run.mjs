@@ -288,17 +288,20 @@ function runProblem(run) {
 
 function tally(tests) {
   const byName = new Map();
-  for (const { name, result, file_failure } of tests) {
-    const counts = byName.get(name) ?? { passed: 0, failed: 0, skipped: 0, error: 0, fileFailures: 0, total: 0 };
+  for (const { name, result, file_failure, unclear_suite } of tests) {
+    const counts = byName.get(name) ?? { passed: 0, failed: 0, skipped: 0, error: 0, fileFailures: 0, unclearSuites: 0, total: 0 };
     counts[result]++;
     counts.fileFailures += file_failure ? 1 : 0;
+    counts.unclearSuites += unclear_suite ? 1 : 0;
     counts.total++;
     byName.set(name, counts);
   }
   return byName;
 }
 const ranATest = (tests) => tests.some(({ result, file_failure }) => (result === "passed" || result === "failed") && !file_failure);
-const countsAsPassed = (control, patched) => Boolean(control) && control.passed === control.total && control.total >= patched.total && !patched.fileFailures;
+const countsAsPassed = (control, patched) => Boolean(control) && control.passed === control.total && control.total >= patched.total
+  && !patched.fileFailures && !control.unclearSuites && !patched.unclearSuites;
+const countsAsFailed = (control, patched) => Boolean(control) && control.failed >= patched.failed && !control.unclearSuites && !patched.unclearSuites;
 
 function judgePatched(control, patched) {
   const before = tally(control.tests);
@@ -309,7 +312,7 @@ function judgePatched(control, patched) {
   }
   const newlyFailed = failed.filter(([name, counts]) => countsAsPassed(before.get(name), counts));
   if (newlyFailed.length) return { outcome: "rejected", newlyFailed };
-  if (failed.length && failed.every(([name, counts]) => (before.get(name)?.failed ?? 0) >= counts.failed))
+  if (failed.length && failed.every(([name, counts]) => countsAsFailed(before.get(name), counts)))
     return { outcome: "accepted", reason: "every test that fails with the wrong answer also fails without it" };
   const why = failed.length ? `the failed test is new, skipped or unclear in the control run: ${failed[0][0]}`
     : patched.tests.some(({ result }) => result === "error") ? "no assertion failed, a test ended in an error: the wrong answer must make an assertion fail"

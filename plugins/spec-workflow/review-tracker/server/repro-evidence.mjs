@@ -93,12 +93,15 @@ function resultOf({ type, data }) {
 export default async function* (source) {
   if (!owner) { for await (const _ of source); return; }
   let fileFailures = 0;
+  const started = [];
   for await (const event of marked(source)) {
-    if (event.type !== "test:pass" && event.type !== "test:fail") continue;
-    const { file = "", line = 0, column = 0, name: title, details } = event.data;
+    if (!["test:start", "test:pass", "test:fail"].includes(event.type)) continue;
+    const { file = "", entryFile = file, line = 0, column = 0, name: title, nesting, details } = event.data;
+    const place = { file, line, column, title };
+    if (event.type === "test:start") { started.splice(nesting, Infinity, place); continue; }
     if (details?.type === "file") { if (event.type === "test:fail") fileFailures++; continue; }
-    if (details?.type === "suite") continue;
-    yield JSON.stringify({ file, line, column, title, result: resultOf(event) }) + "\\n";
+    const suites = JSON.stringify(started[nesting]) === JSON.stringify(place) ? started.slice(0, nesting) : null;
+    yield JSON.stringify({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event) }) + "\\n";
   }
   yield JSON.stringify({ end: true, file_failures: fileFailures }) + "\\n";
 }
@@ -164,11 +167,18 @@ export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = fa
     { path: preload, source: NODE_PRELOAD_SOURCE },
   ] };
 }
+const placeOf = ({ file, line, column }) => `${file}:${line}:${column}`;
+function testLineName({ entry_file, suites, title, ...test }) {
+  const from = entry_file === test.file ? [] : [entry_file];
+  return `${placeOf(test)} ${[...from, ...(suites ?? []).map((suite) => `${suite.title} (${placeOf(suite)})`), title].join(" > ")}`;
+}
 /**
- * The tests of a `testLines` report, named by file, line, column and title. `error` is a failure that is no failing test body
+ * The tests of a `testLines` report, named by file, line, column, the path of the suites and tests around them, and title. The path
+ * starts with the test file when another file registered the test. `unclear_suite`: the report does not say which suite the test is
+ * in, because the suites are unknown or one of them occurs more than once. `error` is a failure that is no failing test body
  * (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a module. Null when
  * the report is missing or was cut off before its closing line.
- * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error"}[], file_failures: number} | null}
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true}[], file_failures: number} | null}
  */
 export function readTestLines(text) {
   const lines = String(text ?? "").split("\n");
@@ -177,7 +187,12 @@ export function readTestLines(text) {
     const entries = lines.map((line) => JSON.parse(line));
     const end = entries.pop();
     if (end?.end !== true) return null;
-    const tests = entries.map(({ file, line, column, title, result }) => ({ name: `${file}:${line}:${column} ${title}`, result }));
+    const timesReported = new Map();
+    for (const entry of entries) timesReported.set(testLineName(entry), (timesReported.get(testLineName(entry)) ?? 0) + 1);
+    const isUnclear = ({ entry_file, suites }) => !suites
+      || suites.some((suite, depth) => timesReported.get(testLineName({ ...suite, entry_file, suites: suites.slice(0, depth) })) !== 1);
+    const tests = entries.filter(({ result }) => result !== "suite")
+      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(isUnclear(entry) ? { unclear_suite: true } : {}) }));
     return { tests, file_failures: end.file_failures };
   } catch {
     return null;
