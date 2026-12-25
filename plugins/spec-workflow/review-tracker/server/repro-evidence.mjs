@@ -31,7 +31,79 @@ export const evidenceDigest = (bytes) => createHash("sha256").update(bytes).dige
 //     the command that has none, and the default (spec, stdout) only when no reporter or destination is given anywhere.
 //     A reporter Node cannot see from here (one set inside a wrapper script) can still make Node refuse the run; the run,
 //     with no report, is then never credited.
-const NODE_REPORTER_SOURCE = (lock) => `import fs from "node:fs";
+const TAP_OUTPUT = `export default async function* (source) {
+  if (!owner) { for await (const _ of source); return; }
+  yield* tap(marked(source));
+}
+`;
+/**
+ * Whether the failure of a test says that code did not load (a syntax error, a missing import), so no assertion judged a value.
+ * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself.
+ * An assertion's own message is not searched for load phrases; an error it quotes on a line of its own is.
+ * @param {{type?: string, code?: string, message?: string, text?: string}} failure `text`: what the runner printed for the failure
+ */
+export function isLoadFailure({ type = "", code = "", message = "", text = "" }) {
+  const loadCodes = new Set(["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+    "ERR_INVALID_PACKAGE_CONFIG", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_MODULE_SPECIFIER", "ERR_UNSUPPORTED_DIR_IMPORT",
+    "ERR_UNSUPPORTED_ESM_URL_SCHEME", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "ERR_UNKNOWN_BUILTIN_MODULE", "ERR_UNKNOWN_FILE_EXTENSION",
+    "ERR_UNKNOWN_MODULE_FORMAT", "ERR_IMPORT_ATTRIBUTE_MISSING", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+    "ERR_REQUIRE_ESM", "ERR_REQUIRE_ASYNC_MODULE", "ERR_REQUIRE_CYCLE_MODULE", "ERR_INVALID_TYPESCRIPT_SYNTAX", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+    "ERR_DLOPEN_FAILED"]);
+  const loadType = /(?:^|[.\\])(?:SyntaxError|IndentationError|TabError|ParseError|CompileError|ImportError|ModuleNotFoundError)$/;
+  const loadPhrase = new RegExp(["Cannot find (?:module|package)\\b", "Failed to resolve (?:import|entry)\\b", "Could not resolve [\"']", "Failed to load url\\b",
+    "Failed to parse source\\b", "Transform failed\\b", "Parse failure\\b", "\\[PARSE_ERROR\\]", "Failed to fetch dynamically imported module",
+    "error loading dynamically imported module", "Importing a module script failed", "does not provide an export named", "is not exported by [\"']",
+    "Unknown file extension", "is not defined by \"exports\"", "Missing \"[^\"]*\" specifier in", "No module named\\b", "cannot import name\\b",
+    "(?:Class|Interface|Trait|Enum) \"[^\"]*\" not found", "Failed opening required", "syntax error, unexpected"].join("|"));
+  const isAssertion = (name) => /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
+  const errorHead = /^(?:E\s+|Caused by: )?([\w.\\$]*(?:Error|Exception))(?: \[(\w+)\])?(?::|\s*$)/;
+  if (loadType.test(type) || loadCodes.has(code)) return true;
+  let asserting = isAssertion(type) || /^assert\s/.test(message);
+  for (const line of [message, text].join("\n").split(/\r?\n/)) {
+    const [, name, shownCode] = errorHead.exec(line) ?? [];
+    if (name) {
+      if (loadType.test(name) || loadCodes.has(shownCode)) return true;
+      asserting = isAssertion(name);
+    }
+    if (!asserting && (loadPhrase.test(line) || loadCodes.has(/\bcode: ["'](\w+)["']/.exec(line)?.[1]))) return true;
+  }
+  return false;
+}
+const TEST_LINES_OUTPUT = `${isLoadFailure}
+function isLoadError(thrown) {
+  const errors = new Set([thrown]);
+  for (const error of errors) {
+    if (!(error instanceof Error)) {
+      if (isLoadFailure({ message: typeof error === "string" ? error : String(Object(error).message ?? "") })) return true;
+      continue;
+    }
+    if (isLoadFailure({ type: String(error.name), code: String(error.code), message: String(error.message) })) return true;
+    if (error.cause !== undefined) errors.add(error.cause);
+    if (error.actual instanceof Error) errors.add(error.actual);
+    if (Array.isArray(error.errors)) for (const each of error.errors) errors.add(each);
+  }
+  return false;
+}
+function resultOf({ type, data }) {
+  if (data.skip !== undefined || data.todo !== undefined) return "skipped";
+  if (type === "test:pass") return "passed";
+  const error = data.details?.error;
+  return error?.failureType === "testCodeFailure" && !isLoadError(error.cause) ? "failed" : "error";
+}
+export default async function* (source) {
+  if (!owner) { for await (const _ of source); return; }
+  let fileFailures = 0;
+  for await (const event of marked(source)) {
+    if (event.type !== "test:pass" && event.type !== "test:fail") continue;
+    const { file = "", line = 0, column = 0, name: title, details } = event.data;
+    if (details?.type === "file") { if (event.type === "test:fail") fileFailures++; continue; }
+    if (details?.type === "suite") continue;
+    yield JSON.stringify({ file, line, column, title, result: resultOf(event) }) + "\\n";
+  }
+  yield JSON.stringify({ end: true, file_failures: fileFailures }) + "\\n";
+}
+`;
+const NODE_REPORTER_SOURCE = (lock, output) => `import fs from "node:fs";
 import { tap } from "node:test/reporters";
 const args = [...process.execArgv, ...String(process.env.NODE_OPTIONS ?? "").split(/\\s+/)];
 const runner = args.includes("--test");
@@ -48,11 +120,7 @@ async function* marked(source) {
     else yield event;
   }
 }
-export default async function* (source) {
-  if (!owner) { for await (const _ of source); return; }
-  yield* tap(marked(source));
-}
-`;
+${output}`;
 const NODE_PRELOAD_SOURCE = `const restore = process.env.SR_NODE_REPORT_RESTORE;
 if (restore !== undefined && (process.execArgv.includes("--test") || process.env.NODE_TEST_CONTEXT !== undefined)) {
   if (restore === "") delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = restore.slice(1);
@@ -82,18 +150,38 @@ export function reporterBlock(own, inherited, cmd) {
 // The files and NODE_OPTIONS flags that ask Node for the report in directory `dir` (absolute, private to this run). `url` turns
 // a path into a file URL and `join` joins paths, both for the system the command runs on. `inherited` is the NODE_OPTIONS the
 // command will inherit (undefined when unset). -> { report, files: [{ path, source }], own, flags }; `flags` is the whole
-// value to append to `inherited`, `own` only the preload and this report's reporter pair.
-export function nodeReportFlags(dir, cmd, url, join, inherited) {
-  const report = join(dir, "report.tap");
+// value to append to `inherited`, `own` only the preload and this report's reporter pair. With `testLines` the report is one
+// JSON line per test instead of TAP, and a closing line (read it with readTestLines).
+export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = false } = {}) {
+  const report = join(dir, testLines ? "tests.jsonl" : "report.tap");
   const reporter = join(dir, "reporter.mjs");
   const preload = join(dir, "preload.mjs");
   const q = (v) => JSON.stringify(v); // NODE_OPTIONS reads a double-quoted value as one argument
   const own = [`--import ${q(url(preload))}`, `--test-reporter=${q(url(reporter))}`, `--test-reporter-destination=${q(report)}`];
   const flags = reporterBlock(own, reporterFlags(inherited), reporterFlags(cmd));
   return { report, own, flags: flags.join(" "), files: [
-    { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner")) },
+    { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner"), testLines ? TEST_LINES_OUTPUT : TAP_OUTPUT) },
     { path: preload, source: NODE_PRELOAD_SOURCE },
   ] };
+}
+/**
+ * The tests of a `testLines` report, named by file, line, column and title. `error` is a failure that is no failing test body
+ * (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a module. Null when
+ * the report is missing or was cut off before its closing line.
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error"}[], file_failures: number} | null}
+ */
+export function readTestLines(text) {
+  const lines = String(text ?? "").split("\n");
+  if (lines.pop() !== "") return null;
+  try {
+    const entries = lines.map((line) => JSON.parse(line));
+    const end = entries.pop();
+    if (end?.end !== true) return null;
+    const tests = entries.map(({ file, line, column, title, result }) => ({ name: `${file}:${line}:${column} ${title}`, result }));
+    return { tests, file_failures: end.file_failures };
+  } catch {
+    return null;
+  }
 }
 const shQuote = (v) => "'" + String(v).replaceAll("'", "'\\''") + "'";
 // A POSIX sh script that runs `cmd` as `sh -c cmd` would, inside a container, with the report requested into `dir` (a fresh
