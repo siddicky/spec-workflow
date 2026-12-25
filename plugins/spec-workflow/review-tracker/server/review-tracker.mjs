@@ -1412,8 +1412,13 @@ function planCitations(evidence, planPath) {
   }));
 }
 
-function citesPlanLine(evidence, planPath, lineCount) {
-  return planCitations(evidence, planPath).some(([[first]]) => first >= 1 && first <= lineCount);
+function citedPlanLines(evidence, planPath, planText) {
+  const lines = planLines(planText);
+  return planCitations(evidence, planPath).flat().flatMap(([a, b]) => lines.slice(Math.max(Math.min(a, b), 1) - 1, Math.max(a, b)));
+}
+
+function citesPlanLine(evidence, planPath, planText) {
+  return citedPlanLines(evidence, planPath, planText).length > 0;
 }
 
 function countPlanLines(text) {
@@ -1422,9 +1427,8 @@ function countPlanLines(text) {
   return counts;
 }
 
-function citedPlanLines(evidence, planPath, planText) {
-  const lines = planLines(planText).map((l) => l.trimEnd());
-  const cited = new Set(planCitations(evidence, planPath).flat().flatMap(([a, b]) => lines.slice(Math.max(Math.min(a, b), 1) - 1, Math.max(a, b))));
+function citedLineCounts(evidence, planPath, planText) {
+  const cited = new Set(citedPlanLines(evidence, planPath, planText).map((l) => l.trimEnd()));
   const counts = countPlanLines(planText);
   return [...cited].filter(Boolean).map((text) => ({ text, count: counts.get(text) }));
 }
@@ -2742,8 +2746,9 @@ function mergeRecordedChecks(state, id) {
 
 function renderAuxPrompt(state, kind, findings, planFile) {
   const out = [];
-  const target = state.gate_for ? `the merged head ${gatedSnapshot(state) ?? "(not recorded)"} of build ${state.gate_for}` :
-    state.artifact_path ? `${state.artifact_path}${gatedSnapshot(state) ? ` (revision ${gatedSnapshot(state)})` : ""}` : gatedSnapshot(state) ? `revision ${gatedSnapshot(state)}` : "the reviewed artifact";
+  const revision = planFile && isDeployedPlanReview(state) ? planFile.sha256 : gatedSnapshot(state);
+  const target = state.gate_for ? `the merged head ${revision ?? "(not recorded)"} of build ${state.gate_for}` :
+    state.artifact_path ? `${state.artifact_path}${revision ? ` (revision ${revision})` : ""}` : revision ? `revision ${revision}` : "the reviewed artifact";
   out.push(kind === "attest"
     ? `# Cross-examination (cycle ${state.cycle})\n\nCheck each finding below against ${target}. Read or run what you need; do not trust the description.`
     : `# Proposed fix (cycle ${state.cycle})\n\nWrite a fix for each ADOPTED finding below, against ${target}. Another lane attests it later.`);
@@ -2799,6 +2804,9 @@ function assignAuxTask(state, laneName, lane, params, kind) {
         throw new ToolError(`${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
     }
   }
+  const planFile = kind === "attest" && state.runtime ? readPlanFile(state) : null;
+  if (kind === "attest" && isDeployedPlanReview(state) && state.artifact_path && !planFile)
+    throw new ToolError(`the plan file ${state.artifact_path} cannot be read, so an attest task cannot name the plan revision it is about: restore the file, or record the plan's new path with gate_status (snapshot + artifact_path), then assign the task again`);
   // Each aux task has its own id: a lane can run several at once (one per batch of findings),
   // and recording one never touches another. No slot, so no force needed to assign the next.
   const attempt =
@@ -2807,7 +2815,6 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   fs.mkdirSync(dir, { recursive: true });
   // no prompt_file: render the default prompt (findings + output contract) into the cycle dir
   const rendered = params.prompt_file === undefined;
-  const planFile = kind === "attest" && state.runtime ? readPlanFile(state) : null;
   let promptFile;
   if (rendered) {
     promptFile = path.join(dir, `${kind}-${laneSlug(laneName)}-${crypto.randomUUID()}.prompt.md`);
@@ -3058,13 +3065,10 @@ function latestAttestTask(state, laneName, findingId) {
     .at(-1);
 }
 
-function requireVerdictOnGatedPlan(state, laneName, f, att, recordedTask) {
-  if (!recordedTask && att.snapshot === undefined)
-    throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
-  const answered = (recordedTask ?? latestAttestTask(state, laneName, f.id))?.snapshot;
+function requireAnswerOnGatedPlan(state, f, task) {
   const gated = gatedSnapshot(state);
-  if (answered && answered !== gated)
-    throw new ToolError(`${f.id}: this answer was written about plan revision ${answered.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
+  if (task?.snapshot && task.snapshot !== gated)
+    throw new ToolError(`${f.id}: this answer was written about plan revision ${task.snapshot.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
 }
 
 function requireReceiptEvidence(state, f, att) {
@@ -3117,12 +3121,18 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
   const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
     Orb.runtimeAssertion(att.evidence) === undefined;
   const lineCount = plan ? planLines(plan.text).length : 0;
-  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, state.artifact_path, lineCount);
+  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, state.artifact_path, plan.text);
+  const citesReceipt = /\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? "");
   const planCitation = takesPlanLine && citesLine;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
-    if (takesPlanLine && !citesLine && !/\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? ""))
+    if (takesPlanLine && recordedTask && (!citesReceipt || planCitations(att.evidence, state.artifact_path).length)) requireAnswerOnGatedPlan(state, f, recordedTask);
+    if (takesPlanLine && !citesLine && !citesReceipt)
       throw new ToolError(`${f.id}: ${att.stance} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
-    if (planCitation) requireVerdictOnGatedPlan(state, laneName, f, att, recordedTask);
+    if (planCitation && !recordedTask) {
+      if (att.snapshot === undefined)
+        throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
+      requireAnswerOnGatedPlan(state, f, latestAttestTask(state, laneName, f.id));
+    }
     if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
     if (rejectsPinnedFix && !citesLine)
       throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
@@ -3146,7 +3156,7 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
     evidence: att.evidence ?? null,
     ...(readGrade ? { grade: "read" } : {}),
     ...(planCitation ? { plan_citation: true } : {}),
-    ...(planCitation && att.stance === "FIXED" ? { plan_lines: citedPlanLines(att.evidence, state.artifact_path, plan.text) } : {}),
+    ...(planCitation && att.stance === "FIXED" ? { plan_lines: citedLineCounts(att.evidence, state.artifact_path, plan.text) } : {}),
     snapshot: att.snapshot ?? gatedSnapshot(state),
     cycle: state.cycle,
     ts: nowIso(),

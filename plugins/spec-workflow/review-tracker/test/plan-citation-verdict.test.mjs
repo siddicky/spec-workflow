@@ -59,6 +59,18 @@ test("P-1.1 attest records the three verdicts from a plan line on a finding with
   assert.equal(deployments(), before);
 });
 
+test("P-1.1 a citation counts when one entry of its list names a line of the plan", async () => {
+  const { run_id } = await R.startReview("p11-lists");
+  for (const [stance, evidence] of [["FIXED", "plan:0,3"], ["PARTIAL", `plan:${N + 1},3`], ["NOT-FIXED", `plan:${N + 1}-${N + 3},3`]]) {
+    const [byAttest, byRecord] = await R.receiptFindings(run_id, 2);
+    await R.attest(run_id, byAttest, stance, evidence, { snapshot: GATED });
+    const { applied, rejected } = await R.recordAttestOutput(run_id, [[byRecord, stance, evidence]]);
+    assert.deepEqual([applied, rejected], [[`${byRecord}:${stance}`], []]);
+    for (const id of [byAttest, byRecord])
+      assert.deepEqual((await R.attestationsOf(run_id, id)).map((a) => [a.stance, a.evidence, a.plan_citation]), [[stance, evidence, true]]);
+  }
+});
+
 test("P-1.2 record_result applies the three verdicts, and rejects an answer about another plan revision", async () => {
   const { run_id, plan } = await R.startReview("p12");
   const verdictsOn = (ids) => [
@@ -98,6 +110,50 @@ test("P-1.2 record_result applies the three verdicts, and rejects an answer abou
   const fresh = await R.recordAttestOutput(run_id, verdictsOn(second));
   assert.deepEqual([fresh.applied, fresh.rejected], [allApplied(second), []]);
 });
+
+test("P-1.2 the generated attest prompt names the plan revision that its answer is judged on", async () => {
+  const { run_id, plan } = await R.startReview("p12-prompt");
+  const [id] = await R.receiptFindings(run_id, 1);
+  const promptOf = (task) => fs.readFileSync(task.prompt_file, "utf8");
+  assert.ok(promptOf(await R.assignAttest(run_id, [id])).includes(`${plan} (revision ${GATED})`));
+
+  const edited = reviewPlan({ body: "GET / answers with an empty response." });
+  write(plan, edited);
+  const task = await R.assignAttest(run_id, [id]);
+  assert.ok(promptOf(task).includes(`${plan} (revision ${sha256(edited)})`), promptOf(task));
+  assert.ok(!promptOf(task).includes(GATED), promptOf(task));
+  await R.recordRevision(run_id, plan, edited);
+  const { applied, rejected } = await R.recordAttest(run_id, task, [[id, "FIXED", "plan:3 now names the body"]]);
+  assert.deepEqual([applied, rejected], [[`${id}:FIXED`], []]);
+});
+
+test("P-1.2 no attest task is assigned while the plan file cannot be read", async () => {
+  const { run_id, plan } = await R.startReview("p12-missing");
+  const [id] = await R.receiptFindings(run_id, 1);
+  fs.renameSync(plan, `${plan}.previous`);
+  for (const params of [{}, { prompt_file: R.writePrompt() }]) {
+    const message = await refused(R.assignAttest(run_id, [id], params));
+    assert.ok(message.includes(plan), message);
+  }
+  fs.renameSync(`${plan}.previous`, plan);
+  assert.deepEqual((await R.recordAttestOutput(run_id, [[id, "FIXED", "plan:3 now names the body"]])).applied, [`${id}:FIXED`]);
+});
+
+for (const [change, planName, text, cite] of [
+  ["deletes the cited line", PLAN_NAME, reviewPlan(), () => `plan:${M}`],
+  ["moves the plan", "renamed.plan.md", CITED_EDIT, (plan) => `${plan}:3`],
+]) {
+  test(`P-1.2 record_result names both revisions when the new one ${change}`, async () => {
+    const { run_id, plan } = await R.startReview(`p12-${planName === PLAN_NAME ? "deleted" : "moved"}`, { text: NOTED });
+    const ids = await R.receiptFindings(run_id, 3);
+    const task = await R.assignAttest(run_id, ids);
+    await R.recordRevision(run_id, path.join(path.dirname(plan), planName), text);
+    const { applied, rejected } = await R.recordAttest(run_id, task, STANCES.map((stance, i) => [ids[i], stance, `${cite(plan)} describes the response`]));
+    assert.deepEqual([applied, rejected], [[], ids.map((id) =>
+      `${id}: this answer was written about plan revision ${short(NOTED)}, and the gated revision is now ${short(text)}: assign a new attest task`)]);
+    for (const id of ids) await assertNoVerdict(run_id, id);
+  });
+}
 
 test("P-1.2 the answer to a task from before the update, which names no revision, is recorded", async () => {
   const { run_id } = await R.startReview("p12-legacy");
