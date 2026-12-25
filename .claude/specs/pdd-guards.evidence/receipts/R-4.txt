@@ -1,0 +1,6 @@
+R-4 on e24572d6c2a5f7b5dfda742b4a40c0c37270b17b, 2026-12-25
+One passing and one failing test per runner, run with the flags twinRunner adds; the report was read with readJUnit.
+
+pytest (uvx, latest)            --junitxml=<file>                                                    test_gives_four passed, test_gives_five failed
+encore test (1.58.4, Vitest 4.1.12)  --reporter=default --reporter=junit --outputFile.junit=<file>   gives 4 passed, gives 5 failed
+PHPUnit, Pest, php artisan test      not seen: no vendor/bin/phpunit or vendor/bin/pest is installed under ~/Projects (known issue KI-72)
