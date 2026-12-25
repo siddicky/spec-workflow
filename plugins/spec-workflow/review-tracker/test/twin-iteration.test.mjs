@@ -924,6 +924,14 @@ test("P-3.3 a JUnit test that passed in the same suite rejects the twin, and is 
   assert.match(rows[0].failed_tests[0], /outer.*shared.*Currency \| gives 4$/);
 });
 
+test("P-3.3 only a root suite without attributes is left out of a JUnit name", () => {
+  const T_CASE = '<testcase name="t"/>';
+  assert.deepEqual(readJUnit(suite("", suite('name="a"', T_CASE))), [{ name: '{"name":"a"} > t', result: "passed" }]);
+  assert.deepEqual(readJUnit(suite("", suite("", T_CASE))), [{ name: "{} > t", result: "passed" }]);
+  const repeated = { name: "{} > t", result: "passed", unclear_suite: true };
+  assert.deepEqual(readJUnit(report(suite("", T_CASE), suite("", T_CASE))), [repeated, repeated]);
+});
+
 test("P-3.3 JUnit cases that a report puts in different places have different names", () => {
   const T_CASE = '<testcase name="t"/>';
   const places = {

@@ -231,6 +231,8 @@ function suitesAround(element) {
 }
 const pathOfSuites = (suites) => suites.map((suite) => `${JSON.stringify(attributesOf(suite, ["name", "file", "package"]))} > `).join("");
 
+const isRootWithoutAttributes = (suite) => suite === suite.ownerDocument.documentElement && !["name", "file", "package"].some((key) => suite.hasAttribute(key));
+
 function testcaseName(testcase) {
   const attributes = attributesOf(testcase, ["file", "classname", "name"]);
   const values = Object.values(attributes);
@@ -244,6 +246,7 @@ function testcaseName(testcase) {
  * `name`: the `testsuite` elements around the testcase, outermost first, each as JSON of its name, file and package, then the
  * testcase's own file, class and name; as JSON too when these could be read in more than one way. `unclear_suite`: a suite
  * around the testcase stands more than once in the report, so the name does not say which one the test is in.
+ * A root `testsuite` without name, file and package is left out of `name`: every test of the report is inside it.
  * `error`: the testcase has an `error`, or its `failure` is code that did not load. `file_failure`: the entry is no test but
  * a test file that did not load. `unidentified`: the testcase has no name.
  * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true}[] | null}
@@ -269,7 +272,7 @@ export function readJUnit(xml) {
     const suites = suitesAround(testcase);
     const isUnclear = suites.some((_, depth) => timesReported.get(pathOfSuites(suites.slice(0, depth + 1))) !== 1);
     return {
-      name: pathOfSuites(suites) + testcaseName(testcase),
+      name: pathOfSuites(suites.filter((suite) => !isRootWithoutAttributes(suite))) + testcaseName(testcase),
       ...testcaseResult(testcase),
       ...(isUnclear ? { unclear_suite: true } : {}),
       ...(hasName(testcase) ? {} : { unidentified: true }),
