@@ -11,6 +11,7 @@ after(env.cleanup);
 const GUARD_SKILL = path.join(PLUGIN_ROOT, "skills", "spec-guard");
 const TLC_CHECK = path.join(GUARD_SKILL, "scripts", "tlc-check.sh");
 const RECORDED = path.join(TRACKER_ROOT, "test", "fixtures", "tlc", "recorded");
+const COMMITTED_SPECS = path.resolve(PLUGIN_ROOT, "..", "..", ".claude", "specs");
 const EXIT_CLEAN = 0;
 const EXIT_INVARIANT_VIOLATED = 12;
 
@@ -45,13 +46,13 @@ const EXAMPLE_RUNS = {
 };
 
 let runs = 0;
-function runGuard({ model = {}, checker = {} } = {}) {
+function runGuard({ model = {}, checker = {}, base = MODEL } = {}) {
   const root = path.join(env.root, `run-${++runs}`);
   const modelDir = path.join(root, "model");
   const checkerDir = path.join(root, "checker");
   const started = path.join(checkerDir, "started.log");
   fs.mkdirSync(checkerDir, { recursive: true });
-  for (const [name, text] of Object.entries({ ...MODEL, ...model })) {
+  for (const [name, text] of Object.entries({ ...base, ...model })) {
     fs.mkdirSync(path.dirname(path.join(modelDir, name)), { recursive: true });
     fs.writeFileSync(path.join(modelDir, name), text);
   }
@@ -64,6 +65,7 @@ function runGuard({ model = {}, checker = {} } = {}) {
     fakeTlc,
     `while [ "$1" != -config ]; do shift; done
 echo "$2" >> "${started}"
+cp "$2" "${checkerDir}/$2.seen"
 cat "${checkerDir}/$2.out"
 exit "$(cat "${checkerDir}/$2.exit")"
 `,
@@ -75,6 +77,7 @@ exit "$(cat "${checkerDir}/$2.exit")"
   return {
     status: r.status,
     stdout: r.stdout,
+    configSeenByChecker: (name) => fs.readFileSync(path.join(checkerDir, `${name}.seen`), "utf8"),
     outcome: r.stdout.trimEnd().split("\n").at(-1),
     checkerRuns: fs.existsSync(started) ? fs.readFileSync(started, "utf8").trim().split("\n") : [],
   };
@@ -117,6 +120,8 @@ describe("directives that narrow the search", () => {
     ["after a block comment that ends on its line", (d) => appended(`(* bounds\n   more *) ${d}`)],
     ["on the line of another directive", (d) => inBothConfigs((cfg) => cfg.replace("SPECIFICATION Spec", `SPECIFICATION Spec ${d}`))],
     ["with its value on the next line", (d) => appended(d.replace(" ", "\n  "))],
+    ["glued to the closing brace of a set", (d) => appended(`CONSTANT Allowed = {TRUE, FALSE}${d}`)],
+    ["glued to the closing quote of a string", (d) => appended(`CONSTANT Label = "a b"${d}`)],
   ];
   for (const [name, directive] of REFUSED) {
     for (const [place, model] of PLACES) {
@@ -135,7 +140,6 @@ describe("directives that narrow the search", () => {
     ["a nested comment that holds a line-comment mark", "(* outer (* inner *) \\* notes *) CONSTRAINT Small"],
     ["a nested comment that holds a quote", '(* outer (* inner *) note "bounds *) CONSTRAINT Small'],
     ["a nested comment over several lines", "(* outer\n(* inner\n*) more\n*) CONSTRAINT Small"],
-    ["a comment that holds a NUL", "(* bounds \0 *) CONSTRAINT Small"],
   ];
   for (const [place, text] of LIVE_AFTER_COMMENT) {
     test(`P-10.1 a CONSTRAINT after ${place} is refused`, () => {
@@ -165,6 +169,42 @@ describe("directives that narrow the search", () => {
     });
   }
 
+  test("P-10.1 a PROPERTY glued to the closing brace of a set keeps the temporal refusal", () => {
+    const model = appended("CONSTANT Allowed = {TRUE, FALSE}PROPERTY Live");
+    assertRefusedBeforeChecker(runGuard({ model }), "Normal.cfg names a temporal PROPERTY");
+  });
+
+  test("P-10.1 a directive that TLC splits from WF_ is refused by name", () => {
+    assertRefusedBeforeChecker(runGuard({ model: appended("CONSTANT Fair = WF_CONSTRAINT Small") }), "Normal.cfg uses CONSTRAINT:");
+  });
+
+  test("P-10.1 a constant value that TLC splits after WF_ is refused", () => {
+    assertRefusedBeforeChecker(runGuard({ model: appended("CONSTANT Fair = WF_x") }), "CONSTANT Fair = WF_x");
+  });
+
+  const withAllowed = (normal, broken) => ({
+    "Normal.cfg": `${MODEL["Normal.cfg"]}CONSTANT Allowed = ${normal}\n`,
+    "Broken.cfg": `${MODEL["Broken.cfg"]}CONSTANT Allowed = ${broken}\n`,
+  });
+
+  test("P-10.1 a set written without spaces equals the same set written with them", () => {
+    const result = runGuard({ model: withAllowed('{a, "b c", 3}', '{a,"b c",3}') });
+    assertHolds(result);
+    assert.match(result.stdout, /\(constant SameKey\)$/m);
+  });
+
+  test("P-10.1 a second constant changed inside a set is refused", () => {
+    assertRefusedBeforeChecker(runGuard({ model: withAllowed('{a,"b c"}', '{a,"b  c"}') }), "changes 2 constants");
+  });
+
+  test("P-10.1 text inside a comment that opens on the INVARIANT line stays out of the witness run", () => {
+    const comment = "(* other bounds\nCONSTANT MaxAttempts = 9 \\* *)";
+    const result = runGuard({ model: inBothConfigs((cfg) => cfg.replace(/^INVARIANT .*$/m, (line) => `${line} ${comment}`)) });
+    assertHolds(result);
+    assert.match(result.configSeenByChecker("Normal.cfg"), /MaxAttempts = 9/);
+    assert.doesNotMatch(result.configSeenByChecker("Witness.cfg"), /MaxAttempts = 9/);
+  });
+
   test("P-10.1 CHECK_DEADLOCK TRUE is accepted", () => {
     assertHolds(runGuard({ model: appended("CHECK_DEADLOCK TRUE") }));
   });
@@ -172,6 +212,86 @@ describe("directives that narrow the search", () => {
   for (const comment of ["\\* CONSTRAINT Small", "(* CONSTRAINT Small *)", "(* bounds\nCONSTRAINT Small\n*)", "(* outer (* inner *) CONSTRAINT Small *)"]) {
     test(`P-10.1 a CONSTRAINT inside the comment ${JSON.stringify(comment)} is accepted`, () => {
       assertHolds(runGuard({ model: appended(comment) }));
+    });
+  }
+});
+
+describe("files the runner cannot read as TLC does", () => {
+  const withLabel = (cfg, value) => `${cfg}CONSTANT Label = "${value}"\n`;
+  const labels = (normal, broken) => ({
+    "Normal.cfg": withLabel(MODEL["Normal.cfg"], normal),
+    "Broken.cfg": withLabel(MODEL["Broken.cfg"], broken),
+  });
+
+  for (const [name, character] of [["NUL", "\0"], ["SOH", "\x01"], ["vertical tab", "\v"], ["form feed", "\f"], ["DEL", "\x7f"]]) {
+    test(`P-10.1 a ${name} in a quoted constant of Normal.cfg is refused`, () => {
+      assertRefusedBeforeChecker(runGuard({ model: labels(character, "?") }), "Normal.cfg holds a control character");
+    });
+
+    test(`P-10.1 a ${name} in a quoted constant of Broken.cfg is refused`, () => {
+      assertRefusedBeforeChecker(runGuard({ model: labels("?", character) }), "Broken.cfg holds a control character");
+    });
+  }
+
+  test("P-10.1 a NUL in a comment of Normal.cfg is refused", () => {
+    assertRefusedBeforeChecker(runGuard({ model: appended("(* bounds \0 *)") }), "Normal.cfg holds a control character");
+  });
+
+  test("P-10.1 a NUL in the broken config of one rule is refused", () => {
+    const model = { "Broken.AtMostOneCharge.cfg": `${MODEL["Broken.cfg"]}\\* \0\n` };
+    assertRefusedBeforeChecker(runGuard({ model }), "Broken.AtMostOneCharge.cfg holds a control character");
+  });
+
+  test("P-10.1 a tab and text outside ASCII in a quoted constant are accepted", () => {
+    assertHolds(runGuard({ model: labels("a\t\u00e9", "a\t\u00e9") }));
+  });
+
+  for (const file of ["Checkout.tla", "Rules.tla", "lib/Extra.tla"]) {
+    test(`P-10.2 a NUL in ${file} is refused`, () => {
+      const text = MODEL[file] ?? "---- MODULE Extra ----\n====\n";
+      assertRefusedBeforeChecker(runGuard({ model: { [file]: `${text}\0` } }), `${file} holds a control character`);
+    });
+  }
+
+  for (const file of ["Two\nLines.tla", "two\nlines/Extra.tla"]) {
+    test(`P-10.2 the module path ${JSON.stringify(file)} is refused`, () => {
+      const model = { [file]: "---- MODULE Extra ----\n====\n" };
+      assertRefusedBeforeChecker(runGuard({ model }), `${file.replace("\n", " ")}: the path of this .tla file holds a line break`);
+    });
+  }
+});
+
+describe("models that are already committed", () => {
+  const readModel = (...where) => {
+    const dir = path.join(COMMITTED_SPECS, ...where);
+    const names = fs.readdirSync(dir).filter((name) => /\.(cfg|tla|md)$/.test(name));
+    return Object.fromEntries(names.map((name) => [name, fs.readFileSync(path.join(dir, name), "utf8")]));
+  };
+
+  for (const [spec, guard, rule, constant] of [
+    ["guard-integrity", "KI-69", "NoMasquerade", "WriteAhead"],
+    ["monotonic-gate-convergence", "KI-14", "NoCloseWithoutCredit", "NotesCredit"],
+    ["monotonic-gate-convergence", "KI-2", "NoSilencedBlocker", "LaterOriginals"],
+    ["monotonic-gate-convergence", "KI-20", "NoCloseOnUnanswered", "DemoteUnanswered"],
+  ]) {
+    test(`P-10.4 the committed guard ${guard} is still read, with ${constant} as the constant of its negative control`, () => {
+      const output = EXAMPLE_RUNS.Broken.output.replaceAll("AtMostOneCharge", rule);
+      const result = runGuard({ base: readModel(`${spec}.guards`, guard), checker: { Broken: { output, exit: EXIT_INVARIANT_VIOLATED } } });
+      assertHolds(result);
+      assert.ok(result.stdout.includes(`P-1.1: negative control: ${rule} <- Broken.cfg (constant ${constant})\n`), result.stdout);
+    });
+  }
+
+  for (const [pin, name, construct] of [
+    ["P-10.1", "constraint", "CONSTRAINT"],
+    ["P-10.1", "exit2", "CONSTRAINT"],
+    ["P-10.1", "view2", "VIEW"],
+    ["P-10.1", "dead", "CHECK_DEADLOCK FALSE"],
+    ["P-10.2", "assume", "ASSUME"],
+    ["P-10.2", "inv2", "TLCSet"],
+  ]) {
+    test(`${pin} the evidence model ${name} is refused by name before the checker starts`, () => {
+      assertRefusedBeforeChecker(runGuard({ base: readModel("pdd-guards.evidence", name) }), `uses ${construct}:`);
     });
   }
 });
@@ -203,10 +323,23 @@ describe("words that limit or stop the check inside a module", () => {
     ["after a string with an escaped quote", 'Quote == "\\" (*" ASSUME MaxAttempts < 3'],
     ["after a line comment that opens a block", "\\* (*\nASSUME MaxAttempts < 3"],
     ["after a comment that a carriage return ends", "\\* bounds\rASSUME MaxAttempts < 3"],
+    ["on a line where /\\ takes the backslash of a comment mark", "Both == TRUE /\\* ASSUME MaxAttempts < 3"],
   ];
   for (const [place, text] of STILL_READ_BY_TLC) {
     test(`P-10.2 an ASSUME ${place} is refused`, () => {
       assertRefusedBeforeChecker(runGuard({ model: inModule("Checkout.tla", text) }), "Checkout.tla uses ASSUME:");
+    });
+  }
+
+  for (const text of [
+    'Stop == [Next]_TLCSet("exit", TRUE)',
+    'Stop == <<Next>>_TLCSet("exit", TRUE)',
+    'Stop == WF_TLCSet("exit", TRUE)(Next)',
+    'Stop == SF_TLCSet("exit", TRUE)(Next)',
+    'Stop == TRUE \\inTLCSet("exit", TRUE)',
+  ]) {
+    test(`P-10.2 the TLCSet that TLC reads in ${text} is refused`, () => {
+      assertRefusedBeforeChecker(runGuard({ model: inModule("Checkout.tla", text) }), "Checkout.tla uses TLCSet:");
     });
   }
 
@@ -224,7 +357,7 @@ describe("words that limit or stop the check inside a module", () => {
     ["a line comment", "\\* ASSUME ASSUMPTION AXIOM TLCSet"],
     ["a nested block comment", "(* one (* two *) ASSUME ASSUMPTION\n AXIOM TLCSet *)"],
     ["a string", 'Words == "ASSUME ASSUMPTION AXIOM TLCSet"'],
-    ["a longer name", "ASSUMED == TRUE\nMyTLCSet == TRUE"],
+    ["a longer name", "ASSUMED == TRUE\nMyTLCSet == TRUE\nMy_TLCSet == [Next]_ASSUMED"],
   ];
   for (const file of ["Checkout.tla", "Rules.tla"]) {
     for (const [place, text] of NOT_USES) {
