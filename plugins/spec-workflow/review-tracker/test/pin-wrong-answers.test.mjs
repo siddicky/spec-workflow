@@ -137,6 +137,116 @@ test("P-1.1 a pin written after a wrong answer is still a pin", () => {
   }
 });
 
+test("P-1.1 an odd layout is read exactly by both readers, or reported with the pin's id", () => {
+  const FENCE = "`".repeat(3);
+  const readExactly = [
+    ["emphasis at the start of a continued line", "  Wrong answer: returns\n  **5** for the same input", "returns 5 for the same input"],
+    ["emphasis that opens on one line and closes on the next", "  Wrong answer: returns **5\n  for the** same input", "returns 5 for the same input"],
+    ["every kind of emphasis", "  Wrong answer: _returns_ ***5*** __twice__", "returns 5 twice"],
+    ["emphasis markers in code", "  Wrong answer: returns `**5**` or ``a`_b_``", "returns `**5**` or ``a`_b_``"],
+    ["markers that are text", "  Wrong answer: snake_case_name is 2 * 3", "snake_case_name is 2 * 3"],
+    ["brackets and a comparison in the text", "  Wrong answer: returns [0] when a < b", "returns [0] when a < b"],
+    ["numbered item", "  1. Wrong answer: returns 5\n     for the same input", "returns 5 for the same input"],
+    ["continued twice, each line deeper", "  Wrong answer: returns 5\n    for the\n      same input", "returns 5 for the same input"],
+    ["a continued line that starts with a number", "  Wrong answer: returns\n  5 for the same input", "returns 5 for the same input"],
+    ["covers after the line", "  Wrong answer: returns 5\n  Covers: `a.mjs`", "returns 5"],
+    ["a bullet beside the pin", "  Wrong answer: returns 5\n- a note\n  about the list", "returns 5"],
+    ["a heading beside the pin", "  Wrong answer: returns 5\n### More", "returns 5"],
+  ];
+  const cannotRead = (line) => `cannot read the line "${line}" under it`;
+  const reported = [
+    ["heading", "  Wrong answer: returns 5\n  ### Notes", cannotRead("### Notes")],
+    ["quote", "  Wrong answer: returns 5\n  > quoted", cannotRead("> quoted")],
+    ["table row", "  Wrong answer: returns 5\n  | a | b |", cannotRead("| a | b |")],
+    ["HTML block", "  Wrong answer: returns 5\n  <div>6</div>", cannotRead("<div>6</div>")],
+    ["HTML comment", "  Wrong answer: returns 5\n  <!-- 6 -->", cannotRead("<!-- 6 -->")],
+    ["code fence", `  Wrong answer: returns\n  ${FENCE}\n  5\n  ${FENCE}`, cannotRead(FENCE)],
+    ["tilde fence", "  Wrong answer: returns\n  ~~~\n  5\n  ~~~", cannotRead("~~~")],
+    ["nested bullet", "  Wrong answer: returns 5\n  - a note", cannotRead("- a note")],
+    ["bare bullet", "  Wrong answer: returns 5\n  -\n    a note", cannotRead("-")],
+    ["numbered bullet", "  Wrong answer: returns 5\n  2) a note", cannotRead("2) a note")],
+    ["underline", "  Wrong answer: returns 5\n  ===", cannotRead("===")],
+    ["spaced rule", "  Wrong answer: returns 5\n  _ _ _", cannotRead("_ _ _")],
+    ["shallower than the text it continues", "  - Wrong answer: returns 5\n   for the same input", cannotRead("for the same input")],
+    ["not indented", "  Wrong answer: returns\n5 for the same input", cannotRead("5 for the same input")],
+    ["text after covers", "  Wrong answer: returns 5\n  Covers: `a.mjs`\n  for the same input", cannotRead("for the same input")],
+    ["a second line after a blank one", "  Wrong answer: returns 5\n\n  no twin: absence", cannotRead("no twin: absence")],
+    ["a second line beside the pin", "  Wrong answer: returns 5\n- Wrong answer: returns 6", cannotRead("- Wrong answer: returns 6")],
+    ["emphasis that never closes", "  **Wrong answer: returns 5", cannotRead("**Wrong answer: returns 5")],
+    ["label in code", "  `Wrong answer: returns 5`", cannotRead("`Wrong answer: returns 5`")],
+    ["HTML in the text", "  Wrong answer: returns Promise<string>", cannotRead("Wrong answer: returns Promise<string>")],
+  ];
+  const withoutValue = [
+    ["empty, then a heading", "  Wrong answer:\n  ### Notes", "is empty"],
+    ["empty, then a fence", `  no twin:\n  ${FENCE}\n  5\n  ${FENCE}`, "is empty"],
+    ["empty, then covers", "  Wrong answer:\n  Covers: `a.mjs`\n  returns 5", "is empty"],
+    ["only markers", "  Wrong answer: ****", "is empty"],
+    ["in a comment", "  <!-- Wrong answer: returns 5 -->", "has no"],
+    ["in a code fence", `  ${FENCE}\n  Wrong answer: returns 5\n  ${FENCE}`, "has no"],
+  ];
+  const read = (label, lines) => {
+    const plan = planWith(`- P-1.1 returns 4\n${lines}\n\n- P-1.2 returns 6\n${NO_TWIN}`);
+    const { acs, twin_problems } = parse(plan);
+    const pins = pinLines(plan);
+    assert.deepEqual(acs[0].pins, pins, label);
+    assert.deepEqual(pins.map(({ id, text }) => [id, text]), [["P-1.1", "returns 4"], ["P-1.2", "returns 6"]], label);
+    assert.deepEqual(contractCheck(plan).twin_problems, twin_problems, label);
+    return { pin: pins[0], twin_problems };
+  };
+  for (const [label, lines, value] of readExactly) {
+    assert.deepEqual(read(label, lines), { pin: { id: "P-1.1", text: "returns 4", wrong_answer: value }, twin_problems: [] }, label);
+  }
+  for (const [label, lines, message] of [...reported, ...withoutValue]) {
+    const { twin_problems } = read(label, lines);
+    assert.equal(twin_problems.length, 1, label);
+    assert.ok(twin_problems[0].startsWith("P-1.1: ") && twin_problems[0].includes(message), `${label}: ${twin_problems[0]}`);
+  }
+  for (const [label, lines] of withoutValue) assert.deepEqual(read(label, lines).pin, { id: "P-1.1", text: "returns 4" }, label);
+});
+
+test("P-1.2 every line that begins a pin needs its own line, whatever the plan does with that pin", () => {
+  const begun = [
+    ["repeated id, behaviour on the next line", "- P-1.1\n  returns 6"],
+    ["repeated id without behaviour", "- **P-1.1**"],
+    ["property marker without behaviour", "- P-1.1 [property: model]"],
+    ["nested under a pin that has its line", "  - P-1.1 returns 6"],
+    ["an id with a letter after it", "- P-1.1a returns 6"],
+  ];
+  for (const [label, line] of begun) {
+    const { twin_problems } = contractCheck(planWith(`${PIN}\n${WRONG}\n${line}`));
+    assert.equal(twin_problems.length, 1, label);
+    assert.match(twin_problems[0], /^P-1\.1A?: has no/, label);
+    assert.deepEqual(contractCheck(planWith(`${PIN}\n${WRONG}\n${line}\n  ${NO_TWIN}`)).twin_problems, [], label);
+  }
+});
+
+test("P-1.2 the first span that runs something decides, and no later one replaces it", () => {
+  const EXAMPLE = "(example: `node --test a.test.mjs`)";
+  const accepted = [
+    ["tag, flag and file names before the command", "`[behavioral_test]` `--test` `a.mjs` `test/a.test.mjs` `node --test a.test.mjs`"],
+    ["trivial command before it", "[behavioral_test] `true`, then `node --test a.test.mjs`"],
+    ["a test file's path that labels its command", "[behavioral_test] `./a.test.mjs`: `node --test a.test.mjs`"],
+  ];
+  const refused = [
+    ["test file run by its path", `[behavioral_test] run \`../a.test.mjs\` ${EXAMPLE}`],
+    ["absolute path", `[behavioral_test] \`/opt/check.test.mjs\` ${EXAMPLE}`],
+    ["script by path before a colon", "[behavioral_test] `./check.mjs`: `node --test a.test.mjs`"],
+    ["script in a directory", `[behavioral_test] \`scripts/check.py\` ${EXAMPLE}`],
+    ["shell script", `[behavioral_test] \`check.sh\` ${EXAMPLE}`],
+    ["echo and another command", `[behavioral_test] \`echo a; go test ./...\` ${EXAMPLE}`],
+    ["true or another command", `[behavioral_test] \`true \\|\\| go test ./...\` ${EXAMPLE}`],
+    ["static tag in code", "`[static_assertion]` `node --test a.test.mjs`"],
+    ["no command", "[behavioral_test] `a.test.mjs`"],
+  ];
+  const problemsWith = (check) => contractCheck(planWith(`${PIN}\n${WRONG}`, { check })).twin_problems;
+  for (const [label, check] of accepted) assert.deepEqual(problemsWith(check), [], label);
+  for (const [label, check] of refused) {
+    const found = problemsWith(check);
+    assert.equal(found.length, 1, label);
+    assert.match(found[0], /^P-1\.1: .*no twin:/, label);
+  }
+});
+
 test("P-1.2 contract-check refuses a plan with a pin that has no usable wrong answer or reason, and names the pin", () => {
   const refused = [
     ["no line", PIN],

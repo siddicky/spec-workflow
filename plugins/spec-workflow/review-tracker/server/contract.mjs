@@ -3,7 +3,6 @@ import MarkdownIt from "markdown-it";
 import YAML from "yaml";
 
 const MD = new MarkdownIt({ html: true });
-const MD_EMPHASIS = new MarkdownIt("zero").enable(["emphasis", "backticks"]);
 const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
 const LONE_CR = "\uE000";
 const LINE_END_RE = /\r?\n/;
@@ -25,9 +24,14 @@ const PIN_ID_RE = /^P-(\d+)\.(\d+)$/;
 const PIN_PROPERTY_RE = /^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i;
 const PIN_COVERS_RE = /^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i;
 const PIN_NO_TEST_RE = /^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i;
-const TWIN_LINE_RE = /^\s*([*_`]*)\s*(wrong|no)[*_`]*\s+[*_`]*(answer|twin)\s*([*_`]*)\s*:\s*([^\n]*)$/i;
-const TWIN_FIELDS = { "wrong answer": "wrong_answer", "no twin": "no_twin" };
-const TWIN_LINES = Symbol("twinLines");
+const TWIN_KINDS = [
+  { field: "wrong_answer", label: "Wrong answer:", begins: /^[*_`\s]*wrong[*_`]*\s+[*_`]*answer[*_`\s]*:/i },
+  { field: "no_twin", label: "no twin:", begins: /^[*_`\s]*no[*_`]*\s+[*_`]*twin[*_`\s]*:/i },
+];
+const TWIN_TEXT_RE = /^([*_]*)(?:wrong\s+answer|no\s+twin)\s*:\s*\1\s*(.*)$/i;
+const MARKERS_ONLY_RE = /^[*_`\s]*$/;
+const BLOCK_START_RE = /^(?:[#>|<]|`{3}|~{3}|(?:[-*+]|\d+[.)])(?:\s|$)|[-=*_\s]+$)/;
+const SOURCE_LINES = Symbol("sourceLines");
 const IN_TRACE_TABLE = Symbol("inTraceTable");
 const UNMAPPED_DISPOSITION = "block: approved postcondition not discharged";
 
@@ -381,7 +385,7 @@ export function pinCitations(pinText) {
   return { cites: m[1].split(/\s*,\s*/), rest: m[2].trim() };
 }
 
-function extractH2Sections(tokens, visible) {
+function extractH2Sections(tokens, visible, lines) {
   const heads = [];
   tokens.forEach((t, i) => {
     if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i);
@@ -393,7 +397,7 @@ function extractH2Sections(tokens, visible) {
     const from = tokens[i].map[1];
     const to = next === undefined ? visible.length : tokens[next].map[0];
     const name = tokens[i + 1]?.content.replaceAll(LONE_CR, "\r").trim().toLowerCase() ?? "";
-    out[name] = visible.slice(from, to);
+    out[name] = Object.defineProperty(visible.slice(from, to), SOURCE_LINES, { value: lines.slice(from, to) });
   }
   return out;
 }
@@ -436,135 +440,148 @@ const TAB_STOP = 4;
 const columnAfter = (prefix) => [...prefix].reduce((column, char) => column + (char === "\t" ? TAB_STOP - (column % TAB_STOP) : 1), 0);
 const indentOf = (line) => columnAfter(line.match(/^\s*/)[0]);
 
-function parseTwinLine(line) {
-  const source = stripListMarker(line).trimStart();
-  const m = TWIN_LINE_RE.exec(source);
-  const kind = m && `${m[2]} ${m[3]}`.toLowerCase();
-  if (!kind || !Object.hasOwn(TWIN_FIELDS, kind)) return null;
-  return { kind, source, column: columnAfter(line.slice(0, line.length - source.length)) };
+const textOfToken = ({ type, markup, content }) => {
+  if (type === "text") return content;
+  if (/^(?:em|strong|link)_(?:open|close)$/.test(type)) return "";
+  if (type !== "code_inline") return null;
+  const pad = /^`|`$/.test(content) ? " " : "";
+  return `${markup}${pad}${content}${pad}${markup}`;
+};
+
+function twinValue(source) {
+  const parts = MD.parseInline(source, {})[0].children.map(textOfToken);
+  const value = parts.includes(null) ? null : TWIN_TEXT_RE.exec(parts.join(""))?.[2].trim();
+  if (value === undefined || value === null) return null;
+  return MARKERS_ONLY_RE.test(value) ? "" : value;
 }
 
-function withoutOuterEmphasis(source) {
-  let out = "";
-  const openMarkups = [];
-  for (const { type, nesting, markup, content } of MD_EMPHASIS.parseInline(source, {})[0].children) {
-    if (type === "code_inline") {
-      const inLabel = !out.includes(":");
-      out += inLabel ? content : `${markup}${content}${markup}`;
-    } else if (nesting > 0) {
-      const beforeValue = /^[^:]*(?::\s*)?$/.test(out);
-      openMarkups.push(beforeValue ? "" : markup);
-      out += openMarkups.at(-1);
-    } else out += nesting < 0 ? openMarkups.pop() : content;
+function twinLineProblem({ id, twins, unread }) {
+  if (!twins.length) return `${id}: has no "Wrong answer: <what a wrong implementation gives for the same case>" line and no "no twin: <reason>" line`;
+  const [{ kind, source }] = twins;
+  if (twins.some((twin) => twin.kind !== kind)) return `${id}: has both a "Wrong answer:" and a "no twin:" line; keep one`;
+  if (twins.length > 1) return `${id}: has ${twins.length} "${kind.label}" lines; keep one`;
+  const value = twinValue(source);
+  if (value === "") return `${id}: its "${kind.label}" line is empty`;
+  const line = value === null ? source : unread;
+  return line ? `${id}: cannot read the line "${line}" under it` : null;
+}
+
+function twinFields({ twins }) {
+  const fields = {};
+  for (const { kind, source } of twins) {
+    const value = twinValue(source);
+    if (value) fields[kind.field] ??= value;
   }
-  return out;
+  return fields;
 }
 
-function twinLineText({ source }) {
-  const [, leading, , , trailing, value] = TWIN_LINE_RE.exec(withoutOuterEmphasis(source));
-  const text = value.trim();
-  if (/^[*_`\s]*$/.test(text)) return "";
-  const closing = trailing ? "" : [...leading].reverse().join("");
-  if (!closing) return text;
-  if (text.startsWith(closing)) return text.slice(closing.length).trim();
-  return text.endsWith(closing) ? text.slice(0, -closing.length).trim() : text;
+function writtenPinId(line) {
+  const id = PIN_LINE_RE.exec(stripListMarker(line))?.[1].toUpperCase().replace(/\.+$/, "") ?? "";
+  return /^P-\d/.test(id) ? id : null;
 }
 
 /**
- * Reads the `Wrong answer: <text>` and `no twin: <reason>` lines indented under a pin, for every reader of "## Pins".
- * A reader calls `continues(line)` before it looks for a pin or a `no test:` line, and `take(line)` after; a line for which
- * either returns true is no part of the pin's behaviour. `under(pin, line)` names the pin written on `line` (null: none).
- * The pin's `wrong_answer` and `no_twin` are kept up to date.
+ * Reads the `Wrong answer: <text>` and `no twin: <reason>` lines of a "## Pins" section, for every reader of it.
+ * @param {string[]} visible the section's lines without their hidden regions
+ * @param {string[]} source the same lines as written
+ * @returns {{pins: Map<number, {id: string, fields: {wrong_answer?: string, no_twin?: string}, problem: string | null}>, taken: Set<number>}}
+ *   `pins`: by line index, every line that begins a pin, a repeated id included; `problem` is null when the pin has exactly one
+ *   line that says something and none that cannot be read. `taken`: the indexes of lines that are no part of any pin's behaviour.
  */
-export function pinTwinReader() {
+export function readPinTwins(visible, source) {
+  const begun = new Map();
+  const taken = new Set();
   let pin = null;
-  let pinIndent = 0;
+  let isUnder = false;
+  let isAfterTwin = false;
   let open = null;
-  const keepText = () => {
-    const text = pin[TWIN_LINES].filter(({ kind }) => kind === open.kind).map(twinLineText).find(Boolean);
-    if (text) pin[TWIN_FIELDS[open.kind]] = text;
-  };
-  return {
-    under(next, line = "") {
-      pin = next;
-      pinIndent = indentOf(line);
+  const cannotRead = (line) => { if (pin) pin.unread ??= line; };
+  visible.forEach((line, i) => {
+    const written = source[i].trim();
+    const isBlock = BLOCK_START_RE.test(written);
+    isUnder &&= indentOf(source[i]) > pin.indent;
+    if (!line.trim()) {
+      if (written && isUnder && isAfterTwin) cannotRead(written);
+      isUnder = isAfterTwin = false;
       open = null;
-      if (pin) Object.defineProperty(pin, TWIN_LINES, { value: [], enumerable: false });
-    },
-    continues(line) {
-      const isBlank = !line.trim();
-      if (isBlank || indentOf(line) <= pinIndent) pin = null;
-      if (isBlank || PIN_COVERS_RE.test(line)) open = null;
-      if (!pin || !open || indentOf(line) < open.column || listItemText(line) !== null || parseTwinLine(line)) return false;
-      open.source += ` ${line.trim()}`;
-      keepText();
-      return true;
-    },
-    take(line) {
-      const started = parseTwinLine(line);
-      if (started) {
-        open = started;
-        if (pin) {
-          pin[TWIN_LINES].push(open);
-          keepText();
-        }
-        return true;
-      }
-      if (listItemText(line) !== null) open = null;
-      return open !== null;
-    },
-  };
-}
-
-/** What is wrong with the twin lines of a pin read with `pinTwinReader`, or null when it has exactly one that says something. */
-export function twinLineProblem(pin) {
-  const lines = pin[TWIN_LINES];
-  if (!lines.length) return `${pin.id}: has no "Wrong answer: <what a wrong implementation gives for the same case>" line and no "no twin: <reason>" line`;
-  if (new Set(lines.map(({ kind }) => kind)).size > 1) return `${pin.id}: has both a "Wrong answer:" and a "no twin:" line; keep one`;
-  const label = lines[0].kind === "no twin" ? "no twin:" : "Wrong answer:";
-  if (lines.length > 1) return `${pin.id}: has ${lines.length} "${label}" lines; keep one`;
-  return twinLineText(lines[0]) ? null : `${pin.id}: its "${label}" line is empty`;
+      return;
+    }
+    const text = stripListMarker(line).trimStart();
+    const kind = TWIN_KINDS.find(({ begins }) => begins.test(text));
+    if (kind) {
+      open = { kind, source: stripListMarker(source[i]).trim(), column: columnAfter(line.slice(0, line.length - text.length)) };
+      isAfterTwin = true;
+      taken.add(i);
+      if (isUnder) pin.twins.push(open);
+      else cannotRead(written);
+      return;
+    }
+    if (PIN_COVERS_RE.test(line)) {
+      open = null;
+      return;
+    }
+    if (open && !isBlock && indentOf(line) >= open.column) {
+      open.source += ` ${written}`;
+      taken.add(i);
+      return;
+    }
+    open = null;
+    const id = writtenPinId(line);
+    const isNoTest = PIN_NO_TEST_RE.test(text);
+    const beginsOwnEntry = (id && (isBlock || !isUnder)) || (isNoTest && !isUnder);
+    if (isAfterTwin && !beginsOwnEntry && (isUnder || !isBlock)) cannotRead(written);
+    if (id) {
+      pin = { id, indent: indentOf(line), twins: [], unread: null };
+      begun.set(i, pin);
+      isUnder = true;
+      isAfterTwin = false;
+    } else if (isNoTest) {
+      pin = null;
+      isUnder = isAfterTwin = false;
+    } else {
+      if (isAfterTwin) taken.add(i);
+      if (isBlock && !isUnder) pin = null;
+    }
+  });
+  const pins = new Map([...begun].map(([i, entry]) => [i, { id: entry.id, fields: twinFields(entry), problem: twinLineProblem(entry) }]));
+  return { pins, taken };
 }
 
 export function pinLines(planText) {
   const lines = String(planText ?? "").split(LINE_END_RE);
   const { tokens, visible } = parseMarkdown(lines);
-  const secs = extractH2Sections(tokens, visible);
+  const secs = extractH2Sections(tokens, visible, lines);
   const pinSection = sectionMatching(secs, (k) => /^pins\b/.test(k));
   if (!pinSection) return [];
   const traceNums = parseTraceTableAcNums(sectionMatching(secs, (k) => k.includes("ac trace")));
 
   const pins = [];
-  const twins = pinTwinReader();
+  const twins = readPinTwins(pinSection, pinSection[SOURCE_LINES]);
   let last = null;
-  for (const line of pinSection) {
-    if (twins.continues(line)) continue;
+  for (const [i, line] of pinSection.entries()) {
+    if (twins.taken.has(i)) continue;
     const pm = stripListMarker(line).match(PIN_LINE_RE);
     if (pm) {
       last = null;
-      twins.under(null);
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
       const im = id.match(PIN_ID_RE);
       const text = pm[2].replace(/^[*_`\s]+/, "").trim();
       const km = text.match(PIN_PROPERTY_RE);
       const body = km && im ? km[2].trim() : text;
       if (!im || !body) continue;
-      const entry = { id, text };
+      const entry = { id, text, ...twins.pins.get(i).fields };
       Object.defineProperty(entry, IN_TRACE_TABLE, {
         value: traceNums.has(Number(im[1])),
         enumerable: false,
       });
       pins.push((last = entry));
-      twins.under(entry, line);
       continue;
     }
     if (last && PIN_COVERS_RE.test(line)) continue;
     if (PIN_NO_TEST_RE.test(stripListMarker(line))) {
       last = null;
-      twins.under(null);
       continue;
     }
-    if (twins.take(line)) continue;
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) {
       last.text += ` ${line.trim()}`;
     } else {

@@ -39,7 +39,7 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
-import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinTwinReader, twinLineProblem, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
+import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
@@ -217,6 +217,7 @@ const REF_DEFS = Symbol("references");
 const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
 const ORACLE_LINES = Symbol("oracleLines");
+const SOURCE_LINES = Symbol("sourceLines");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
@@ -533,6 +534,7 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
+    Object.defineProperty(sec, SOURCE_LINES, { value: lines.slice(from, to) });
     Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
     out[nameAt(i)] = sec;
   });
@@ -1002,14 +1004,13 @@ const isPinsHeading = (name) => /^pins\b/.test(name);
 const isOracleHeading = (name) => name.startsWith("reference oracles");
 function parsePins(lines) {
   const pins = [];
-  const written = [];
   const noTest = [];
   const warnings = [];
-  const twins = pinTwinReader();
+  const twins = readPinTwins(lines, lines[SOURCE_LINES] ?? lines);
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
-  for (const line of lines) {
-    if (twins.continues(line)) continue;
+  for (const [i, line] of lines.entries()) {
+    if (twins.taken.has(i)) continue;
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
@@ -1028,12 +1029,8 @@ function parsePins(lines) {
       }
       if (!im) warnings.push(`pins: "${line.trim().slice(0, 80)}" is not a pin (ids look like P-<AC number>.<n>, e.g. P-3.1); ignored`);
       else if (!text) warnings.push(`pins: ${id} states no behaviour; ignored`);
-      const pin = im && text ? { id, n: Number(im[1]), text, ...(property ? { property } : {}) } : null;
-      twins.under(pin, line);
-      if (!pin) continue;
-      if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
-      else pins.push((last = pin));
-      written.push(pin);
+      else if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
+      else pins.push((last = { id, n: Number(im[1]), text, ...twins.pins.get(i).fields, ...(property ? { property } : {}) }));
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
@@ -1048,7 +1045,6 @@ function parsePins(lines) {
     const nm = stripListMarker(line).match(/^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
-      twins.under(null);
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
       const kind = km?.[1].toLowerCase() ?? null;
       const ac = `AC-${acNum(nm[1])}`;
@@ -1057,27 +1053,35 @@ function parsePins(lines) {
       else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
       continue;
     }
-    if (twins.take(line)) continue;
     if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, written, noTest, warnings, marked };
+  return { pins, written: [...twins.pins.values()], noTest, warnings, marked };
 }
 
-const checkKindOf = (cell) => ["behavioral_test", "regression_check", "static_assertion"].find((kind) => textOutsideSpans(cell).includes(`[${kind}]`));
+const isTag = (span) => /^\[[\w-]+\]$/.test(span);
+const tagsOf = (cell) => textOutsideSpans(cell) + spansOf(cell).filter(isTag).join("");
+const checkKindOf = (cell) => ["behavioral_test", "regression_check", "static_assertion"].find((kind) => tagsOf(cell).includes(`[${kind}]`));
 
 const TEST_FILE_NAME = /^test_.*\.\w+$|(?:[._](?:test|spec)|(?:Test|Spec)s?)\.\w+$/;
-function namesOnlyAFile(span) {
-  if (/\s/.test(span) || /\.(?:ba|z)?sh$/.test(span)) return false;
-  const name = path.basename(span);
-  const isRunByPath = /^\.{0,2}\//.test(span);
-  return TEST_FILE_NAME.test(name) || (/\.\w+$/.test(name) && !isRunByPath);
+const isTestFileName = (span) => !/\s|\.(?:ba|z)?sh$/.test(span) && TEST_FILE_NAME.test(path.basename(span));
+const isRunByPath = (span) => /^(?:\.{1,2}|~)?\//.test(span);
+const isFileName = (span) => isTestFileName(span) || /^[^\s/]+\.(?!(?:ba|z)?sh$)\w+$/.test(span);
+const runsOnlyATrivialProgram = (span) => isTrivial(span) && !/[;&|()`\n]/.test(span);
+
+function writtenCheck(cell) {
+  const spans = codeSpans(cell).filter(({ text }) => text.trim());
+  const labelsTheNext = ({ end }, next) => next !== undefined && /^\s*:\s*$/.test(cell.slice(end, next.start));
+  const decides = (span, i) => {
+    const text = span.text.trim();
+    if (isTag(text) || text.startsWith("-") || runsOnlyATrivialProgram(text)) return false;
+    return isRunByPath(text) ? !(isTestFileName(text) && labelsTheNext(span, spans[i + 1])) : !isFileName(text);
+  };
+  return spans.find(decides)?.text.trim() ?? null;
 }
-const isTag = (span) => /^\[[\w-]+\]$/.test(span);
-const writtenCheck = (cell) => spansOf(cell).find((span) => !isTrivial(span) && !isTag(span) && !span.startsWith("-") && !namesOnlyAFile(span)) ?? null;
 
 function noFailingTestReason(cell, isOracle) {
-  if (checkKindOf(cell) === "static_assertion") return "is a [static_assertion]";
+  if (tagsOf(cell).includes("[static_assertion]")) return "is a [static_assertion]";
   if (isOracle) return "is a reference oracle's harness";
   const cmd = writtenCheck(cell);
   if (!cmd) return "names no command";
@@ -1086,13 +1090,13 @@ function noFailingTestReason(cell, isOracle) {
 
 function twinProblemsOf(pins, rows, oracles) {
   const oracleAcs = new Set(oracles.map(({ ac }) => acNum(ac)));
-  return pins.flatMap((pin) => {
-    const lineProblem = twinLineProblem(pin);
-    if (lineProblem) return [lineProblem];
-    const row = pin.wrong_answer && rows.find(({ ac }) => acNum(ac) === pin.n);
+  return pins.flatMap(({ id, fields, problem }) => {
+    if (problem) return [problem];
+    const n = parseInt(id.slice("P-".length), 10);
+    const row = fields.wrong_answer && rows.find(({ ac }) => acNum(ac) === n);
     if (!row || parseStepRefs(row.delivering).length !== 1) return [];
-    const reason = noFailingTestReason(row.verified, oracleAcs.has(pin.n));
-    return reason ? [`${pin.id}: the check of ${row.ac} ${reason}, so it cannot show a failing test for a wrong answer; write "no twin: <reason>" instead`] : [];
+    const reason = noFailingTestReason(row.verified, oracleAcs.has(n));
+    return reason ? [`${id}: the check of ${row.ac} ${reason}, so it cannot show a failing test for a wrong answer; write "no twin: <reason>" instead`] : [];
   });
 }
 
