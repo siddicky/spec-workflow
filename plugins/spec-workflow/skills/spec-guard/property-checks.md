@@ -25,6 +25,17 @@ A result is bound to what it was checked against: the revision of each repo (the
 
 Draft the files with the operator, in product language first: what the known issue is, what must never happen, how many attempts or users count. Then write the model from that. The rule and the bounds go into the guards file in the model's own words, so the operator reads them back there.
 
+## Never pass by checking less
+
+`NOT CHECKED` means unchecked: never report it as a pass. Never shrink a constant, add a constraint, an `ASSUME` or fairness, or drop a rule to make a check pass. Report the change you need instead.
+
+The runner refuses a model that narrows or stops the search. It decides this from the files, before the checker starts, and the reason names the construct:
+
+- In a configuration: the directives `CONSTRAINT`, `ACTION_CONSTRAINT`, `VIEW`, `SYMMETRY`, `ALIAS`, `POSTCONDITION`, `PROPERTY` and `CHECK_DEADLOCK FALSE`. The list is not complete: any directive other than `SPECIFICATION`, `INIT`, `NEXT`, `INVARIANT`, `INVARIANTS`, `CONSTANT`, `CONSTANTS` and `CHECK_DEADLOCK TRUE` is refused.
+- In the model (every `.tla` file, outside comments and strings): the words `ASSUME`, `ASSUMPTION`, `AXIOM` and `TLCSet`.
+
+A normal run that TLC ended with states left on its queue, or without saying how many are left, is `NOT CHECKED` too.
+
 ## Where to observe the rule
 
 Write the rule where the damage is observed, not where the code reports success. "The provider records at most one successful charge" is the promise. "The client sees one success response" is not: it is true while the provider charges twice. So the model keeps the provider's own record (a variable) and the invariant reads that. The same applies to every promise: the order total in the database, the messages the recipient got, the rows left in the table.
@@ -97,7 +108,7 @@ The recorder decides the outcome in one place, in this order: a reason from any 
 
 ## Bounds and assumptions
 
-Bounds live in `Normal.cfg` (`MaxAttempts = 2`) and are told to the operator in product words: up to two attempts per purchase, responses may be late or lost. State what the model assumes too (the provider honours a key it has seen). Keep the model small: the example below has 13 states. TLC needs Java. The runner uses a local `java` when there is one, otherwise a pinned container through Docker or OrbStack.
+Bounds live in `Normal.cfg` (`MaxAttempts = 2`) and are told to the operator in product words: up to two attempts per purchase, responses may be late or lost. Once the pinned checker has decided an attempt, a recording with other constants is `blocked` until the operator approves them (SKILL.md, "Never pass by checking less"). State what the model assumes too (the provider honours a key it has seen). Keep the model small: the example below has 13 states. TLC needs Java. The runner uses a local `java` when there is one, otherwise a pinned container through Docker or OrbStack.
 
 ## Running it
 
