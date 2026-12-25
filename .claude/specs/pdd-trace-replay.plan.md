@@ -30,7 +30,7 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/pdd-guards` (local, not pushed; Spec A has landed on it) | `36d494e3028a8b8e512d2ac2b20e0c63219aca80` |
+| repo | `feat/pdd-guards` (local, not pushed; Spec A has landed on it) | `2d95d4acd6685b895248e00c59cd98b7ecae6ff3` |
 
 The paths Spec A creates or changes were checked again on this commit on 2026-12-25. Lines moved; no step's design changed.
 
@@ -452,7 +452,7 @@ One file per command. AC-8 is delivered by three steps, so its check runs at the
 - **Late findings (outside the diff of their cycle, fixed and attested):** F-021, F-023, F-024, F-025, F-026, F-028, F-029, F-030, F-036, F-037, F-038, F-039, F-040, F-041. F-038 cites a line that cycle 2 had changed; it is filed as outside the diff because the missing check was missing before that change.
 - **Fixed in cycle 3, not reviewed blind:** F-036 to F-046.
 - **Fixed, never attested (MINOR or NOTE):** F-015 to F-019, F-032 to F-035 (codex judged these GENUINE in cycle 3), F-042 to F-046.
-- **Edits after the gate, not reviewed:** the cited line numbers of the files that Spec A changed, the research base, and this record. No step, pin or check changed.
+- **Edits after the gate, not reviewed:** the cited line numbers of the files that Spec A changed, the research base (moved once more after the approval, to a commit with the same code), and this record. No step, pin or check changed.
 - **Told to the user at approval:** AC-4.E2 and AC-6.E3 are read together: a replay that disagrees changes the entry's row and section besides its own result (F-023). A changed comment in `Rules.tla` asks for approval once on a guard recorded without full hashes (KI-3).
 - **Weakest part:** the drivers of steps 10 to 12. Only KI-20's was tried at length, and KI-14's run time was not measured.
 - **Syntheses:** `review-run/r-cdc6ed8d-0206-43b6-9231-4128d9ec37a2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
