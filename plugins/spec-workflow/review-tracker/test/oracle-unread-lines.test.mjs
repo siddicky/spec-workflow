@@ -341,6 +341,38 @@ describe("a tag over several lines", () => {
   reports("P-5.4 is reported under a first line of only a Unicode space", planWith(NOTES, `\u00a0\nAC-4: ${FIELDS}`), `AC-4: ${FIELDS}`);
 });
 
+const SPLIT_SPAN = '<span title="Pricing rule\n- current tier';
+const TAG_REMNANTS = [
+  ["P-5.4 is reported after a list item in the value", NOTES, SPLIT_SPAN, `">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after a list item in a template value", NOTES, '<span @title="Pricing rule\n- current tier', `">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after a heading in the value", SECTION, '<span :title="Pricing rule\n# Current tier', `">AC-4: ${FIELDS}</span>`],
+  ["P-5.2 is reported after an empty line in the value", NOTES, '<div title="Pricing rule\n\nCurrent tier', `">AC-4: ${FIELDS}</div>`],
+  ["P-5.4 is reported after a single quote", NOTES, "<span title='Pricing rule\n- current tier", `'>AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after a list marker", NOTES, SPLIT_SPAN, `- ">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after a quote marker", NOTES, SPLIT_SPAN, `> ">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported before another list marker", NOTES, SPLIT_SPAN, `"> - **AC-4**: ${FIELDS}</span>`],
+  ["P-5.4 is reported after another attribute", NOTES, SPLIT_SPAN, `" class="x">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after an attribute that holds >", NOTES, SPLIT_SPAN, `" :wide="a > b">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after an attribute that holds a tag", NOTES, SPLIT_SPAN, `" class="<b>">AC-4: ${FIELDS}</span>`],
+  ["P-5.4 is reported after an attribute with an open quote", NOTES, SPLIT_SPAN, `" class="x>AC-4: ${FIELDS} as "price"</span>`],
+  ["P-5.9 gives no problem for a quoted declaration", NOTES, "", '"AC-4: reference step 2" is how a declaration starts'],
+  ["P-5.9 gives no problem for a quoted declaration that holds >", NOTES, "", '"AC-4: reference step 2; interface a -> b" is how a declaration starts'],
+  ["P-5.9 gives no problem for a whole tag in quoted text", NOTES, "", '"See <b class="x">AC-4: reference step 2</b>" is how a declaration starts'],
+  ["P-5.9 gives no problem for a tag shown as code in quoted text", NOTES, "", '"`<b>`AC-4: reference step 2" is how a declaration starts'],
+  ["P-5.9 gives no problem for other text after the >", NOTES, SPLIT_SPAN, `">See AC-4: ${FIELDS}</span>`],
+  ["P-5.9 gives no problem in a comment", NOTES, "<!--", `">AC-4: ${FIELDS}\n-->`],
+  ["P-5.9 gives no problem in a fence", NOTES, "```", `">AC-4: ${FIELDS}\n\`\`\``],
+  ["P-5.9 gives no problem in a table row", NOTES, "| AC | Oracle |\n|---|---|", `">AC-4: ${FIELDS} | yes |`],
+];
+
+describe("a line that starts with the rest of a tag Markdown split", () => {
+  for (const [title, heading, before, line] of TAG_REMNANTS) {
+    const plan = planWith(heading, `${before}\n${line}`);
+    if (title.startsWith("P-5.9")) staysQuiet(title, plan, []);
+    else reports(title, plan, line);
+  }
+});
+
 test("P-5.4 the scan of a line stays linear in its length", () => {
   const repeated = ["<a ", "<!--", '<a x=">" ', "<a x='\" ", '="', "`a``b```", "\\<a", "<a x=   ", "<!-- --><b>"];
   for (const part of repeated) {

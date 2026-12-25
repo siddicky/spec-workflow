@@ -10,6 +10,8 @@ const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*(?:AC-\d+\b|(?<=_)AC-\d+_+(?!\w))/;
 const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
 const STARTS_LIKE_DECLARATION =
   /^(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*AC-\d+[\s:.)*_~`\p{Pd}]*reference[\s*_~`]*step(?!\p{L})/iu;
+const STARTS_WITH_QUOTE = /^(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*["']/i;
+const QUOTED_ATTRIBUTE_VALUE = /=\s*(?:"[^"]*"|'[^']*')/g;
 const TAG_START = /<\/?[A-Za-z]/y;
 const EMPTY_COMMENT = /<!---?>/y;
 const HTML_START = /</g;
@@ -99,6 +101,20 @@ function tagEndsFrom(text) {
     if (text[before] === "=") ends[i] = ends[close + 1];
   }
   return ends;
+}
+
+function afterSplitTag(text) {
+  const start = STARTS_WITH_QUOTE.exec(text)?.[0].length;
+  if (start === undefined) return null;
+  const end = tagEndsFrom(text)[start];
+  if (end < 0 || text.slice(start, end).replace(QUOTED_ATTRIBUTE_VALUE, "").includes("<")) return null;
+  return text.slice(end);
+}
+
+function startsLikeDeclaration(text) {
+  if (STARTS_LIKE_DECLARATION.test(text)) return true;
+  const rest = afterSplitTag(text);
+  return rest !== null && STARTS_LIKE_DECLARATION.test(rest);
 }
 
 function codeSpanEndFinder(text) {
@@ -246,7 +262,7 @@ export function parsePlanOracles(planLines, sectionLines) {
     sectionLines.map((line) => line.source),
   );
   const handledLines = new Set([...handled].map((i) => sectionLines[i]));
-  const unread = planLines.filter((line) => !handledLines.has(line) && line.scan.some((text) => STARTS_LIKE_DECLARATION.test(text)));
+  const unread = planLines.filter((line) => !handledLines.has(line) && line.scan.some(startsLikeDeclaration));
   return {
     entries,
     problems: [
