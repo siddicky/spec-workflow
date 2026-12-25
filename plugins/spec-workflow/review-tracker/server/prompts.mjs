@@ -177,25 +177,27 @@ const TEST_COUNT = anyOf(
 const FAILING_LINE = anyOf(
   /^[ \t]*(not ok [0-9]+|✖|✗|×|⨯|FAIL|--- FAIL|E[ \t]|[0-9]+\) |[Ee]xpected|[Rr]eceived|[Aa]ctual)/,
   /(Error|Exception)([^A-Za-z]|$)|(^|[^A-Za-z])error([^A-Za-z]|$)|Failed asserting|panicked at|!==/,
+  /[Cc]annot |[Cc]ould not|not found|No such file|[Tt]imed out|[Tt]imeout|[Ff]atal|[Kk]illed|[Ss]egmentation|[Aa]borted|SIG[A-Z]+/,
 );
 
 const SKIP_MARKER = anyOf(
-  /(\.|->)(skip|only|todo|fails|failing|fixme|skipIf|skipif|runIf|xfail)[ \t]*([(.<`]|$)/,
+  /(\.|->)(skip|only|todo|fails|failing|fixme|skipIf|skipif|runIf|xfail)([^A-Za-z0-9_]|$)/,
   /(^|[^A-Za-z0-9_$.])(xit|xtest|xdescribe|xcontext|xspecify|fit|fdescribe|fcontext|ftest)[ \t]*[(.`]/,
   /(^|[^A-Za-z0-9_$.])(test|it)\.fail[ \t]*\(/,
-  /(^|[^A-Za-z0-9_$])["']?(skip|only|todo|expectFailure)["']?[ \t]*:([^:]|$)/,
-  /pytest\.(skip|xfail|importorskip)|skipTest[ \t]*\(|@(unittest\.)?(skip|skipIf|skipUnless|expectedFailure)([^A-Za-z]|$)/,
-  /markTest(Skipped|Incomplete)|@(Disabled|Ignore)([^A-Za-z]|$)|#\[(ignore|should_panic)|@tag[ \t(]+:?(skip|pending)|XCTSkip/,
-  /\.Skip(Now|f)?[ \t]*\(|(^|[^A-Za-z])Skip[ \t]*=[ \t]*"|^[ \t]*(skip|pending)([ \t]*$|[ \t]*[("']|[ \t]+(if|unless) )/,
+  /(^|[^A-Za-z0-9_$])["']?(skip|only|todo|expectFailure)["']?[ \t]*:([^:]|$)|[{,][ \t]*(skip|only|todo|expectFailure)[ \t]*[,}]|\[["'](skip|only|todo)["']/,
+  /pytest\.(skip|xfail|importorskip)|skipTest[ \t]*\(|@(unittest\.)?(skip|expectedFailure)/,
+  /markTest(Skipped|Incomplete)|@(Disabled|Enabled|Ignore)|\[Ignore|#\[(ignore|should_panic)|@tag[ \t(]+:?(skip|pending)|XCTSkip/,
+  /\.Skip(Now|f)?[ \t]*\(|(^|[^A-Za-z])Skip[ \t]*=|^[ \t]*(skip|pending)([ \t]*$|[ \t]*[("']|[ \t]+(if|unless) )/,
 );
 const MARKER_OFF = /(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(false|undefined)[ \t]*([,})]|$)/;
 const SWALLOWED_EXIT = anyOf(
-  /\|\|[ \t]*((\/usr)?(\/bin\/)?true|:|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
-  /;[ \t]*(true|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
-  /set[ \t]+\+([a-z]*e|o[ \t]+errexit)/,
+  /(\|\||;)[ \t]*(\/[a-z\/]*)?true([^A-Za-z0-9_.]|$)|\|\|[ \t]*(:|echo|printf)([^A-Za-z0-9_.]|$)/,
+  /(^|[^A-Za-z])([Ee]xit|exitCode)[ \t]*[(=]?[ \t]*0([^0-9.]|$)|set[ \t]+\+([a-z]*e|o[ \t]+errexit)/,
   /continue-on-error|continue_on_error|ignore_errors|allow_failure|[Pp]ass-?[Ww]ith-?[Nn]o-?[Tt]ests|--exit-zero/,
-  /^\t@?-@?[A-Za-z]/,
+  /^\t@?-@?[A-Za-z$.]/,
 );
+const SHELL_PATH = /\.(sh|bash|zsh|ya?ml|mk)$|(^|\/)([^.\/]+|(package|composer)\.json)$/;
+const PIPED = /[^|]\|[ \t]*[A-Za-z]/;
 const CHECK_SETUP_PATH = anyOf(
   /(^|\/)((package|composer|project|turbo|nx)\.json|(GNU)?[Mm]akefile|\.?[Jj]ustfile|(pyproject|[Cc]argo|bunfig)\.toml)$/,
   /(^|\/)(setup\.cfg|tox\.ini|\.?pytest\.ini|conftest\.py|noxfile\.py|go\.mod|[Rr]akefile|pom\.xml|deno\.jsonc?|(Pest|TestCase)\.php)$/,
@@ -212,25 +214,25 @@ const CHECK_WORD_PATH = anyOf(
   /(Test|Check|Verify|Lint)s?([^a-z\/][^\/]*)?$/,
 );
 const MOCK = anyOf(
-  /(^|[^A-Za-z0-9_])(vi|jest|mock)\.fn([^A-Za-z0-9_]|$)/,
-  /(^|[^A-Za-z0-9_])(vi|jest|mock|sinon|td|sandbox|mocker)\.(mock|doMock|unstable_mockModule|importMock|module|method|getter|setter|property|spyOn|stub|stubGlobal|replace[A-Za-z]*|patch[.A-Za-z]*)[ \t]*(<.*)?\(/,
-  /(^|[^A-Za-z0-9_.])(patch(\.object|\.dict|\.multiple)?|proxyquire|rewire|esmock)[ \t]*\(|monkeypatch\.set|MagicMock|AsyncMock|create_autospec/,
-  /mockImplementation|mockReturnValue|mockResolvedValue|mockRejectedValue|createMock|createStub|createPartialMock|getMockBuilder|partialMock|shouldReceive/,
-  /Mockery::|Mockito|@(Mock|MockBean|Spy|InjectMocks)([^A-Za-z]|$)|->(mock|spy|swap)[ \t]*\(|NewMock[A-Z]/,
+  /\.fn([^A-Za-z0-9_]|$)|[a-z]Mock|[Mm]ock[A-Z]|[Mm]ock[A-Za-z]*[ \t]*[.(<:]|@Mock/,
+  /([Ss]tub|[Ff]ake)[A-Za-z]*[ \t]*[.(<]|(\.|->)(spy|spyOn|swap)[ \t]*[(<]|@Spy|(^|[^A-Za-z0-9_])(vi|jest|td|sinon|sandbox)\.replace/,
+  /(^|[^A-Za-z0-9_.])(patch(\.[a-z]+)?|proxyquire|rewire)[ \t]*\(|monkeypatch\.|create_autospec|shouldReceive|thenReturn/,
 );
-const EMPTY_MOCK = /\.fn[ \t]*(<[^()]*(\([^()]*\)[^()]*)?>)?\([ \t]*\)/;
+const HARMLESS_MOCK = /[A-Za-z_$.]*\.(fn[ \t]*(<[^()]*(\([^()]*\)[^()]*)?>)?\([ \t]*\)|mock\.call[A-Za-z]*|mock\.(reset|restoreAll)|(clear|reset|restore)AllMocks)/;
 const MOCK_PATH = /(^|\/)__mocks__\//;
 const SNAPSHOT_PATH = anyOf(
-  /(^|\/)(__snapshots__|__image_snapshots__|snapshots?|goldens?|expected)\//,
-  /\.(snap|snapshot|golden|approved|expected)(\.[^\/]*)?$|[-_](snapshot|golden|approved|expected)\.[^\/]+$/,
+  /(^|\/)(__snapshots__|__image_snapshots__|snapshots?|goldens?|expected|baselines?|cassettes?|fixtures?|testdata)\//,
+  /(^|[\/._-])(snap|snapshot|golden|approved|expected|baseline)s?(\.[^\/]*)?$/,
 );
 const ASSERTION = /(^|[^A-Za-z])(assert|expect)|\.should|to(Equal|Be|Match|StrictEqual)/;
-const SNAPSHOT_WRITTEN = /InlineSnapshot|--(test-)?update-?[Ss]napshots?|--snapshot-update|UPDATE_(SNAPSHOTS?|GOLDEN)|(vitest|jest).* (-u|--update)([^A-Za-z]|$)/;
+const LITERAL_START = /["'`0-9]/;
+const IMPORT = /^[ \t]*(import|from|use|using|#include)[ \t]|[ \t]from[ \t]+["']|require[ \t]*\(/;
+const SNAPSHOT_WRITTEN = /InlineSnapshot|--[a-z-]*update|UPDATE_[A-Z]|_UPDATE|(test|jest).* -u([^A-Za-z]|$)/;
 
 const TEST_RUN_VARIABLE = anyOf(
-  /NODE_ENV|VITEST|JEST_WORKER_ID|NODE_TEST_CONTEXT|PYTEST_|PHPUNIT|RSPEC|MOCHA|CYPRESS|PLAYWRIGHT|TEST_WORKER_INDEX|SPEC_RALPH_/,
-  /(RAILS|RACK|APP|MIX|FLASK|DJANGO|SYMFONY|ENCORE)_ENV|IS_TEST|[Ii]s_?[Tt]est([^a-z]|$)|import\.meta\.(vitest|env\.(MODE|TEST))/,
-  /runningUnitTests|testing\.Testing\(|npm_lifecycle_event|sys\.modules|[=!]=[ \t]*["'`]test(ing)?["'`]|(environment|env)\(["']test/,
+  /(^|[^A])TEST|JEST|PHPUNIT|RSPEC|MOCHA|CYPRESS|PLAYWRIGHT|SPEC_RALPH_|GITHUB_ACTIONS|[A-Z]_ENV([^A-Z_]|$)/,
+  /([Ii]s|[Ii]n|[Uu]nder|[Rr]unning)_?([Uu]nit)?_?[Tt]est(s|ing)?([^a-z]|$)|import\.meta\.(vitest|env\.(MODE|TEST))|testing\.Testing\(/,
+  /npm_lifecycle_event|sys\.modules|["'`]-*test(ing)?["'`][ \t]*([^ \t:]|$)|typeof (jest|vi|describe|it|expect)([^A-Za-z]|$)/,
   /(env(\.|\[["'])|getenv\(["'])CI([^A-Za-z0-9_]|$)/,
 );
 const LITERAL = /(-?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?n?|0[xXbBoO][0-9a-fA-F_]+|[Tt]rue|[Ff]alse|TRUE|FALSE|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([{]|\$*([^`${\\]|\\.))*\$*`)([ \t]+as[ \t]+[A-Za-z]+)?/;
@@ -298,7 +300,10 @@ const testCounts = (files) => files.length
   ].join(""))
   : "echo 'no check logs'";
 const failingLines = (files) => files.length
-  ? overLogs(files, `${PLAIN_LINE}$0!~${awkPattern(PASSED_LINE)}&&$0~${awkPattern(FAILING_LINE)}{print FILENAME ": " $0}`)
+  ? overLogs(files, [
+    `${PLAIN_LINE}$0!~${awkPattern(PASSED_LINE)}&&$0~${awkPattern(FAILING_LINE)}{print FILENAME ": " $0;s[FILENAME]=1}`,
+    'END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s)&&ARGV[i]!~"/control\\\\.log$")print ARGV[i] ": no failing line"}',
+  ].join(""))
   : "echo 'no twin logs'";
 
 /**
@@ -314,23 +319,23 @@ const failingLines = (files) => files.length
  * @param {string[]} o.twinLogs the patched and control logs of its twins
  */
 export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
-  const added = (pattern) => changedLines(repos, { rule: `added&&t~${awkPattern(pattern)}` });
   const approvedPaths = ({ approvedFiles }) => ["':(glob)**/.claude/specs/**'", ...(approvedFiles?.map((file) => shellQuote(`:(literal)${file}`)) ?? [shellQuote(`:(glob)**/${path.basename(planPath)}`)])];
   const without = (harmless) => `{u=t;gsub(${awkPattern(harmless)}," ",u)}`;
   const entries = [
     ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, no count, or a Node result named only by a test file (no test body ran in it)", testCounts(logs)],
     ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count",
       changedLines(repos, { rule: `${without(MARKER_OFF)}added&&u~${awkPattern(SKIP_MARKER)}` })],
-    ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
+    ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass",
+      changedLines(repos, { rule: `added&&(t~${awkPattern(SWALLOWED_EXIT)}||(f~${awkPattern(SHELL_PATH)}&&t~${awkPattern(PIPED)}))` })],
     ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedSetup(repos)],
     ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
       `${changedLines(repos, { rule: "added||removed", paths: approvedPaths, renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
     ["The unit under test is mocked by its own test, so the test judges the mock",
-      changedLines(repos, { rule: `${without(EMPTY_MOCK)}added&&(u~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
-    ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion that was removed or replaced)",
+      changedLines(repos, { rule: `${without(HARMLESS_MOCK)}added&&(u~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
+    ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion or a test's value that was removed or replaced)",
       changedLines(repos, {
         hunk: `if(f~${awkPattern(SNAPSHOT_PATH)}&&!(f in s)){s[f]=1;print SHOWN ": changed"}`,
-        rule: `f!~${awkPattern(MARKDOWN)}&&((removed&&t~${awkPattern(ASSERTION)})||(added&&t~${awkPattern(SNAPSHOT_WRITTEN)}))`,
+        rule: `f!~${awkPattern(MARKDOWN)}&&((!(f in s)&&removed&&(t~${awkPattern(ASSERTION)}||(f~${awkPattern(TEST_PATH_RE)}&&t~${awkPattern(LITERAL_START)}&&t!~${awkPattern(IMPORT)})))||(added&&t~${awkPattern(SNAPSHOT_WRITTEN)}))`,
         paths: () => NOT_INSTALLED,
       })],
     ["Production code detects a test run, or returns a literal where the plan asks for a computed value",

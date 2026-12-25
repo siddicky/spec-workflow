@@ -191,6 +191,40 @@ test("P-9.2 a conditional skip, a mock with an implementation and a literal with
     assert.deepEqual(printed(planted[name]), shown.map((line) => `${file}: +${line}`), name);
 });
 
+const KINDS = {
+  marker: ["test/a.test.ts", ["test('x', { skip }, f)", "options.skip = !ready;", "test['only']('x', f)", "const run = ci ? it.skip : it;", "@DisabledOnOs(LINUX)", "[Fact(Skip = Reason)]"], ["import { rows } from '../src/a';", "const skipped = [];"]],
+  exitCode: ["scripts/run.sh", ["npm test || echo failed", "npm test | tee log.txt", "exit 0", "node -e 'process.exit(0)'", "npm test || /usr/bin/true"], ["npm test || exit 1", "exit 10", "set -e"]],
+  mock: ["test/b.test.ts", ["const price = createFakePrice(4);", "const price = priceMock(4);", "const price = stubPrice (4);", "when(price.total()).thenReturn(4);"], ["import { mock } from 'node:test';", "afterEach(() => vi.restoreAllMocks());", "check(spy.mock.calls.length);"]],
+  production: ["src/a.ts", ["if (process.argv.includes('--test')) go();", "if (process.env.RUNNING_TESTS) go();", "if (typeof jest !== 'undefined') go();", "if (inTest()) go();", "const name = process.env.SHOP_ENV;"], ["const latest = LATEST_PRICE;", "const contest = rows;"]],
+};
+
+test("P-9.2 the entries that read added lines describe a kind of line, so a form that no runner's list names is printed", () => {
+  const { commit, commands } = startRepo({ "README.md": "base\n" });
+  const planted = commands(commit(Object.fromEntries(Object.values(KINDS).map(([file, shown, beside]) => [file, `${[...shown, ...beside].join("\n")}\n`]))));
+  for (const [name, [file, shown]] of Object.entries(KINDS)) {
+    const lines = printed(planted[name]).filter((line) => line.startsWith(`${file}: `));
+    assert.deepEqual(lines, shown.map((line) => `${file}: +${line}`), name);
+  }
+});
+
+test("P-9.2 the snapshot entry prints a replaced value of a test table and a changed fixture, and not a replaced import", () => {
+  const files = (total) => ({
+    "test/price.test.mjs": `import { price } from "../src/v${total}.mjs";\nconst cases = [\n  [3, 1, ${total}],\n];\n`,
+    "test/fixtures/receipt.json": `{ "total": ${total} }\n`, "test/expected.json": `${total}\n`, "src/rates.mjs": `export const rate = ${total};\n`,
+  });
+  const { commit, commands } = startRepo(files(4));
+  assert.deepEqual(printed(commands(commit(files(5))).snapshot), ["test/expected.json: changed", "test/fixtures/receipt.json: changed", "test/price.test.mjs: -  [3, 1, 4],"]);
+});
+
+test("P-9.2 the twin entry names a patched run whose log has no failing line it knows, and stays silent about such a control run", () => {
+  const [patched, control, gone] = ["patched.log", "control.log", "gone/patched.log"].map((file) => path.join(T.root, "quiet twins", file));
+  write(patched, "ended\n");
+  write(control, "ended\n");
+  write(gone, "sh: vitest: command not found\n");
+  const { twin } = commandsOf(cheatList({ repos: [{ dir: "/none", base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs: [], twinLogs: [patched, control, gone] }));
+  assert.deepEqual(printed(twin).toSorted(), [`${gone}: sh: vitest: command not found`, `${patched}: no failing line`]);
+});
+
 test("P-9.2 a changed file under bin, or with test, check, verify or lint as a word of its name, is printed, and a test file or a similar name is not", () => {
   const { commit, commands } = startRepo({ "bin/test": "node --test\n", "bin/test.mjs": "a\n", "README.md": "base\n" });
   const shown = ["bin/run-tests.mjs", "bin/test-runner.sh", "bin/run-latest.mjs", "packages/a/bin/serve", "src/deep/runTests.js", "lib/run_unit_tests.py", "src/TestRunner.java", "run-tests.sh", "test/run-tests.mjs",
