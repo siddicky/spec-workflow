@@ -10390,7 +10390,7 @@ export function registerImplTools(tools, H) {
           carried_findings: carried,
           pending_discoveries: pendingDiscoveries(s),
           ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
-          ...(s.cheat_list === true ? { cheat_list: gateCheatList(s, wave) } : {}), // the text for {{CHEAT_LIST}}
+          ...(s.cheat_list === true ? { cheat_list: gateCheatList(s, wave) } : {}),
           ...extra,
         };
       };

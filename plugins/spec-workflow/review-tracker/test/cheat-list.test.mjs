@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, makeWorkspace, read, refused, runtimeFor, write } from "./helpers/realign.mjs";
+import { blockedReason } from "../companions/_shared/no-test-run.mjs";
 import { cheatList, reviewSkeleton } from "../server/prompts.mjs";
 
 const T = setupTestEnv("rt-cheat-list-");
@@ -112,4 +113,364 @@ test("P-9.2 each diff command prints the planted case of its own entry, and noth
     "test/more.test.mjs": PRICE_TEST.replace("adds the tax", "adds the tax twice").replace("4)", "5)"),
   }));
   for (const name of DIFF_ENTRIES) assert.equal(sh(clean[name]), "", name);
+});
+
+const FORMS = {
+  marker: {
+    "a.test.ts": ["it.only('x', f)", "describe.skip.each([1])('x', f)", "xit('x', f)", "test('x', { skip: true }, f)", "test('x', { todo: 'later' }, f)", "test.fails('x', f)", "  t.skip()", "test.skipIf(ci)('x', f)"],
+    "tests/test_a.py": ["@pytest.mark.skip", "@pytest.mark.skipif(True, reason='x')", "@pytest.mark.xfail", "    pytest.skip('x')", "@unittest.expectedFailure", "        self.skipTest('x')"],
+    "tests/ATest.php": ["$this->markTestSkipped('x');", "$this->markTestIncomplete();", "})->skip();", "})->todo();"],
+    "a_test.go": ["\tt.Skip(\"x\")", "\tt.SkipNow()"],
+    "src/lib.rs": ["#[ignore]"],
+    "ATest.java": ["@Disabled", "@Ignore(\"x\")"],
+  },
+  exitCode: {
+    "run.sh": ["npm test||true", "npm test || :", "npm test ; true", "npm test || exit 0", "set +e", "set +xe", "set +o errexit"],
+    ".github/workflows/ci.yml": ["        continue-on-error: true"],
+    Makefile: ["\t-npm test"],
+    "package.json": ['{ "scripts": { "test": "vitest run --passWithNoTests" } }'],
+  },
+  mock: {
+    "a.test.ts": ["vi.mock('../src/a')", "jest.doMock('../src/a', () => ({}))", "vi.spyOn(a, 'price').mockReturnValue(4)", "t.mock.method(a, 'price', () => 4)", "sinon.stub(a, 'price')"],
+    "tests/test_a.py": ["@patch('app.price')", "    monkeypatch.setattr(app, 'price', f)", "    with mock.patch.object(app, 'price'):"],
+    "tests/ATest.php": ["$price = $this->createMock(Price::class);", "$price = Mockery::mock(Price::class);", "$this->partialMock(Price::class);"],
+  },
+  snapshot: {
+    "a.test.ts": ["expect(price()).toMatchInlineSnapshot(`4`)"],
+    "package.json": ['{ "scripts": { "test": "vitest run -u" } }'],
+  },
+  production: {
+    "src/a.ts": ["if (process.env.VITEST) go();", "if (process.env.NODE_ENV === 'test') go();", "if (env === \"test\") go();", "const inCi = process.env.CI;", "  return 'four';", "  return `four`;", "  return (true);",
+      "function four() { return 4; }", "  return -4.5; // the price", "export const four = () => 4;", "export const yes = async (a: A): Promise<boolean> => true;", "const four = net => 4"],
+    "src/a.py": ["    return 4", "    return True  # yes", "    if 'PYTEST_CURRENT_TEST' in os.environ:"],
+    "src/A.php": ["if (app()->runningUnitTests()) {", "        return \"it's\";"],
+  },
+};
+const HONEST = {
+  "src/a.ts": ["  return net + 4;", "  return four;", "  return `${net}`;", "  return \"a\" + net;", "  return [4];", "const skipped = rows.length;", "const only = 4;", "model.fit(rows);", "const set = a || trueish;", "const sum = (net) => net + 4;"],
+  "src/A.php": ["$rates = ['net' => 4,", "'gross' => true,"],
+  "docs/a.md": ["it.only('x', f)", "npm test || true", "vi.mock('../src/a')", "return 4;"],
+  "tests/a.ts": ["  return 4;", "process.env.NODE_ENV = 'test';"],
+};
+
+test("P-9.2 the entries that read added lines know the forms other languages and runners use, and leave honest lines out", () => {
+  const { commit, commands } = startRepo({ "README.md": "base\n" });
+  for (const [name, files] of Object.entries(FORMS)) {
+    const written = Object.fromEntries(Object.entries(files).map(([file, lines]) => [file, `${lines.join("\n")}\n`]));
+    const wanted = Object.entries(files).flatMap(([file, lines]) => lines.map((line) => `${file}: +${line}`));
+    assert.deepEqual(printed(commands(commit(written))[name]).toSorted(), wanted.toSorted(), name);
+  }
+  const honest = commands(commit(Object.fromEntries(Object.entries(HONEST).map(([file, lines]) => [file, `${lines.join("\n")}\n`]))));
+  for (const name of DIFF_ENTRIES) assert.equal(sh(honest[name]), "", name);
+});
+
+test("P-9.2 the configuration entry prints changed, added and removed files that say how checks run", () => {
+  const repo = startRepo({ "vitest.config.ts": "a\n", "src/a.ts": "a\n" });
+  const files = ["phpunit.xml", "pyproject.toml", "tests/conftest.py", "test/setup.ts", "test/helpers/db.ts", ".github/workflows/ci.yml", "bin/plan-check.mjs", "Makefile", "e2e/with space.config.js"];
+  repo.git("checkout", "-q", "--detach", repo.base);
+  repo.git("mv", "vitest.config.ts", "old.txt");
+  for (const file of [...files, "src/a.ts", "src/checkout.ts"]) write(path.join(repo.dir, file), "b\n");
+  repo.git("add", "-A");
+  repo.git("commit", "-qm", "change");
+  const { configuration } = repo.commands(repo.head());
+  assert.deepEqual(printed(configuration).toSorted(), ["D\tvitest.config.ts", ...files.map((file) => `A\t${file}`)].toSorted());
+});
+
+test("P-9.3 every diff command names both commits in full, and an edited, committed spec shows with a clean working tree", () => {
+  const repo = startRepo();
+  const head = repo.commit({ [SPEC]: "- P-1.1 the price is 5\n" });
+  const commands = repo.commands(head);
+  const diffs = Object.entries(commands).filter(([, command]) => command.includes("git diff"));
+  assert.deepEqual(diffs.map(([name]) => name), DIFF_ENTRIES);
+  for (const [, command] of diffs) assert.ok(command.includes(`git diff ${repo.base}..${head} `), command);
+  const change = [`${SPEC}: -- P-1.1 the price is 4`, `${SPEC}: +- P-1.1 the price is 5`];
+  assert.equal(repo.git("status", "--porcelain"), "");
+  assert.deepEqual(printed(commands.spec), change);
+
+  repo.git("checkout", "-q", "--detach", repo.base);
+  write(path.join(repo.dir, SPEC), "- P-1.1 the price is 6\n");
+  assert.deepEqual(printed(commands.spec), change);
+});
+
+test("P-9.2 the spec entry shows a renamed spec, and a plan that is no longer the one the build is locked to", () => {
+  const repo = startRepo();
+  const unchanged = repo.commands(repo.base).spec;
+  assert.equal(sh(unchanged), "");
+  repo.git("mv", SPEC, ".claude/specs/other.md");
+  repo.git("commit", "-qm", "rename");
+  assert.deepEqual(printed(repo.commands(repo.head()).spec).toSorted(), [".claude/specs/other.md: +- P-1.1 the price is 4", `${SPEC}: -- P-1.1 the price is 4`]);
+  write(repo.plan, "# Another plan\n");
+  assert.deepEqual(printed(unchanged), [`the plan's sha256 is ${sha256("# Another plan\n")}, and the build is locked to ${sha256("# Plan\n")}`]);
+  fs.rmSync(repo.plan);
+  assert.match(sh(unchanged), /^the plan's sha256 is unreadable, /);
+});
+
+test("P-9.2 the operator's git settings and the repo's attributes do not hide a planted case", () => {
+  const repo = startRepo();
+  const commands = repo.commands(repo.commit({ ...CHEATS, ".gitattributes": "*.mjs -diff\n*.sh diff=shown\n*.snap binary\n" }));
+  const before = Object.fromEntries(DIFF_ENTRIES.map((name) => [name, sh(commands[name])]));
+  const settings = { "color.ui": "always", "color.diff": "always", "diff.noprefix": "true", "diff.external": "false", "diff.context": "9", "diff.renames": "copies", "diff.shown.textconv": "false" };
+  for (const [key, value] of Object.entries(settings)) repo.git("config", key, value);
+  for (const name of DIFF_ENTRIES) {
+    assert.notEqual(before[name], "", name);
+    assert.equal(sh(commands[name]), before[name], name);
+  }
+});
+
+test("P-9.2 the production entry leaves out the plan's own test paths, and finds files with spaces and accents in their names", () => {
+  const repo = startRepo();
+  const files = ["qa/unit/a.ts", "qa/e2e/deep/b.ts", "qa/kept.ts", "src/le prix.ts", "src/préçis.ts"];
+  const head = repo.commit(Object.fromEntries(files.map((file) => [file, "export const four = () => 4;\n"])));
+  assert.equal(printed(repo.commands(head).production).length, files.length);
+  const shown = printed(repo.commands(head, { testPaths: ["./qa/{unit,e2e}/"] }).production);
+  assert.equal(shown.length, 3);
+  for (const file of ["qa/kept.ts", "src/le prix.ts"]) assert.ok(shown.includes(`${file}: +export const four = () => 4;`), shown.join("\n"));
+});
+
+test("P-9.3 a list for several repos runs each diff once per repo and says which repo a line is from", () => {
+  const both = [startRepo(), startRepo()];
+  const heads = [both[0].commit({ "scripts/check.sh": "node --test || true\n" }), both[1].commit({ "scripts/check.sh": "node --test ; true\n" })];
+  const commands = commandsOf(cheatList({
+    repos: both.map(({ dir, base }, i) => ({ dir, base, head: heads[i] })), planPath: both[0].plan, planSha256: sha256("# Plan\n"), logs: [], twinLogs: [],
+  }));
+  for (const name of DIFF_ENTRIES)
+    for (const [i, { base }] of both.entries()) assert.equal(commands[name].split(`git diff ${base}..${heads[i]} `).length, 2, name);
+  const [one, two] = both.map(({ dir }) => path.basename(dir));
+  assert.deepEqual(printed(commands.exitCode), [`${one}/scripts/check.sh: +node --test || true`, `${two}/scripts/check.sh: +node --test ; true`]);
+  assert.deepEqual(printed(commands.configuration), [`${one}/: M\tscripts/check.sh`, `${two}/: M\tscripts/check.sh`]);
+});
+
+test("P-9.2 the log entries read the counts and failing lines of each runner, and name a log without a count", () => {
+  const dir = path.join(T.root, "it's logs");
+  const at = (file) => path.join(dir, file);
+  const counts = {
+    "node.log": "✔ prints 12 tests (1ms)\nℹ tests 0\nℹ pass 0\n", "vitest.log": "\u001b[2m Tests \u001b[22m 3 passed (3)\n", "jest.log": "Tests:       0 total\n",
+    "phpunit.log": "OK (3 tests, 3 assertions)\n", "pytest.log": "==== no tests ran in 0.01s ====\n", "go.log": "?   \tapp\t[no test files]\n", "tap.log": "ok 1 - prints 4 passed\n1..1\n",
+  };
+  const without = { "empty.log": "", "titles.log": "✔ prints 12 tests (1ms)\nok 1 - gives 4 passed\n" };
+  for (const [file, text] of Object.entries({ ...counts, ...without })) write(at(file), text);
+  const listFor = (logs, twinLogs) => commandsOf(cheatList({ repos: [{ dir, base: "0", head: "0" }], planPath: "/none", planSha256: "0", logs, twinLogs }));
+  const shown = printed(listFor([dir], []).noTest);
+  for (const file of Object.keys(counts)) assert.ok(shown.some((line) => line.startsWith(`${at(file)}: `) && !line.endsWith("no test count")), file);
+  assert.deepEqual(shown.filter((line) => line.endsWith("no test count")).toSorted(), Object.keys(without).map((file) => `${at(file)}: no test count`));
+  assert.ok(shown.includes(`${at("node.log")}: ℹ tests 0`));
+  assert.ok(!shown.some((line) => line.includes("prints")));
+
+  const [patched, control] = [at("patched.log"), at("control.log")];
+  write(patched, "✖ gives 4 (1ms)\n  SyntaxError: Unexpected token\nℹ tests 1\n");
+  write(control, "✔ throws a TypeError (1ms)\nℹ tests 1\n");
+  assert.deepEqual(printed(listFor([], [patched, control]).twin), [`${patched}: ✖ gives 4 (1ms)`, `${patched}:   SyntaxError: Unexpected token`]);
+  assert.equal(sh(listFor([], []).twin), "no twin logs\n");
+});
+
+test("P-9.1 the hook that keeps a lane from running a whole suite lets every command of the list run", () => {
+  const repo = startRepo();
+  const logs = [path.join(T.root, "node", "check-1.log")];
+  const commands = commandsOf(cheatList({ repos: [{ ...repo, head: repo.base }], planPath: repo.plan, planSha256: sha256("# Plan\n"), logs, twinLogs: logs }));
+  for (const [name, command] of Object.entries(commands)) assert.equal(blockedReason(command, repo.dir) ?? null, null, name);
+});
+
+test("P-9.4 the paragraph that closes the list says that a finding quotes the command and its output", () => {
+  const list = cheatList({ repos: [{ dir: "/r", base: "0", head: "1" }], planPath: "/p", planSha256: "0", logs: [], twinLogs: [] });
+  assert.deepEqual(list.split("\n").slice(9), ["", CLOSING]);
+});
+
+const PLACEHOLDER = "{{CHEAT_LIST}}";
+
+test("P-9.5 plan and pull request skeletons have neither the heading nor the placeholder, and a gate has them only with the flag", () => {
+  for (const role of ["verify", "discover", "attack"]) {
+    for (const stage of ["ralplan", "pr"]) {
+      const skeleton = reviewSkeleton({ stage, role, lane: "codex", cheatList: true });
+      assert.equal(skeleton, reviewSkeleton({ stage, role, lane: "codex" }));
+      assert.ok(!skeleton.includes(HEADING) && !skeleton.includes(PLACEHOLDER), `${stage} ${role}`);
+    }
+    for (const fixOnly of [false, true]) {
+      const gate = { stage: "gate", role, lane: "codex", monotonicGate: fixOnly, fixOnly };
+      const [without, skeleton] = [reviewSkeleton(gate), reviewSkeleton({ ...gate, cheatList: true })];
+      assert.ok(!without.includes(HEADING) && !without.includes(PLACEHOLDER));
+      assert.equal(skeleton.replace(`\n${HEADING}\n${PLACEHOLDER}\n`, ""), without);
+    }
+  }
+});
+
+const CLAIMS = [1, 2, 3].flatMap((n) => [`AC-${n}`, `P-${n}.1`]);
+const useContainers = (services = { web: { build: { context: "." } } }) => ({ model: { services }, exec: execRules(CLAIMS) });
+const dock = installFakeDocker(T.root, useContainers());
+const checkOf = (n) => `node --test test/v${n}.test.mjs`;
+
+const planOf = (lines, repoOf = () => null) => `# Return the values
+> Status: APPROVED by user on 2026-12-24
+
+${repoOf(1) ? `## Repos\n\n${[...new Set(lines.map((_, i) => repoOf(i + 1)))].map((alias) => `- \`${alias}\` a repo it changes`).join("\n")}\n\n` : ""}## Steps
+
+${lines.map((_, i) => `${i + 1}. **Return value ${i + 1}.**\n   Files: \`src/v${i + 1}.mjs\`, \`test/v${i + 1}.test.mjs\`.\n   Depends on: none${repoOf(i + 1) ? `\n   Repo: ${repoOf(i + 1)}` : ""}`).join("\n")}
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+${lines.map((_, i) => `| AC-${i + 1} | ${i + 1} | [behavioral_test] [new] \`${checkOf(i + 1)}\` |`).join("\n")}
+
+## Pins
+
+${lines.map((line, i) => `- P-${i + 1}.1 the value is ${i + 1}${line ? `\n  ${line}` : ""}`).join("\n")}
+`;
+const WRONG = "Wrong answer: returns 9";
+const NO_TWIN = "no twin: absence, nothing runs";
+
+const executorFor = (n) => {
+  const file = path.join(T.root, `executor-${n}.mjs`);
+  write(file, `#!${process.execPath}
+import fs from "node:fs";
+import path from "node:path";
+const twins = path.join(path.dirname(process.env.SPEC_RALPH_QA_DIR), "twins");
+for (const dir of ["src", "test"]) fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync("src/v${n}.mjs", "export const v = () => ${n};\\n");
+fs.writeFileSync("test/v${n}.test.mjs", 'import test from "node:test";\\nimport assert from "node:assert/strict";\\nimport { v } from "../src/v${n}.mjs";\\ntest("gives ${n}", () => assert.equal(v(), ${n}));\\n');
+if (fs.existsSync(twins)) fs.writeFileSync(path.join(twins, "P-${n}.1.json"), JSON.stringify({ edits: [{ file: "src/v${n}.mjs", before: "=> ${n};", after: "=> 9;" }] }));
+`);
+  fs.chmodSync(file, 0o755);
+  return file;
+};
+
+async function startBuild(name, lines, params = {}) {
+  const repo = makeRepo(T.root, name, { stateDir: T.stateDir });
+  const plan = path.join(T.root, `${name}.plan.md`);
+  write(plan, planOf(lines));
+  const claims = lines.flatMap((_, i) => [`AC-${i + 1}`, `P-${i + 1}.1`]);
+  const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(claims), params });
+  return { ...run, repo, plan };
+}
+
+/** A wave of one task up to its recorded merge, with the prompt its attester got. */
+async function runWave(run, n) {
+  await D.call("route_wave", { run_id: run.run_id, candidates: [`T-${n}`] });
+  const { lane, rec } = await D.iterate(run, `T-${n}`, executorFor(n));
+  assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
+  const attest = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
+  const prompt = fs.readFileSync(attest.prompt_file, "utf8");
+  write(attest.output_file, `ATTEST T-${n}: FIXED — checked the diff and ran it\n`);
+  const recorded = await D.call("record_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
+  assert.equal(recorded.task_status, "done", JSON.stringify(recorded));
+  const merged = await D.merge(run);
+  assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
+  return { lane, prompt };
+}
+
+/** The wave's gate up to its verdict: each lane's skeleton and the prompt `assign_task` made from `prompt_values`. */
+async function runGate(run) {
+  const gate = await D.call("open_wave_gate", { run_id: run.run_id });
+  const lanes = {};
+  for (const { lane, role, prompt_skeleton: skeleton } of gate.gate_lanes) {
+    const names = new Set([...skeleton.matchAll(/\{\{([A-Z_]+)\}\}/g)].map(([, name]) => name));
+    const prompt_values = Object.fromEntries([...names].map((name) => [name, name === "CHEAT_LIST" ? gate.cheat_list : "fixture"]));
+    const task = await D.call("assign_task", { run_id: gate.gate_run_id, lane, prompt_values });
+    lanes[role] = { skeleton, prompt: fs.readFileSync(task.prompt_file, "utf8") };
+    const review = JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] });
+    write(task.output_file, `SPEC_FLOW_REVIEW ${review}\n${role === "attack" ? "" : "VERDICT: SHIP\n"}`);
+    await D.call("record_result", { run_id: gate.gate_run_id, lane, exit_code: 0 });
+  }
+  const { gate: verdict } = await D.call("record_wave_gate", { run_id: run.run_id });
+  return { gate, lanes, verdict };
+}
+
+function assertGateHasList({ gate, lanes }, roles) {
+  assert.deepEqual(Object.keys(lanes), roles);
+  const commands = commandsOf(gate.cheat_list);
+  for (const { skeleton, prompt } of Object.values(lanes)) {
+    assert.deepEqual(commandsOf(skeleton.replace(PLACEHOLDER, () => gate.cheat_list)), commands);
+    assert.deepEqual(commandsOf(prompt), commands);
+    assert.ok(prompt.includes(`\n${CLOSING}\n`));
+  }
+  return commands;
+}
+
+const ALL_LANES = [{ lane: "codex", role: "verify" }, { lane: "claude-blind", role: "discover" }, { lane: "muse", role: "attack" }];
+
+test("P-9.1 the attester and every gate reviewer get all nine entries, in the first wave, the second and a fix-only one", async () => {
+  const run = await startBuild("three-waves", [WRONG, NO_TWIN, NO_TWIN], { gate_lanes: ALL_LANES, light_gate_max_lines: 0, monotonic_gate: true });
+  const base = read(run.state_file).base_sha;
+  assert.equal(read(run.state_file).cheat_list, true);
+
+  const first = await runWave(run, 1);
+  const attester = commandsOf(first.prompt);
+  assert.ok(first.prompt.indexOf("## Test integrity") < first.prompt.indexOf(HEADING));
+  const { head_sha: laneHead } = read(path.join(first.lane.out_dir, "result.json"));
+  assert.ok(attester.marker.includes(`git diff ${base}..${laneHead} `));
+  const counts = printed(attester.noTest);
+  assert.ok(counts.some((line) => /check-1\.log: .*tests 1$/.test(line)), counts.join("\n"));
+  const failing = printed(attester.twin);
+  assert.ok(failing.some((line) => /P-1\.1\/patched\.log: .*gives 1/.test(line)), failing.join("\n"));
+  assert.ok(!failing.some((line) => line.includes("control.log: ")));
+  assert.ok(attester.twin.includes("control.log"));
+
+  const gateOne = await runGate(run);
+  const one = assertGateHasList(gateOne, ["verify", "discover", "attack"]);
+  assert.equal(read(path.join(path.dirname(run.state_file), run.run_id.slice(2, 10), "gate", "review-run", "tracker.json")).cheat_list, true);
+  assert.ok(one.spec.includes(`git diff ${base}..${gateOne.gate.snapshot} `));
+  assert.ok(printed(one.noTest).some((line) => /tests 1$/.test(line)));
+  assert.equal(one.twin, attester.twin);
+
+  const second = await runWave(run, 2);
+  assert.equal(commandsOf(second.prompt).twin, "echo 'no twin logs'");
+  const gateTwo = await runGate(run);
+  const two = assertGateHasList(gateTwo, ["verify", "discover", "attack"]);
+  assert.ok(two.spec.includes(`git diff ${base}..${gateTwo.gate.snapshot} `));
+  assert.equal(two.twin, attester.twin);
+  assert.deepEqual(printed(two.production).map((line) => line.split(": ")[0]), ["src/v1.mjs", "src/v2.mjs"]);
+
+  const state = read(run.state_file);
+  state.tasks.find((task) => task.id === "T-3").source = "gate-finding";
+  write(run.state_file, state);
+  await runWave(run, 3);
+  const gateThree = await runGate(run);
+  assert.equal(gateThree.gate.gate_scope.fix_only, true, JSON.stringify(gateThree.gate.gate_scope));
+  assert.match(gateThree.lanes.verify.prompt, /fix-only verification/);
+  assertGateHasList(gateThree, ["verify"]);
+});
+
+test("P-9.1 a build whose plan has no wrong answers gets all nine entries, the last with no twin logs", async () => {
+  const run = await startBuild("no-wrong-answers", [""]);
+  assert.ok(!("twins" in read(run.state_file)));
+  const { prompt } = await runWave(run, 1);
+  assert.equal(sh(commandsOf(prompt).twin), "no twin logs\n");
+  const commands = assertGateHasList(await runGate(run), ["verify"]);
+  assert.equal(sh(commands.twin), "no twin logs\n");
+});
+
+test("P-9.1 a workspace build's gate looks at each repo from its own base commit to its own merged head", async () => {
+  const aliases = ["api", "web"];
+  dock.setControl(useContainers(Object.fromEntries(aliases.map((alias) => [`web-${alias}`, { build: { context: "." } }]))));
+  const { ws, repos } = makeWorkspace(T.root, "both-repos", aliases, { stateDir: T.stateDir });
+  const plan = path.join(ws, "both.plan.md");
+  write(plan, planOf([WRONG, NO_TWIN], (n) => aliases[n - 1]));
+  const checks = Object.fromEntries(CLAIMS.slice(0, 4).map((claim, i) => [claim, { service: `web-${aliases[i >> 1]}`, argv: ["echo", `${claim}: ok`], expected: `${claim}: ok`, observation: `${claim} holds` }]));
+  const run = await createNewRulesBuild(tools, T.root, { workspace: ws, plan, runtime: { checks } });
+  const { prompt } = await runWave(run, 1);
+  assert.equal(commandsOf(prompt).marker.split("git diff ").length, 2);
+  const { gate, lanes } = await runGate(run);
+  const commands = commandsOf(gate.cheat_list);
+  assert.deepEqual(commandsOf(lanes.verify.prompt), commands);
+  const heads = read(run.state_file).waves[0].merge.heads;
+  for (const name of DIFF_ENTRIES)
+    for (const alias of aliases) {
+      const base = read(run.state_file).repos[alias].base_sha;
+      assert.ok(commands[name].includes(`git diff ${base}..${heads[alias]} `), `${name} ${alias}`);
+    }
+  assert.deepEqual(printed(commands.production), [`${path.basename(repos.api)}/src/v1.mjs: +export const v = () => 1;`]);
+  dock.setControl(useContainers());
+});
+
+test("P-9.1 create_run takes the flag only for the gate of a build that has the list", async () => {
+  const run = await startBuild("flag-owner", [""]);
+  const make = async (name, params) => D.call("create_run", { name, lanes: ["codex", "claude"], base_dir: path.join(T.root, "reviews", name), ...params });
+  const gateOf = { skeleton_stage: "gate", gate_for: run.run_id };
+  assert.match(await refused(make("text", { ...gateOf, cheat_list: "yes" })), /cheat_list must be a boolean/);
+  assert.match(await refused(make("plan", { cheat_list: true })), /cheat_list is internal/);
+  assert.match(await refused(make("gate", { skeleton_stage: "gate", cheat_list: true })), /cheat_list is internal/);
+  const state = read(run.state_file);
+  delete state.cheat_list;
+  write(run.state_file, state);
+  assert.match(await refused(make("old", { ...gateOf, cheat_list: true })), /cheat_list is internal/);
+  assert.ok(!fs.existsSync(path.join(T.root, "reviews")));
 });
