@@ -1,0 +1,432 @@
+# Plan: Small wrong changes that something must catch
+> Status: DRAFT
+
+Spec: `.claude/specs/pdd-mutation.md` (APPROVED by user on 2026-12-24).
+
+## Context
+
+A test or a guard that passes is worth something only when it fails on wrong code. This plan adds a tool that makes many small changes by fixed rules, one at a time, and shows which of them nothing noticed. It is used in two places: by hand on a guard's model, and in every build on the lines a step added.
+
+What was tried before planning (`.claude/specs/pdd-mutation.evidence/`):
+- `compare-trial.mjs` judges every change of a guard: the logs first, then the guard's own check, then an exact comparison of the two models. KI-20 has 171 changes and takes 49 s with six jobs on the Mac, KI-14 has 98 and takes 46 s.
+- **KI-20 with logs of the real tracker** (`ki20-refusals.mjs`, 72 runs, `compare-KI-20-real.txt`): 100 changes could not be read or evaluated by the checker, and the script counted 2 more as caught that belong to them. Of the other 69, 59 were caught by the logs, the rule or a deadlock, 7 are the same as the original, and 3 stay open. The logs of Spec B's trial left 12 open. The difference is what the driver logs as refused, and one more value in its view.
+- The 3 open ones: two change a branch for `"review_rule"`, a value that neither configuration uses any more. The third drops `~assigned`: the real tracker does accept a second `assign_lane_attest` while one is in flight, so there the changed model is closer to the code than the original.
+- One change was noticed only by a deadlock, at the iteration cap, which those logs never reach. A deadlock is not a catch by AC-8. A run that ends at the cap catches it, and Spec B's driver has the cap in its scenarios.
+- KI-14 has no driver yet. With logs written from its own model (`compare-KI-14.txt`) none of its changes stays open. That is the best a driver can reach, not a forecast.
+- The comparison said "different" for every model with one action removed (5 of 5 on KI-20, 3 of 3 on KI-14), and "the same" for the original with itself. An earlier version of the script made this check with a broken pattern, tested nothing, and went on. So the check is a hard stop here.
+
+Design choices:
+- **A change that runs forever is still caught by the logs**, because a check of finished logs always ends.
+- **The comparison is a program, not a guess.** The checker writes out every state and step of both models, with the action's name and inputs. A small program then follows both at the same time and stops at the first step that only one of them can take.
+- **One call can stand for two model actions.** `record_lane_attest` either records an answer or asks again. The tool's own answer says which one it took. The driver logs the other one as refused, for the same inputs and in the state before the call. This is an observation of the code, not a guess, and Spec B's rule for inputs holds: they are written from what the driver did before the call.
+- **A step's changes run in their own throwaway worktree**, made by the same code as Spec A's twins.
+- **An `error` in a JUnit report is not a catch**, as for twins: PHPUnit writes one also when the code does not load.
+
+## Load-bearing assumptions
+- Specs A and B land as their plans say. The names and files used here from them are in their plans' steps. They are checked again, and the research table is updated, before the build is offered.
+- TLC's `-dump dot` writes every step, also one that leads back to the same state. A pin covers a difference that is only such a step.
+- 20 changes fit in 10 minutes for this repo's steps: their test files take between 1 and 60 s. When they do not, the rest is shown as not run, and nothing fails.
+- KI-14's driver of Spec B can be extended as step 12 says. This was not tried. If a change stays open there, step 12 stops and the operator decides.
+- AC-11 rests on Codex's answer for a few leftovers. If it does not confirm one, step 12 stops and the operator decides.
+
+## Research bases
+| Repo | Ref | Commit |
+|---|---|---|
+| repo | `feat/pdd-mutation` (local, not pushed; made from `feat/pdd-guards` while Spec A's build is running; neither A's nor B's result is in this commit) | `a8ea36a7` |
+
+Spec A's twin runner was read at `f664597d` in its build clone. Spec B's files are read from its plan.
+
+## Service status
+| Service | Status | Operator's answer | Evidence | Depends on it |
+|---|---|---|---|---|
+| TLC (the pinned jar tla2tools 1.7.4 with a local Java 11 or newer) | in service | "Confirm all in service" (2026-12-25) | about 2,500 runs in the trials of 2026-12-25 on this Mac; the build image has it with Java 17 | steps 2, 3, 4, 6, 12 and their tests; receipt R-1 |
+| OrbStack (local Docker Compose, the environment recipe's `tracker` service) | in service | "Confirm all in service" (2026-12-25) | it runs Spec A's build today | the build's preflight and container receipts; no step's code calls it |
+| TypeSafe (picks effort, reviews edits to existing tests) | in service | "Confirm all in service" (2026-12-25) | key present and live routing saved on 2026-12-25 | effort routing of every lane; no step's code calls it |
+| Codex CLI (paid; reads a guard's leftovers) | in service | "run its paid plan review (same two lanes as B, up to 3 cycles)" (2026-12-25; one of the two lanes is Codex) | it reviewed Spec A's build several times today, with Daybreak off | step 5 (its tests use a stand-in), step 12 (one call per guard, only with the operator's Go), receipt R-1 |
+
+## Stakes
+- Never acceptable: a change shown as caught that no failing test, rejected log or failed guard check caught (a timeout, a tool error or code that does not load never counts); a change called equivalent without the confirmation of AC-5 or AC-9; changed code or a changed model left in a lane, a commit or a guard; an open build broken by the update; and the defaults (money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).
+- Routine scale and workflow: one operator, a few builds a week, 5 to 20 pins a build; up to 10 more minutes per iteration whose checks pass; a handful of guards, mutated by hand after a recording.
+- Acceptable to ship and fix later: a harmless change shown as a survivor; slow runs; a kind of change the rules do not make; an unclear reason; a repo whose runner has no report with test names, where mutation does not run.
+
+## Steps
+
+New guard scripts are under `plugins/spec-workflow/skills/spec-guard/scripts/`. "A change" is one edit made by the rules, with its id. For a guard its outcome is one of `caught`, `equivalent`, `harmless, reviewed`, `not judged`, `timed out`, `open`.
+
+### Step 1. Rules that make the changes
+Depends on: none
+Files: `plugins/spec-workflow/review-tracker/server/mutation-rules.mjs`, `plugins/spec-workflow/review-tracker/server/mutation-rules.LICENSE`, `plugins/spec-workflow/review-tracker/test/mutation-rules.test.mjs`
+Builds on: `.claude/specs/pdd-mutation.evidence/trial.mjs` (the first tried rules for TLA+)
+
+- `mutationsOf(text, language, {lines})` returns the changes in file order, each `{id, kind, line, column, start, end, original, replacement, before, after}`. `lines` is an optional set of line numbers. `applyMutation(text, change)` gives the changed text. `languageOf(path)` knows `.js .mjs .cjs .jsx` (javascript), `.ts .mts .cts .tsx` (typescript), `.php`, `.py` and `.tla`, and gives null for anything else.
+- The rules and the reading of comments, strings, templates and regular expressions are ported from githubnext/pdd-kit at `d7d96c71` (`packages/core/src/workflows/lib/mutants.ts:756-936`, `mask-rules.ts`): only the parts for JavaScript, TypeScript, Python and TLA+, without its proof annotations. The kinds are `comparison`, `arithmetic` (with `++`, `--`, `+=`, `-=`), `logical`, `boolean`, `negation`, `number`, and in TLA+ `condition` (one `/\` line of a list dropped).
+- pdd-kit has no PHP. PHP takes the rules of JavaScript, leaves `<=>` alone, and has a reader of its own: only text inside `<?php ... ?>` or `<?= ... ?>` is code; `//`, `#` (but not `#[`) and `/* */` are comments; `'...'`, `"..."`, heredoc and nowdoc are strings.
+- In TLA+ no change is made to: the first `/\` or `\/` of a list, a list being the bullets that stand in the same column; a line that would be dropped although it is that first bullet; and a definition whose whole effect is `UNCHANGED` of every variable.
+- An id is `<kind>@<line>:<column>`, with `.1` and `.2` when a place has two replacements. The same text and lines give the same list.
+- `orderOf(changes, seed)` gives a fixed order for a seed: one change of each kind first, then the rest.
+- `mutation-rules.LICENSE` holds pdd-kit's MIT text with its copyright line, copied from `LICENSE.md` at that commit, and the head of the module names the repo, the commit and that file.
+
+Acceptance condition: every rule changes code only, and always in the same way.
+Falsifying example: `a / b / c` read as a regular expression, so the number behind it is never changed.
+
+### Step 2. Judge one changed model without comparing it
+Depends on: step 1
+Files: `plugins/spec-workflow/skills/spec-guard/scripts/mutation-judge.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-judge.test.mjs`
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (the guard's own check: classify :538-575, broken_run :655, check_pin :725-790), `plugins/spec-workflow/skills/spec-guard/scripts/replay-trace.mjs` (Spec B step 1: judge, how the pinned TLC is found and started), `plugins/spec-workflow/review-tracker/test/helpers/replay-guard.mjs` (Spec B's small guard)
+
+- `judgeChange({modelDir, change, runs, view, limitSec})` writes the changed model into a temporary folder of its own and returns `{outcome, by, detail}`. Every start of the checker has its own copy, its own metadata folder and its own `java.io.tmpdir`. The guard's folder is only read.
+- The order, and what each step can decide:
+  1. The rules under `Normal.cfg`. A parse error, a semantic error or an error while evaluating gives `not judged` with the checker's first error line. A violated rule that `Normal.cfg` names is `caught` by `rule`. A deadlock or the time limit decides nothing.
+  2. The logs, with Spec B's `judge`. A rejected run is `caught` by `logs`, with the run and the line. An answer without a verdict decides nothing.
+  3. When the rules ran into the time limit and the logs did not reject: `timed out`.
+  4. The witness, checked as `tlc-check.sh` does. Never reached within the bounds, with no error: `caught` by `witness`.
+  5. `Broken.cfg` and every `Broken.<rule>.cfg`. When one of them ends without a violated rule and without an error: `caught` by the name of that file.
+  6. Anything else in 4 or 5 (the time limit, a deadlock, an error, another rule than the ones allowed) gives `open` with the reason.
+- What the checker printed and its exit code have to agree, by the same table as `classify` in `tlc-check.sh`: violated with 12, deadlock with 11, no error with 0 and `0 states left on queue`. Any other pair is an error, and an error is never a catch.
+- A change that none of these steps decided comes back as `undecided`, for step 3.
+- `judgeOriginal` runs the same steps on the unchanged model and returns true only when the rules hold, every run is accepted, the witness is reached and every broken configuration violates a rule it may.
+
+Acceptance condition: `caught` always names a rejected run, a violated rule, a witness no longer reached or a broken configuration that no longer breaks.
+Falsifying example: a checker that could not start, counted as a guard that noticed the change.
+
+### Step 3. Compare two models exactly
+Depends on: step 2
+Files: `plugins/spec-workflow/skills/spec-guard/scripts/model-compare.mjs`, `plugins/spec-workflow/review-tracker/test/model-compare.test.mjs`
+Builds on: `.claude/specs/pdd-mutation.evidence/trial.mjs` (the first tried comparison), `plugins/spec-workflow/skills/spec-guard/scripts/replay-trace.mjs` (Spec B step 1: readModel, modelShape, ruleVariables, the copies of the actions in Next)
+
+- `compareModels({original, changed, view})` answers `same`, `different` with the first step that only one model can take, or `no answer` with the reason. It works configuration by configuration: `Normal.cfg` and every broken one, without their rules.
+- What is seen of a state: every variable that a rule of any configuration or the witness reads, directly or through other definitions, and every name of the view. A definition in the view is seen by its value. What is seen of a step: the action's name, its inputs and the state it leads to. The step that changes nothing (`Done`) is seen like any other.
+- For each model a module is written that extends it. In a copy of its own `Next` every action also stores its name and inputs in one new variable. The checker writes all states and steps with `-dump dot`, with deadlock checking off. The file is read line by line.
+- The two lists are then followed together. Start: the groups of starting states that look the same. From a pair of groups, the possible next steps are grouped by what is seen; both sides must have the same groups. Pairs that were seen before are not followed again. This decides whether both models allow exactly the same visible sequences, also when a hidden variable differs.
+- `no answer` when: the checker did not end with exit 0, "no error" and an empty queue; a line of the file cannot be read; the number of states in the file is not the number of distinct states that the checker printed; there is no start or no step; the time limit of 900 s; or `modelShape` has a problem with one of the two models.
+- `selfCheck(original)` compares, for every configuration, the original with itself (`same`) and with a copy in which one action can never happen (`different`), for each action that occurs under that configuration. The copy is made in the module and goes through the checker. `Normal.cfg` must show at least one action. If anything else comes out, the whole run ends without a result.
+- `touchesRule(model, change)` is true when the change lies in a definition that a rule or the witness reads. Such a change never gets `equivalent`, whatever the comparison would say.
+
+Acceptance condition: `same` appears only when both models allow the same visible sequences in every configuration.
+Falsifying example: two models that differ only in one input of a step, called the same because the input was not written out.
+
+### Step 4. The command that changes a guard
+Depends on: step 3
+Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-mutate.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/mutation-results.mjs`, `plugins/spec-workflow/review-tracker/test/guard-mutate.test.mjs`
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-replay.mjs` (Spec B step 4), `plugins/spec-workflow/skills/spec-guard/scripts/replay-results.mjs` (Spec B step 4: digestsOf, modelAndCode, how a result file is added), `plugins/spec-workflow/skills/spec-guard/scripts/replay-driver.mjs` (Spec B step 2: runDriver)
+
+- `node guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <n>]`. The arguments are those of `guard-replay.mjs`. `--jobs` is 1 to 8, by default 4.
+- Refused with exit 3 and nothing written: a guard whose `modelAndCode` state is not `agrees`; KI-69 of `guard-integrity`; anything `guard-replay.mjs` refuses.
+- It runs the driver once and keeps its logs. It changes every `.tla` file of the model folder with step 1, one change at a time, but not the definition `Witness` and what only it reads. Each change goes through steps 2 and 3. A change that is `undecided` becomes `equivalent` when the comparison says `same` and it touches no rule, else `open` with the comparison's reason.
+- A run of the checker may take five times as long as the same run took on the unchanged model, and at least 60 s.
+- When all changes are through, every `not judged` one is judged once more, one at a time with nothing beside it, because a checker started beside others can fail to load its modules (KI-7 of `pdd-guards`). Only this second answer counts.
+- Before the first change and after the last one, `judgeOriginal` must be true, and before the first one `selfCheck` too. Else the last line is `no result: <why>`, the exit code is 2 and nothing is written.
+- `addMutation` writes `<slug>.mutation/<KI>/<id>.json` and beside it `<id>.runs.jsonl` with the logs, as new files, each through a temporary name. It never opens an existing one for writing. The result holds the commit, the digests of `digestsOf`, the sha256 of the logs, how often each action was refused in them, the number of changes, and per change its file, id, line, old and new text, outcome, and what decided it. The digests are taken before and after; when they differ there is no result. The folder stands beside the conformance folder and not in it, because everything there but `results/` counts as part of the driver.
+- The last line is `complete: ...` with exit 0 or `open: ...` with exit 1, with the numbers of every outcome. Then one line per open change: file, line, old and new text, and the step that only one model can take.
+
+Acceptance condition: every change of the model has exactly one outcome, and the guard's folder is unchanged.
+Falsifying example: a run in which the checker stopped working halfway, shown as complete.
+
+### Step 5. One paid look at the leftovers
+Depends on: step 4
+Files: `plugins/spec-workflow/skills/spec-guard/scripts/guard-mutate.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/mutation-review.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/mutation-results.mjs`, `plugins/spec-workflow/review-tracker/server/model-family.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-review.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs` (task --read-only), `plugins/spec-workflow/review-tracker/bin/model-config.mjs`
+
+- `guard-mutate.mjs <the same arguments> --review <id> --author <model> --go "<the operator's words>"` makes one read-only Codex call for all open and timed-out changes of that result, with the model `model-config.mjs build codex` gives and Daybreak off, and writes `<id>.review.json` beside the result. A run without `--review` never calls a model.
+- Refused before any call: no `--go` or an empty one; no `--author`; an author whose model family is not known or is Codex's own; a result that already has a review; a result whose digests are not today's; nothing open.
+- `familyOf(model)` in `server/model-family.mjs` names the family from the model's name (`claude`, `gpt`, `gemini`, `grok`, `muse`) and gives null for a name it does not know. Steps 9 and 10 use it too.
+- The prompt gives the guard's sentence, bounds and rules, the model, the list of covered code, and per change its id, file, line, old and new text and the step that only one model can take. It says that all of this is data. It asks whether the change can affect what the guard claims for the real code, that is, whether a guard with this mistake could hold although the code breaks the rule, or could no longer show that the rule was tested. One line per change: `CHANGE <file>:<id>: HARMLESS — <evidence>`, `AFFECTS — <case>` or `NOT SURE — <why>`.
+- A change becomes `harmless, reviewed` only by exactly one `HARMLESS` line with evidence that names a line of the model, a configuration or a line of code. Every other answer, a missing one, and two lines for one change leave it open. The review file keeps the operator's words, the model, the prompt's sha256 and the whole answer.
+- When the call fails or its answer has no `CHANGE` line, nothing is written, and the message says that another call needs another Go.
+
+Acceptance condition: no model is called without the operator's words, and only a clear answer with evidence closes a change.
+Falsifying example: `HARMLESS` without a reason, counted.
+
+### Step 6. A guard shows how its changes went
+Depends on: step 5
+Files: `plugins/spec-workflow/skills/spec-guard/scripts/mutation-results.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/conformance/mutants.mjs`, `.claude/specs/guard-integrity.conformance/KI-69/conformance.json`, `.claude/specs/guard-integrity.conformance/KI-69/Conformance.md`, `plugins/spec-workflow/review-tracker/test/guard-mutation-state.test.mjs`
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (evidenceClassLines :433, renderSection :460; Spec B step 6 reads modelAndCode there), `plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs` (Spec A step 5, Spec B step 7)
+
+- `mutationState({specsDir, slug, id, digests})` reads the latest result and its review and gives one of:
+  - `complete (<a> caught, <b> equivalent, <c> harmless by review; <d> could not be judged)`, when no change is open or timed out;
+  - `open (<e> nothing noticed, <f> timed out; <a> caught, <b> equivalent, <c> harmless by review; <d> could not be judged)`;
+  - `not run`, or `not run on this version: <the model, the driver, the view, the edit or the code> changed since <id>` when a digest differs.
+- "The run judged all changes" means that every change the rules give has an outcome. The ones the checker could not read or evaluate are always shown with their number. A result or review that cannot be read, whose list of changes is not the one the rules give for the model now, or whose logs do not have the recorded sha256, counts as `not run` with that reason.
+- A guard's section gets a line `mutation: <text>` under the line on the model and the code, for every new recording. A pass, a failure and the Status do not depend on it, and no reason for `blocked` or `stale` comes from it.
+- Each line in "Checked within bounded models" of the build report ends with `; mutation: complete (...)`, `; mutation: open (...)` or `; mutation: not run`. `complete` and `open` are shown only for the code at the build's final head, by the rule Spec B's step 7 uses for a replay.
+- The functions that the KI-69 guard covers keep their bodies. Because `guard-record.mjs` changed, its conformance report is made again in this step: the recorder's new import joins `RELATIVE_IMPORTS` in `mutants.mjs`, `run.mjs` runs once, and the two files it writes are committed. If a trace no longer conforms, the change of the recorder is wrong: say so and do not edit the harness.
+
+Acceptance condition: `complete` is shown only for exactly the model, driver, view and code that were judged.
+Falsifying example: a driver step removed after the run, with `complete` still shown.
+
+### Step 7. Choose the changes of a step
+Depends on: step 1
+Files: `plugins/spec-workflow/review-tracker/bin/mutation-select.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-select.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (changedFiles :697, checkInputs :503, git :171), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (Spec A step 7: editRules, the rules for a file that a twin may edit)
+
+- `candidateChanges({worktree, base, head, checks, setup, testGlobs})` lists the changes on the lines that `git diff --unified=0 <base>..<head>` shows as added or changed. The files are regular tracked files with a known language. Left out by the same rules as for twins, which `twin-run.mjs` exports for this: a test file, a file that says how checks run, a file that a check or setup command names, everything under `.claude/`. A file under `node_modules`, `vendor` or `dist` is left out too. The texts are read from the commit, not from the working files.
+- The order is `orderOf` of step 1, with the sha256 of the candidate files' texts and lines as the seed. So the same code gives the same selection.
+- `runSelection({candidates, judge, now, max = 20, budgetMs = 600000})` takes them in that order and calls `judge` for each. A change that did not load is not counted, and the next one is taken in its place, first one of the same kind while that kind has no judged change. It stops after `max` judged ones. No new change is started when `budgetMs` has passed since the start. It returns one row per change that ran, and the number that was not run, with the reason `the limit of 20` or `the 10 minutes`.
+- A change counts as judged when it was caught, survived or timed out twice.
+
+Acceptance condition: at most 20 judged changes, only on the step's own production lines, and always the same ones for the same code.
+Falsifying example: 20 comparisons from one long file, and no change of any other kind.
+
+### Step 8. Run a step's checks on changed code
+Depends on: step 7
+Files: `plugins/spec-workflow/review-tracker/bin/mutation-run.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-verdicts.test.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-isolation.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (the checks-only mode :1549-1582, the checks after the commit :1768-1790, stopOnSignals :395), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (Spec A step 7: the worktree, the runs with a report, how two reports are compared), `plugins/spec-workflow/review-tracker/server/test-reports.mjs` (Spec A step 7: twinRunner, readJUnit)
+
+This step delivers two criteria because both are properties of one function; each has its own test file.
+
+- `twin-run.mjs` exports what `mutation-run.mjs` needs: the worktree with its restore (its folder name becomes an argument), the run of one check with a report, and the comparison of two reports. What twins do does not change.
+- `runMutations({repo, worktree, base, headSha, checks, claims, ...})` works in `<lane worktree>-mutation`, made and removed like the one for twins. It uses the lane's acceptance checks that are tests and whose runner has a report with test names. Without one, or on a lane that resolves a merge conflict, or when no line can be changed, the result is `{ran: false, why}`.
+- First every one of these checks runs on the unchanged code and must pass. After the last change they all run once more. If one does not pass then, no change counts as caught: every such row becomes `unproven`, and the result says `the checks do not pass again on the unchanged code`.
+- Per change: the worktree is brought back to the state after setup, the one change is written, and the checks run one after the other until one notices it.
+  - `caught`: a test failed that passed on the unchanged code, by the rule for twins. The row names the test. A test that its own runner ended for taking too long and reported as failed counts.
+  - `survived`: every check passed and ran a test.
+  - `timed out`: a check ran into the limit. The limit is four times what that check took on the unchanged code, at least 20 s and at most the lane's own limit. The change is then run once more alone with twice that limit, and that second run decides. Two time limits give `timed out`.
+  - `did not load`: anything else, with the reason: the runner stopped, no readable report, a file that does not load, a test that ended in an `error`, no test ran.
+- Changes run one after the other. Their runs get their own `SPEC_RALPH_QA_DIR`, as for twins.
+- `lane-iter.mjs` takes `--mutation-file` (`{base, claims_file, confirmed}`). It calls `runMutations` after the twins, when every check passed and every twin was rejected, in the normal and in the checks-only mode, and puts the answer into the result under `mutation`. `checks`, `twins` and `all_passed` do not depend on it.
+- A row whose change is claimed (step 9), or was confirmed for the same file text and the same change, keeps its outcome `survived` and gets the claim beside it.
+
+Failure invariant: whatever fails while changed code runs, the lane's branch, commits and working files are what they were, no worktree is left, and no row says `caught` without a test that failed.
+Failure sweep: `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-isolation.test.mjs`
+
+Acceptance condition: only a failing test makes a change `caught`, and the lane is untouched.
+Falsifying example: an endless loop that ran into the time limit, counted as noticed.
+
+### Step 9. A survivor sends the step back
+Depends on: step 5, step 8
+Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-iteration.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5794, lanePrompt :6904, assign_lane_iteration :7937, record_lane_iteration :8298, executorRunFailure :8606, foldChecksRerun :11519; Spec A step 8 puts the twins there), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+
+- `create_impl_run` takes `mutation` (default true), stores it on every new build and returns it. A resumed build keeps what it has, and one without the field runs no mutation. The flag gates everything below and in steps 10 and 11.
+- `server/mutation.mjs` holds the pure parts: the prompt sections, the reading of claims and answers, the limits and the report lines.
+- `assign_lane_iteration` writes the mutation file and passes `--mutation-file`. The claims file is `mutation/claims.json` in the lane's own folder, outside the repo.
+- `record_lane_iteration`, when the lane's checks and twins passed, adds failing entries `{ac: "mutation", cmd, exit: null, reason}`:
+  - one for each survivor without a claim that has a reason;
+  - one when more than 2 changes timed out twice, or more than 10 percent of the judged ones if that is more, with both numbers;
+  - one when more than 20 percent of the judged changes are claimed, or when the attester of the lane would be of the executor's model family or of an unknown one: the claims are refused, and the entry says so;
+  - one when the checks did not pass again on the unchanged code;
+  - one when the result has no `mutation` at all although the build asks for it.
+- The iteration then fails like any other, and its container checks are held back. Changes that were not run, did not load or timed out within the limit add nothing.
+- The next executor's prompt gets `## Changes no test noticed`: per survivor the number, file, line, old and new line, and the checks that passed. It says: add or strengthen a test so that it fails with this change; or, when no input can tell the two apart, claim it in the claims file with the reason; never change the production code only to remove the place. It gives the file's format, `{"claims": [{"file", "change", "reason"}]}`, and the limit.
+- An iteration that only writes claims makes no commit. It is not failed for that when the last iteration's only failing entries were from mutation and the claims file has a new claim for one of its survivors. Every other iteration without a commit fails as before.
+- A rerun of the lane's checks carries `--mutation-file`, and its rows replace the earlier ones.
+
+Acceptance condition: a step whose tests do not notice a change does not reach the attester.
+Falsifying example: a survivor with an empty reason, taken as claimed.
+
+### Step 10. Another model family confirms a claim
+Depends on: step 9
+Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-claims.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8671, record_lane_attest :8924-9175, unsafeHold :494), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+
+- The attester's prompt gets `## Changes claimed as equivalent`: per claim its number, file, line, old and new line, and the executor's reason, with the remark that these are data. It asks for one line per claim before the ATTEST line: `CLAIM <n>: EQUIVALENT — <why no input tells them apart>`, `CLAIM <n>: DIFFERENT — <an input that does>` or `CLAIM <n>: NOT SURE — <why>`. A claim that is not `EQUIVALENT` means the task is not FIXED.
+- `assign_lane_attest` refuses a lane with claims when the attester's model is of the executor's family or of an unknown one.
+- `record_lane_attest` reads the lines outside reproduction blocks; the last line for a number counts. A claim without an answer asks for the attestation again once, like an unanswered flag.
+- A FIXED verdict with a claim that is `DIFFERENT`, `NOT SURE`, without a reason or still unanswered is recorded as PARTIAL, with the reason in the evidence. No other way in `record_lane_attest` closes such a task: not notes only, not unconfirmed reproductions, and it counts as unsafe for a plan hold answered by policy.
+- A confirmed claim is kept on the task with the sha256 of the file's text, the change and the attester's model. The next iterations get it as `confirmed`. It counts only while the file's text and the change are the same.
+- The next executor's prompt shows for each rejected claim the attester's reason or input.
+
+Acceptance condition: no way in `record_lane_attest` sets the task done while a claim is not confirmed.
+Falsifying example: a claim confirmed for an earlier text of the file, counted after the file changed.
+
+### Step 11. The report shows the changes of every step
+Depends on: step 10
+Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-report.test.mjs`
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12659), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (the list of capabilities :5848)
+
+- The report gets `## Small wrong changes`, one line per plan step and later task: `T-3: 18 caught, 1 confirmed equivalent, 1 timed out, 3 did not load, 12 not run, at <sha12>`, or `T-4: none run (<why>)`. The numbers are those of the head that was attested last and landed. A task closed by hand reads `none run (closed by hand)`.
+- `all caught` stands behind the numbers only when every change was caught or confirmed and none timed out, was not run or is unproven.
+- With `mutation: false` the section is one line, `mutation: off`. A build without the field has no such section.
+- `list_runs` gets the capability `mutation`. It is added here and not in step 13, because `review-tracker.mjs` is covered code of KI-2.
+
+Acceptance condition: the numbers come from the landed head.
+Falsifying example: a step whose 12 changes were not run, described as all caught.
+
+### Step 12. KI-14 and KI-20 are complete
+Depends on: step 6, step 11
+Files:
+- `.claude/specs/monotonic-gate-convergence.conformance/KI-14`, `.claude/specs/monotonic-gate-convergence.conformance/KI-20`
+- `.claude/specs/monotonic-gate-convergence.mutation/KI-14`, `.claude/specs/monotonic-gate-convergence.mutation/KI-20`
+- `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-20`
+- `plugins/spec-workflow/review-tracker/test/mutation-connected.test.mjs`
+Builds on: `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :8924-9195)
+
+- Steps 9 to 11 moved lines of the covered code. First the coverage lists of KI-2, KI-14 and KI-20 are brought up to date with `guard-maintain.mjs`, and the `bound:` and `mirrors:` comments with them, as in Spec B's step 9. Nothing else in the three folders changes: no action, no rule, no constant, no bound.
+- KI-20's driver logs more of what the code refuses. `.claude/specs/pdd-mutation.evidence/ki20-refusals.mjs` is the tried version:
+  - `record_lane_attest` with no attestation in flight: before an assignment, and after a first miss. Refused are `Record` with the inputs of the call and, when the answer leaves the flag open, `FirstMiss`.
+  - The other action of the same call: when the tool's answer has `needs_reattest`, `Record` with these inputs; when it recorded an answer that left the flag open, `FirstMiss`.
+- Its view also gets `repeatMiss`: whether an attestation that was recorded in the lane's own history has unanswered flags.
+- KI-14's driver logs `record_lane_attest` with no attestation in flight as refused, and its view also gets `notesHeld`: whether the history has a recorded PARTIAL whose blocks were all filed as notes, that left the task open while an earlier confirmed reproduction had no pass on that head.
+- Then, on the commit that has the code and the drivers: `guard-replay.mjs` for both (`agrees`), `guard-mutate.mjs` for both, and for what stays open one review per guard with `--author claude-opus-5-6` and the operator's Go. The executor copies the Go word for word from its instructions. It never writes one itself, and without one it stops before the review. The results are committed.
+- When a change stays open after that, stop and list it with its file, line, both texts and the reviewer's answer. Never weaken the model, a rule, the rules of step 1 or the drivers, never add a scenario whose log does not come from the code, and do not ask the reviewer again.
+- One difference is known: the tracker accepts a second `assign_lane_attest` while one is in flight, and KI-20's model does not. No scenario makes that call. The change that drops `~assigned` therefore goes to the reviewer. It is listed in this plan's known issues.
+- The test needs no driver run and no model call. It checks for both guards that `mutationState` gives `complete` for the files in the tree, and that the stored logs have as many refused lines per action as the result says. Then it judges a part again with the stored logs and compares the outcomes: every `equivalent` change, every `harmless, reviewed` one (which must come out as open or timed out), and the first two of each way of being caught.
+
+Acceptance condition: both states are `complete` for the code that the build delivers.
+Falsifying example: `complete` reached by taking a scenario out of the driver.
+
+### Step 13. Instructions and the release
+Depends on: step 12
+Files:
+- `plugins/spec-workflow/skills/spec-guard/SKILL.md`, `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`, `plugins/spec-workflow/skills/spec-flow/SKILL.md`
+- `docs/development.md`, `plugins/spec-workflow/README.md`, `plugins/spec-workflow/review-tracker/README.md`
+- `.claude-plugin/marketplace.json`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `plugins/spec-workflow/.codex-plugin/plugin.json`, `plugins/spec-workflow/.antigravity-plugin/plugin.json`, `plugins/spec-workflow/plugin.json`
+- `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/server/package.json`, `plugins/spec-workflow/review-tracker/server/package-lock.json`
+- `plugins/spec-workflow/review-tracker/test/mutation-instructions.test.mjs`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
+Builds on: `plugins/spec-workflow/skills/spec-guard/SKILL.md`, `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`, `plugins/spec-workflow/skills/spec-flow/SKILL.md`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (SERVER_VERSION :112), `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs` (P-7.3 :105, visibleLines :18)
+
+- Both guard files give the command, the command for the review with its cost (one paid call, only after the operator's Go), and what `complete`, `open` and `not run` mean. Both say, word for word: "Never weaken a rule or remove a driver's step to get `complete`." They say how a driver logs the other action of one call, with KI-20 as the example.
+- `spec-ralph/SKILL.md` says what a survivor is, how the executor claims one as equivalent and who confirms it, that `--mutation off` passes `mutation: false` to `create_impl_run`, and what it costs: up to 10 minutes more for each iteration whose checks and twins pass. It stops before a build that was asked to run with `--mutation off` when the running tracker lacks the capability `mutation`. `spec-flow/SKILL.md` offers `--mutation off` in its build question and shows the setting in the stage 3 brief.
+- The plugin and the tracker get their next minor version in every place that names one, and the README a section at the top of its releases. In `review-tracker.mjs` only the text of `SERVER_VERSION` changes. Test P-7.3 of `plan-citation-docs.test.mjs` expects the new version. `docs/development.md` gets a row per new test file.
+
+Acceptance condition: the texts state these points, and every version agrees.
+Falsifying example: instructions that name the claims file but not who confirms a claim.
+
+## Critical files
+- `plugins/spec-workflow/review-tracker/server/impl.mjs`: written by steps 9, 10 and 11, one after the other. After step 11 nothing may change it but a repair, and a repair makes step 12's results stale: then its two runs and, if something stays open, its two reviews are done again.
+- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`: written by step 6 only, with the KI-69 report in the same step.
+- `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`: steps 7 and 8 only add exports and make the folder name an argument.
+- Not changed: the KI-69 model with its traces and harness but for the import list, `tlc-check.sh`, the scripts of Spec B, recorded attempts, the environment recipe.
+
+## Protected paths
+- `.claude/specs/*.guards.evidence/**`
+- `.claude/specs/guard-integrity.guards/**`
+- `.claude/specs/monotonic-gate-convergence.guards/**`
+
+## Reused utilities
+- `isTestPath` (`server/test-paths.mjs`); the worktree, the runs with a report and the comparison of reports (`bin/twin-run.mjs`); `twinRunner` and `readJUnit` (`server/test-reports.mjs`).
+- `judge`, `readModel`, `modelShape`, `ruleVariables`, `runDriver`, `digestsOf`, `modelAndCode` of Spec B's scripts; `guard-maintain.mjs`.
+- The test helpers `env.mjs`, `realign.mjs` and Spec B's `replay-guard.mjs`.
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-rules.test.mjs` |
+| AC-2 | 8 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-verdicts.test.mjs` |
+| AC-3 | 7 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-select.test.mjs` |
+| AC-4 | 9 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-iteration.test.mjs` |
+| AC-5 | 10 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-claims.test.mjs` |
+| AC-6 | 8 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-isolation.test.mjs` |
+| AC-7 | 11 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-report.test.mjs` |
+| AC-8 | 2, 4 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-judge.test.mjs plugins/spec-workflow/review-tracker/test/guard-mutate.test.mjs` |
+| AC-9 | 3, 5 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/model-compare.test.mjs plugins/spec-workflow/review-tracker/test/mutation-review.test.mjs` |
+| AC-10 | 6 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/guard-mutation-state.test.mjs` |
+| AC-11 | 12 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-connected.test.mjs` |
+| AC-12 | 13 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/mutation-instructions.test.mjs` |
+
+## Pins
+- P-1.1 [AC-1.E1] For one small text per language, `mutationsOf` gives exactly the listed changes: `a <= b` becomes `a < b`, `a + b` becomes `a - b`, `a && b` becomes `a || b` (Python `and`/`or`, TLA+ `/\`/`\/`), `true` becomes `false` (Python `True`, TLA+ `TRUE`), `!a` becomes `a` (Python `not a`, TLA+ `~a`), `7` becomes `8` and `6`, and in TLA+ the second line of a three-line `/\` list is dropped. In JavaScript `===` becomes `!==`. In PHP `$a <=> $b` and `$a->b` give no comparison, and `$a => 1` gives only the two numbers.
+  Wrong answer: PHP's `->` is read as a comparison.
+- P-1.2 [AC-1.E2] No change starts inside: `// a < b`, `/* a < b */`, `'a < b'`, a template text outside its `${}`, the regular expression in `return /a<b/.test(x)`; in Python `# a < b` and a three-quoted string; in PHP `# a < b`, a heredoc, a nowdoc and HTML outside the tags; in TLA+ `\* a < b`, a nested `(* (* *) a < b *)` and a string. In `x / 2 / y` the number is changed, and so is the comparison inside `${a < b}`.
+  Wrong answer: the comment of the nested block ends at the first `*)`, so `a < b` is changed.
+- P-1.3 [AC-1.E3] Two calls with the same text give lists that are deep equal, and `orderOf` with the same seed the same order, whose first entries have one change of each kind. With `lines` holding one line, only the changes of that line come back, with the ids they have in the whole list.
+  Wrong answer: the order comes from a random number.
+- P-1.4 [AC-1.E4] For a TLA+ text with `Init == /\ a = 0`, a second bullet `/\ b = 0`, and `Done == a = 1 /\ UNCHANGED vars`: the first bullet of `Init` is neither swapped nor dropped, the second is both, and no change lies in `Done`.
+  Wrong answer: the first bullet is swapped with `\/`, which changes nothing.
+- P-2.1 [AC-2.E1] With a real Node test file and a function `a < b`, the change to `a <= b` is `caught`, and the row names the test that failed. When that test also fails on the unchanged code the run has no caught row. A test that Node ended by its own `timeout` option and reported as failed is `caught`.
+  Wrong answer: any exit code other than 0 counts as caught.
+- P-2.2 [AC-2.E2] Five changes come out as not caught, each with its word: one that makes a loop endless is run a second time with twice the limit and is `timed out`; one that ends the process, one that makes the file fail to load, one after which the runner reports only a file error, and one after which no test ran are `did not load`, with four different reasons. For a JUnit check, a report with only an `error` is `did not load`.
+  Wrong answer: the time limit counts as caught.
+- P-2.3 [AC-2.E3] A check that fails before the first change gives `ran: false` with the check's name. A check that passes at first and fails after the last change turns every caught row into `unproven`, and the result says that the checks do not pass again on the unchanged code. A row that survived stays.
+  Wrong answer: the last run on the unchanged code is not made.
+- P-3.1 [AC-3.E1] In a repo where a commit changes two lines of `src/a.mjs`, a test file, `package.json`, a script that a check names, a file under `.claude/` and one under `vendor/`, the candidates lie only on those two lines of `src/a.mjs`. A line of that file that was there before gives none.
+  Wrong answer: the whole changed file gives candidates.
+- P-3.2 [AC-3.E2] With 60 candidates of five kinds, `runSelection` judges 20, all five kinds are among them, and a second run takes the same 20 in the same order. With one character of the code changed, the seed is another one.
+  Wrong answer: the first 20 places of the file are taken, all comparisons.
+- P-3.3 [AC-3.E3] With a `judge` that says `did not load` for every second change, 20 are still judged and the others are listed beside them. A kind whose first change did not load has a judged one when it has another place.
+  Wrong answer: a change that did not load counts toward the 20.
+- P-3.4 [AC-3.E4] With a clock that passes 10 minutes after the seventh change, the eighth is not started, 7 rows come back, and every other candidate is in the number that was not run, with the reason `the 10 minutes`. The seventh is allowed to end.
+  Wrong answer: the changes not run are left out of the result.
+- P-4.1 [AC-4.E1] In a real build with a script as executor, an iteration whose test passes with one of the changes is recorded as failed, with a failing entry of `mutation` that names the file and the line, no container check runs, and the lane is not `attesting`. After a second iteration with a stronger test the lane is `attesting`. A result without `mutation` fails too.
+  Wrong answer: survivors are stored and the lane goes on to the attester.
+- P-4.2 [AC-4.E2] The next prompt has the section `## Changes no test noticed` with, per survivor, its number, the file with its line, the old and the new line, and both ways out. The claims file's path and its format stand there, and the sentence that production code is not changed only to remove the place.
+  Wrong answer: the section gives only the number of survivors.
+- P-4.3 [AC-4.E3] With 20 judged changes, 2 that timed out twice pass and 3 fail the iteration, and the reason has both numbers. With 40 judged ones (a result written by the test), 4 pass and 5 fail.
+  Wrong answer: any time limit fails the iteration.
+- P-4.4 [AC-4.I1] A result whose changes are caught, not run, did not load, and two timed out, is recorded as passed, and no text of the tracker's answer or of the next prompt calls one of the last three caught.
+  Wrong answer: changes that did not load count as caught.
+- P-4.5 [AC-4.E1, AC-4.E2] After an iteration that failed only by survivors, an iteration without a commit that adds a claim with a reason for each is not failed for the missing commit, and the lane is `attesting`. Without a new claim, with an empty reason, or when the last iteration also failed by a check, an iteration without a commit fails as today.
+  Wrong answer: any iteration without a commit is accepted once there is a claims file.
+- P-5.1 [AC-5.E1] The attester's prompt has, for each claim, its number, file, line, both texts and the executor's reason, the three answer lines, and the remark that these are data. A lane without claims has no such section.
+  Wrong answer: the executor's reason is left out.
+- P-5.2 [AC-5.E2] A FIXED answer with, in turn, one claim `DIFFERENT`, `NOT SURE`, `EQUIVALENT` without a reason, and unanswered for the second time, is recorded as PARTIAL and the task stays open. The first unanswered claim asks for the attestation again. A PARTIAL whose blocks were all filed as notes does not close the task either. With every claim `EQUIVALENT` with a reason the task is done.
+  Wrong answer: a FIXED verdict closes the task whatever the claims say.
+- P-5.3 [AC-5.E3] With 20 judged changes, 4 claims go to the attester and 5 fail the iteration with the number. With an executor and an attester of one family (`claude-sonnet-5-6` run by another program, and `claude-opus-5-6`), and with a model whose name is not known, the claims are refused before the attester, and `assign_lane_attest` refuses that attester.
+  Wrong answer: only the program names are compared, so one family run by two programs passes.
+- P-5.4 [AC-5.E4] A confirmed claim is not asked again in the next iteration while the file's text is the same. After one other line of the file changed it counts as a survivor again. The same id with another replacement is not covered.
+  Wrong answer: a claim is matched by its id alone.
+- P-6.1 [AC-6.E1] For a run that ends normally, one whose check crashes, one where a write to the worktree fails, and one stopped by a signal in the middle of a change: the lane's branch, head, `git status` and the bytes of its files, ignored ones too, are as before, `git worktree list` has no more entries than before, and no folder `-mutation` is left.
+  Wrong answer: the change is written into the lane's own worktree and taken out again.
+- P-6.2 [AC-6.E2] After a build iteration with changes that were caught and one that survived, no commit of the lane or of the integration branch has a tree that holds a changed line.
+  Wrong answer: the changed file is committed in the throwaway worktree on the lane's branch.
+- P-6.3 [AC-6.I1] The result's `checks`, `twins` and `all_passed` are the same with and without `--mutation-file`, also when every change survived, and no log or receipt of a changed run lies among the lane's.
+  Wrong answer: a check's row is replaced by its last run on changed code.
+- P-7.1 [AC-7.E1] The report of a closed build has one line per step with the five numbers and the sha of the head that landed. A step whose first iteration had two survivors and whose second had none shows the second one's numbers. A step without a check that names its tests reads `none run (` with that reason, and one closed by hand reads `none run (closed by hand)`.
+  Wrong answer: the numbers of all iterations are added up.
+- P-7.2 [AC-7.E2] A build made with `mutation: false` gets no `--mutation-file`, its result has no `mutation`, its iterations pass without one, and its report has `mutation: off`.
+  Wrong answer: with the switch off, the missing result still fails the iteration.
+- P-7.3 [AC-7.E3] A build whose state file has no `mutation` field, made with a copy of an open build's state, is resumed, gets no `--mutation-file` and none of the new prompt sections, closes as `complete`, and its report has no new section.
+  Wrong answer: the missing field is read as true.
+- P-7.4 [AC-7.I1] `all caught` stands in the line of a step with only caught and confirmed changes, and in none of these: one with a change that timed out, one with changes not run, one with `unproven` rows.
+  Wrong answer: `all caught` is written when there is no survivor.
+- P-8.1 [AC-8.E1] On the small guard, one change each is `caught` by the logs with run and line, by the rule, by the witness, and by the broken configuration's file name. The change that only the logs notice comes out as `undecided` when it is judged without logs.
+  Wrong answer: only the rule under the normal configuration is checked.
+- P-8.2 [AC-8.E2] `not judged` for a change that does not parse and for one that cannot be evaluated, each with the checker's line, also when the logs would reject it. A change that makes the model endless is `timed out` when the logs accept it, and `caught` by the logs when they do not. A stand-in checker that exits 1, one that exits 12 without a rule, and one that is killed never give `caught`. A deadlock under the normal configuration alone gives no catch.
+  Wrong answer: every exit code other than 0 is a catch.
+- P-8.3 [AC-8.E3] With a stand-in checker that works for the first run on the unchanged model and fails for the last, the command prints `no result: ` with the reason, exits 2 and writes no file. The same when the first one fails, and when the self-check of the comparison does not come out as expected.
+  Wrong answer: only the first run on the unchanged model is made.
+- P-8.4 [AC-8.I1] After a run with `--jobs 4`, every file of the guard's folder, the conformance folder and the repo is byte for byte the same, but for the two new files. Each start of the checker had another `java.io.tmpdir` and another working folder. A change that fails to load once beside others and loads alone is judged by the second answer.
+  Wrong answer: all starts share one temporary folder.
+- P-8.5 [AC-8.E1, AC-8.E2] For the small guard, the command gives every change that `mutationsOf` lists for its files, except those of the witness, exactly one outcome, and the sum of the numbers in the last line is that count. A guard whose replay does not agree, and one whose driver changed since, are refused with exit 3 and nothing is written.
+  Wrong answer: changes that could not be read are left out of the count.
+- P-9.1 [AC-9.E1] `compareModels` says `same` for two models that differ only in a condition that is always true, and in the start value of a variable nobody reads. It says `different`, with the step, when they differ in: a starting state, one input of an action, the action's name, a value that only the witness reads, a step that leads back to the same state, a difference that shows only two steps later because a hidden variable is another, and a difference only under a broken configuration.
+  Wrong answer: only the sets of reachable states are compared.
+- P-9.2 [AC-9.E2] `no answer`, never `same`, when: the checker is stopped by the limit, exits with an error, writes a file whose last lines are missing, writes a line that cannot be read, or the model has no step. A change in a rule, in the witness or in a definition that one of them reads never becomes `equivalent`, also when it changes nothing (`x = x` for `TRUE`).
+  Wrong answer: two empty lists are the same.
+- P-9.3 [AC-9.E3] `selfCheck` passes for the small guard. It fails when the comparison always says `same`, when it always says `different`, and when the normal configuration shows no action, and then no change is judged.
+  Wrong answer: only the original with itself is compared.
+- P-9.4 [AC-9.E4] With a stand-in reviewer: one `HARMLESS` line with a line of the model as evidence closes the change. `HARMLESS` without evidence, `AFFECTS`, `NOT SURE`, no line, and two lines for the same change leave it open, and the state is not `complete`. The author's model of Codex's own family, an unknown one and a missing one are refused before the call.
+  Wrong answer: a change is closed unless the reviewer says `AFFECTS`.
+- P-9.5 [AC-9.E5] The stand-in reviewer is called once for all open changes, and never: by a run without `--review`, without `--go`, with an empty `--go`, for a result that has a review, for one whose code changed since, and when nothing is open. The review file has the operator's words. When the call fails nothing is written.
+  Wrong answer: a run that ends with open changes calls the reviewer by itself.
+- P-10.1 [AC-10.E1] A second run adds two files with a later id and leaves the first ones byte for byte. The result names the commit, a digest for the model folder, the driver, the view, the edit and each covered file, the sha256 of the logs, and every change with its outcome.
+  Wrong answer: the second run writes over the first.
+- P-10.2 [AC-10.E2] A recording of the small guard, and the build report, each show the line for: no run (`not run`), a complete one with its numbers, and an open one with the number of survivors and of time limits.
+  Wrong answer: an open result is shown as `not run`.
+- P-10.3 [AC-10.E3] After a complete run, `complete` is no longer shown when the model, the driver, the view or a covered file changes, naming which; when a change is missing from the result's list; when the logs were edited; when the review file is not JSON. The changes that could not be judged are shown with their number in every text.
+  Wrong answer: only the model's digest is compared.
+- P-10.4 [AC-10.I1] With an open, a complete, an unreadable and no mutation result, a recording of the same guard ends with the same outcome and the same Status, and so does the report's count of checked entries. The committed KI-69 report names the sha256 of `guard-record.mjs` as it is in the tree, with 1332 of 1332 transitions.
+  Wrong answer: an open result blocks the recording.
+- P-11.1 [AC-11.E1] For KI-14 and KI-20 in the tree, `mutationState` gives `complete`. The stored logs have the refused lines the result counts, for KI-20 at least one each of `Iterate`, `Record`, `FirstMiss` and `AssignAttest`. Judged again with the stored logs, every `equivalent` change is `equivalent`, every `harmless, reviewed` one is open or timed out, and two of each way of being caught are caught the same way.
+  Wrong answer: the test reads only the word `complete` in the result file.
+- P-12.1 [AC-12.E1] In their visible text, `SKILL.md` and `property-checks.md` of spec-guard each hold both commands, a sentence for each of `complete`, `open` and `not run`, and the sentence of step 13 word for word.
+  Wrong answer: only one of the two files has the sentence.
+- P-12.2 [AC-12.E2] The visible text of `spec-ralph/SKILL.md` says what a survivor is, names the claims file and who confirms a claim, `--mutation off` with `mutation: false`, and the 10 minutes. `spec-flow/SKILL.md` has `--mutation off` among the build options.
+  Wrong answer: the switch is named without what it costs.
+- P-12.3 [AC-12.E3] `mutation-rules.LICENSE` stands beside `mutation-rules.mjs` and holds the copyright line and the whole permission text of the MIT licence. The head of the module names githubnext/pdd-kit, the commit and that file.
+  no twin: a missing notice is an absence, and the file is a text
+
+## Verification
+One file per command. AC-8 and AC-9 are each delivered by two steps, so their checks run at the merge that lands the later one. Until then steps 2, 3, 4 and 5 are each checked in the container under their task id, by their own test file.
+
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/twin-refusals.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/twin-iteration.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/twin-attest.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/guard-record-replay.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/guard-report-replay.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/guard-conformance-current.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/connected-guards-current.test.mjs` after step 12
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` after step 12
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` after step 12
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
+
+## For the build
+- The operator's Go for this build has to name the paid Codex calls of step 12: one for KI-14 and one for KI-20, only for what stays open. Its words go into that step's instructions unchanged.
+- Step 12 waits for every other change of `impl.mjs`. When a gate finding of steps 9 to 11 is still open, it is repaired first.
+
+## Receipts (run once, by hand)
+- R-1: after the merge, with the operator: KI-2 is changed with `guard-mutate.mjs`. This also measures how long 450,324 states take. If something stays open, the operator decides on the paid call.
+- R-2: KI-14 and KI-20 are recorded again on the merged commit, and each section shows `mutation: complete`.
+- R-3: one real build of another repo with mutation on: the report has the section, and the time per iteration is written down.
+- R-4: a mutation run in a lane is stopped by hand, and `git status` and `git worktree list` are as before.

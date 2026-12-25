@@ -1,0 +1,28 @@
+visible repeatMiss lastUnanswered taskStatus iter laneStatus flagged misses reviewRule
+base {"N":"holds","logs":"accepted"} Broken.cfg: 362 states 714 edges, self true; Normal.cfg: 358 states 714 edges, self true
+one action removed: 5 of 5 are different
+changes 171 tlc runs 387 seconds 49
+   2 caught: logs (Normal eval error)
+  56 caught: logs
+   1 caught: own check, deadlock
+   2 caught: own check, violated
+   7 equivalent
+  51 not judged: eval error
+  49 not judged: unreadable
+   1 open: differs, allows more
+   2 open: differs, hides
+  caught: logs (Normal eval error) | logs rejected | Attest.tla:logic@67:16 | /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered
+  caught: logs (Normal eval error) | logs rejected | Attest.tla:logic@90:5 | /\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>
+  equivalent | logs accepted | Attest.tla:rel@38:19 | /\ iter < MaxIter
+  equivalent | logs accepted | Attest.tla:bool@29:22 | /\ assigned = FALSE
+  equivalent | logs accepted | Attest.tla:bool@31:27 | /\ needsReattest = FALSE
+  equivalent | logs accepted | Attest.tla:bool@53:36 | /\ needsReattest' = FALSE
+  equivalent | logs accepted | Attest.tla:bool@85:20 | /\ assigned' = FALSE
+  equivalent | logs accepted | Attest.tla:drop@38:11 | /\ iter < MaxIter
+  equivalent | logs accepted | Attest.tla:drop@63:16 | /\ v \in Verdicts
+  open: differs, allows more | logs accepted | Attest.tla:drop@50:16 | /\ ~assigned
+      Broken.cfg <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|1|\"attesting\"|TRUE|0|TRUE  ->  <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|1|\"attesting\"|TRUE|0|TRUE
+  open: differs, hides | logs accepted | Attest.tla:rel@76:76 | (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ reviewRule)
+      Broken.cfg <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|2|\"attesting\"|TRUE|1|TRUE  ->  <<\"Record\", <<\"FIXED\", \"NONE\", FALSE>>>> ~ TRUE|TRUE|\"done\"|2|\"done\"|TRUE|1|TRUE
+  open: differs, hides | logs accepted | Attest.tla:logic@76:92 | (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ reviewRule)
+      Broken.cfg <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|2|\"attesting\"|TRUE|1|TRUE  ->  <<\"Record\", <<\"FIXED\", \"NONE\", FALSE>>>> ~ TRUE|TRUE|\"done\"|2|\"done\"|TRUE|1|TRUE
