@@ -44,6 +44,7 @@ import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
 import { twinRunner } from "./test-reports.mjs";
+import * as TW from "./twins.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -4851,6 +4852,18 @@ export function registerImplTools(tools, H) {
     return { group, to, seq, dropped: uniq(dropped), retired: retire.map((l) => l.id), dependents: rewired.map((r) => r.t.id) };
   }
 
+  // An attestation covers the twins judged on the head under review. This names the pins whose twins a hand-over would add to a
+  // task under attestation without such a row; the hand-over is done on a copy of the run, so nothing is written.
+  function twinsUnjudgedAfterHandOver(s, { task, by, lane, ...how }) {
+    const attesting = by && s.lanes.find((l) => l.task_id === by.id && l.status === "attesting");
+    if (s.twins !== true || !attesting) return null;
+    const after = structuredClone(s);
+    closeTask(after, taskOf(after, task.id), { ...how, by: taskOf(after, by.id), lane: lane ? laneOf(after, lane.id) : null });
+    const covered = [...TW.owedTwins(s, by), ...(attesting.history.findLast((row) => row.head_sha === attesting.last_head_sha)?.twins ?? [])];
+    const pins = TW.owedTwins(after, taskOf(after, by.id)).map(({ pin }) => pin).filter((pin) => !covered.some((twin) => twin.pin === pin));
+    return pins.length ? { lane: attesting, pins } : null;
+  }
+
   // A tracker written before the hand-over model keeps a closed task's obligations on the closed task and expects
   // readers to follow resolution.by_task. It is brought to the model once, here, with closeTask: each closed task
   // is handed to the end of its old chain (the one place such a chain is still followed, on records that have no
@@ -4970,6 +4983,7 @@ export function registerImplTools(tools, H) {
     unattended: s.unattended === true,
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
+    ...(s.twins === true ? { twins: true } : {}),
     plan_adherence: s.plan_adherence === true,
     ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
     ...extra,
@@ -5834,6 +5848,7 @@ export function registerImplTools(tools, H) {
         repos: repoState,
         ...rulesFields(cfg, repos, runId),
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
+        ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
         slug,
         run8,
         contract: contractInit.contract,
@@ -5866,7 +5881,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no check of its own (a step no criterion maps to, or one covered only by a criterion several steps deliver; its claim is the task id, T-n), whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); a plan whose pins have `Wrong answer:` or `no twin:` lines starts a build with twins: true (returned; a resume keeps what the run has), where a lane also hands over one file of edits per wrong answer and the criterion's check must fail with them applied; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no check of its own (a step no criterion maps to, or one covered only by a criterion several steps deliver; its claim is the task id, T-n), whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
@@ -6219,6 +6234,7 @@ export function registerImplTools(tools, H) {
           unattended,
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
+          ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -6974,6 +6990,8 @@ export function registerImplTools(tools, H) {
         : `- ${cx.path} (${cx.ac}, seed ${cx.seed}): the file was not kept; rerun the check with seed ${cx.seed} to reproduce it.`)];
   };
 
+  const twinsDir = (s, lane) => od(s, "lanes", lane.id, "twins");
+
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
@@ -7009,6 +7027,7 @@ export function registerImplTools(tools, H) {
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
     }
+    out.push(...TW.wrongAnswersSection({ owed: TW.owedTwins(s, task), dir: twinsDir(s, lane), lane, testGlobs: laneTestPaths(s, lane) }));
     // property pins this task answers for: the rule's files are the plan's, not the lane's
     const props = taskPropertyAcs(s, task);
     if (props.length) {
@@ -8170,6 +8189,12 @@ export function registerImplTools(tools, H) {
       const placeFiles = lane.iterations === 0 ? modelFilesFor(s, task, laneRepo(s, lane)) : [];
       const placeFile = placeFiles.length ? path.join(outDir, "place.json") : null;
       if (placeFile) fs.writeFileSync(placeFile, JSON.stringify({ files: placeFiles }, null, 2) + "\n");
+      const owedTwins = TW.owedTwins(s, task);
+      const twinsFile = owedTwins.length ? path.join(outDir, "twins.json") : null;
+      if (twinsFile) {
+        fs.mkdirSync(twinsDir(s, lane), { recursive: true });
+        fs.writeFileSync(twinsFile, JSON.stringify({ dir: twinsDir(s, lane), twins: owedTwins }, null, 2) + "\n");
+      }
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
@@ -8271,6 +8296,7 @@ export function registerImplTools(tools, H) {
         ...(placeFile ? ["--place-file", placeFile] : []),
         ...(counterexamplesFile ? ["--counterexamples-file", counterexamplesFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
+        ...(twinsFile ? ["--twins-file", twinsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -8370,7 +8396,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'); the executor's exit code alone never fails it. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
+      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'), except one that corrected a twin file after an iteration that failed on twins alone; the executor's exit code alone never fails it. In a build with twins: true, an iteration whose own checks passed gets a failing entry ac 'twin <pin>' for each owed twin that the check did not reject or that has no row to believe, and its container checks and container reproductions do not run. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -8401,19 +8427,23 @@ export function registerImplTools(tools, H) {
       // re-test an earlier iteration's commit (harbor T-1 iteration 4, AC-14 T-9 iteration 2). The exit code alone is no
       // signal: the agy executor exits 1 on iterations that committed and were attested FIXED. A lane whose whole diff is
       // empty keeps the empty-diff rules below; a conflict lane may legitimately commit nothing.
-      const executorFailure = executorRunFailure(r, preLane);
+      const executorFailure = executorRunFailure(pre, r, preLane);
       // a merge conflict left unresolved, or a setup that failed on the resolved tree: no check ran, the iteration fails
       const conflictFailure = isPlainObj(r.conflict) && typeof r.conflict.failure === "string" && r.conflict.failure ? r.conflict : null;
       // host reproduction rows that do not judge this iteration: blocked (could not start on this machine), or any host
       // run of a run whose reproductions are judged in the container (a result from an older lane-iter)
       const allPassed = hostAllPassed(pre, r);
+      const owedTwins = TW.owedTwins(pre, preTask);
+      const ownChecksPassed = allPassed && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c));
+      const judgedTwins = ownChecksPassed ? TW.judgeTwins({ owed: owedTwins, rows: r.twins, headSha: r.head_sha, dir: twinsDir(pre, preLane) }) : [];
+      const twinFailures = TW.twinFailures(judgedTwins);
       // reproductions judged in the container run first: one that does not pass there holds the lane's other container
       // checks back, as a failing host reproduction row does in a run judged on the host
       const attempt = fixAttempt(preLane, r.iter);
-      const fixTarget = pre.repro_container?.on && !conflictFailure ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
+      const fixTarget = pre.repro_container?.on && !conflictFailure && !twinFailures.length ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
       const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
       const reprosPass = !fixTarget || verifiedRepros(preTask).every((rep) => reproRuns.find((run) => run.id === rep.id)?.class === "passed");
-      const pendingClaims = pre.runtime && allPassed && reprosPass && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c))
+      const pendingClaims = pre.runtime && ownChecksPassed && reprosPass && !twinFailures.length
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
@@ -8540,6 +8570,7 @@ export function registerImplTools(tools, H) {
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
         // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
         ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
+        ...twinFailures,
         ...(conflictFailure ? [{
           ac: "merge conflict", cmd: `git merge ${lane.conflict_branch}`, exit: null, reason: conflictFailure.failure,
           ...(Array.isArray(conflictFailure.unresolved) && conflictFailure.unresolved.length ? { files: conflictFailure.unresolved.filter((f) => typeof f === "string") } : {}),
@@ -8572,6 +8603,7 @@ export function registerImplTools(tools, H) {
         head_sha: r.head_sha,
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
+        ...(judgedTwins.length ? { twins: judgedTwins } : {}),
         ...(reproFailures.length ? { repro_failures: reproFailures } : {}),
         ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
@@ -8676,9 +8708,9 @@ export function registerImplTools(tools, H) {
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
   // committed is judged by its checks alone. The exit code is reported in the reason, never judged.
-  const executorRunFailure = (r, lane) => {
+  const executorRunFailure = (s, r, lane) => {
     const noCommit = r.committed === false && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
-    if (!noCommit) return null;
+    if (!noCommit || TW.twinsAloneWereCorrected({ lane, owed: TW.owedTwins(s, taskOf(s, lane.task_id)), dir: twinsDir(s, lane) })) return null;
     const exit = Number.isInteger(r.executor_exit) ? `, executor exit ${r.executor_exit}` : "";
     return { reason: `the executor made no new commit (head ${String(r.head_sha).slice(0, 12)} unchanged${exit})` };
   };
@@ -8854,6 +8886,7 @@ export function registerImplTools(tools, H) {
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
         ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
+        ...TW.mustFailTwinsSection({ run: s, judged: lane.history.findLast((row) => row.head_sha === lane.last_head_sha)?.twins }),
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
@@ -11603,10 +11636,12 @@ export function registerImplTools(tools, H) {
     fs.copyFileSync(resultPath, spoiledPath);
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
+    const unspoiled = { ...r };
+    delete unspoiled.twins;
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
     const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
-      ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
+      ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
       ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
     };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
@@ -11681,7 +11716,7 @@ export function registerImplTools(tools, H) {
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
         supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
       }
-      const noCommit = executorRunFailure(r, lane);
+      const noCommit = executorRunFailure(s, r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
       const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
       if (!head || head !== r.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);
@@ -12624,7 +12659,7 @@ export function registerImplTools(tools, H) {
 
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -12669,6 +12704,9 @@ export function registerImplTools(tools, H) {
       if (lane && lane.status !== "interrupted")
         throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
+      const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
+      if (unjudged)
+        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`);
       // every obligation the task holds changes hands here, or the call is refused with nothing written
       const done = closeTask(s, task, { kind, by, reason, lane, wave: s.wave });
       note(task, s.wave, `resolved ${kind}${by ? ` ${by.id}` : ""}: ${reason}`);

@@ -366,7 +366,7 @@ test("P-4.3 a Vitest test whose lazy import does not load proves nothing, while 
   assertRow(rows.latin1, "unchecked", /no readable report/);
   for (const pin of ["value", "runtime"]) {
     assertRow(rows[pin], "rejected");
-    assert.deepEqual(rows[pin].failed_tests, ["a.test.mjs | gives 4"]);
+    assert.deepEqual(rows[pin].failed_tests, ['{"name":"s"} > a.test.mjs | gives 4']);
   }
   for (const pin of ["syntax", "missing", "titled", "latin1"]) assert.deepEqual(rows[pin].failed_tests, []);
 });
@@ -423,7 +423,7 @@ test("P-4.3 a JUnit report without a newly failed assertion proves nothing, what
     { pin: "no-report", cmd: "vitest run silent.test.mjs", edits: [ANSWER_IS_FIVE] },
     { pin: "cut-report", cmd: "vitest run cut.test.mjs", edits: [ANSWER_IS_FIVE] },
   ]);
-  assertRow(rows.unloaded, "unchecked", /new, skipped or unclear in the control run: b\.test\.mjs/);
+  assertRow(rows.unloaded, "unchecked", /new, skipped or unclear in the control run: \{"name":"b\.test\.mjs"\} > b\.test\.mjs/);
   assertRow(rows["php-error"], "unchecked", /must make an assertion fail/);
   assertRow(rows["py-collection"], "unchecked", /must make an assertion fail/);
   assertRow(rows["no-report"], "unchecked", /no readable report/);
@@ -437,7 +437,7 @@ test("P-4.3 a JUnit report without a newly failed assertion proves nothing, what
 test("P-4.3 a failed test that is new, skipped or unclear in the control proves nothing", async () => {
   const pins = ["new", "skipped", "twice", "more"];
   const rows = await run(makeLane({}), pins.map((pin) => ({ pin, cmd: `vitest run ${pin}.test.mjs`, edits: [ANSWER_IS_FIVE] })));
-  for (const pin of pins) assertRow(rows[pin], "unchecked", /new, skipped or unclear in the control run: a\.test\.mjs \| gives 4/);
+  for (const pin of pins) assertRow(rows[pin], "unchecked", /new, skipped or unclear in the control run: \{"name":"s"\} > a\.test\.mjs \| gives 4/);
 });
 
 test("P-4.3 a check that passes on its baseline failures rejects only by a test that did not fail before", async () => {
@@ -448,7 +448,7 @@ test("P-4.3 a check that passes on its baseline failures rejects only by a test 
   const rows = await run(makeLane({}), pins.map((pin, i) => ({ pin, cmd: checks[i].cmd, edits: [ANSWER_IS_FIVE] })), { checks });
   assertRow(rows.old, "accepted", /also fails without it/);
   assertRow(rows["old-and-new"], "rejected");
-  assert.deepEqual(rows["old-and-new"].failed_tests, ["a.test.mjs | ok"]);
+  assert.deepEqual(rows["old-and-new"].failed_tests, ['{"name":"s"} > a.test.mjs | ok']);
 });
 
 test("P-4.3 a check that does not pass again once the edits are out proves nothing", async () => {
@@ -523,14 +523,14 @@ test("P-4.5 readJUnit reads the recorded Vitest report, and nothing from a broke
   assert.deepEqual(tests.map((t) => t.result), ["failed", "passed", "skipped", "failed", "failed"]);
   assert.match(FIXTURE, /&lt;\/testcase&gt;/);
   assert.match(tests[0].name, /a\.test\.mjs.*s > gives 4/);
-  assert.deepEqual(readJUnit(report(phpCase("gives4", "<error/>")))[0], { name: "/app/tests/ATest.php | Tests.ATest | gives4", result: "error" });
+  assert.deepEqual(readJUnit(report(phpCase("gives4", "<error/>")))[0], { name: '{"name":"s"} > /app/tests/ATest.php | Tests.ATest | gives4', result: "error" });
   for (const text of ["", "no xml", "<testsuites></testsuites>", FIXTURE.slice(0, -5), `${FIXTURE}trailing`, "<a><testcase name=1/></a>"]) assert.equal(readJUnit(text), null, text.slice(0, 40));
 });
 
 test("P-4.5 readJUnit reads nothing from a report with a character or reference that XML 1.0 forbids", () => {
   const read = (output, name = "gives 4") => readJUnit(report(testcase(`name="${name}"`, `<system-out>${output}</system-out>`)));
   for (const allowed of ["tab\t, line\r\n", "\u{1F600}", "&#9;&#10;&#xD;&#x1F600;", "&lt;&amp;&gt;", "<![CDATA[&#0; & &#x1b;]]>", "<!-- &#0; -->"])
-    assert.deepEqual(read(allowed), [{ name: "gives 4", result: "passed" }], JSON.stringify(allowed));
+    assert.deepEqual(read(allowed), [{ name: '{"name":"s"} > gives 4', result: "passed" }], JSON.stringify(allowed));
   for (const forbidden of ["\u001b[31m", "\u0000", "\uFFFE", "\uD800", "&#0;", "&#27;", "&#x1b;", "&#x1B;", "&#xD800;", "&#x110000;", "&#;", "a & b"]) {
     assert.equal(read(forbidden), null, JSON.stringify(forbidden));
     assert.equal(read("", forbidden), null, `in a name: ${JSON.stringify(forbidden)}`);
@@ -596,7 +596,7 @@ test("gives 4", () => {
   assert.deepEqual(rows["node-rejected"].failed_tests, ["test/calc.test.mjs:5:1 gives 4"]);
   assertRow(rows["node-accepted"], "accepted", /passes with the wrong answer/);
   assertRow(rows["vitest-rejected"], "rejected");
-  assert.deepEqual(rows["vitest-rejected"].failed_tests, ["a.test.mjs | gives 4"]);
+  assert.deepEqual(rows["vitest-rejected"].failed_tests, ['{"name":"s"} > a.test.mjs | gives 4']);
   assertRow(rows["vitest-accepted"], "accepted", /passes with the wrong answer/);
   assert.deepEqual(rows["node-rejected"].edits, [FOUR_IS_FIVE]);
   assert.match(rows["node-rejected"].file_sha256, /^[0-9a-f]{64}$/);
