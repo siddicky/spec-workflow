@@ -36,6 +36,9 @@ The paths Spec A creates or changes (`guard-report.mjs`, the bounds rule in `gua
 ## Service status
 | Service | Status | Operator's answer | Evidence | Depends on it |
 |---|---|---|---|---|
+| TLC (the pinned jar tla2tools 1.7.4 with a local Java 11 or newer) | in service | "Confirm all in service" (2026-12-25) | it checked KI-2, KI-14 and KI-20 on this Mac on 2026-12-25 (39 s, 2 s, 1 s), and the build image of recipe `8371e8f6` has it with Java 17; chat and meeting notes were not searched | steps 1, 3, 4, 6, 7, 9, 10, 11, 12 and their tests; receipts R-1 and R-2 |
+| OrbStack (local Docker Compose, the environment recipe's `tracker` service) | in service | "Confirm all in service" (2026-12-25) | `docker info` answered 29.10.2 on 2026-12-25; no open pull request in this repo | the build's preflight and container receipts; no step's code calls it (the drivers use the stand-in Docker) |
+| TypeSafe (picks effort, reviews edits to existing tests) | in service | "Confirm all in service" (2026-12-25) | key present and live routing saved on 2026-12-25 | effort routing of every lane; no step's code calls it |
 
 ## Stakes
 - Never acceptable: a model shown as agreeing with the code when it was not compared, disagreed, or has changed since; a rule changed without approval that still passes; a replay that touches real data, the repo's files or an open build; an open build broken by the update; and the defaults (money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).
