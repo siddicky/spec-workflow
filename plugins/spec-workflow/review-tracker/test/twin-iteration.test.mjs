@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { initGitRepo, setupTestEnv } from "./helpers/env.mjs";
-import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
+import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, makeWorkspace, read, runtimeFor, write } from "./helpers/realign.mjs";
 import { failureSignatures } from "../bin/check-delta.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
+import { owedTwins } from "../server/twins.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
 after(T.cleanup);
@@ -13,7 +14,8 @@ after(T.cleanup);
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
 const CLAIMS = ["AC-1", "P-1.1", "P-1.2"];
-const dock = installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) });
+const DOCKER = { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) };
+const dock = installFakeDocker(T.root, DOCKER);
 const containerRuns = () => dock.calls().filter((c) => c.sub === "exec").length;
 
 const VALUE = (n) => `export const four = () => ${n};\n`;
@@ -29,20 +31,20 @@ const CHECK = "node --test test/value.test.mjs";
 const FIVE = { edits: [{ file: "src/value.mjs", before: "=> 4;", after: "=> 5;" }] };
 const TOO_WEAK = "the check passes with the wrong answer, so its test is too weak: strengthen the test, not the twin";
 
-const planText = (check) => `# Return four
+const planText = (alias) => `# Return four
 > Status: APPROVED by user on 2026-12-24
 
-## Steps
+${alias ? `## Repos\n\n- \`${alias}\` the only repo it changes\n\n` : ""}## Steps
 
 1. **Return four.**
    Files: \`src/value.mjs\`, \`test/value.test.mjs\`.
-   Depends on: none
+   Depends on: none${alias ? `\n   Repo: ${alias}` : ""}
 
 ## AC trace table
 
 | AC | Delivering step | Verified by |
 |---|---|---|
-| AC-1 | 1 | [behavioral_test] [new] \`${check}\` |
+| AC-1 | 1 | [behavioral_test] [new] \`${CHECK}\` |
 
 ## Pins
 
@@ -53,11 +55,11 @@ const planText = (check) => `# Return four
 `;
 
 let builds = 0;
-async function startBuild({ check = CHECK } = {}) {
+async function startBuild() {
   const name = `twins-${++builds}`;
   const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files: { "src/value.mjs": VALUE(0) } });
   const plan = path.join(T.root, `${name}.plan.md`);
-  write(plan, planText(check));
+  write(plan, planText());
   const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(CLAIMS) });
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
   return { ...run, repo };
@@ -105,6 +107,39 @@ test("P-3.1 the first prompt asks for the twin of the pin with a wrong answer an
   assert.equal(asked.dir, twinsDirOf(lane));
   assert.deepEqual(asked.twins.map(({ pin, ac, wrong_answer, cmd, files }) => ({ pin, ac, wrong_answer, cmd, files })),
     [{ pin: "P-1.1", ac: "AC-1", wrong_answer: "returns 5", cmd: CHECK, files: ["src/value.mjs", "test/value.test.mjs"] }]);
+});
+
+test("P-3.1 a task owes only the twins of the criteria one step delivers and whose check it holds", () => {
+  const criterion = (n, steps) => ({ ac: `AC-${n}`, steps, check: { cmd: `node --test ${n}.test.mjs` }, pins: [{ id: `P-${n}.1`, text: "gives 4", wrong_answer: "gives 5" }] });
+  const holding = (...ns) => ns.map((n) => ({ ac: `AC-${n}`, cmd: `node --test ${n}.test.mjs` }));
+  const planned = { id: "T-1", source: "plan", plan_step: "1", files_line: ["src/one.mjs"], ac_refs: ["AC-1", "AC-2"], local_checks: holding(1) };
+  const later = { id: "T-2", source: "plan", plan_step: "2", files_line: ["src/two.mjs"], ac_refs: ["AC-2", "AC-3"], local_checks: holding(3) };
+  const repair = { id: "T-3", source: "verification", plan_step: null, ac_refs: ["AC-3", "AC-2"], local_checks: holding(3, 2) };
+  const run = { twins: true, acs: [criterion(1, [1]), criterion(2, [1, 2]), criterion(3, [2])], tasks: [planned, later, repair] };
+  const owed = (task) => owedTwins(run, task).map(({ pin, files }) => [pin, files]);
+  assert.deepEqual(owed(planned), [["P-1.1", ["src/one.mjs"]]]);
+  assert.deepEqual(owed(later), [["P-3.1", ["src/two.mjs"]]]);
+  assert.deepEqual(owed(repair), [["P-3.1", ["src/two.mjs"]]]);
+  assert.deepEqual(owedTwins({ ...run, twins: undefined }, planned), []);
+});
+
+test("P-3.5 a workspace build judges a twin in the repo of its step", async () => {
+  const services = { "web-api": { build: { context: "." } } };
+  dock.setControl({ model: { services }, exec: execRules(CLAIMS) });
+  const { ws } = makeWorkspace(T.root, "ws", ["api"], { stateDir: T.stateDir, files: { "src/value.mjs": VALUE(0) } });
+  const plan = path.join(T.root, "ws.plan.md");
+  write(plan, planText("api"));
+  const { checks } = runtimeFor(CLAIMS);
+  for (const check of Object.values(checks)) check.service = "web-api";
+  const run = await createNewRulesBuild(tools, T.root, { name: "ws", workspace: ws, plan, runtime: { checks } });
+  assert.equal(run.twins, true);
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
+  const lane = await iterate(run, GREEN);
+  assert.equal(lane.result.twins[0].outcome, "rejected", lane.result.twins[0].reason);
+  const rec = await record(run, lane);
+  assert.deepEqual(rec.failing, []);
+  assert.equal(rec.lane_status, "attesting");
+  dock.setControl(DOCKER);
 });
 
 test("P-3.4 a test that accepts the wrong answer fails the iteration, and the next prompt says which test is too weak", async () => {
@@ -215,7 +250,7 @@ for (const [outcome, body] of [["rejected", STRONG], ["accepted", WEAK]])
     assert.equal(rec.lane_status, outcome === "rejected" ? "attesting" : "checking");
   });
 
-test("P-3.6 a missing twin,one that edits a test and one that does not compile each fail the iteration with the row's reason", async () => {
+test("P-3.6 a missing twin, one that edits a test and one that does not compile each fail the iteration with the row's reason", async () => {
   const edit = (file, before, after) => ({ "P-1.1": { edits: [{ file, before, after }] } });
   const cases = [
     { twins: {}, outcome: "refused", reason: /missing/ },
