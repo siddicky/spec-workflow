@@ -11,7 +11,7 @@ after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
 const { parsePlan } = await import("../server/impl.mjs");
-const { parseReferenceOracleSection } = await import("../server/reference-oracle.mjs");
+const { parseReferenceOracleSection, scannedLines } = await import("../server/reference-oracle.mjs");
 
 const PREVIEW_PLAN = path.join(PLUGIN_ROOT, "skills", "spec-flow", "scripts", "preview_plan.mjs");
 const FIELDS =
@@ -282,6 +282,77 @@ describe("a declaration with a template tag on its line", () => {
   }
 });
 
+const COMMENT_OPENER = `[title]="'<!--'"`;
+const SPLIT_DECLARATIONS = {
+  "the AC id": `AC<span #ref>-4</span>: ${FIELDS}`,
+  "the AC number": `AC-<span #ref>4</span>: ${FIELDS}`,
+  "the first field word": `AC-4: ${FIELDS.replace("reference", "refer<span #ref>ence</span>")}`,
+  "the second field word": `AC-4: ${FIELDS.replace("step", "st<span #ref>ep</span>")}`,
+  "the task box": `- [<span #ref> </span>] AC-4: ${FIELDS}`,
+  "every part": `- [<b #a>x</b>] A<b #b>C-</b>4<b #c>:</b> ref<b #d>erence</b> s<b #e>tep</b> 2; files`,
+};
+const SPLIT_PLACES = {
+  "P-5.4 a paragraph": (line) => line,
+  "P-5.4 a list item": (line) => `- ${line}`,
+  "P-5.4 a quote": (line) => `> ${line}`,
+  "P-5.4 indented code": (line) => `    ${line}`,
+  "P-5.2 an HTML block": (line) => `<details>\n${line}\n</details>`,
+  "P-5.2 an HTML block in a list": (line) => `- <details>\n  ${line}\n  </details>`,
+};
+
+describe("a tag that splits a declaration", () => {
+  for (const [place, blockOf] of Object.entries(SPLIT_PLACES)) {
+    test(`${place} is reported whichever part the tag splits`, () => {
+      for (const [part, line] of Object.entries(SPLIT_DECLARATIONS)) {
+        const block = blockOf(line);
+        const written = block.split("\n").find((text) => text.includes(line)).trim();
+        const { problems, referenceOracles } = parsePlan(planWith(NOTES, block), process.env.PATH, repo);
+        assert.deepEqual(problems.filter((p) => p.startsWith("reference oracle")), [unread(written)], part);
+        assert.deepEqual(referenceOracles, []);
+      }
+    });
+  }
+});
+
+describe("a comment opener in a quoted attribute value", () => {
+  const beforeId = `- <span ${COMMENT_OPENER}>AC-4: ${FIELDS}</span> <!-- reviewed -->`;
+  const beforeFields = `AC-4: <span ${COMMENT_OPENER}>${FIELDS}</span> <!-- reviewed -->`;
+  const inSection = `<span ${COMMENT_OPENER}>AC-4: ${FIELDS}</span> <!-- reviewed -->`;
+  reports("P-5.4 is reported with the tag before the AC id", planWith(NOTES, beforeId), beforeId);
+  reports("P-5.4 is reported with the tag before the fields", planWith(NOTES, beforeFields), beforeFields);
+  reports("P-5.4 is reported in the oracle section", planWith(SECTION, inSection), inSection);
+  reports("P-5.4 is reported in indented code", planWith(NOTES, `    ${beforeFields}`), beforeFields);
+  reports(
+    "P-5.2 is reported under a tag over several lines",
+    planWith(NOTES, `<details\n  ${COMMENT_OPENER}>\n${DECLARATION}\n</details>`),
+    DECLARATION,
+  );
+});
+
+describe("a tag over several lines", () => {
+  const tagEnd = `[title]="a > b">AC-4: ${FIELDS}</span>`;
+  reports("P-5.4 is reported after the tag's end in a quote", planWith(NOTES, `> See <span #ref\n> ${tagEnd}`), `> ${tagEnd}`);
+  reports("P-5.4 is reported after the tag's end on a line of its own", planWith(NOTES, `- See <span #ref\n      >AC-4: ${FIELDS}`), `>AC-4: ${FIELDS}`);
+  reports(
+    "P-5.4 is reported when only today's visible text shows the declaration",
+    planWith(NOTES, "Prices <under\n- **AC-4**<b></b>: reference step 2; files"),
+    "- **AC-4**<b></b>: reference step 2; files",
+  );
+  reports("P-5.4 is reported under a first line of only a Unicode space", planWith(NOTES, `\u00a0\nAC-4: ${FIELDS}`), `AC-4: ${FIELDS}`);
+});
+
+test("P-5.4 the scan of a line stays linear in its length", () => {
+  const repeated = ["<a ", "<!--", '<a x=">" ', "<a x='\" ", '="', "`a``b```", "\\<a", "<a x=   ", "<!-- --><b>"];
+  for (const part of repeated) {
+    const line = part.repeat(Math.ceil(300_000 / part.length));
+    for (const options of [{}, { markdown: true }, { openCommentHides: true }]) {
+      const begun = performance.now();
+      scannedLines(line, options);
+      assert.ok(performance.now() - begun < 5_000, `${JSON.stringify(part)} ${JSON.stringify(options)}`);
+    }
+  }
+});
+
 const REFUSED_PLANS = {
   "a comment after the list marker": [planWith(SECTION, `- <!-- TODO -->AC-4: ${FIELDS}`), `- <!-- TODO -->AC-4: ${FIELDS}`],
   "a declaration under <details>": [planWith(SECTION, `<details>\n${DECLARATION}\n</details>`), DECLARATION],
@@ -327,6 +398,7 @@ const HIDDEN = {
   "a comment of several lines with blank lines": `<!--\n\n${DECLARATION}\n\n-->`,
   "a comment within <details>": `<details>\n<!--\n${DECLARATION}\n-->\n</details>`,
   "a comment within a line": `Prices <!--\nAC-4: ${FIELDS}\n--> are compared.`,
+  "a comment within a line that ends in three dashes": `Prices <!--\nAC-4: ${FIELDS}\n---> are compared.`,
   "a backtick fence": `\`\`\`\n${DECLARATION}\n\`\`\``,
   "a tilde fence": `~~~markdown\n${DECLARATION}\n~~~`,
 };

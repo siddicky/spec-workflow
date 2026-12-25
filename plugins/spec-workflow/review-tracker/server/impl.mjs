@@ -42,7 +42,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
-import { codeLineText, gitReportedPath, htmlBlockText, markdownText, parsePlanOracles, validateReferenceOracles } from "./reference-oracle.mjs";
+import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -237,15 +237,15 @@ function markdownOf(lines) {
   for (const t of tokens) {
     if (t.type === "tr_open") {
       row = t.map;
-      scannedForOracles.set(row[0], "");
+      scannedForOracles.set(row[0], []);
     }
     if (HIDDEN_BLOCKS.has(t.type) && t.map) {
-      const blockText = t.type === "html_block" ? htmlBlockText(t.content.replaceAll(LONE_CR, "\r")) : [];
+      const scanned = t.type === "html_block" ? scannedLines(t.content.replaceAll(LONE_CR, "\r"), { openCommentHides: true }) : [];
       for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
         visible[i] = "";
         raw[i] = "";
         if (t.type === "code_block") indentedCode.add(i);
-        scannedForOracles.set(i, t.type === "code_block" ? codeLineText(src[i]) : blockText[i - t.map[0]] ?? "");
+        scannedForOracles.set(i, t.type === "code_block" ? scannedLines(src[i])[0] : scanned[i - t.map[0]] ?? []);
       }
       continue;
     }
@@ -315,14 +315,18 @@ function markdownOf(lines) {
   }
   for (const t of tokens) {
     if (t.type !== "inline" || !t.map) continue;
-    for (const [i, text] of markdownText(visible.slice(...t.map)).entries()) {
-      if (!scannedForOracles.has(t.map[0] + i)) scannedForOracles.set(t.map[0] + i, text);
+    // markdown-it trims the block's text, so a first line of only Unicode spaces is in the map and not in the text
+    const text = t.content.replaceAll(LONE_CR, "\r");
+    const firstLine = text.split("\n", 1)[0];
+    const start = t.map[0] + Math.max(0, src.slice(...t.map).findIndex((line) => line.includes(firstLine)));
+    for (const [i, texts] of scannedLines(text, { markdown: true, visible: visible.slice(start, t.map[1]) }).entries()) {
+      scannedForOracles.set(start + i, texts);
     }
   }
   const oracleLines = src.map((source, i) => ({
     source,
     read: indentedCode.has(i) ? source : visible[i],
-    scan: scannedForOracles.get(i) ?? markdownText([visible[i]])[0],
+    scan: scannedForOracles.get(i) ?? scannedLines(source, { markdown: true, visible: [visible[i]] })[0],
   }));
   return { tokens, visible, raw, oracleLines, references: env.references ?? {} };
 }

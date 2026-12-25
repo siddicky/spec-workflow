@@ -1,6 +1,5 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { HTML_OPEN_CLOSE_TAG_RE } from "markdown-it/lib/common/html_re.mjs";
 
 const DEFAULT_MIN_CASES = 100;
 const FIELD = /^(reference step|files|corpus|min cases|interface)(?:\s+([\s\S]*))?$/;
@@ -9,23 +8,12 @@ const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])(?:\s|$)/;
 const THEMATIC_BREAK = /^[\s>]*([-*_])(?:\s*\1){2,}\s*$/;
 const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*(?:AC-\d+\b|(?<=_)AC-\d+_+(?!\w))/;
 const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
-const POSSIBLE_TAG = "<\\S.*>";
-const withPossibleTag = (gap) => `${gap}(?:${POSSIBLE_TAG}${gap})?`;
-const BEFORE_ID = withPossibleTag("(?:[\\s>#*_~`+-]|\\d+[.)]|\\[[ x]\\])*");
-const AFTER_ID = withPossibleTag("[\\s:.)*_~`\\p{Pd}]*");
-const BETWEEN_WORDS = withPossibleTag("[\\s*_~`]*");
-const DECLARATION_START = `${BEFORE_ID}AC-(?:${POSSIBLE_TAG})?\\d+${AFTER_ID}reference${BETWEEN_WORDS}step(?!\\p{L})`;
-const STARTS_LIKE_DECLARATION = new RegExp(`^${DECLARATION_START}`, "isu");
-const END_OF_TAG_BEFORE_DECLARATION = new RegExp(`^.*?>(?=${DECLARATION_START})`, "isu");
-const POSSIBLE_TAG_START = /(?<!\\)<\S/;
-const TAG = HTML_OPEN_CLOSE_TAG_RE.source.replace(/^\^/, "");
-const WHOLE_COMMENT = "<!--(?:-?>|[\\s\\S]*?-->)";
-const COMMENT_TO_BLOCK_END = "<!--(?:-?>|[\\s\\S]*?(?:-->|$))";
-const TEMPLATE_TAG = `(?<templateTag><[A-Za-z](?:[^>"'\\n]|"[^"\\n]*"|'[^'\\n]*')*>)`;
-const LINE_HTML = new RegExp(`${WHOLE_COMMENT}|${TAG}|${TEMPLATE_TAG}`, "g");
-const BLOCK_HTML = new RegExp(`${COMMENT_TO_BLOCK_END}|${TAG}|${TEMPLATE_TAG}`, "g");
-const UNESCAPED_LINE_HTML = new RegExp(`(?<![\\\\\`])(?:${WHOLE_COMMENT}|${TAG})`, "g");
-const CODE_SPAN = /(`+)[^`]*\1/g;
+const STARTS_LIKE_DECLARATION =
+  /^(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*AC-\d+[\s:.)*_~`\p{Pd}]*reference[\s*_~`]*step(?!\p{L})/iu;
+const TAG_START = /<\/?[A-Za-z]/y;
+const EMPTY_COMMENT = /<!---?>/y;
+const HTML_START = /</g;
+const MARKDOWN_START = /[<\\`]/g;
 const ORACLE_COMMAND = /^(node|python3) ([A-Za-z0-9_./-]+)$/;
 
 const problemFor = (ac, text) => `reference oracle ${ac}: ${text}`;
@@ -91,40 +79,117 @@ function parseBullet(ac, body) {
 
 const looksLikeDeclaration = (line) => (LIST_ITEM.test(line) && !THEMATIC_BREAK.test(line)) || STARTS_WITH_AC.test(line);
 
-function withoutTagsFromEarlierLines(lines) {
-  let maybeInTag = false;
-  return lines.map((line) => {
-    const text = maybeInTag ? line.replace(END_OF_TAG_BEFORE_DECLARATION, "") : line;
-    maybeInTag ||= POSSIBLE_TAG_START.test(line);
-    return text;
-  });
+const matchFrom = (pattern, text, at) => {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+};
+
+function tagEndsFrom(text) {
+  const ends = new Int32Array(text.length + 1).fill(-1);
+  const nextQuote = { '"': -1, "'": -1 };
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    ends[i] = ch === ">" ? i + 1 : ends[i + 1];
+    if (!(ch in nextQuote)) continue;
+    const close = nextQuote[ch];
+    nextQuote[ch] = i;
+    if (close < 0 || ends[close + 1] < 0) continue;
+    let before = i - 1;
+    while (before >= 0 && /\s/.test(text[before])) before--;
+    if (text[before] === "=") ends[i] = ends[close + 1];
+  }
+  return ends;
 }
 
-const withoutHtml = (text, html) =>
-  text.replace(html, (match, ...rest) => (rest.at(-1).templateTag === undefined ? match.replace(/[^\n]/g, "") : match));
+function codeSpanEndFinder(text) {
+  const closers = new Map();
+  for (const { 0: run, index } of [...text.matchAll(/`+/g)].reverse()) {
+    if (!closers.has(run.length)) closers.set(run.length, []);
+    closers.get(run.length).push(index + run.length);
+  }
+  return (contentStart, runLength) => {
+    const ends = closers.get(runLength) ?? [];
+    while (ends.length && ends.at(-1) - runLength < contentStart) ends.pop();
+    return ends.at(-1) ?? contentStart;
+  };
+}
 
-const withLiteralTagsEscaped = (line) =>
-  line.replace(CODE_SPAN, (span) => (/AC-\d/i.test(span) ? span : span.replaceAll("<", "\\<")));
+function htmlRegions(text, { markdown, openCommentHides }) {
+  const regions = [];
+  const tagEnds = tagEndsFrom(text);
+  const codeSpanEnd = markdown ? codeSpanEndFinder(text) : null;
+  const lastCommentEnd = text.lastIndexOf("-->");
+  const commentEnd = (from) => {
+    const empty = matchFrom(EMPTY_COMMENT, text, from);
+    if (empty) return from + empty[0].length;
+    if (lastCommentEnd >= from + 4) return text.indexOf("-->", from + 4) + 3;
+    return openCommentHides ? text.length : -1;
+  };
+  const start = markdown ? MARKDOWN_START : HTML_START;
+  let at = 0;
+  for (let m = matchFrom(start, text, at); m; m = matchFrom(start, text, at)) {
+    const from = m.index;
+    at = from + 1;
+    if (m[0] === "\\") {
+      if (/[<\\`]/.test(text[at] ?? "")) at++;
+      continue;
+    }
+    if (m[0] === "`") {
+      while (text[at] === "`") at++;
+      at = codeSpanEnd(at, at - from);
+      continue;
+    }
+    const comment = text.startsWith("<!--", from);
+    let to = -1;
+    if (comment) to = commentEnd(from);
+    else if (matchFrom(TAG_START, text, from)) to = tagEnds[at];
+    if (to < 0) continue;
+    regions.push({ from, to, comment });
+    at = to;
+  }
+  return regions;
+}
+
+function linesWithout(regions, text) {
+  let kept = "";
+  let at = 0;
+  for (const { from, to } of regions) {
+    kept += text.slice(at, from) + text.slice(from, to).replace(/[^\n]/g, "");
+    at = to;
+  }
+  return (kept + text.slice(at)).split("\n");
+}
+
+function linesBegunInside(regions, text) {
+  const begun = new Set();
+  let line = 0;
+  let at = 0;
+  for (const { from, to } of regions) {
+    line += text.slice(at, from).split("\n").length - 1;
+    const last = line + text.slice(from, to).split("\n").length - 1;
+    while (line < last) begun.add(++line);
+    at = to;
+  }
+  return begun;
+}
 
 /**
- * The lines of an HTML block with comments and tags removed; a comment with no `-->` runs to the end of the block. A tag
- * whose attributes Markdown does not know stays, for `parsePlanOracles` to judge its line with and without it.
+ * The texts in which each line of one block is searched for a declaration: the line without comments and HTML tags, the
+ * line without comments only, and its line of `visible`, unless a comment covers the start of the line. A tag's attributes
+ * may have any name, and a `<!--` or `>` in a quoted value belongs to the value. `markdown`: code spans and
+ * backslash-escaped `<` are text. `openCommentHides`: a comment with no `-->` runs to the end of the block; otherwise it is
+ * text.
  */
-export function htmlBlockText(block) {
-  return withoutTagsFromEarlierLines(withoutHtml(block, BLOCK_HTML).split("\n"));
-}
-
-/** A line of indented code without the comments and tags that are whole on it; unknown tags stay, as in `htmlBlockText`. */
-export function codeLineText(line) {
-  return withoutHtml(line, LINE_HTML);
-}
-
-/**
- * The lines of one Markdown text block without comments and tags; one after a backslash or backtick is text the reader
- * sees. Unknown tags stay, as in `htmlBlockText`.
- */
-export function markdownText(lines) {
-  return withoutTagsFromEarlierLines(lines.map((line) => withLiteralTagsEscaped(line.replace(UNESCAPED_LINE_HTML, ""))));
+export function scannedLines(text, { markdown = false, openCommentHides = false, visible = [] } = {}) {
+  const regions = htmlRegions(text, { markdown, openCommentHides });
+  const comments = regions.filter((region) => region.comment);
+  const withoutComments = linesWithout(comments, text);
+  const inComment = linesBegunInside(comments, text);
+  return linesWithout(regions, text).map((line, i) => [
+    line,
+    withoutComments[i],
+    ...(visible[i] === undefined || inComment.has(i) ? [] : [visible[i]]),
+  ]);
 }
 
 function readSection(text, sources) {
@@ -170,7 +235,8 @@ export function parseReferenceOracleSection(text) {
 
 /**
  * Reads the oracles of a whole plan. Each line is `{ source, read, scan }`: the text as written, the text the section's
- * reader gets, and the text in which a declaration is looked for. `sectionLines` holds the same objects as `planLines`.
+ * reader gets, and the texts in which a declaration is looked for (`scannedLines`). `sectionLines` holds the same objects
+ * as `planLines`.
  * Returns the section's entries and problems, then one problem per line that starts like a declaration and that the
  * section's reader neither turned into an entry nor reported.
  */
@@ -180,7 +246,7 @@ export function parsePlanOracles(planLines, sectionLines) {
     sectionLines.map((line) => line.source),
   );
   const handledLines = new Set([...handled].map((i) => sectionLines[i]));
-  const unread = planLines.filter((line) => !handledLines.has(line) && STARTS_LIKE_DECLARATION.test(line.scan));
+  const unread = planLines.filter((line) => !handledLines.has(line) && line.scan.some((text) => STARTS_LIKE_DECLARATION.test(text)));
   return {
     entries,
     problems: [
