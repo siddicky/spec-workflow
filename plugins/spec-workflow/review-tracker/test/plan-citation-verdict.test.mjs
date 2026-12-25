@@ -761,6 +761,37 @@ for (const gate_rule of ["verdict", "consensus"]) {
   }
 }
 
+for (const gate_rule of ["verdict", "consensus"]) {
+  for (const when of ["before", "after"]) {
+    test(`P-1.11 the ${gate_rule} gate holds for a new verdict when a lane withdraws its second answer ${when} the edit`, async () => {
+      const { run_id, plan } = await R.startReview(`second-answer-${when}-${gate_rule}`, { text: NOTED, gate_rule });
+      const snapshot = sha256(UNPINNED_NOTED);
+      await R.returnReviews(run_id, sha256(NOTED));
+      const [id] = await R.pinnedFindings(run_id, 1);
+      await R.recordRevision(run_id, plan, UNPINNED_NOTED);
+      const withdraw = (params) => R.attest(run_id, id, "CANNOT-VERIFY", "the plan could not be read", params);
+      await R.attest(run_id, id, "FIXED", "plan:3 names the body", { lane: "claude", snapshot });
+      await withdraw();
+      await R.attest(run_id, id, "FIXED", `plan:${lineOf(UNPINNED_NOTED, SECOND)}`, { snapshot, force: true });
+      assert.equal((await gateOf(run_id)).gate, "OPEN");
+
+      if (when === "before") await withdraw({ force: true });
+      const edited = reviewPlan({ body: "GET / answers without a body.", extra: NOTES });
+      await R.recordRevision(run_id, plan, edited);
+      if (when === "after") await withdraw({ force: true });
+
+      const gate = await gateOf(run_id);
+      assert.equal(gate.gate, "HELD");
+      assert.deepEqual(runtimeClaim(gate, id), { claim: id, status: "pending", evidence_id: null, reason: "awaiting fix verification" });
+      assert.equal(await attestIsOffered(run_id, id), true);
+
+      await R.attest(run_id, id, "FIXED", `plan:${lineOf(edited, SECOND)}`, { snapshot: sha256(edited), force: true });
+      const settled = await gateOf(run_id);
+      assert.equal(settled.gate, "OPEN", JSON.stringify(settled.reasons));
+    });
+  }
+}
+
 test("P-1.11 a verdict older than the one whose line is gone does not close the task that asks for a new one", async () => {
   const { run_id, plan, id } = await judgedByTwoLanes("p111-older-task", "codex");
   const [other] = await R.receiptFindings(run_id, 1);

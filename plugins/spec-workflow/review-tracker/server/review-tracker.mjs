@@ -3170,7 +3170,7 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
       }
     }
   }
-  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
+  const dup = f.attestations.findLast((a) => a.lane === laneName && a.cycle === state.cycle);
   if (dup && !force) throw new ToolError(`${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
   if (dup) {
     dup.superseded = true;
