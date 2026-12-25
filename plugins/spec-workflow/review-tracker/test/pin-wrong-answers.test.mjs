@@ -277,6 +277,107 @@ test("P-1.2 every line that begins a pin needs its own line, whatever the plan d
   }
 });
 
+const DECLARATIONS = [
+  ["wrong_answer", "Wrong answer:", "returns 5", "- "],
+  ["no_twin", "no twin:", "absence, nothing runs", "1. "],
+].flatMap(([field, label, value, marker]) => ["", marker].map((written) => ({
+  name: `${written}${label}`,
+  first: `  ${written}${label} ${value}`,
+  empty: `  ${written}${label}`,
+  column: " ".repeat(2 + written.length),
+  field,
+  value,
+  isListItem: written !== "",
+})));
+
+function readByAll(pins, label) {
+  const plan = planWith(pins);
+  const { acs, twin_problems } = parse(plan);
+  const listed = pinLines(plan);
+  const checked = contractCheck(plan);
+  assert.deepEqual(acs[0].pins, listed, label);
+  assert.deepEqual(checked.twin_problems, twin_problems, label);
+  assert.equal(checked.status, twin_problems.length ? 1 : 0, label);
+  return { listed, twin_problems };
+}
+
+test("P-1.2 an id with a colon, a dash or a bracket after it begins a pin of its own under any declaration", () => {
+  const entries = [
+    ["P-1.2: returns 6", "returns 6"],
+    ["P-1.2 : returns 6", "returns 6"],
+    ["P-1.2 - returns 6", "returns 6"],
+    ["P-1.2 – returns 6", "returns 6"],
+    ["P-1.2 — returns 6", "returns 6"],
+    ["P-1.2 [AC-1.E1] returns 6", "[AC-1.E1] returns 6"],
+    ["**P-1.2**: returns 6", "returns 6"],
+    ["**P-1.2:** returns 6", "returns 6"],
+    ["`P-1.2` [AC-1.E1] returns 6", "[AC-1.E1] returns 6"],
+    ["p-1.2: returns 6", "returns 6"],
+  ];
+  for (const { name, first, column, field, value } of DECLARATIONS) {
+    for (const [i, [entry, text]] of entries.entries()) {
+      for (const indent of i ? [column] : new Set(["  ", column, `${column}    `])) {
+        const label = `${name}, then "${indent}${entry}"`;
+        const above = { id: "P-1.1", text: "[AC-1.E1] returns 4", [field]: value };
+        const without = readByAll(`${PIN}\n${first}\n${indent}${entry}`, label);
+        assert.deepEqual(without.listed, [above, { id: "P-1.2", text }], label);
+        assert.equal(without.twin_problems.length, 1, label);
+        assert.match(without.twin_problems[0], /^P-1\.2: has no/, label);
+
+        const withOwn = readByAll(`${PIN}\n${first}\n${indent}${entry}\n${indent}  - no twin: absence`, label);
+        assert.deepEqual(withOwn, { listed: [above, { id: "P-1.2", text, no_twin: "absence" }], twin_problems: [] }, label);
+      }
+    }
+  }
+});
+
+test("P-1.2 an id with other text or nothing after it continues a declaration in a list item, and cannot be read under any other", () => {
+  const lines = [
+    ["P-1.2 returns 6", "P-1.2 returns 6"],
+    ["P-1.2 instead of P-1.1", "P-1.2 instead of P-1.1"],
+    ["**P-1.2** returns 6", "P-1.2 returns 6"],
+    ["P-1.2, then P-1.1", "P-1.2, then P-1.1"],
+    ["P-1.2 `-1`", "P-1.2 `-1`"],
+    ["P-1.2", "P-1.2"],
+    ["**P-1.2**", "P-1.2"],
+    ["P-1.2.", "P-1.2."],
+  ];
+  for (const { name, first, empty, column, field, value, isListItem } of DECLARATIONS) {
+    for (const [i, [line, continued]] of lines.entries()) {
+      for (const indent of i ? [column] : [column, `${column}    `]) {
+        const label = `${name}, then "${indent}${line}"`;
+        const pin = (fieldValue) => [{ id: "P-1.1", text: "[AC-1.E1] returns 4", [field]: fieldValue }];
+        const refusal = [`P-1.1: cannot read the line "${line}" under it`];
+        assert.deepEqual(
+          readByAll(`${PIN}\n${first}\n${indent}${line}`, label),
+          isListItem ? { listed: pin(`${value} ${continued}`), twin_problems: [] } : { listed: pin(value), twin_problems: refusal },
+          label,
+        );
+        assert.deepEqual(
+          readByAll(`${PIN}\n${first}\n${indent}${line}\n${indent}for the same input`, label),
+          isListItem ? { listed: pin(`${value} ${continued} for the same input`), twin_problems: [] } : { listed: pin(value), twin_problems: refusal },
+          label,
+        );
+        if (!isListItem) {
+          assert.deepEqual(readByAll(`${PIN}\n${first}\n${indent}${line}\n${indent}Wrong answer: returns 7`, label), { listed: pin(value), twin_problems: refusal }, label);
+        }
+        const { listed, twin_problems } = readByAll(`${PIN}\n${empty}\n${indent}${line}`, label);
+        assert.deepEqual(listed, [{ id: "P-1.1", text: "[AC-1.E1] returns 4" }], label);
+        assert.equal(twin_problems.length, 1, label);
+        assert.match(twin_problems[0], /^P-1\.1: .*is empty/, label);
+      }
+    }
+  }
+});
+
+test("P-1.2 an id under a declaration that has no pin above it is still reported", () => {
+  for (const { name, first, column } of DECLARATIONS.filter(({ isListItem }) => !isListItem)) {
+    const { twin_problems } = readByAll(`${PIN}\n${WRONG}\n- AC-2: no test: absence\n${first}\n${column}P-1.2 returns 6`, name);
+    assert.equal(twin_problems.length, 1, name);
+    assert.match(twin_problems[0], /^P-1\.2: has no/, name);
+  }
+});
+
 test("P-1.2 a line that begins with a pin's id but is not read as a pin is reported, with or without a line under it", () => {
   const unread = [
     "- [P-1.2] returns 6", "- [P-1.2](x) returns 6", "- [P-1.2][details] returns 6", "- [ ] P-1.2 returns 6", "- [x] P-1.2 returns 6",

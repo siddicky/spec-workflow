@@ -21,6 +21,8 @@ const PROPERTY_PREFIX_RE = /^\[\s*property\s*:\s*[\w-]*\s*\]\s*/i;
 const CITE_BRACKET_RE = /^\[\s*(AC-\d+\.[REI]\d+(?:\s*,\s*AC-\d+\.[REI]\d+)*)\s*\]\s*([\s\S]*)$/;
 const PIN_LINE_RE = /^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i;
 const PIN_ID_RE = /^P-(\d+)\.(\d+)$/;
+const BEGINS_WITH_PIN_ID_RE = /^[*_`]*\s*P-\d+\.\d+/i;
+const BEGINS_OWN_PIN_RE = /^[*_`]*\s*P-\d+\.\d+[\w.]*[*_`]*\s*[*_]*[:[\p{Pd}]/iu;
 const PIN_PROPERTY_RE = /^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i;
 const PIN_COVERS_RE = /^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i;
 const PIN_NO_TEST_RE = /^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i;
@@ -555,7 +557,12 @@ export function readPinTwins(visible, source, references) {
     const text = stripListMarker(line).trimStart();
     const label = twinLabel(line, references);
     if (label) {
-      open = { ...label, source: stripListMarker(source[i]).trim(), column: columnAfter(line.slice(0, line.length - text.length)) };
+      open = {
+        ...label,
+        source: stripListMarker(source[i]).trim(),
+        column: columnAfter(line.slice(0, line.length - text.length)),
+        isListItem: listItemText(line) !== null,
+      };
       isAfterTwin = true;
       taken.add(i);
       if (isUnder) pin.twins.push(open);
@@ -566,7 +573,15 @@ export function readPinTwins(visible, source, references) {
       open = null;
       return;
     }
-    if (open && !isBlock && indentOf(line) >= open.column) {
+    const beginsOwnPin = BEGINS_OWN_PIN_RE.test(text);
+    const isPinOrSentence = open && !open.isListItem && BEGINS_WITH_PIN_ID_RE.test(text);
+    const canContinue = !beginsOwnPin && (!isPinOrSentence || pin);
+    if (open && !isBlock && indentOf(line) >= open.column && canContinue) {
+      if (isPinOrSentence) {
+        cannotRead(written);
+        isUnder = false;
+        open = { ...open };
+      }
       open.source += `\n${written}`;
       taken.add(i);
       return;
@@ -575,7 +590,7 @@ export function readPinTwins(visible, source, references) {
     const readId = writtenPinId(line);
     const id = readId ?? (isBlock || !isUnder ? unreadPinId(line, references) : null);
     const isNoTest = PIN_NO_TEST_RE.test(text);
-    const beginsOwnEntry = (id && (isBlock || !isUnder)) || (isNoTest && !isUnder);
+    const beginsOwnEntry = (id && (beginsOwnPin || isBlock || !isUnder)) || (isNoTest && !isUnder);
     if (isAfterTwin && !beginsOwnEntry && (isUnder || !isBlock)) cannotRead(written);
     if (id) {
       pin = { id, indent: indentOf(line), twins: [], unread: null, unreadPin: readId ? null : written };
