@@ -44,6 +44,7 @@ import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
 import { twinRunner } from "./test-reports.mjs";
+import * as TW from "./twins.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -4970,6 +4971,7 @@ export function registerImplTools(tools, H) {
     unattended: s.unattended === true,
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
+    ...(s.twins === true ? { twins: true } : {}),
     plan_adherence: s.plan_adherence === true,
     ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
     ...extra,
@@ -5834,6 +5836,7 @@ export function registerImplTools(tools, H) {
         repos: repoState,
         ...rulesFields(cfg, repos, runId),
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
+        ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
         slug,
         run8,
         contract: contractInit.contract,
@@ -6219,6 +6222,7 @@ export function registerImplTools(tools, H) {
           unattended,
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
+          ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -6974,6 +6978,8 @@ export function registerImplTools(tools, H) {
         : `- ${cx.path} (${cx.ac}, seed ${cx.seed}): the file was not kept; rerun the check with seed ${cx.seed} to reproduce it.`)];
   };
 
+  const twinsDir = (s, lane) => od(s, "lanes", lane.id, "twins");
+
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
@@ -7009,6 +7015,7 @@ export function registerImplTools(tools, H) {
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
     }
+    out.push(...TW.wrongAnswersSection({ owed: TW.owedTwins(s, task), dir: twinsDir(s, lane), lane, testGlobs: laneTestPaths(s, lane) }));
     // property pins this task answers for: the rule's files are the plan's, not the lane's
     const props = taskPropertyAcs(s, task);
     if (props.length) {
@@ -8170,6 +8177,12 @@ export function registerImplTools(tools, H) {
       const placeFiles = lane.iterations === 0 ? modelFilesFor(s, task, laneRepo(s, lane)) : [];
       const placeFile = placeFiles.length ? path.join(outDir, "place.json") : null;
       if (placeFile) fs.writeFileSync(placeFile, JSON.stringify({ files: placeFiles }, null, 2) + "\n");
+      const owedTwins = TW.owedTwins(s, task);
+      const twinsFile = owedTwins.length ? path.join(outDir, "twins.json") : null;
+      if (twinsFile) {
+        fs.mkdirSync(twinsDir(s, lane), { recursive: true });
+        fs.writeFileSync(twinsFile, JSON.stringify({ dir: twinsDir(s, lane), twins: owedTwins }, null, 2) + "\n");
+      }
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
@@ -8271,6 +8284,7 @@ export function registerImplTools(tools, H) {
         ...(placeFile ? ["--place-file", placeFile] : []),
         ...(counterexamplesFile ? ["--counterexamples-file", counterexamplesFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
+        ...(twinsFile ? ["--twins-file", twinsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -8401,19 +8415,23 @@ export function registerImplTools(tools, H) {
       // re-test an earlier iteration's commit (harbor T-1 iteration 4, AC-14 T-9 iteration 2). The exit code alone is no
       // signal: the agy executor exits 1 on iterations that committed and were attested FIXED. A lane whose whole diff is
       // empty keeps the empty-diff rules below; a conflict lane may legitimately commit nothing.
-      const executorFailure = executorRunFailure(r, preLane);
+      const executorFailure = executorRunFailure(pre, r, preLane);
       // a merge conflict left unresolved, or a setup that failed on the resolved tree: no check ran, the iteration fails
       const conflictFailure = isPlainObj(r.conflict) && typeof r.conflict.failure === "string" && r.conflict.failure ? r.conflict : null;
       // host reproduction rows that do not judge this iteration: blocked (could not start on this machine), or any host
       // run of a run whose reproductions are judged in the container (a result from an older lane-iter)
       const allPassed = hostAllPassed(pre, r);
+      const owedTwins = TW.owedTwins(pre, preTask);
+      const ownChecksPassed = allPassed && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c));
+      const judgedTwins = ownChecksPassed ? TW.judgeTwins({ owed: owedTwins, rows: r.twins, headSha: r.head_sha, dir: twinsDir(pre, preLane) }) : [];
+      const twinFailures = TW.twinFailures(judgedTwins);
       // reproductions judged in the container run first: one that does not pass there holds the lane's other container
       // checks back, as a failing host reproduction row does in a run judged on the host
       const attempt = fixAttempt(preLane, r.iter);
       const fixTarget = pre.repro_container?.on && !conflictFailure ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
       const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
       const reprosPass = !fixTarget || verifiedRepros(preTask).every((rep) => reproRuns.find((run) => run.id === rep.id)?.class === "passed");
-      const pendingClaims = pre.runtime && allPassed && reprosPass && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c))
+      const pendingClaims = pre.runtime && ownChecksPassed && reprosPass && !twinFailures.length
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
@@ -8540,6 +8558,7 @@ export function registerImplTools(tools, H) {
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
         // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
         ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
+        ...twinFailures,
         ...(conflictFailure ? [{
           ac: "merge conflict", cmd: `git merge ${lane.conflict_branch}`, exit: null, reason: conflictFailure.failure,
           ...(Array.isArray(conflictFailure.unresolved) && conflictFailure.unresolved.length ? { files: conflictFailure.unresolved.filter((f) => typeof f === "string") } : {}),
@@ -8572,6 +8591,7 @@ export function registerImplTools(tools, H) {
         head_sha: r.head_sha,
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
+        ...(judgedTwins.length ? { twins: judgedTwins } : {}),
         ...(reproFailures.length ? { repro_failures: reproFailures } : {}),
         ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
@@ -8676,9 +8696,9 @@ export function registerImplTools(tools, H) {
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
   // committed is judged by its checks alone. The exit code is reported in the reason, never judged.
-  const executorRunFailure = (r, lane) => {
+  const executorRunFailure = (s, r, lane) => {
     const noCommit = r.committed === false && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
-    if (!noCommit) return null;
+    if (!noCommit || TW.twinsAloneWereCorrected({ lane, owed: TW.owedTwins(s, taskOf(s, lane.task_id)), dir: twinsDir(s, lane) })) return null;
     const exit = Number.isInteger(r.executor_exit) ? `, executor exit ${r.executor_exit}` : "";
     return { reason: `the executor made no new commit (head ${String(r.head_sha).slice(0, 12)} unchanged${exit})` };
   };
@@ -11603,10 +11623,11 @@ export function registerImplTools(tools, H) {
     fs.copyFileSync(resultPath, spoiledPath);
     const reproRows = r.checks.filter((row) => row.repro);
     const checks = [...re.checks, ...reproRows];
+    const { twins: _replaced, ...unspoiled } = r;
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
     const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
-      ...r, checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
+      ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
       ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
     };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
@@ -11681,7 +11702,7 @@ export function registerImplTools(tools, H) {
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
         supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
       }
-      const noCommit = executorRunFailure(r, lane);
+      const noCommit = executorRunFailure(s, r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
       const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
       if (!head || head !== r.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);

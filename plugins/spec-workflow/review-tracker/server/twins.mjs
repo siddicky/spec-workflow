@@ -89,3 +89,42 @@ export function twinsAloneWereCorrected({ lane, owed, dir }) {
     return now !== null && now !== before.twins?.find((twin) => twin.pin === pin)?.file_sha256;
   });
 }
+
+const EDITS_EXAMPLE = '{"edits": [{"file": "src/price.mjs", "before": "return net + tax;", "after": "return net;"}]}';
+
+function howItEnded(twin) {
+  if (!twin) return "it was not run, because the lane's own checks did not all pass";
+  if (twin.outcome === "accepted") return "the check passes with the wrong answer, so its test is too weak: strengthen the test, not the twin";
+  if (twin.outcome === "rejected") return "rejected, as it must be. Keep the file, and correct it when you change the code it replaces";
+  return `${twin.outcome ?? "not counted"}: ${twin.reason}`;
+}
+
+/** The prompt lines that ask the executor for the twins the task owes; none when it owes none. */
+export function wrongAnswersSection({ owed, dir, lane, testGlobs = [] }) {
+  if (!owed.length) return [];
+  const before = lastIteration(lane);
+  const list = (paths) => paths.map((p) => `\`${p}\``).join(", ") || "none (the step lists no production file)";
+  return [
+    "",
+    "## Wrong answers (hand over one file per pin; the harness runs each one)",
+    "For each pin below the plan names a wrong answer, and the criterion's check must reject it. Write one JSON file per pin with the edits that make your finished code give exactly that wrong answer. Once your checks pass, the harness applies each file alone to a copy of your committed code and runs the criterion's check again, which must then fail.",
+    ...owed.flatMap(({ pin, ac, behaviour, wrong_answer, cmd, files }) => [
+      `- ${pin} (${ac}): ${behaviour}`,
+      `  - Wrong answer: ${wrong_answer}`,
+      `  - Write: \`${twinPath(dir, pin)}\``,
+      `  - Check that must fail: \`${cmd}\``,
+      `  - Files the edits may change: ${list(files.filter((file) => !isTestPath(file, testGlobs)))}`,
+      ...(before ? [`  - Iteration ${before.iter}: ${howItEnded(before.twins?.find((twin) => twin.pin === pin))}`] : []),
+    ]),
+    "The format, with one example:",
+    "```json",
+    EDITS_EXAMPLE,
+    "```",
+    "- `file` is a path from the repo root. `before` is text that occurs exactly once in the file as you leave it, and `after` replaces it. A file may hold several edits.",
+    "- Edit only production code that the step's `Files:` line lists, never a test, a check script or a file that says how checks run.",
+    "- With the edits in place an assertion must fail. A syntax error, a missing import or a crash proves nothing and does not count.",
+    "- Never leave the wrong answer in the code: it belongs in these files only. They lie outside the worktree, and they are the one thing you write there besides QA receipts.",
+    "- A file from an earlier iteration stays and is run again on your new code.",
+    ...(before && failedOnTwinsAlone(before) ? ["- An iteration that only has to correct one of these files needs no commit."] : []),
+  ];
+}
