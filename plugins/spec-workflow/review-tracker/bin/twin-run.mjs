@@ -243,7 +243,7 @@ function tally(tests) {
   }
   return byName;
 }
-const ranATest = (tests) => tests.some(({ result }) => result !== "skipped");
+const ranATest = (tests) => tests.some(({ result }) => result === "passed" || result === "failed");
 const countsAsPassed = (control, patched) => Boolean(control) && control.passed === control.total && control.total >= patched.total;
 
 function judgePatched(control, patched) {
@@ -375,7 +375,9 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
     const confirmed = again ? newlyFailed.filter(([name, counts]) => countsAsPassed(again.get(name), counts)) : [];
     if (!confirmed.length)
       throw new Unchecked(`the check does not pass again without the wrong answer: ${confirmProblem ?? "the failed test is not reported as passed"}`);
-    return Object.assign(row, { ...verdict, failed_tests: confirmed.slice(0, MAX_FAILED_TESTS).map(([name]) => name) });
+    const names = confirmed.map(([name]) => name);
+    const tests = names.length === 1 ? "a test passes" : `each of ${names.length} tests passes`;
+    return Object.assign(row, { ...verdict, reason: `${tests} without the wrong answer and fails with it: ${names[0]}`, failed_tests: names.slice(0, MAX_FAILED_TESTS) });
   };
 
   process.once("exit", removeTwinWorktree);

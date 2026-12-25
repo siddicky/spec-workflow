@@ -36,8 +36,27 @@ const TAP_OUTPUT = `export default async function* (source) {
   yield* tap(marked(source));
 }
 `;
-const TEST_LINES_OUTPUT = `const resultOf = ({ type, data }) => data.skip !== undefined || data.todo !== undefined ? "skipped"
-  : type === "test:pass" ? "passed" : data.details?.error?.failureType === "testCodeFailure" ? "failed" : "error";
+const MODULE_LOAD_ERROR_CODES = ["MODULE_NOT_FOUND", "ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+  "ERR_INVALID_PACKAGE_CONFIG", "ERR_INVALID_PACKAGE_TARGET", "ERR_INVALID_MODULE_SPECIFIER", "ERR_UNSUPPORTED_DIR_IMPORT",
+  "ERR_UNSUPPORTED_ESM_URL_SCHEME", "ERR_UNSUPPORTED_RESOLVE_REQUEST", "ERR_UNKNOWN_BUILTIN_MODULE", "ERR_UNKNOWN_FILE_EXTENSION",
+  "ERR_UNKNOWN_MODULE_FORMAT", "ERR_IMPORT_ATTRIBUTE_MISSING", "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+  "ERR_REQUIRE_ESM", "ERR_REQUIRE_ASYNC_MODULE", "ERR_REQUIRE_CYCLE_MODULE", "ERR_INVALID_TYPESCRIPT_SYNTAX", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+  "ERR_DLOPEN_FAILED"];
+const TEST_LINES_OUTPUT = `const moduleLoadErrorCodes = new Set(${JSON.stringify(MODULE_LOAD_ERROR_CODES)});
+function isLoadError(thrown) {
+  const seen = new Set();
+  for (let error = thrown; Object(error) === error && error.code !== "ERR_ASSERTION" && !seen.has(error); error = error.cause) {
+    if (error.name === "SyntaxError" || moduleLoadErrorCodes.has(error.code)) return true;
+    seen.add(error);
+  }
+  return false;
+}
+function resultOf({ type, data }) {
+  if (data.skip !== undefined || data.todo !== undefined) return "skipped";
+  if (type === "test:pass") return "passed";
+  const error = data.details?.error;
+  return error?.failureType === "testCodeFailure" && !isLoadError(error.cause) ? "failed" : "error";
+}
 export default async function* (source) {
   if (!owner) { for await (const _ of source); return; }
   let fileFailures = 0;
@@ -114,7 +133,8 @@ export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = fa
 }
 /**
  * The tests of a `testLines` report, named by file, line, column and title. `error` is a failure that is no failing test body
- * (a failed hook, a subtest's failure in its parent). Null when the report is missing or was cut off before its closing line.
+ * (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a module. Null when
+ * the report is missing or was cut off before its closing line.
  * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error"}[], file_failures: number} | null}
  */
 export function readTestLines(text) {

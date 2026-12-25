@@ -107,15 +107,33 @@ function testcaseResult(testcase) {
   return children.has("error") ? "error" : "passed";
 }
 
+const FORBIDDEN_CHARACTER = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+const SECTION_WITHOUT_REFERENCES = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g;
+const REFERENCE = /&(?:#(\d+);|#x([\da-fA-F]+);|[^\s&;#]+;)?/g;
+
+// xmldom accepts characters XML 1.0 forbids, numeric references to them, and an "&" that starts no reference.
+function breaksCharacterRules(xml) {
+  if (FORBIDDEN_CHARACTER.test(xml)) return true;
+  const references = xml.replace(SECTION_WITHOUT_REFERENCES, " ").matchAll(REFERENCE);
+  return Array.from(references).some(([reference, decimal, hex]) => {
+    if (reference === "&") return true;
+    if (!decimal && !hex) return false;
+    const code = decimal ? parseInt(decimal, 10) : parseInt(hex, 16);
+    return code > 0x10ffff || FORBIDDEN_CHARACTER.test(String.fromCodePoint(code));
+  });
+}
+
 /**
  * The tests of a JUnit report, one entry per `testcase`. Null when the text is not well-formed XML or names no test.
  * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error"}[] | null}
  */
 export function readJUnit(xml) {
+  const text = String(xml ?? "").replace(/^\uFEFF/, "");
+  if (breaksCharacterRules(text)) return null;
   let document;
   try {
     const onError = (level, message) => { throw new Error(`${level}: ${message}`); };
-    document = new DOMParser({ onError }).parseFromString(String(xml ?? "").replace(/^\uFEFF/, ""), "text/xml");
+    document = new DOMParser({ onError }).parseFromString(text, "text/xml");
   } catch {
     return null;
   }

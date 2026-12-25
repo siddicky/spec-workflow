@@ -247,6 +247,56 @@ test("P-4.3 a Node run in which no assertion failed anew proves nothing", async 
   for (const pin of ["syntax", "import", "hang", "no-test-left"]) assert.ok(fs.existsSync(rows[pin].control_log) && fs.existsSync(rows[pin].log), pin);
 });
 
+test("P-4.3 a module that does not load inside a test body proves nothing, while a wrong value or a runtime error there rejects", async () => {
+  const lazyTest = (load) => `import test from "node:test";
+import assert from "node:assert/strict";
+test("gives 4", async () => {
+  const { four } = await ${load};
+  assert.equal(four(), 4);
+});
+`;
+  const lane = makeLane({
+    "test/lazy.test.mjs": lazyTest('import("../src/calc.mjs")'),
+    "test/wrapped.test.mjs": lazyTest('import("../src/calc.mjs").catch((cause) => { throw new Error("calc is not available", { cause }); })'),
+  });
+  const commands = {
+    lazy: "node --test test/lazy.test.mjs",
+    "one-process": "node --test --test-isolation=none test/lazy.test.mjs",
+    wrapped: "node --test test/wrapped.test.mjs",
+  };
+  const edits = {
+    syntax: { ...FOUR_IS_FIVE, after: "=> ;" },
+    missing: { file: "src/calc.mjs", before: "export const four = () => 4;", after: 'export { four } from "./nope.mjs";' },
+    value: FOUR_IS_FIVE,
+    runtime: { ...FOUR_IS_FIVE, after: "=> null.four;" },
+  };
+  const rows = await run(lane, Object.entries(commands).flatMap(([name, cmd]) =>
+    Object.entries(edits).map(([kind, edit]) => ({ pin: `${name}-${kind}`, cmd, edits: [edit] }))));
+  for (const name of Object.keys(commands)) {
+    for (const kind of ["syntax", "missing"]) {
+      assertRow(rows[`${name}-${kind}`], "unchecked", /must make an assertion fail/);
+      assert.deepEqual(rows[`${name}-${kind}`].failed_tests, []);
+    }
+    for (const kind of ["value", "runtime"]) {
+      assertRow(rows[`${name}-${kind}`], "rejected");
+      assert.match(rows[`${name}-${kind}`].failed_tests[0], /gives 4$/);
+    }
+  }
+});
+
+test("P-4.3 a check that exits 0 when only a hook ran proves nothing", async () => {
+  const lane = makeLane({
+    "test/hook.test.mjs": `import test, { beforeEach } from "node:test";
+import { four } from "../src/calc.mjs";
+beforeEach(() => { if (four() !== 4) throw new Error("fixture setup failed"); });
+test("needs the fixture", () => {});
+`,
+  });
+  const { hook } = await run(lane, [{ pin: "hook", cmd: "node --test test/hook.test.mjs || true", edits: [FOUR_IS_FIVE] }]);
+  assertRow(hook, "unchecked", /ran no test/);
+  assert.deepEqual(hook.failed_tests, []);
+});
+
 test("P-4.3 a JUnit report without a newly failed assertion proves nothing, whatever the console prints", async () => {
   const lane = makeLane({});
   const rows = await run(lane, [
@@ -343,6 +393,17 @@ test("P-4.5 readJUnit reads the recorded Vitest report, and nothing from a broke
   for (const text of ["", "no xml", "<testsuites></testsuites>", FIXTURE.slice(0, -5), `${FIXTURE}trailing`, "<a><testcase name=1/></a>"]) assert.equal(readJUnit(text), null, text.slice(0, 40));
 });
 
+test("P-4.5 readJUnit reads nothing from a report with a character or reference that XML 1.0 forbids", () => {
+  const read = (output, name = "gives 4") => readJUnit(report(testcase(`name="${name}"`, `<system-out>${output}</system-out>`)));
+  for (const allowed of ["tab\t, line\r\n", "\u{1F600}", "&#9;&#10;&#xD;&#x1F600;", "&lt;&amp;&gt;", "<![CDATA[&#0; & &#x1b;]]>", "<!-- &#0; -->"])
+    assert.deepEqual(read(allowed), [{ name: "gives 4", result: "passed" }], JSON.stringify(allowed));
+  for (const forbidden of ["\u001b[31m", "\u0000", "\uFFFE", "\uD800", "&#0;", "&#27;", "&#x1b;", "&#x1B;", "&#xD800;", "&#x110000;", "&#;", "a & b"]) {
+    assert.equal(read(forbidden), null, JSON.stringify(forbidden));
+    assert.equal(read("", forbidden), null, `in a name: ${JSON.stringify(forbidden)}`);
+  }
+  for (const text of ["<![CDATA[\u001b[31m]]>", "<![CDATA[x]]>&#0;<![CDATA[y]]>"]) assert.equal(read(text), null, JSON.stringify(text));
+});
+
 test("P-4.6 a wrong answer a test rejects is rejected, one no test notices is accepted, and each run starts clean", async () => {
   const lane = makeLane({
     "test/calc.test.mjs": `import fs from "node:fs";
@@ -405,6 +466,7 @@ test("P-4.4 lane-iter writes the rows of a refused, an unchecked and a rejected 
     assert.deepEqual(result.twins.map((row) => [row.pin, row.outcome, row.head_sha]), [["P-1", "refused", result.head_sha], ["P-2", "unchecked", result.head_sha], ["P-3", "rejected", result.head_sha]]);
     assert.match(result.twins[0].reason, /missing/);
     assert.match(result.twins[1].reason, /did not load/);
+    assert.match(result.twins[2].reason, /passes without the wrong answer and fails with it: .*gives 4$/);
     assert.match(result.twins[2].failed_tests[0], /gives 4$/);
   };
   const first = laneIter(lane, { outDir: path.join(lane.root, "i1"), checks, twins, executor: "echo done > src/notes.txt" });
