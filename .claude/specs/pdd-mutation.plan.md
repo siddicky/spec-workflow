@@ -342,7 +342,7 @@ Falsifying example: instructions that name the claims file but not who confirms 
   Wrong answer: a change that did not load counts toward the 20.
 - P-3.4 [AC-3.E4] With a clock that passes 10 minutes after the seventh change, the eighth is not started, 7 rows come back, and every other candidate is in the number that was not run, with the reason `the 10 minutes`. The seventh is allowed to end.
   Wrong answer: the changes not run are left out of the result.
-- P-4.1 [AC-4.E1] In a real build with a script as executor, created without the `mutation` option (its state then has `mutation: true`), an iteration whose test passes with one of the changes is recorded as failed, with a failing entry of `mutation` that names the file and the line, no container check runs, and the lane is not `attesting`. After a second iteration with a stronger test the lane is `attesting`. A result without `mutation` fails too. After a run that the infrastructure spoiled, a rerun of the checks with a survivor in it replaces the spoiled rows and is recorded as failed.
+- P-4.1 [AC-4.E1] In a real build with a script as executor, created without the `mutation` option (its state then has `mutation: true`), an iteration whose test passes with one of the changes is recorded as failed, with a failing entry of `mutation` that names the file and the line, no container check runs, and the lane is not `attesting`. After a second iteration with a stronger test the lane is `attesting`. A result without `mutation` fails too. After a run that the infrastructure spoiled, a rerun of the checks with a survivor in it replaces the spoiled rows and is recorded as failed, with an entry that names that survivor's file and line; a rerun without one is recorded as passed.
   Wrong answer: survivors are stored and the lane goes on to the attester.
 - P-4.2 [AC-4.E2] The next prompt has the section `## Changes no test noticed` with, per survivor, its number, the file with its line, the old and the new line, and both ways out. The claims file's path and its format stand there, and the sentence that production code is not changed only to remove the place.
   Wrong answer: the section gives only the number of survivors.
@@ -439,3 +439,15 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
 - R-2: KI-14 and KI-20 are recorded again on the merged commit, and each section shows `mutation: complete`.
 - R-3: one real build of another repo with mutation on: the report has the section, and the time per iteration is written down.
 - R-4: a mutation run in a lane is stopped by hand, and `git status` and `git worktree list` are as before.
+
+## Review record
+- **Run:** `r-b4a777aa-4e4e-4685-84d4-e6288b80baf2`, mode adversary, 3 of 3 cycles, all with the review strategy, confirmation scope `diff`. Gate **OPEN** at close on `87410bc8832a83e7ddb533ec325344b606fbab33fc25b134d338397869eeed93`. Not approved yet: the user approves after Specs A and B have landed, the cited lines are checked again and the preview is clean.
+- **Lanes (2, under the usual 3):** `codex` verify (gpt-6.3-astra, lens AC trace + check strength); `claude-blind` discover (claude-fable-5-2, same vendor as the plan's author). High effort in cycle 1 and for every check of a fix; the live routing gave medium for the reviews of cycles 2 and 3. No failover. Daybreak was off for every codex run. `coverage_not_independent`: none.
+- **Findings:** 41, none open but F-037. New must-fix per cycle: 16, 5, 3. Every must-fix is attested FIXED by a lane that did not report it. Verdicts: cycle 1 FIX-FIRST from both, cycle 2 FIX-FIRST from codex and SHIP from claude-blind, cycle 3 FIX-FIRST from both.
+- **Late findings (outside the diff of their cycle, fixed and attested):** F-027, F-035, F-036. F-036 also cites P-9.1, which cycle 2 had changed; it is filed as outside the diff because the missing case was missing before that change.
+- **Not reviewed blind:** F-034, a must-fix of cycle 3 in text that cycle 2 had added (which refused calls KI-14's driver logs, and with which inputs). Its fix was attested FIXED by codex.
+- **Edited after the gate, not reviewed:** P-4.1 now asks that a rerun names its survivor, and that a clean rerun passes (F-037, MINOR, was PARTIAL).
+- **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls.
+- **Weakest part:** step 12. KI-14 has no driver yet, and whether a change stays open there is known only from logs of its own model.
+- **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
+- **Known issues:** 3, in `.claude/specs/pdd-mutation.known-issues.md`.
