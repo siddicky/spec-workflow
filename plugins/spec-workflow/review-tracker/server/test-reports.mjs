@@ -222,11 +222,31 @@ function breaksCharacterRules(xml) {
   });
 }
 
+const attributesOf = (element, keys) => Object.fromEntries(keys.filter((key) => element.hasAttribute(key)).map((key) => [key, element.getAttribute(key)]));
+
+function suitesAround(element) {
+  const suites = [];
+  for (let node = element.parentNode; node; node = node.parentNode) if (node.nodeName === "testsuite") suites.unshift(node);
+  return suites;
+}
+const pathOfSuites = (suites) => suites.map((suite) => `${JSON.stringify(attributesOf(suite, ["name", "file", "package"]))} > `).join("");
+
+function testcaseName(testcase) {
+  const attributes = attributesOf(testcase, ["file", "classname", "name"]);
+  const values = Object.values(attributes);
+  const readsOneWay = ["name", "classname,name", "file,classname,name"].includes(Object.keys(attributes).join())
+    && !values[0].startsWith("{") && !values.some((value) => value.includes("|"));
+  return readsOneWay ? values.join(" | ") : JSON.stringify(attributes);
+}
+
 /**
  * The tests of a JUnit report, one entry per `testcase`. Null when the text is not well-formed XML or names no test.
+ * `name`: the `testsuite` elements around the testcase, outermost first, each as JSON of its name, file and package, then the
+ * testcase's own file, class and name; as JSON too when these could be read in more than one way. `unclear_suite`: a suite
+ * around the testcase stands more than once in the report, so the name does not say which one the test is in.
  * `error`: the testcase has an `error`, or its `failure` is code that did not load. `file_failure`: the entry is no test but
  * a test file that did not load. `unidentified`: the testcase has no name.
- * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unidentified?: true}[] | null}
+ * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true}[] | null}
  */
 export function readJUnit(xml) {
   const text = String(xml ?? "").replace(/^\uFEFF/, "");
@@ -240,9 +260,19 @@ export function readJUnit(xml) {
   }
   const testcases = Array.from(document.getElementsByTagName("testcase"));
   if (!testcases.length) return null;
-  return testcases.map((testcase) => ({
-    name: ["file", "classname", "name"].filter((key) => testcase.hasAttribute(key)).map((key) => testcase.getAttribute(key)).join(" | "),
-    ...testcaseResult(testcase),
-    ...(hasName(testcase) ? {} : { unidentified: true }),
-  }));
+  const timesReported = new Map();
+  for (const suite of Array.from(document.getElementsByTagName("testsuite"))) {
+    const suitePath = pathOfSuites([...suitesAround(suite), suite]);
+    timesReported.set(suitePath, (timesReported.get(suitePath) ?? 0) + 1);
+  }
+  return testcases.map((testcase) => {
+    const suites = suitesAround(testcase);
+    const isUnclear = suites.some((_, depth) => timesReported.get(pathOfSuites(suites.slice(0, depth + 1))) !== 1);
+    return {
+      name: pathOfSuites(suites) + testcaseName(testcase),
+      ...testcaseResult(testcase),
+      ...(isUnclear ? { unclear_suite: true } : {}),
+      ...(hasName(testcase) ? {} : { unidentified: true }),
+    };
+  });
 }

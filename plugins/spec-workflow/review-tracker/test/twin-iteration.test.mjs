@@ -758,13 +758,8 @@ test("P-3.3 a JUnit case without a name is kept and marked as not identified", (
   }
 });
 
-test("P-3.3 a JUnit case without a name earns neither rejected nor accepted", async () => {
-  const named = 'classname="Payments" name="loads"';
-  const twins = Object.entries(NAMELESS).flatMap(([label, attributes], i) => [
-    { label: `${label}, fails`, right: [[named, ""], [attributes, ""]], wrong: [[named, ""], [attributes, FAILED]], reason: /report does not say which test failed/ },
-    { label: `${label}, passes`, right: [[named, ""]], wrong: [[attributes, ""]], reason: /report does not say which test ran/ },
-  ].map((twin, k) => ({ ...twin, pin: `u${i}-${k}` })));
-  const reports = Object.fromEntries(twins.map(({ pin, right, wrong }) => [pin, [junitOf(...right), junitOf(...wrong)]]));
+/** Installs a `phpunit` that writes, for `phpunit <pin>`, the pin's first report for the right answer and its second for the wrong one. */
+function installReports(reports) {
   const program = path.join(T.root, "programs", "phpunit");
   write(program, `#!${process.execPath}
 const fs = require("node:fs");
@@ -775,9 +770,105 @@ process.stdout.write(xml.includes("<failure") ? "1 failed\\n" : ${JSON.stringify
 process.exitCode = xml.includes("<failure") ? 1 : 0;
 `);
   fs.chmodSync(program, 0o755);
+}
+
+test("P-3.3 a JUnit case without a name earns neither rejected nor accepted", async () => {
+  const named = 'classname="Payments" name="loads"';
+  const twins = Object.entries(NAMELESS).flatMap(([label, attributes], i) => [
+    { label: `${label}, fails`, right: [[named, ""], [attributes, ""]], wrong: [[named, ""], [attributes, FAILED]], reason: /report does not say which test failed/ },
+    { label: `${label}, passes`, right: [[named, ""]], wrong: [[attributes, ""]], reason: /report does not say which test ran/ },
+  ].map((twin, k) => ({ ...twin, pin: `u${i}-${k}` })));
+  const reports = Object.fromEntries(twins.map(({ pin, right, wrong }) => [pin, [junitOf(...right), junitOf(...wrong)]]));
+  installReports(reports);
   const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, twins.map(({ pin }) => ({ pin, cmd: `phpunit ${pin}`, edits: ANSWER })));
   for (const { pin, label, reason } of twins) {
     assert.equal(rows[pin].outcome, "unchecked", `${label}: ${rows[pin].reason}`);
     assert.match(rows[pin].reason, reason, label);
+  }
+});
+
+const suite = (attributes, ...children) => `<testsuite ${attributes}>${children.join("")}</testsuite>`;
+const report = (...children) => `<testsuites name="all">${children.join("")}</testsuites>`;
+const LOADS = '<testcase classname="Currency" name="loads"/>';
+const givesFour = (child) => `<testcase classname="Currency" name="gives 4">${child}</testcase>`;
+
+async function judgeReports(layouts) {
+  const twins = Object.entries(layouts).map(([label, layout], i) => ({ label, pin: `s${i}`, ...layout }));
+  installReports(Object.fromEntries(twins.map(({ pin, right, wrong }) => [pin, [right, wrong]])));
+  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, twins.map(({ pin }) => ({ pin, cmd: `phpunit ${pin}`, edits: ANSWER })));
+  return twins.map(({ label, pin }) => ({ label, ...rows[pin] }));
+}
+function assertUnclear(rows) {
+  for (const { label, outcome, reason, failed_tests } of rows) {
+    assert.equal(outcome, "unchecked", `${label}: ${reason}`);
+    assert.match(reason, /new, skipped or unclear in the control run: .*gives 4/, label);
+    assert.deepEqual(failed_tests, [], label);
+  }
+}
+
+test("P-3.3 a JUnit failure cannot borrow a control pass from a sibling or nested suite in another place", async () => {
+  const movedBetween = (first, second, inner = (child) => child) =>
+    ({ right: report(suite(first, inner(givesFour("")))), wrong: report(suite(second, inner(givesFour(FAILED)))) });
+  assertUnclear(await judgeReports({
+    siblings: movedBetween('name="primary.test.ts"', 'name="fallback.test.ts"'),
+    nested: movedBetween('name="primary"', 'name="fallback"', (child) => suite('name="shared"', child)),
+    "another file": movedBetween('name="s" file="a.php"', 'name="s" file="b.php"'),
+    "another package": movedBetween('name="s" package="a"', 'name="s" package="b"'),
+    "both suites in both runs": {
+      right: report(suite('name="a"', givesFour("")), suite('name="b"', LOADS)),
+      wrong: report(suite('name="a"', LOADS), suite('name="b"', givesFour(FAILED))),
+    },
+    "a nested suite without a name": { right: report(suite('name="a"', suite("", givesFour("")))), wrong: report(suite('name="a"', givesFour(FAILED))) },
+  }));
+});
+
+test("P-3.3 a JUnit failure in one of two sibling suites with the same name is unclear", async () => {
+  const twoOf = (attributes, inner = (child) => child) => [
+    [suite(attributes, inner(givesFour(""))), suite(attributes, LOADS)],
+    [suite(attributes, LOADS), suite(attributes, inner(givesFour(FAILED)))],
+  ];
+  const inBoth = ([right, wrong], around = report) => ({ right: around(...right), wrong: around(...wrong) });
+  assertUnclear(await judgeReports({
+    "same name": inBoth(twoOf('name="same"')),
+    "no name": inBoth(twoOf("")),
+    "inside another suite": inBoth(twoOf('name="same"'), (...children) => report(suite('name="outer"', ...children))),
+    "around the suite of the test": inBoth(twoOf('name="same"', (child) => suite('name="inner"', child))),
+  }));
+});
+
+test("P-3.3 a JUnit test that passed in the same suite rejects the twin, and is named with its suites", async () => {
+  const run = (changing, child) => report(
+    suite(`name="outer" ${changing}`, suite('name="shared"', givesFour(child))),
+    suite('name="other"', suite('name="shared"', givesFour(""))));
+  const rows = await judgeReports({
+    nested: { right: run('id="1" timestamp="t1" hostname="h1" time="0.1"', ""), wrong: run('id="2" timestamp="t2" hostname="h2" time="0.2"', FAILED) },
+    "one suite without a name": { right: report(suite("", givesFour(""))), wrong: report(suite("", givesFour(FAILED))) },
+  });
+  for (const { label, outcome, reason } of rows) assert.equal(outcome, "rejected", `${label}: ${reason}`);
+  assert.equal(rows[0].failed_tests.length, 1);
+  assert.match(rows[0].failed_tests[0], /outer.*shared.*Currency \| gives 4$/);
+});
+
+test("P-3.3 JUnit cases that a report puts in different places have different names", () => {
+  const T_CASE = '<testcase name="t"/>';
+  const places = {
+    "a suite's name": suite('name="a"', T_CASE),
+    "a suite's file": suite('file="a"', T_CASE),
+    "a suite's package": suite('package="a"', T_CASE),
+    "two suites": suite('name="a"', suite('name="b"', T_CASE)),
+    "one suite named like two": suite('name="a &gt; b"', T_CASE),
+    "a case named like a suite and a case": '<a><testcase name="a &gt; t"/></a>',
+    "a case's class": '<a><testcase classname="a" name="t"/></a>',
+    "a case's file": '<a><testcase file="a" name="t"/></a>',
+    "a case named like a class and a case": '<a><testcase name="a | t"/></a>',
+    "a bar in the class": '<a><testcase classname="a | b" name="t"/></a>',
+    "a bar in the name": '<a><testcase classname="a" name="b | t"/></a>',
+  };
+  const labels = new Map();
+  for (const [label, xml] of Object.entries(places)) {
+    const [{ name, unclear_suite }] = readJUnit(xml);
+    assert.equal(labels.get(name), undefined, `${label}: ${name}`);
+    assert.equal(unclear_suite, undefined, label);
+    labels.set(name, label);
   }
 });
