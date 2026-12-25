@@ -36,7 +36,7 @@ The operator chose this on 2026-12-24 ("While cited lines stand"), during the re
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `origin/main` (fetched after the test suite was replaced; the branch is 0 behind and holds only the spec and plan commits on top) | `991a5090` |
+| repo | `origin/main` (fetched after the test suite was replaced; the branch is 0 behind and holds only the spec and plan commits on top) | `991a5090b34217e5e2067a065be65853f8f13a97` |
 
 The code this plan changes (`server/`, `bin/` and `skills/`) is the same at `991a5090` as at `97bf3cae`, where the plan was first reviewed. The test suite is not: `991a5090` replaced it with 21 test files. The old files can be read with `git show 97bf3cae:<path>`.
 
@@ -292,6 +292,7 @@ One file per command: the tracker reads one file's summary and subtracts an entr
 - **Edits no lane has reviewed:** F-042 (the replay wording in step 7 and P-7.1) and F-043 (cited lines hold text), made after the last reviews.
 - **Fixed, never attested (MINOR or NOTE):** F-034 to F-036, F-038, F-039, F-042, F-043. Codex judged the first five GENUINE in its cycle 2 review.
 - **Moot:** F-010 and F-015 were about tests that `main` removed; both are tied to P-7.3.
+- **Edit after approval, approved by the operator on 2026-12-24:** the commit in "Research bases" is written in full, as the build requires. Nothing else changed.
 - **Late findings:** none. **Escalated rejections:** none.
 - **Process note:** codex could not call `submit_review` and handed in through the fallback line.
 - **Syntheses:** `review-run/r-607066a3-9836-4063-b947-975a775a107f/review-synthesis-c1.md`, `-c2.md` (not in git).
