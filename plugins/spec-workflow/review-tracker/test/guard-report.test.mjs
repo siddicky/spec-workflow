@@ -73,6 +73,7 @@ function makeBuild({ workspace = null } = {}) {
 
   const build = {
     repo, members, specsDir, evidenceDir, stateRoot, trackerFile, reportFile, run,
+    callerEnv: {},
     saveRun: (doc = run) => fs.writeFileSync(trackerFile, JSON.stringify(doc)),
     commit(files, member = repo) {
       for (const [file, text] of Object.entries(files)) {
@@ -100,7 +101,7 @@ function makeBuild({ workspace = null } = {}) {
     },
     report: () => fs.readFileSync(reportFile, "utf8"),
     runScript(args = [specsDir, "demo", trackerFile]) {
-      const done = spawnSync(process.execPath, [GUARD_REPORT, ...args], { encoding: "utf8", env: cleanChildEnv() });
+      const done = spawnSync(process.execPath, [GUARD_REPORT, ...args], { encoding: "utf8", env: cleanChildEnv(build.callerEnv) });
       return { exit: done.status, output: done.stdout + done.stderr };
     },
     write() {
@@ -279,6 +280,17 @@ test("P-14.2 a pass on the parent or on a sibling of the final head is a pass on
   assert.equal(build.entryFor({ head: parent }), anotherCommit(parent));
   assert.equal(build.entryFor({ head: sibling }), anotherCommit(sibling));
   assert.equal(build.entryFor({ head: finalHead }), checkedAt(finalHead));
+});
+
+test("P-14.2 a caller's GIT_DIR of another repository does not decide which commits are the build's", () => {
+  const build = makeBuild();
+  const finalHead = build.run.final_head;
+  const changed = build.commit({ "src/a.mjs": "export const a = 2;\n" });
+  const other = initGitRepo(path.join(env.root, "caller-repo"), { "src/other.mjs": "export const other = 1;\n" });
+  assert.throws(() => other.git("cat-file", "-e", finalHead));
+  build.callerEnv = { GIT_DIR: path.join(other.dir, ".git") };
+  assert.equal(build.entryFor({ head: finalHead }), checkedAt(finalHead));
+  assert.equal(build.entryFor({ head: changed }), anotherCommit(changed));
 });
 
 test("P-14.2 a commit git does not know and any git error count as another commit", () => {
