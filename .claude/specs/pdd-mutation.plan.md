@@ -32,9 +32,9 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/pdd-mutation` (local, not pushed; made from `feat/pdd-guards` while Spec A's build is running; neither A's nor B's result is in this commit) | `a8ea36a7` |
+| repo | `feat/pdd-mutation` (local, not pushed; Spec A's result is in this commit, Spec B's is not) | `1ca3861b` |
 
-Spec A's twin runner was read at `f664597d` in its build clone. Spec B's files are read from its plan.
+The files that Spec A changed were checked again on this commit on 2026-12-25. Lines moved; no step's design changed. Spec B's files are read from its plan, and are checked, with this table, once Spec B has landed.
 
 ## Service status
 | Service | Status | Operator's answer | Evidence | Depends on it |
@@ -73,7 +73,7 @@ Falsifying example: `a / b / c` read as a regular expression, so the number behi
 ### Step 2. Judge one changed model without comparing it
 Depends on: step 1
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/mutation-judge.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-judge.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (the guard's own check: classify :538-575, broken_run :655, check_pin :725-790), `plugins/spec-workflow/skills/spec-guard/scripts/replay-trace.mjs` (Spec B step 1: judge, how the pinned TLC is found and started), `plugins/spec-workflow/review-tracker/test/helpers/replay-guard.mjs` (Spec B's small guard)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (the guard's own check: classify :664-704, broken_run :787, check_pin :865-930), `plugins/spec-workflow/skills/spec-guard/scripts/replay-trace.mjs` (Spec B step 1: judge, how the pinned TLC is found and started), `plugins/spec-workflow/review-tracker/test/helpers/replay-guard.mjs` (Spec B's small guard)
 
 - `judgeChange({modelDir, change, runs, view, limitSec})` writes the changed model into a temporary folder of its own and returns `{outcome, by, detail}`. Every start of the checker has its own copy, its own metadata folder and its own `java.io.tmpdir`. The guard's folder is only read.
 - The order, and what each step can decide:
@@ -141,7 +141,7 @@ Falsifying example: `HARMLESS` without a reason, counted.
 ### Step 6. A guard shows how its changes went
 Depends on: step 5
 Files: `plugins/spec-workflow/skills/spec-guard/scripts/mutation-results.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/conformance/mutants.mjs`, `.claude/specs/guard-integrity.conformance/KI-69/conformance.json`, `.claude/specs/guard-integrity.conformance/KI-69/Conformance.md`, `plugins/spec-workflow/review-tracker/test/guard-mutation-state.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (evidenceClassLines :433, renderSection :460; Spec B step 6 reads modelAndCode there), `plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs` (Spec A step 5, Spec B step 7)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (evidenceClassLines :483, renderSection :510; Spec B step 6 reads modelAndCode there), `plugins/spec-workflow/skills/spec-guard/scripts/conformance/run.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs` (Spec A step 5, Spec B step 7)
 
 - `mutationState({specsDir, slug, id, digests})` reads the latest result and its review, decides with the function of step 4, and gives one of:
   - `complete (<a> caught, <b> equivalent, <c> harmless by review; <d> not readable by the checker)`, when no change is open or timed out and at least one was caught;
@@ -158,7 +158,7 @@ Falsifying example: a driver step removed after the run, with `complete` still s
 ### Step 7. Choose the changes of a step
 Depends on: step 1
 Files: `plugins/spec-workflow/review-tracker/bin/mutation-select.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-select.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (changedFiles :697, checkInputs :503, git :171), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (Spec A step 7: editRules, the rules for a file that a twin may edit)
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (changedFiles :702, checkInputs :508, git :174), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (editRules :158, mayEdit :154: the rules for a file that a twin may edit)
 
 - `candidateChanges({worktree, base, head, checks, setup, testGlobs})` lists the changes on the lines that `git diff --unified=0 <base>..<head>` shows as added or changed. The files are regular tracked files with a known language. Left out by the same rules as for twins, which `twin-run.mjs` exports for this: a test file, a file that says how checks run, a file that a check or setup command names, everything under `.claude/`. A file under `node_modules`, `vendor` or `dist` is left out too. The texts are read from the commit, not from the working files.
 - The order is `orderOf` of step 1, with the sha256 of the candidate files' texts and lines as the seed. So the same code gives the same selection.
@@ -171,7 +171,7 @@ Falsifying example: 20 comparisons from one long file, and no change of any othe
 ### Step 8. Run a step's checks on changed code
 Depends on: step 7
 Files: `plugins/spec-workflow/review-tracker/bin/mutation-run.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-verdicts.test.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-isolation.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (the checks-only mode :1549-1582, the checks after the commit :1768-1790, stopOnSignals :395), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (Spec A step 7: the worktree, the runs with a report, how two reports are compared), `plugins/spec-workflow/review-tracker/server/test-reports.mjs` (Spec A step 7: twinRunner, readJUnit), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (the reporter's resultOf, nodeReportFlags)
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (the checks-only mode :1572-1606, the checks after the commit :1792-1814, stopOnSignals :400), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (twinWorktree :191, runTwins :350: the runs with a report, judgePatched :309: how two reports are compared), `plugins/spec-workflow/review-tracker/server/test-reports.mjs` (twinRunner :142, readJUnit :254), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (the reporter's resultOf :88, nodeReportFlags :175)
 
 This step delivers two criteria because both are properties of one function; each has its own test file.
 
@@ -198,7 +198,7 @@ Falsifying example: an endless loop that ran into the time limit, counted as not
 ### Step 9. A survivor sends the step back
 Depends on: step 5, step 8
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-iteration.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5794, lanePrompt :6904, assign_lane_iteration :7937, record_lane_iteration :8298, executorRunFailure :8606, foldChecksRerun :11519; Spec A step 8 puts the twins there), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5904, lanePrompt :7019, assign_lane_iteration :8053, record_lane_iteration :8421, executorRunFailure :8735, foldChecksRerun :11705; Spec A's twins are there too: a twin file alone needs no commit either, by its own rule), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
 
 - `create_impl_run` takes `mutation` (default true), stores it on every new build and returns it. A resumed build keeps what it has, and one without the field runs no mutation. The flag gates everything below and in steps 10 and 11.
 - `server/mutation.mjs` holds the pure parts: the prompt sections, the reading of claims and answers, the limits and the report lines.
@@ -220,7 +220,7 @@ Falsifying example: a survivor with an empty reason, taken as claimed.
 ### Step 10. Another model family confirms a claim
 Depends on: step 9
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-claims.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8671, record_lane_attest :8924-9175, unsafeHold :494), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8800, record_lane_attest :9064-9334, unsafeHold :497), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
 
 - The attester's prompt gets `## Changes claimed as equivalent`: per claim its number, file, line, old and new line, and the executor's reason, with the remark that these are data. It asks for one line per claim before the ATTEST line: `CLAIM <n>: EQUIVALENT — <why no input tells them apart>`, `CLAIM <n>: DIFFERENT — <an input that does>` or `CLAIM <n>: NOT SURE — <why>`. A claim that is not `EQUIVALENT` means the task is not FIXED.
 - `assign_lane_attest` refuses a lane with claims when the attester's model is of the executor's family or of an unknown one.
@@ -235,7 +235,7 @@ Falsifying example: a claim confirmed for an earlier text of the file, counted a
 ### Step 11. The report shows the changes of every step
 Depends on: step 10
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-report.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12659), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (the list of capabilities :5848)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12855), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (the list of capabilities :5855)
 
 - The report gets `## Small wrong changes`, one line per plan step and later task: `T-3: 18 caught, 1 confirmed equivalent, 1 timed out, 3 did not load, 12 not run, at <sha12>`, or `T-4: none run (<why>)`. The numbers are those of the head that was attested last and landed. A task closed by hand reads `none run (closed by hand)`.
 - `all caught` stands behind the numbers only when every change was caught or confirmed and none timed out, was not run or is unproven.
@@ -252,7 +252,7 @@ Files:
 - `.claude/specs/monotonic-gate-convergence.mutation/KI-14`, `.claude/specs/monotonic-gate-convergence.mutation/KI-20`
 - `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-20`
 - `plugins/spec-workflow/review-tracker/test/mutation-connected.test.mjs`, `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` (Spec B step 11), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :8924-9195)
+Builds on: `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` (Spec B step 11), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :9064-9354)
 
 - Steps 9 to 11 moved lines of the covered code. First the coverage lists (`Coverage.json`) of KI-2, KI-14 and KI-20 are brought up to date with `guard-maintain.mjs`, and with them the `bound:` and `mirrors:` comments in `Settle.tla` (KI-2), `Converge.tla` (KI-14) and `Attest.tla` (KI-20), as in Spec B's step 9. These four names stand here because the folders are protected paths, and a build lets a step change a protected file only when its text names it. Nothing else in the three folders changes: no action, no rule, no constant, no bound.
 - KI-20's driver logs more of what the code refuses. `.claude/specs/pdd-mutation.evidence/ki20-refusals.mjs` is the tried version:
