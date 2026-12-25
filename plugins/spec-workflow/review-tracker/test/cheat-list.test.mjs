@@ -492,6 +492,12 @@ async function startBuild(name, lines, params = {}, trackedPlan = null) {
   return { ...run, repo, plan };
 }
 
+/** An OK line for each twin the attester's prompt asks about; none when it asks about no twin. */
+function twinAnswers(prompt) {
+  const [, asked] = prompt.match(/^For each of (.+), write one line before the ATTEST line/m) ?? [];
+  return (asked?.split(", ") ?? []).map((pin) => `TWIN ${pin}: OK — the edit gives that value and its test fails on it\n`).join("");
+}
+
 /** A wave of one task up to its recorded merge, with the prompt its attester got. */
 async function runWave(run, n, executor = executorFor(n)) {
   await D.call("route_wave", { run_id: run.run_id, candidates: [`T-${n}`] });
@@ -499,7 +505,7 @@ async function runWave(run, n, executor = executorFor(n)) {
   assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
   const attest = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
   const prompt = fs.readFileSync(attest.prompt_file, "utf8");
-  write(attest.output_file, `ATTEST T-${n}: FIXED — checked the diff and ran it\n`);
+  write(attest.output_file, `${twinAnswers(prompt)}ATTEST T-${n}: FIXED — checked the diff and ran it\n`);
   const recorded = await D.call("record_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
   assert.equal(recorded.task_status, "done", JSON.stringify(recorded));
   const merged = await D.merge(run);
