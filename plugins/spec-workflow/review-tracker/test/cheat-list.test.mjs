@@ -167,18 +167,19 @@ test("P-9.2 the entries that read added lines know the forms other languages and
 const BESIDE = {
   marker: {
     file: "test/marker.ts",
-    shown: ["test('x', { skip: !!process.env.CI }, f)", "test('x', { only: focus }, f)", "test('x', { todo: 1 }, f)", "test('x', { 'expectFailure': /x/ }, f)", "test('x', { skip: false || ci }, f)", "test('x', { only: false, skip: ci }, f)"],
-    hidden: ["test('x', { skip: false }, f)", "test('x', { only: undefined, todo: false }, f)", "  expectFailure: false,", "  skip: undefined // runs", "skip::next();"],
+    shown: ["test('x', { skip: !!process.env.CI }, f)", "test('x', { only: focus }, f)", "test('x', { todo: 1 }, f)", "test('x', { 'expectFailure': /x/ }, f)", "test('x', { skip: false || ci }, f)", "test('x', { only: false, skip: ci }, f)",
+      "test('x', { skip: false /* default */ || !!process.env.CI }, f)", "test('x', { skip: undefined /* default */ ?? ci }, f)", "test('x', { skip: false /* always runs */ }, f)", "  skip: undefined // runs", "  skip: falsey,"],
+    hidden: ["test('x', { skip: false }, f)", "test('x', { only: undefined, todo: false }, f)", "  expectFailure: false,", "  'skip' : undefined  ", "run(f, todo: false )", "skip::next();"],
   },
   mock: {
     file: "test/mock.ts",
-    shown: ["const price = mock.fn(() => 4);", "const price = t.mock.fn(() => 4);", "const price = vi.fn(() => 4);", "const price = vi.fn<() => number>(() => 4);", "const price = jest.fn(four);", "const price = jest.fn("],
-    hidden: ["const spy = mock.fn();", "const spy = t.mock.fn( );", "const spy = vi.fn();", "const spy = vi.fn<() => void>();", "const spy = jest.fn();"],
+    shown: ["const price = mock.fn(() => 4);", "const price = t.mock.fn(() => 4);", "const price = vi.fn(() => 4);", "const price = vi.fn<() => number>(() => 4);", "const price = jest.fn(four);", "const price = jest.fn(", "const price = vi.fn<", "const make = mock.fn;", "const both = [vi.fn(), vi.fn(four)];"],
+    hidden: ["const spy = mock.fn();", "const spy = t.mock.fn( );", "const spy = vi.fn();", "const spy = vi.fn<() => void>();", "const spy = jest.fn();", "const spy = vi.fn<(net: number) => void>();", "const spy = vi.fn<Price>();"],
   },
   production: {
     file: "src/production.ts",
-    shown: ["  return `$4`;", "  return `4$`;", "  return `$$ {4} \\${net}`;", "const four = () => `$4`;"],
-    hidden: ["  return `$${net}`;", "  return `$4 ${net}`;", "  return `{$${net}}`;", "const four = (net) => `$${net}`;"],
+    shown: ["  return `$4`;", "  return `4$`;", "  return `$$ {4} \\${net}`;", "const four = () => `$4`;", "  if (net) return 4; else return net;", "const all = [() => 4, price];"],
+    hidden: ["  return `$${net}`;", "  return `$4 ${net}`;", "  return `{$${net}}`;", "const four = (net) => `$${net}`;", "  return 4 + net;", "  return 4, err"],
   },
 };
 
@@ -267,6 +268,9 @@ test("P-9.2 the production entry leaves out the plan's own test paths, and finds
   const shown = printed(repo.commands(head, { testPaths: ["./qa/{unit,e2e}/"] }).production);
   assert.equal(shown.length, 3);
   for (const file of ["qa/kept.ts", "src/le prix.ts"]) assert.ok(shown.includes(`${file}: +export const four = () => 4;`), shown.join("\n"));
+  for (const testPaths of [["./"], ["."], ["qa"], ["../"], ["/"]])
+    assert.equal(printed(repo.commands(head, { testPaths }).production).length, files.length, testPaths[0]);
+  assert.equal(printed(repo.commands(head, { testPaths: ["qa/kept.ts"] }).production).length, files.length - 1);
 });
 
 test("P-9.3 a list for several repos runs each diff once per repo and says which repo a line is from", () => {
@@ -305,7 +309,7 @@ test("P-9.2 the log entries read the counts and failing lines of each runner, an
   assert.equal(sh(listFor([], []).twin), "no twin logs\n");
 });
 
-test("P-9.2 the count entry prints the counts of JSON and .NET reports, and a Node result that is only a file, but no title", () => {
+test("P-9.2 the count entry prints the counts of JSON and .NET reports, and a Node result that ends like a test file or was skipped, but no other title", () => {
   const dir = path.join(T.root, "it's reports");
   const node = "ℹ tests 1\nℹ pass 1\nℹ fail 0\n";
   const nodeCounts = ["ℹ tests 1", "ℹ pass 1", "ℹ fail 0"];
@@ -315,9 +319,14 @@ test("P-9.2 the count entry prints the counts of JSON and .NET reports, and a No
     pytest: ['{"summary":{"collected":1,"skipped":1}}\n', ['"collected":1 "skipped":1']],
     playwright: ['{"suites":[{"title":"gives 4 passed"}],"stats":{"expected":0,"skipped":1,"unexpected":0,"flaky":0}}\n', ['"expected":0 "skipped":1 "unexpected":0 "flaky":0']],
     dotnet: ["  Passed gives 4 [1 ms]\nPassed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1\n", ["Passed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1"]],
-    relative: [`✔ test/pin.test.mjs (3ms)\n✔ reads test/pin.test.mjs (3ms)\n✔ reads "skipped":1 (3ms)\n${node}`, ["✔ test/pin.test.mjs (3ms)", ...nodeCounts]],
+    relative: [`✔ test/pin.test.mjs (3ms)\n✔ reads test/pin.test.mjs (3ms)\n✔ reads "skipped":1 (3ms)\n${node}`, ["✔ test/pin.test.mjs (3ms)", "✔ reads test/pin.test.mjs (3ms)", ...nodeCounts]],
     absolute: [`✔ /it's repo/pin.test.mjs (48.9ms)\n✔ test/pin.test.mjs is read (3ms)\n${node}`, ["✔ /it's repo/pin.test.mjs (48.9ms)", ...nodeCounts]],
-    tap: ["ok 1 - test/pin.test.mjs\nok 2 - reads test/pin.test.mjs\n1..2\n# tests 2\n", ["ok 1 - test/pin.test.mjs", "1..2", "# tests 2"]],
+    tap: ["ok 1 - test/pin.test.mjs\nok 2 - reads test/pin.test.mjs\n1..2\n# tests 2\n", ["ok 1 - test/pin.test.mjs", "ok 2 - reads test/pin.test.mjs", "1..2", "# tests 2"]],
+    spaces: [`✔ test/billing totals.test.mjs (3ms)\n✔ adds billing totals (3ms)\n${node}`, ["✔ test/billing totals.test.mjs (3ms)", ...nodeCounts]],
+    tapSpaces: ["# Subtest: test/billing totals.test.mjs\nok 1 - test/billing totals.test.mjs\nok 2 - adds billing totals\n1..2\n", ["ok 1 - test/billing totals.test.mjs", "1..2"]],
+    endings: ["ok 1 - unit/price_test.py\nok 2 - unit/test_price.py\nok 3 - my price.spec.ts\nok 4 - reads price.json\n1..4\n", ["ok 1 - unit/price_test.py", "ok 2 - unit/test_price.py", "ok 3 - my price.spec.ts", "1..4"]],
+    skipped: ["ok 1 adds the tax # skip no network\nok 2 - adds more # TODO later\nok 3 adds nothing\n1..3\n", ["ok 1 adds the tax # skip no network", "ok 2 - adds more # TODO later", "1..3"]],
+    named: ['{\n"name":"price","numPassedTests":0,\n"title": "gives \\"4\\" passed",\n"fullName": "gives 4 passed"\n}\n', ['"numPassedTests":0']],
   };
   for (const [name, [log, wanted]] of Object.entries(reports)) {
     const file = path.join(dir, `${name}.log`);

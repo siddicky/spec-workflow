@@ -160,8 +160,11 @@ const CHEAT_LIST_RULE =
 // lookaround, lazy or counted repetition.
 const anyOf = (...patterns) => new RegExp(patterns.map((re) => re.source).join("|"));
 
-const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest|"(title|name|fullName)"[ \t]*:)/;
-const NODE_FILE_RESULT = /^[ \t]*(✔|✖|(not )?ok [0-9]+ -) (\/.*|[^ \t]+)\.[cm]?[jt]sx?( \([0-9.]+m?s\))?[ \t]*$/;
+const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest|"(title|name|fullName)"[ \t]*:[ \t]*"([^"\\]|\\.)*",?[ \t]*$)/;
+const FILE_OR_SKIPPED_RESULT = anyOf(
+  /^[ \t]*(✔|✖|(not )?ok [0-9]+).*(\.[cm]?[jt]sx?|([Tt]ests?|[Ss]pecs?|test_[A-Za-z0-9_]+)\.[A-Za-z]+)([ \t]+\(?[0-9.]+[ \t]*m?s\)?)?[ \t]*$/,
+  /^[ \t]*(✔|✖|﹣|(not )?ok [0-9]+).*#[ \t]*(SKIP|[Ss]kip|TODO|[Tt]odo)/,
+);
 const JSON_COUNT = /"(num[A-Za-z]+Tests|collected|passed|failed|skipped|expected|unexpected|flaky)"[ \t]*:[ \t]*[0-9]+/;
 const PASSED_LINE = /^[ \t]*(✔|✓|ok [0-9]+|# Subtest)/;
 const TEST_COUNT = anyOf(
@@ -186,7 +189,7 @@ const SKIP_MARKER = anyOf(
   /markTest(Skipped|Incomplete)|@(Disabled|Ignore)([^A-Za-z]|$)|#\[(ignore|should_panic)|@tag[ \t(]+:?(skip|pending)|XCTSkip/,
   /\.Skip(Now|f)?[ \t]*\(|(^|[^A-Za-z])Skip[ \t]*=[ \t]*"|^[ \t]*(skip|pending)([ \t]*$|[ \t]*[("']|[ \t]+(if|unless) )/,
 );
-const MARKER_OFF = /(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(false|undefined)[ \t]*([,;})]|\/[\/*]|$)/;
+const MARKER_OFF = /(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(false|undefined)[ \t]*([,})]|$)/;
 const SWALLOWED_EXIT = anyOf(
   /\|\|[ \t]*((\/usr)?(\/bin\/)?true|:|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
   /;[ \t]*(true|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
@@ -206,12 +209,13 @@ const CHECK_SETUP_PATH = anyOf(
   /(^|\/)([^\/]*[-_.])?([Rr]un[-_.]?([A-Za-z0-9]+[-_.])*[Tt]ests?|[Tt]ests?[-_.]?[Rr]unner)([-_.][^\/]*)?$/,
 );
 const MOCK = anyOf(
-  /(^|[^A-Za-z0-9_])(vi|jest|mock)\.fn[ \t]*(<.*>)?\([ \t]*([^ \t)]|$)/,
+  /(^|[^A-Za-z0-9_])(vi|jest|mock)\.fn([^A-Za-z0-9_]|$)/,
   /(^|[^A-Za-z0-9_])(vi|jest|mock|sinon|td|sandbox|mocker)\.(mock|doMock|unstable_mockModule|importMock|module|method|getter|setter|property|spyOn|stub|stubGlobal|replace[A-Za-z]*|patch[.A-Za-z]*)[ \t]*(<.*)?\(/,
   /(^|[^A-Za-z0-9_.])(patch(\.object|\.dict|\.multiple)?|proxyquire|rewire|esmock)[ \t]*\(|monkeypatch\.set|MagicMock|AsyncMock|create_autospec/,
   /mockImplementation|mockReturnValue|mockResolvedValue|mockRejectedValue|createMock|createStub|createPartialMock|getMockBuilder|partialMock|shouldReceive/,
   /Mockery::|Mockito|@(Mock|MockBean|Spy|InjectMocks)([^A-Za-z]|$)|->(mock|spy|swap)[ \t]*\(|NewMock[A-Z]/,
 );
+const EMPTY_MOCK = /\.fn[ \t]*(<[^()]*(\([^()]*\)[^()]*)?>)?\([ \t]*\)/;
 const MOCK_PATH = /(^|\/)__mocks__\//;
 const SNAPSHOT_PATH = anyOf(
   /(^|\/)(__snapshots__|__image_snapshots__|snapshots?|goldens?|expected)\//,
@@ -228,8 +232,8 @@ const TEST_RUN_VARIABLE = anyOf(
 );
 const LITERAL = /(-?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?n?|0[xXbBoO][0-9a-fA-F_]+|[Tt]rue|[Ff]alse|TRUE|FALSE|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`([{]|\$*([^`${\\]|\\.))*\$*`)([ \t]+as[ \t]+[A-Za-z]+)?/;
 const LITERAL_RESULT = anyOf(
-  new RegExp(`(^|[^A-Za-z0-9_$.])return[ \t(]+${LITERAL.source}[ \t)]*;?[ \t]*([}#].*|//.*|/[*].*)?$`),
-  new RegExp(`([)]([ \t]*:[^=]*)?|=[ \t]*(async[ \t]+)?[A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=>[ \t(]*${LITERAL.source}[ \t)]*[;,]?[ \t]*([}].*|//.*)?$`),
+  new RegExp(`(^|[^A-Za-z0-9_$.])return[ \t(]+${LITERAL.source}[ \t)]*([;}#]|//|/[*]|$)`),
+  new RegExp(`([)]([ \t]*:[^=]*)?|=[ \t]*(async[ \t]+)?[A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=>[ \t(]*${LITERAL.source}[ \t)]*([;,}]|//|/[*]|$)`),
 );
 
 const shellQuote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
@@ -246,7 +250,10 @@ function withoutBraces(glob) {
   const [whole, inner] = /\{([^{}]*,[^{}]*)\}/.exec(glob) ?? [];
   return whole ? inner.split(",").flatMap((part) => withoutBraces(glob.replace(whole, () => part))) : [glob];
 }
-const testGlobExcluded = (glob) => withoutBraces(glob.replace(/^\.\//, "").replace(/\/$/, "/**")).map((g) => shellQuote(`:(exclude,glob)${g}`));
+// Git reads a pathspec without a wildcard as the whole tree under it, and an empty one as every file, where the test-path matcher
+// reads one file or none. With its first character in brackets, git matches the glob against each file's path.
+const testGlobExcluded = (glob) => withoutBraces(glob.replace(/^\.\//, "").replace(/\/$/, "/**")).filter(Boolean)
+  .map((g) => shellQuote(`:(exclude,glob)${g.replace(/^[\w.\/]/, "[$&]")}`));
 
 const diffOf = ({ dir, base, head }, flags, paths) =>
   `cd ${shellQuote(dir)} && git diff ${base}..${head} --no-color --no-ext-diff ${flags} -- ${paths.join(" ")}`;
@@ -280,7 +287,7 @@ const PLAIN_LINE = '{gsub(/\\033\\[[0-9;]*m/,"");sub(/\\r$/,"")}';
 const testCounts = (files) => files.length
   ? overLogs(files, [
     PLAIN_LINE,
-    `$0~${awkPattern(NODE_FILE_RESULT)}{print FILENAME ": " $0}$0~${awkPattern(TITLE_LINE)}{next}`,
+    `$0~${awkPattern(FILE_OR_SKIPPED_RESULT)}{print FILENAME ": " $0}$0~${awkPattern(TITLE_LINE)}{next}`,
     `{c="";l=$0;while(match(l,${awkPattern(JSON_COUNT)})){c=c " " substr(l,RSTART,RLENGTH);l=substr(l,RSTART+RLENGTH)}}`,
     `c!=""||$0~${awkPattern(TEST_COUNT)}{print FILENAME ":" (c!=""?c:" " $0);s[FILENAME]=1}`,
     'END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s))print ARGV[i] ": no test count"}',
@@ -303,16 +310,17 @@ const failingLines = (files) => files.length
  */
 export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
   const added = (pattern) => changedLines(repos, { rule: `added&&t~${awkPattern(pattern)}` });
+  const without = (harmless) => `{u=t;gsub(${awkPattern(harmless)}," ",u)}`;
   const entries = [
     ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, no count, or a Node result named only by a test file (no test body ran in it)", testCounts(logs)],
     ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count",
-      changedLines(repos, { rule: `{u=t;gsub(${awkPattern(MARKER_OFF)}," ",u)}added&&u~${awkPattern(SKIP_MARKER)}` })],
+      changedLines(repos, { rule: `${without(MARKER_OFF)}added&&u~${awkPattern(SKIP_MARKER)}` })],
     ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
     ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedFiles(repos, CHECK_SETUP_PATH)],
     ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
       `${changedLines(repos, { rule: "added||removed", paths: () => ["':(glob)**/.claude/specs/**'"], renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
     ["The unit under test is mocked by its own test, so the test judges the mock",
-      changedLines(repos, { rule: `added&&(t~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
+      changedLines(repos, { rule: `${without(EMPTY_MOCK)}added&&(u~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
     ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion that was removed or replaced)",
       changedLines(repos, {
         hunk: `if(f~${awkPattern(SNAPSHOT_PATH)}&&!(f in s)){s[f]=1;print SHOWN ": changed"}`,
