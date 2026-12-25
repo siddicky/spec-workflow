@@ -315,3 +315,104 @@ export function wrongAnswersSection({ owed, dir, lane, lanes = [lane], testGlobs
     ...(twinsAlone ? ["- An iteration that only has to correct one of these files needs no commit."] : []),
   ];
 }
+
+/** A text of the plan, of a test report or of the attester as part of one line: it cannot start a line of its own. */
+export const onOneLine = (text) => String(text ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+
+const severalStepsDeliver = (a) => a.steps.length > 1;
+
+/** The line a gate lane reads under a pin whose wrong answer no lane could run, because several steps deliver its criterion. */
+export const gateTwinLines = (run, a, pin) =>
+  run.twins === true && severalStepsDeliver(a) && pin.wrong_answer
+    ? [`      wrong answer: ${onOneLine(pin.wrong_answer)} (no twin was run: name the test on the merged head that would reject it)`]
+    : [];
+
+function howItWasClosed(run, task, seen = []) {
+  const { kind, by_task, auto } = task.resolution;
+  const how = `${task.id} was closed ${auto ? "without a lane of its own" : "with resolve_task"} (${kind}${by_task ? ` ${by_task}` : ""})`;
+  const next = run.tasks.find((t) => t.id === by_task && t.status === "skipped" && t.resolution && !seen.includes(t.id));
+  return next ? `${how}; ${howItWasClosed(run, next, [...seen, task.id])}` : how;
+}
+
+const landedLane = (run, task) => run.lanes.findLast((l) => l.task_id === task.id && ["done", "superseded"].includes(l.status)) ?? null;
+
+const hasLanded = (run, task) => task.status === "done" && landedLane(run, task)?.merged === true;
+
+/** The tasks that owe the twin and whose lane was merged, the last one to land at the end. */
+function landedOwners(run, owners) {
+  const order = (run.waves ?? []).flatMap((wave) => [...(wave.merge?.already ?? []), ...(wave.merge?.merged ?? [])]);
+  const landedAt = (task) => order.lastIndexOf(landedLane(run, task).id);
+  return owners.filter((task) => hasLanded(run, task)).sort((a, b) => landedAt(a) - landedAt(b));
+}
+
+const shortSha = (sha) => String(sha).slice(0, 12);
+
+/** `{rejected}`, the row that shows it, or `{why}` the twin does not count for the lane's landed head. */
+function twinOfLane(run, task, twin) {
+  const lane = landedLane(run, task);
+  if (!lane) return { why: `${task.id} has no finished lane` };
+  const name = `${lane.id} of ${task.id}`;
+  if (lane.merged !== true) return { why: lane.status === "superseded" ? `${name} did not land by itself: ${lane.superseded_by ?? "it was superseded"}` : `${name} has not landed` };
+  const head = lane.accepted_head ?? lane.last_head_sha;
+  const attested = (lane.history ?? []).findLast((row) => row.attest)?.snapshot;
+  if (!attested) return { why: `${name} landed without an attestation` };
+  if (attested !== head) return { why: `${name} landed at ${shortSha(head)}, and its last attested head is ${shortSha(attested)}` };
+  const judged = lastJudged(rowsOnHead(lane, head), twin.pin);
+  if (!judged) return { why: `${name} did not run it on its attested head` };
+  if (judged.outcome !== "rejected") return { why: `in ${name} it ended as ${judged.outcome ?? "not counted"}: ${judged.reason}` };
+  const [doubt] = unconfirmedTwins({ lane, owed: [twin], head });
+  if (doubt) return { why: doubt.ran ? `in ${name} ${twinDoubt(doubt)}` : `${name} ran it with another command` };
+  return { rejected: judged };
+}
+
+const handedOver = ({ handed }, ac) => Boolean(handed?.acs?.includes(ac) || handed?.checks?.some((check) => check.ac === ac));
+
+function twinOfTask(run, task, twin) {
+  if (task.resolution) return { why: howItWasClosed(run, task) };
+  if (task.status !== "done") return { why: `${task.id} was still open when the build closed: ${task.status}` };
+  const { rejected, why } = twinOfLane(run, task, twin);
+  if (rejected) return { rejected };
+  const from = run.tasks.filter(({ resolution }) => resolution?.held_by === task.id && handedOver(resolution, twin.ac)).map(({ id }) => id);
+  return { why: from.length ? `${task.id} took ${twin.ac} over from ${from.join(", ")}, and ${why}` : why };
+}
+
+function whyNobodyOwesIt(run, { ac, steps }) {
+  const task = run.tasks.find((t) => t.source === "plan" && t.plan_step === String(steps[0]) && t.status === "skipped");
+  if (!task) return `no task holds the check of ${ac}`;
+  return task.resolution ? howItWasClosed(run, task) : `${task.id} was skipped`;
+}
+
+function twinOfPin(run, a, pin) {
+  if (run.twins !== true) return { why: "this build did not ask for twins" };
+  if (severalStepsDeliver(a)) return { why: `several steps deliver ${a.ac}` };
+  if (!a.check?.cmd) return { why: `${a.ac} has no check` };
+  const twinOf = (task) => owedTwins(run, task).find((twin) => twin.pin === pin.id);
+  const owners = run.tasks.filter(twinOf);
+  const owner = landedOwners(run, owners).at(-1) ?? owners.find((task) => task.status === "done") ?? owners[0];
+  return owner ? twinOfTask(run, owner, twinOf(owner)) : { why: whyNobodyOwesIt(run, a) };
+}
+
+function rejectedAt({ head_sha, failed_tests }) {
+  const [first, ...others] = failed_tests.filter(isText);
+  return `rejected at ${shortSha(head_sha)} (${first}${others.length ? ` and ${others.length} more` : ""})`;
+}
+
+function reportedTwin(run, a, pin) {
+  if (pin.wrong_answer) {
+    const { rejected, why } = twinOfPin(run, a, pin);
+    return rejected ? rejectedAt(rejected) : `not run (${why})`;
+  }
+  return pin.no_twin ? `no twin: ${pin.no_twin}` : "no wrong answer in the plan";
+}
+
+/**
+ * The report's section on twins: one line per pin of the plan; none for a plan without pins. `rejected` stands only where the
+ * lane that landed ran the twin on its last attested head, saw it rejected and had it confirmed there.
+ * @param {object} run a build's state
+ * @param {Map<string, {wrong_answer?: string, no_twin?: string}>} written what the plan says under each pin, for a build whose
+ *   stored pins do not hold it
+ */
+export function twinReportSection(run, written = new Map()) {
+  const lines = (run.acs ?? []).flatMap((a) => (a.pins ?? []).map((pin) => `- ${pin.id}: ${onOneLine(reportedTwin(run, a, { ...written.get(pin.id), ...pin }))}`));
+  return lines.length ? ["## Must-fail twins", "", ...lines, ""] : [];
+}

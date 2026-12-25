@@ -1107,8 +1107,10 @@ function noFailingTestReason(cell, isOracle) {
   return twinRunner(cmd) ? null : `\`${cmd}\` has no test report that names its tests`;
 }
 
+const writtenPins = (secs) => secs[PINS_SECTIONS].flatMap(({ visible, source }) => [...readPinTwins(visible, source, secs[REF_DEFS]).pins.values()]);
+
 function twinProblemsOf(secs) {
-  const written = secs[PINS_SECTIONS].flatMap(({ visible, source }) => [...readPinTwins(visible, source, secs[REF_DEFS]).pins.values()]);
+  const written = writtenPins(secs);
   const rows = parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []);
   const oracles = parsePlanOracles(secs[ORACLE_LINES], sectionByPrefix(secs, isOracleHeading)?.[ORACLE_LINES] ?? []).entries;
   const oracleAcs = new Set(oracles.map(({ ac }) => acNum(ac)));
@@ -2091,6 +2093,17 @@ export function planStakes(s) {
     if (s.plan_sha256 && sha256(text) === s.plan_sha256) return stakesLines(text);
   } catch { /* unreadable plan: the stored lines */ }
   return s.stakes ?? [];
+}
+
+/** What the plan says under each pin, for a build whose stored pins do not hold it; empty when the plan's bytes changed. */
+function planPinFields(s) {
+  try {
+    const text = fs.readFileSync(s.plan_path, "utf8");
+    if (!s.plan_sha256 || sha256(text) !== s.plan_sha256) return new Map();
+    return new Map(writtenPins(sections(text)).map(({ id, fields }) => [id, fields]));
+  } catch {
+    return new Map();
+  }
 }
 
 const MUST_FIX_SEVERITIES = new Set(["CRITICAL", "MAJOR"]);
@@ -10361,7 +10374,7 @@ export function registerImplTools(tools, H) {
           ...(pins.length
             ? [
                 "  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
-                ...pins.map((p) => `    - ${p.id}: ${p.text}`),
+                ...pins.flatMap((p) => [`    - ${p.id}: ${p.text}`, ...TW.gateTwinLines(s, a, p)]),
               ]
             : a.no_test && !props.length
               ? [`  - no test planned (${a.no_test.kind}${a.no_test.reason ? `: ${a.no_test.reason}` : ""})`]
@@ -12908,7 +12921,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, s.twins === true ? undefined : planPinFields(s)), "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));
