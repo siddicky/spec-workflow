@@ -364,8 +364,8 @@ function buildDefect(state, root, members, chains, reviews) {
     .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
     .sort((a, b) => num(a.seq) - num(b.seq));
   const defectAtts = members.flatMap((m) => m.attestations ?? []);
-  const replacedByLane = (a) => defectAtts.some((b) => b.lane === a.lane && b.cycle === a.cycle && num(b.seq) > num(a.seq));
-  const fixAtts = fix ? fixVerdicts.filter((a) => !a.superseded && !replacedByLane(a) && !authors.includes(a.lane) && num(a.seq) > fix.seq) : [];
+  const fixedReplacedByLane = (a) => a.stance === "FIXED" && defectAtts.some((b) => b.lane === a.lane && b.cycle === a.cycle && num(b.seq) > num(a.seq));
+  const fixAtts = fix ? fixVerdicts.filter((a) => !a.superseded && !fixedReplacedByLane(a) && !authors.includes(a.lane) && num(a.seq) > fix.seq) : [];
   const latestVerdict = fixAtts.at(-1) ?? null;
   const mustFix = isMustFixSev(severity);
   const lostVerdict = (mustFix ? fixVerdicts : fixAtts.slice(-1)).findLast((a) => a.plan_lines_gone) ?? null;
@@ -393,7 +393,7 @@ function buildDefect(state, root, members, chains, reviews) {
     fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
-    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it and attested no member again in that cycle; null unless it was recorded after lost_verdict
+    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it; a FIXED only if that lane attested no member again in that cycle; null unless it was recorded after lost_verdict
     lost_verdict: lostVerdict, // must-fix: the last fix verdict, by any lane and withdrawn or not, that cites plan lines that are gone; otherwise the latest verdict when it does
     awaits_new_verdict: awaitsNewVerdict, // must-fix with a lost_verdict and no verdict that counts after it
     resolved,

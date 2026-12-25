@@ -857,3 +857,30 @@ test("P-1.11 the consensus gate holds when the only lane that judged a merged fi
   assert.equal(gate.gate, "HELD");
   assert.equal(heldOn(gate, survivor), true);
 });
+
+for (const stance of ["NOT-FIXED", "PARTIAL"]) {
+  test(`P-1.11 the consensus gate stays held on the ${stance} of a merged finding when its lane answers CANNOT-VERIFY on the surviving one`, async () => {
+    const { run_id } = await R.startReview(`linked-${stance.toLowerCase()}`, { gate_rule: "consensus" });
+    await R.returnReviews(run_id, GATED);
+    const survivor = await R.addFinding(run_id);
+    const duplicate = await R.addFinding(run_id);
+    for (const id of [survivor, duplicate]) await R.adoptOnPin(run_id, id);
+    await R.attest(run_id, survivor, "FIXED", "P-1.1 names the response", { lane: "claude" });
+    await R.attest(run_id, duplicate, stance, "plan:3 does not name the whole response");
+    await linkInto(run_id, survivor, duplicate);
+    const assertHeld = (gate) => {
+      assert.equal(gate.gate, "HELD");
+      const held = gate.unresolved_must_fix.filter((entry) => entry.startsWith(`${survivor}(`));
+      assert.equal(held.length, 1, JSON.stringify(gate.unresolved_must_fix));
+      assert.ok(held[0].includes(`fix ${stance} per codex`), held[0]);
+    };
+    assertHeld(await gateOf(run_id));
+
+    await R.attest(run_id, survivor, "CANNOT-VERIFY", "the plan could not be read", { force: true });
+    assertHeld(await gateOf(run_id));
+
+    await R.attest(run_id, survivor, "FIXED", "P-1.1 names the response", { force: true });
+    const settled = await gateOf(run_id);
+    assert.equal(settled.gate, "OPEN", JSON.stringify(settled.reasons));
+  });
+}
