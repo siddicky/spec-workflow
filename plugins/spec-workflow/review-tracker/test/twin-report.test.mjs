@@ -152,3 +152,143 @@ test("P-7.3 neither the wrong value nor a twin file reaches the integration bran
   assert.equal(receipts.length, 2);
   for (const line of receipts) assert.match(line, /: 1 file\(s\) in `[^`]*\/qa` — receipt\.txt$/);
 });
+
+test("P-7.2 a task closed by hand reads not run, although its lane had a rejected and confirmed twin", async () => {
+  const run = await startBuild("by-hand");
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
+  const lane = await iterate(run, "T-1", FILES, { "P-1.1": TWIN });
+  const verdict = await attest(run, lane, "T-1", { verdict: "PARTIAL", twinLines: [OK] });
+  assert.equal(verdict.task_status, "active", JSON.stringify(verdict));
+  await D.call("reset_lane", { run_id: run.run_id, lane_id: lane.lane_id });
+  const returned = stateOf(run);
+  const { history, last_head_sha: head } = returned.lanes[0];
+  assert.deepEqual(history.flatMap((row) => row.twins ?? []).map((row) => [row.outcome, row.head_sha]), [["rejected", head]]);
+  assert.deepEqual(history.flatMap((row) => (row.twin_answers ?? []).map(({ answer }) => [answer, row.snapshot])), [["OK", head]]);
+
+  const closings = [
+    [null, "T-1 was still open when the build closed: returned"],
+    [{ resolution: "waived" }, "T-1 was closed with resolve_task (waived)"],
+    [{ resolution: "on_base" }, "T-1 was closed with resolve_task (on_base)"],
+    [{ resolution: "accepted" }, "T-1 was closed with resolve_task (accepted)"],
+    [{ resolution: "superseded_by", by_task: "T-2" }, "T-2 was still open when the build closed: pending"],
+  ];
+  for (const [how, why] of closings) {
+    write(run.state_file, returned);
+    if (how) await D.call("resolve_task", { run_id: run.run_id, task_id: "T-1", reason: "the operator's ruling", ...how });
+    const [first] = linesUnder(await closeWith(run, "aborted"), HEADING);
+    assert.equal(first, `- P-1.1: not run (${why})`);
+  }
+});
+
+test("P-7.1 an old plan's pins read no wrong answer in the plan", async () => {
+  const run = await startBuild("old-plan", { first: "", second: "", shared: "" });
+  assert.deepEqual(linesUnder(await closeWith(run, "aborted"), HEADING), ["P-1.1", "P-1.2", "P-2.1", "P-2.2"].map((pin) => `- ${pin}: no wrong answer in the plan`));
+});
+
+test("P-7.1 a build from before the update reads its plan's lines and shows every wrong answer as not run", async () => {
+  const run = await startBuild("open-build");
+  const state = stateOf(run);
+  delete state.twins;
+  for (const pin of state.acs.flatMap((a) => a.pins)) {
+    delete pin.wrong_answer;
+    delete pin.no_twin;
+  }
+  write(run.state_file, state);
+  assert.deepEqual(linesUnder(await closeWith(run, "aborted"), HEADING), [
+    "- P-1.1: not run (this build did not ask for twins)",
+    "- P-1.2: no twin: absence, nothing runs",
+    "- P-2.1: not run (this build did not ask for twins)",
+    "- P-2.2: no twin: absence, nothing runs",
+  ]);
+});
+
+/** P-1.1's line for the landed build with `change` made to its state. */
+function lineAfter(change) {
+  const state = structuredClone(stateOf(landed));
+  change(state, { task: (id) => state.tasks.find((t) => t.id === id), lane: (id) => state.lanes.find((l) => l.task_id === id) });
+  const [first] = twinReportSection(state).filter((line) => line.startsWith("- P-1.1: "));
+  return first.slice("- P-1.1: ".length);
+}
+
+const OTHER_HEAD = "b".repeat(40);
+const judgedRow = (lane) => lane.history.find((row) => row.twins);
+const answerRow = (lane) => lane.history.find((row) => row.twin_answers);
+
+/** T-1 closed in favour of T-2, which holds its criterion now. */
+function handOver({ task, lane }, kind) {
+  const [from, to] = [task("T-1"), task("T-2")];
+  to.local_checks = [...(to.local_checks ?? []), ...from.local_checks];
+  to.delivers_acs = ["AC-1"];
+  Object.assign(from, { status: "skipped", local_checks: [], ac_refs: [], resolution: { kind, by_task: "T-2", held_by: "T-2", handed: { acs: ["AC-1"], checks: [] } } });
+  return { from: lane("T-1"), to: lane("T-2") };
+}
+
+/** The twin's row and the answer to it, moved from one lane to the head of another. */
+function moveTwin(from, to) {
+  to.history.unshift({ ...judgedRow(from), head_sha: to.last_head_sha, twins: judgedRow(from).twins.map((row) => ({ ...row, head_sha: to.last_head_sha })) });
+  to.history.findLast((row) => row.attest).twin_answers = answerRow(from).twin_answers;
+}
+
+test("P-7.1 rejected needs the run, the rejection and the OK on the last attested head of the lane that landed", () => {
+  assert.match(lineAfter(() => {}), /^rejected at /);
+  const L1 = `${firstLane.lane_id} of T-1`;
+  const cases = [
+    [(s, { lane }) => { lane("T-1").merged = false; }, `${L1} has not landed`],
+    [(s, { lane }) => { Object.assign(lane("T-1"), { merged: false, status: "superseded", superseded_by: "conflict lane" }); }, `${L1} did not land by itself: conflict lane`],
+    [(s, { lane }) => { lane("T-1").last_head_sha = OTHER_HEAD; }, `${L1} landed at bbbbbbbbbbbb, and its last attested head is ${stateOf(landed).lanes[0].last_head_sha.slice(0, 12)}`],
+    [(s, { lane }) => { judgedRow(lane("T-1")).head_sha = OTHER_HEAD; }, `${L1} did not run it on its attested head`],
+    [(s, { lane }) => { Object.assign(judgedRow(lane("T-1")).twins[0], { outcome: "accepted", reason: "every test passes" }); }, `in ${L1} it ended as accepted: every test passes`],
+    [(s, { lane }) => { judgedRow(lane("T-1")).twins[0].cmd = "true"; }, `${L1} ran it with another command`],
+    [(s, { lane }) => { answerRow(lane("T-1")).twin_answers = []; }, `in ${L1} TWIN P-1.1 was left unanswered`],
+    [(s, { lane }) => { answerRow(lane("T-1")).twin_answers[0].file_sha256 = "c".repeat(64); }, `in ${L1} TWIN P-1.1 was left unanswered`],
+    [(s, { lane }) => { Object.assign(answerRow(lane("T-1")).twin_answers[0], { answer: "WRONG", reason: "it breaks\n## the import" }); }, `in ${L1} TWIN P-1.1 was answered WRONG — it breaks ## the import`],
+    [(s, { task }) => { task("T-1").status = "active"; }, "T-1 was still open when the build closed: active"],
+    [(s, { task }) => { task("T-1").resolution = { kind: "landed_by", by_task: "T-2", auto: true }; }, "T-1 was closed without a lane of its own (landed_by T-2)"],
+    [(s) => { delete s.twins; }, "this build did not ask for twins"],
+    [(s) => { s.acs[0].steps = [1, 2]; }, "several steps deliver AC-1"],
+  ];
+  for (const [change, why] of cases) assert.equal(lineAfter(change), `not run (${why})`);
+});
+
+test("P-7.2 a criterion handed to another task shows that task's twin only when that task ran and confirmed it", () => {
+  const L2 = `${secondLane.lane_id} of T-2`;
+  for (const kind of ["landed_by", "superseded_by"]) {
+    assert.equal(lineAfter((s, find) => { handOver(find, kind); }), `not run (T-2 took AC-1 over from T-1, and ${L2} did not run it on its attested head)`);
+    const { last_head_sha: head } = stateOf(landed).lanes.find((l) => l.task_id === "T-2");
+    assert.ok(lineAfter((s, find) => { const { from, to } = handOver(find, kind); moveTwin(from, to); }).startsWith(`rejected at ${head.slice(0, 12)} (`));
+    const both = lineAfter((s, find) => {
+      handOver(find, kind);
+      Object.assign(find.task("T-2"), { status: "skipped", local_checks: [], delivers_acs: [], resolution: { kind: "waived", by_task: null } });
+    });
+    assert.equal(both, `not run (T-1 was closed with resolve_task (${kind} T-2); T-2 was closed with resolve_task (waived))`);
+  }
+});
+
+test("P-7.1 when two landed tasks owe a twin, the one that landed last decides", () => {
+  const sameCheck = ({ task }) => Object.assign(task("T-2"), { local_checks: task("T-1").local_checks, delivers_acs: ["AC-1"] });
+  assert.equal(lineAfter((s, find) => { sameCheck(find); }), `not run (${secondLane.lane_id} of T-2 did not run it on its attested head)`);
+  assert.match(lineAfter((s, find) => { sameCheck(find); s.waves.reverse(); }), /^rejected at /);
+});
+
+test("P-7.1 texts of the plan and of the test report stay on their pin's line", () => {
+  const state = structuredClone(stateOf(landed));
+  judgedRow(state.lanes[0]).twins[0].failed_tests = ["a test\r\n## Not a heading\n- not an item", "another"];
+  state.acs[0].pins[1].no_twin = "nothing\u2028# runs\n\n1. here";
+  const lines = twinReportSection(state);
+  assert.equal(lines.length, 7);
+  assert.match(lines[2], /^- P-1\.1: rejected at [0-9a-f]{12} \(a test ## Not a heading - not an item and 1 more\)$/);
+  assert.equal(lines[3], "- P-1.2: no twin: nothing # runs 1. here");
+});
+
+test("P-7.1 a plan without pins gets no section on twins", () => {
+  assert.deepEqual(twinReportSection({ twins: true, tasks: [], lanes: [], acs: [{ ac: "AC-1", steps: [1] }] }), []);
+});
+
+test("P-7.2 only a build with twins shows a wrong answer at the gate, for a pin that has one and several delivering steps", () => {
+  const pin = { id: "P-2.1", text: "the second value is 6", wrong_answer: "returns\n- 7777" };
+  const shared = { ac: "AC-2", steps: [1, 2] };
+  assert.deepEqual(gateTwinLines({ twins: true }, shared, pin), ["      wrong answer: returns - 7777 (no twin was run: name the test on the merged head that would reject it)"]);
+  assert.deepEqual(gateTwinLines({}, shared, pin), []);
+  assert.deepEqual(gateTwinLines({ twins: true }, { ...shared, steps: [1] }, pin), []);
+  assert.deepEqual(gateTwinLines({ twins: true }, shared, { ...pin, wrong_answer: undefined, no_twin: "nothing runs" }), []);
+});
