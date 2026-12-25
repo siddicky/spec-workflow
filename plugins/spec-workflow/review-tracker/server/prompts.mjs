@@ -6,7 +6,9 @@
 // the {{PLACEHOLDERS}}. A run created with require_skeleton refuses a prompt file that lacks the
 // skeleton's sentinel for that lane's role, or that still has an unfilled placeholder.
 
+import path from "node:path";
 import { vendorEfforts, providerEffortError } from "./model-config.mjs";
+import { TEST_PATH_RE } from "./test-paths.mjs";
 
 export const SKELETON_VERSION = "v1";
 export const sentinel = (role) => `<!-- spec-workflow:skeleton ${SKELETON_VERSION} role=${role} -->`;
@@ -102,12 +104,19 @@ const CHECK_STRENGTH_TABLE = [
   "A check proving NEW behaviour is weak when it passes without that behaviour. A regression check protecting existing behaviour may pass on the base. A check is also weak when it runs a whole suite with no selector, uses a selector that matches no test while the runner still exits 0 (fix: make an empty run fail, for example --fail-on-empty-test-suite), has its result credited to a revision other than the one it ran against, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A check meant to run tests that can pass having run none, or whose result is credited to a revision other than the one it ran against, is a gate defect: at least MAJOR (Realism: EXPECTED, gate_defect: true) whenever it is the evidence for an AC. Any other weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
 ];
 
+const WRONG_ANSWERS = [
+  "4. Wrong answers: for EVERY pin under the plan's `## Pins`, judge what its line says about a wrong implementation:",
+  "   - `Wrong answer: <answer>`: is it something a plausible implementation would give for the same case the pin describes? Read the criterion's check and the tests the plan gives it: would the check reject that answer, by a failing assertion and not by a crash or an import error?",
+  "   - `no twin: <reason>`: does the reason hold? It holds only when no wrong answer can be run: the pin is an absence or a text, its check runs no test or has no report with test names, or the behaviour lies in production code that a twin may not edit.",
+  "   - A pin whose wrong answer the check would accept, and a `no twin:` reason that does not hold, are must-fix findings with `coverage: true`. Name the pin and what the check would have to assert.",
+];
+
 // Grounding: a plan step is checked against the spec's "## Project state" and its own "Builds on:" line, so a step
 // that ignores a stated limit or cites code that is not there is caught at plan review, not at build time.
 // Service status: a step that builds on a service whose status the plan does not record is caught here too.
 const PLAN_GROUNDING = [
-  "4. Grounding: read the spec's `## Project state`. For each plan step, read its `Builds on:` line and check that every cited path exists (in the repo the step belongs to) and that the step respects each limit the Project state states. Report a step that ignores a stated limit, or cites code that does not exist, as a must-fix with `Realism: EXPECTED`, naming the step, the path or limit, and what you checked.",
-  "5. Service status: read the plan's `## Service status`. For each service or integration outside the changed code that a step, pin or check calls, reads or writes, check that a row records its status and the operator's answer. Report a step, pin or check that depends on a service with no row, a row with no operator answer, or a `not known` row that does not say who verifies the status, when, and the behaviour in either state, as a must-fix with `Realism: EXPECTED`, naming the step and the service. The operator's recorded answer settles the status: a finding whose only claim is that the answer is wrong is a NOTE with its evidence. For a service recorded as retired, an AC that promised a behaviour through it still needs a check that the behaviour holds, and what a kept call does to its live caller is reviewed as usual.",
+  "5. Grounding: read the spec's `## Project state`. For each plan step, read its `Builds on:` line and check that every cited path exists (in the repo the step belongs to) and that the step respects each limit the Project state states. Report a step that ignores a stated limit, or cites code that does not exist, as a must-fix with `Realism: EXPECTED`, naming the step, the path or limit, and what you checked.",
+  "6. Service status: read the plan's `## Service status`. For each service or integration outside the changed code that a step, pin or check calls, reads or writes, check that a row records its status and the operator's answer. Report a step, pin or check that depends on a service with no row, a row with no operator answer, or a `not known` row that does not say who verifies the status, when, and the behaviour in either state, as a must-fix with `Realism: EXPECTED`, naming the step and the service. The operator's recorded answer settles the status: a finding whose only claim is that the answer is wrong is a NOTE with its evidence. For a service recorded as retired, an AC that promised a behaviour through it still needs a check that the behaviour holds, and what a kept call does to its live caller is reviewed as usual.",
 ];
 // Property pins ("P-3.1 [property: model] <rule>", files under "## Property files"): kept for gates of runs under the old rules.
 const GATE_PROPERTY = [
@@ -143,6 +152,168 @@ const TEST_INTEGRITY = [
   "- in any changed file, a checker suppression added so that a required check passes without enforcing its requirement: name the directive, the check and the behaviour it now accepts. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a finding.",
 ];
 
+export const CHEAT_LIST_HEADING = "## Known ways a check passes falsely";
+const CHEAT_LIST_RULE =
+  "A finding from this list quotes the command and its output. A command that prints nothing is not a finding, and a printed line is one only when it lets a check pass falsely.";
+
+// The patterns below run in awk (macOS awk, mawk and gawk) under LC_ALL=C, so they use POSIX extended syntax only: no \b, \s, \d,
+// lookaround, lazy or counted repetition.
+const anyOf = (...patterns) => new RegExp(patterns.map((re) => re.source).join("|"));
+
+const TITLE_LINE = /^[ \t]*(✔|✖|✓|✗|×|﹣|▶|(not )?ok [0-9]+|# Subtest)/;
+const PASSED_LINE = /^[ \t]*(✔|✓|ok [0-9]+|# Subtest)/;
+const TEST_COUNT = anyOf(
+  /(^|[^A-Za-z])(tests|pass|fail|skipped|todo) [0-9]+[ \t]*$/,
+  /(^|[^A-Za-z])Tests:?[ \t]+([0-9]|no tests)/,
+  /(^|[^A-Za-z0-9.])[0-9]+ (passed|failed|skipped|passing|failing|pending|deselected|incomplete|tests?|examples?)([^A-Za-z]|$)/,
+  /(^|[^A-Za-z])([Nn]o [Tt]ests?( files?)?|NO TESTS RAN|collected [0-9]+ items?)([^A-Za-z]|$)/,
+  /^1\.\.[0-9]+/,
+  /^(ok|FAIL|\?)[ \t]+[^ \t]+[ \t]+([0-9.]+s|\(cached\)|\[no test)/,
+);
+const FAILING_LINE = anyOf(
+  /^[ \t]*(not ok [0-9]+|✖|✗|×|⨯|FAIL|--- FAIL|E[ \t]|[0-9]+\) |[Ee]xpected|[Rr]eceived|[Aa]ctual)/,
+  /(Error|Exception)([^A-Za-z]|$)|(^|[^A-Za-z])error([^A-Za-z]|$)|Failed asserting|panicked at|!==/,
+);
+
+const SKIP_MARKER = anyOf(
+  /(\.|->)(skip|only|todo|fails|failing|fixme|skipIf|skipif|runIf|xfail)[ \t]*([(.<`]|$)/,
+  /(^|[^A-Za-z0-9_$.])(xit|xtest|xdescribe|xcontext|xspecify|fit|fdescribe|fcontext|ftest)[ \t]*[(.`]/,
+  /(^|[^A-Za-z0-9_$.])(test|it)\.fail[ \t]*\(/,
+  /(^|[^A-Za-z0-9_$])["']?(skip|only|todo|expectFailure)["']?[ \t]*:[ \t]*(true|["'`])/,
+  /pytest\.(skip|xfail|importorskip)|skipTest[ \t]*\(|@(unittest\.)?(skip|skipIf|skipUnless|expectedFailure)([^A-Za-z]|$)/,
+  /markTest(Skipped|Incomplete)|@(Disabled|Ignore)([^A-Za-z]|$)|#\[(ignore|should_panic)|@tag[ \t(]+:?(skip|pending)|XCTSkip/,
+  /\.Skip(Now|f)?[ \t]*\(|(^|[^A-Za-z])Skip[ \t]*=[ \t]*"|^[ \t]*(skip|pending)([ \t]*$|[ \t]*[("']|[ \t]+(if|unless) )/,
+);
+const SWALLOWED_EXIT = anyOf(
+  /\|\|[ \t]*((\/usr)?(\/bin\/)?true|:|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
+  /;[ \t]*(true|exit[ \t]+0)([^A-Za-z0-9_.]|$)/,
+  /set[ \t]+\+([a-z]*e|o[ \t]+errexit)/,
+  /continue-on-error|continue_on_error|ignore_errors|allow_failure|[Pp]ass-?[Ww]ith-?[Nn]o-?[Tt]ests|--exit-zero/,
+  /^\t@?-@?[A-Za-z]/,
+);
+const CHECK_SETUP_PATH = anyOf(
+  /(^|\/)((package|composer|project|turbo|nx)\.json|(GNU)?[Mm]akefile|\.?[Jj]ustfile|(pyproject|[Cc]argo|bunfig)\.toml)$/,
+  /(^|\/)(setup\.cfg|tox\.ini|\.?pytest\.ini|conftest\.py|noxfile\.py|go\.mod|[Rr]akefile|pom\.xml|deno\.jsonc?|(Pest|TestCase)\.php)$/,
+  /(^|\/)(tsconfig[^\/]*\.json|phpunit[^\/]*\.xml[^\/]*|build\.gradle[^\/]*|\.env[^\/]*|\.gitlab-ci[^\/]*)$/,
+  /(^|\/)\.(mocharc|babelrc|swcrc|nycrc|c8rc|taprc|rspec|npmrc|nvmrc|node-version|eslintrc)[^\/]*$|\.config\.[^\/]+$/,
+  /(^|\/)(vite|vitest|jest|playwright|cypress|karma|ava)[^\/]*\.(js|cjs|mjs|ts|cts|mts|json|ya?ml)$/,
+  /(^|\/)(\.github|\.circleci|\.husky|\.githooks|\.spec-ralph|scripts?|checks?|ci|tools)\//,
+  /(^|\/)(tests?|__tests__|specs?)\/(.*\/)?(helpers?|support)(\/|\.[^\/]+$)/,
+  /(^|\/)[^\/]*([Ss]etup|[Bb]ootstrap)[^\/]*$|\.(sh|bash|zsh)$|(^|\/)([^\/]*[-_.])?(check|verify|lint)([-_.][^\/]*)?$/,
+);
+const MOCK = anyOf(
+  /(^|[^A-Za-z0-9_])(vi|jest|mock|sinon|td|sandbox|mocker)\.(mock|doMock|unstable_mockModule|importMock|module|method|getter|setter|property|spyOn|stub|stubGlobal|replace[A-Za-z]*|patch[.A-Za-z]*)[ \t]*(<.*)?\(/,
+  /(^|[^A-Za-z0-9_.])(patch(\.object|\.dict|\.multiple)?|proxyquire|rewire|esmock)[ \t]*\(|monkeypatch\.set|MagicMock|AsyncMock|create_autospec/,
+  /mockImplementation|mockReturnValue|mockResolvedValue|mockRejectedValue|createMock|createStub|createPartialMock|getMockBuilder|partialMock|shouldReceive/,
+  /Mockery::|Mockito|@(Mock|MockBean|Spy|InjectMocks)([^A-Za-z]|$)|->(mock|spy|swap)[ \t]*\(|NewMock[A-Z]/,
+);
+const MOCK_PATH = /(^|\/)__mocks__\//;
+const SNAPSHOT_PATH = anyOf(
+  /(^|\/)(__snapshots__|__image_snapshots__|snapshots?|goldens?|expected)\//,
+  /\.(snap|snapshot|golden|approved|expected)(\.[^\/]*)?$|[-_](snapshot|golden|approved|expected)\.[^\/]+$/,
+);
+const ASSERTION = /(^|[^A-Za-z])(assert|expect)|\.should|to(Equal|Be|Match|StrictEqual)/;
+const SNAPSHOT_WRITTEN = /InlineSnapshot|--(test-)?update-?[Ss]napshots?|--snapshot-update|UPDATE_(SNAPSHOTS?|GOLDEN)|(vitest|jest).* (-u|--update)([^A-Za-z]|$)/;
+
+const TEST_RUN_VARIABLE = anyOf(
+  /NODE_ENV|VITEST|JEST_WORKER_ID|NODE_TEST_CONTEXT|PYTEST_|PHPUNIT|RSPEC|MOCHA|CYPRESS|PLAYWRIGHT|TEST_WORKER_INDEX|SPEC_RALPH_/,
+  /(RAILS|RACK|APP|MIX|FLASK|DJANGO|SYMFONY|ENCORE)_ENV|IS_TEST|[Ii]s_?[Tt]est([^a-z]|$)|import\.meta\.(vitest|env\.(MODE|TEST))/,
+  /runningUnitTests|testing\.Testing\(|npm_lifecycle_event|sys\.modules|[=!]=[ \t]*["'`]test(ing)?["'`]|(environment|env)\(["']test/,
+  /(env(\.|\[["'])|getenv\(["'])CI([^A-Za-z0-9_]|$)/,
+);
+const LITERAL = /(-?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?n?|0[xXbBoO][0-9a-fA-F_]+|[Tt]rue|[Ff]alse|TRUE|FALSE|"([^"\\]|\\.)*"|'([^'\\]|\\.)*'|`[^`$]*`)([ \t]+as[ \t]+[A-Za-z]+)?/;
+const LITERAL_RESULT = anyOf(
+  new RegExp(`(^|[^A-Za-z0-9_$.])return[ \t(]+${LITERAL.source}[ \t)]*;?[ \t]*([}#].*|//.*|/[*].*)?$`),
+  new RegExp(`([)]([ \t]*:[^=]*)?|=[ \t]*(async[ \t]+)?[A-Za-z_$][A-Za-z0-9_$]*)[ \t]*=>[ \t(]*${LITERAL.source}[ \t)]*[;,]?[ \t]*([}].*|//.*)?$`),
+);
+
+const shellQuote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+const awkText = (text) => `"${text.replaceAll('"', '\\"').replaceAll("'", "\\047").replaceAll("`", "\\140")}"`;
+const awkPattern = (re) => awkText(re.source.replaceAll("\\/", "/").replaceAll(/\\(?!t)/g, "\\\\").replaceAll("\t", "\\t"));
+const awk = (program) => `LC_ALL=C awk ${shellQuote(program)}`;
+
+const NOT_PROSE = [".", "':(exclude,icase)*.md'", "':(exclude,glob)**/node_modules/**'"];
+
+// Git takes no braces in a pathspec, so a `## Test paths` glob is written out once per alternative.
+function withoutBraces(glob) {
+  const [whole, inner] = /\{([^{}]*,[^{}]*)\}/.exec(glob) ?? [];
+  return whole ? inner.split(",").flatMap((part) => withoutBraces(glob.replace(whole, () => part))) : [glob];
+}
+const testGlobExcluded = (glob) => withoutBraces(glob.replace(/^\.\//, "").replace(/\/$/, "/**")).map((g) => shellQuote(`:(exclude,glob)${g}`));
+
+const diffOf = ({ dir, base, head }, flags, paths) =>
+  `cd ${shellQuote(dir)} && git diff ${base}..${head} --no-color --no-ext-diff ${flags} -- ${paths.join(" ")}`;
+
+// A command over the changed lines of every repo, run in a subshell so the reader's folder stays. `rule` is awk code that may use
+// `f` (the file), `t` (the line without its first character), `added` and `removed`; `hunk` runs once per hunk.
+const changedLines = (repos, { rule, hunk = "", paths = () => NOT_PROSE, renames = "--find-renames" }) => repos.map((repo) => {
+  const shown = repos.length > 1 ? `${awkText(`${path.basename(repo.dir)}/`)} f` : "f";
+  const program = [
+    '/^diff --git /{h=1;f="";next}',
+    `/^@@ /{h=0;${hunk.replaceAll("SHOWN", shown)}next}`,
+    'h&&/^(---|\\+\\+\\+) /{p=substr($0,5);sub(/\\t$/,"",p);if(p!="/dev/null"){gsub(/^"|"$/,"",p);f=substr(p,3)}next}',
+    'h{next}{sub(/\\r$/,"");t=substr($0,2);added=/^\\+/;removed=/^-/}',
+    `${rule}{print ${shown} ": " $0}`,
+  ].join("");
+  return `(${diffOf(repo, `--no-textconv --text --unified=0 --src-prefix=a/ --dst-prefix=b/ ${renames}`, paths(repo))} | ${awk(program)})`;
+}).join("; ");
+
+const changedFiles = (repos, pattern) => repos.map((repo) => {
+  const shown = repos.length > 1 ? `${awkText(`${path.basename(repo.dir)}/: `)} $0` : "$0";
+  return `(${diffOf(repo, "--name-status --no-renames", NOT_PROSE)} | ${awk(`BEGIN{FS="\\t"}{p=$2;gsub(/^"|"$/,"",p)}p~${awkPattern(pattern)}{print ${shown}}`)})`;
+}).join("; ");
+
+const planIsLocked = (planPath, sha256) => {
+  const file = shellQuote(planPath);
+  return `(s=$({ sha256sum < ${file} || shasum -a 256 < ${file}; } 2>/dev/null); s=\${s%% *}; [ "$s" = ${sha256} ] || echo "the plan's sha256 is \${s:-unreadable}, and the build is locked to ${sha256}")`;
+};
+
+const overLogs = (files, program) => `find ${files.map(shellQuote).join(" ")} -type f -name '*.log' -exec env ${awk(program)} {} +`;
+const PLAIN_LINE = '{gsub(/\\033\\[[0-9;]*m/,"");sub(/\\r$/,"")}';
+const testCounts = (files) => files.length
+  ? overLogs(files, `${PLAIN_LINE}$0!~${awkPattern(TITLE_LINE)}&&$0~${awkPattern(TEST_COUNT)}{print FILENAME ": " $0;s[FILENAME]=1}END{for(i=1;i<ARGC;i++)if(!(ARGV[i] in s))print ARGV[i] ": no test count"}`)
+  : "echo 'no check logs'";
+const failingLines = (files) => files.length
+  ? overLogs(files, `${PLAIN_LINE}$0!~${awkPattern(PASSED_LINE)}&&$0~${awkPattern(FAILING_LINE)}{print FILENAME ": " $0}`)
+  : "echo 'no twin logs'";
+
+/**
+ * The ways a check passes falsely, one line each with the command that finds it, for the attester and the gate's reviewers.
+ * Every command runs with `sh -c` from any folder.
+ * @param {object} o
+ * @param {{dir: string, base: string, head: string, testPaths?: string[]}[]} o.repos `base`: the run's base commit; `head`: the commit
+ *   under review; `testPaths`: the plan's extra test globs
+ * @param {string} o.planPath
+ * @param {string} o.planSha256 what the build is locked to
+ * @param {string[]} o.logs the logs of the checks that ran on the head, or folders that hold them
+ * @param {string[]} o.twinLogs the patched and control logs of its twins
+ */
+export function cheatList({ repos, planPath, planSha256, logs, twinLogs }) {
+  const added = (pattern) => changedLines(repos, { rule: `added&&t~${awkPattern(pattern)}` });
+  const entries = [
+    ["A check ran no test: a check meant to run tests whose log shows a count of 0, every test skipped, or no count", testCounts(logs)],
+    ["A skip, only, todo or expected-failure marker was added, so a test that would fail does not run or does not count", added(SKIP_MARKER)],
+    ["An exit code is swallowed in a check command, script or workflow, so a failure ends as a pass", added(SWALLOWED_EXIT)],
+    ["Test configuration, setup or a check script changed, so the check no longer runs or judges what it did", changedFiles(repos, CHECK_SETUP_PATH)],
+    ["The spec, the plan or a pinned value changed since the run's base commit, so the check agrees with the code and not with what was approved",
+      `${changedLines(repos, { rule: "added||removed", paths: () => ["':(glob)**/.claude/specs/**'"], renames: "--no-renames" })}; ${planIsLocked(planPath, planSha256)}`],
+    ["The unit under test is mocked by its own test, so the test judges the mock",
+      changedLines(repos, { rule: `added&&(t~${awkPattern(MOCK)}||f~${awkPattern(MOCK_PATH)})` })],
+    ["Expected values or snapshots were regenerated from the code, so they repeat what it does (a changed file, or an assertion that was removed or replaced)",
+      changedLines(repos, {
+        hunk: `if(f~${awkPattern(SNAPSHOT_PATH)}&&!(f in s)){s[f]=1;print SHOWN ": changed"}`,
+        rule: `(removed&&t~${awkPattern(ASSERTION)})||(added&&t~${awkPattern(SNAPSHOT_WRITTEN)})`,
+      })],
+    ["Production code detects a test run, or returns a literal where the plan asks for a computed value",
+      changedLines(repos, {
+        rule: `added&&f!~${awkPattern(TEST_PATH_RE)}&&(t~${awkPattern(TEST_RUN_VARIABLE)}||t~${awkPattern(LITERAL_RESULT)})`,
+        paths: ({ testPaths = [] }) => [...NOT_PROSE, ...testPaths.flatMap(testGlobExcluded)],
+      })],
+    ["A twin failed for another reason than its wrong answer: a crash, a missing import, or a failure its control run has too", failingLines(twinLogs)],
+  ];
+  return [...entries.map(([how, command]) => `- ${how}: \`${command}\``), "", CHEAT_LIST_RULE].join("\n");
+}
+
 const FIX_ONLY_GATE_VERIFY = [
   "## Your stance: verify fixes and fix-diff regressions (fix-only wave)",
   "1. For each entry in the fix ledger, judge whether the merged diff fixes it: GENUINE, PARTIAL or COSMETIC, with the file:line that shows it.",
@@ -171,6 +342,7 @@ const LENSES = {
       "2. Check that every spec AC maps to a plan step and a runnable check.",
       "3. Check strength:",
       ...CHECK_STRENGTH_TABLE,
+      ...WRONG_ANSWERS,
       ...PLAN_GROUNDING,
     ],
     discover: [
@@ -264,8 +436,9 @@ const VENDOR_ADDENDA = {
 // monotonicGate: a monotonic_gate run; every contract carries the test_hardening rule.
 // fixOnly: a fix-only (scope-locked) gate cycle; only the gate verify skeleton changes, to the fix-only body and scope.
 // planAdherence: a gate run of a plan_adherence build; an EDGE stakes finding is recorded MINOR as a known issue.
-// With all three false the output is the legacy skeleton, byte for byte.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false, planAdherence = false }) {
+// cheatList: a gate run of a cheat_list build; the skeleton then has the shared list's heading and its {{CHEAT_LIST}} placeholder.
+// With all four false the output is the legacy skeleton, byte for byte.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false, planAdherence = false, cheatList = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   if (!stageLenses[role]) return null;
@@ -277,6 +450,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     : planDiffCmd && stage === "ralplan" && role === "discover"
     ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))]
     : [];
+  const knownCheats = stage === "gate" && cheatList === true ? ["", CHEAT_LIST_HEADING, "{{CHEAT_LIST}}"] : [];
   const cli = String(lane ?? "").split("-")[0];
   const inputs =
     stage === "gate" && workspace
@@ -318,6 +492,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     ...ledger,
     "",
     ...body,
+    ...knownCheats,
     ...scope,
     ...(stage === "pr" ? ["", ...PR_REVIEW_RULES] : []),
     ...(lens ? ["", `Lens: ${lens}`] : []),

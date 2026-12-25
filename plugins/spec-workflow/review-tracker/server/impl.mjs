@@ -27,7 +27,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { reviewSkeleton, effortError, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
+import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
@@ -5598,6 +5598,7 @@ export function registerImplTools(tools, H) {
     unattended: cfg.unattended,
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
+    cheat_list: true,
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
     ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
@@ -6235,6 +6236,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
+          cheat_list: true,
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -8910,6 +8912,7 @@ export function registerImplTools(tools, H) {
         "- A comment is not a defect by itself and needs no answer here. A comment that is the only evidence for an acceptance check means the behaviour is missing.",
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
+        ...(s.cheat_list === true ? [CHEAT_LIST_HEADING, laneCheatList(s, lane, result), ""] : []),
         ...priorSec.lines,
         "## Exhaustive single-pass audit (do not stop at the first defect)",
         `- Finish auditing ${auditScope} before deciding your verdict — NEVER stop investigating after finding the first bug.`,
@@ -10317,12 +10320,32 @@ export function registerImplTools(tools, H) {
       })
       .join("\n");
 
+  const logsOf = (rows) => [...new Set((rows ?? []).map((row) => row.log).filter(Boolean))];
+  const twinsOnHead = (lane) => lane.history.findLast((row) => row.head_sha === lane.last_head_sha)?.twins ?? [];
+  const twinLogsOf = (twins) => twins.flatMap(({ log, control_log }) => [log, control_log]).filter(Boolean);
+  const reviewedRepo = (s, id, dir, head) => ({ dir, base: repoOf(s, id).base_sha, head, testPaths: pathsFor(s, s.test_paths ?? [], id) });
+  const laneCheatList = (s, lane, result) => cheatList({
+    repos: [reviewedRepo(s, laneRepo(s, lane), lane.worktree, lane.last_head_sha)],
+    planPath: s.plan_path, planSha256: s.plan_sha256, logs: logsOf(result?.checks), twinLogs: twinLogsOf(twinsOnHead(lane)),
+  });
+  // The twins behind a merged head ran on the lanes it holds; a pin that a later lane ran again counts with that lane's run.
+  function gateCheatList(s, wave) {
+    const twins = new Map(s.lanes.filter((lane) => lane.merged).flatMap(twinsOnHead).map((twin) => [twin.pin, twin]));
+    const { verification, merge_checks, local_checks, activated_verification } = wave.merge;
+    return cheatList({
+      repos: repoIds(s).map((id) => reviewedRepo(s, id, mergeWt(s, id), mergedHead(s, wave, id))),
+      planPath: s.plan_path, planSha256: s.plan_sha256,
+      logs: logsOf([verification, merge_checks, local_checks, activated_verification].flatMap((rows) => rows ?? [])),
+      twinLogs: twinLogsOf([...twins.values()]),
+    });
+  }
+
   const pendingDiscoveries = (s) => s.tasks.flatMap((task) => (task.review_discoveries ?? [])
     .filter((discovery) => !discovery.finding_id).map((discovery) => ({ task_id: task.id, ...discovery })));
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested. Under review_policy adaptive-v1, a nonfinal wave that landed nothing still gets a full gate (why \"adaptive-v1: <reason>\") when its affected tasks have a merge conflict, an unresolved reproduction, a replan or a protected change; the integration boundary and final completion do not escalate an empty wave.",
+      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). On a build that has it, cheat_list is the text for the {{CHEAT_LIST}} placeholder: the known ways a check passes falsely, each with the command that finds it on this head. (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested. Under review_policy adaptive-v1, a nonfinal wave that landed nothing still gets a full gate (why \"adaptive-v1: <reason>\") when its affected tasks have a merge conflict, an unresolved reproduction, a replan or a protected change; the integration boundary and final completion do not escalate an empty wave.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -10353,7 +10376,7 @@ export function registerImplTools(tools, H) {
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true, cheatList: s.cheat_list === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,
@@ -10367,6 +10390,7 @@ export function registerImplTools(tools, H) {
           carried_findings: carried,
           pending_discoveries: pendingDiscoveries(s),
           ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
+          ...(s.cheat_list === true ? { cheat_list: gateCheatList(s, wave) } : {}), // the text for {{CHEAT_LIST}}
           ...extra,
         };
       };
@@ -10445,6 +10469,7 @@ export function registerImplTools(tools, H) {
             reachability_rules: s.reachability_rules === true,
             monotonic_gate: s.monotonic_gate === true,
             plan_adherence: s.plan_adherence === true,
+            ...(s.cheat_list === true ? { cheat_list: true } : {}),
             // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
             ...(s.routing ? {
               routing: s.routing.mode,
