@@ -10,6 +10,7 @@ const T = setupTestEnv("rt-twin-report-");
 after(T.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
+const { parsePlan } = await import("../server/impl.mjs");
 const D = drivers(tools);
 const CLAIMS = ["AC-1", "P-1.1", "P-1.2", "AC-2", "P-2.1", "P-2.2", "T-2"];
 installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) });
@@ -291,4 +292,131 @@ test("P-7.2 only a build with twins shows a wrong answer at the gate, for a pin 
   assert.deepEqual(gateTwinLines({}, shared, pin), []);
   assert.deepEqual(gateTwinLines({ twins: true }, { ...shared, steps: [1] }, pin), []);
   assert.deepEqual(gateTwinLines({ twins: true }, shared, { ...pin, wrong_answer: undefined, no_twin: "nothing runs" }), []);
+});
+
+/** T-2 holds the check of AC-1 too, and landed after T-1. */
+const shareCheck = ({ task }) => Object.assign(task("T-2"), { local_checks: task("T-1").local_checks, delivers_acs: ["AC-1"] });
+const confirmLater = ({ lane }) => moveTwin(lane("T-1"), lane("T-2"));
+const headOf = (task) => stateOf(landed).lanes.find((lane) => lane.task_id === task).last_head_sha.slice(0, 12);
+
+/** T-9 and L-9: a copy of T-2 and its lane, landed in a wave of its own after them. */
+function addThirdOwner(state, { task, lane }) {
+  state.tasks.push({ ...structuredClone(task("T-2")), id: "T-9" });
+  state.lanes.push({ ...structuredClone(lane("T-2")), id: "L-9", task_id: "T-9" });
+  state.waves.push({ n: 3, merge: { merged: ["L-9"], already: [] } });
+}
+
+test("P-7.1 a later task that owes the same twin and confirmed it gives the line its own head", () => {
+  assert.notEqual(headOf("T-1"), headOf("T-2"));
+  assert.ok(lineAfter((s, find) => { shareCheck(find); confirmLater(find); }).startsWith(`rejected at ${headOf("T-2")} (`));
+  assert.ok(lineAfter((s, find) => { shareCheck(find); confirmLater(find); s.waves.reverse(); }).startsWith(`rejected at ${headOf("T-1")} (`));
+});
+
+test("P-7.2 a later task that owes the same twin and did not confirm it takes the rejection away and is named", () => {
+  const L2 = `${secondLane.lane_id} of T-2`;
+  const handed = (s) => ({ acs: ["AC-1"], checks: [{ ac: "AC-1", cmd: s.acs[0].check.cmd }] });
+  const cases = [
+    [(s, { lane }) => { answerRow(lane("T-2")).twin_answers = []; }, `in ${L2} TWIN P-1.1 was left unanswered`],
+    [(s, { lane }) => { answerRow(lane("T-2")).twin_answers = [{ ...answerRow(lane("T-1")).twin_answers[0], answer: "WRONG", reason: "it breaks the import" }]; }, `in ${L2} TWIN P-1.1 was answered WRONG — it breaks the import`],
+    [(s, { task }) => { task("T-2").resolution = { kind: "accepted" }; }, "T-2 was closed with resolve_task (accepted)"],
+    [(s, { task }) => { task("T-2").status = "returned"; }, "T-2 was still open when the build closed: returned"],
+    [(s, { task }) => { Object.assign(task("T-2"), { status: "skipped", local_checks: [], delivers_acs: [], resolution: { kind: "waived", by_task: null, handed: handed(s) } }); }, "T-2 was closed with resolve_task (waived)"],
+    [(s, find) => { addThirdOwner(s, find); answerRow(find.lane("T-2")).twin_answers = []; }, `in ${L2} TWIN P-1.1 was left unanswered`],
+    [(s, find) => { addThirdOwner(s, find); answerRow(find.lane("T-9")).twin_answers = []; }, "in L-9 of T-9 TWIN P-1.1 was left unanswered"],
+  ];
+  for (const [change, why] of cases) assert.equal(lineAfter((s, find) => { shareCheck(find); confirmLater(find); change(s, find); }), `not run (${why})`);
+});
+
+test("P-7.2 a twin that two tasks confirmed reads not run when the order they landed in is not recorded", () => {
+  const [L1, L2] = [firstLane.lane_id, secondLane.lane_id];
+  const orders = [
+    [{ merged: [], already: [L1, L2] }],
+    [{ merged: [L2], already: [L1] }],
+    [{ merged: [L1], already: [L2] }],
+    [{ merged: [L1], already: [] }],
+  ];
+  for (const merges of orders) {
+    const line = lineAfter((s, find) => { shareCheck(find); confirmLater(find); s.waves = merges.map((merge, i) => ({ n: i + 1, merge })); });
+    assert.equal(line, `not run (the build does not record which landed last: ${L1} of T-1, ${L2} of T-2)`);
+  }
+  assert.ok(lineAfter((s, find) => { shareCheck(find); confirmLater(find); s.waves = [{ n: 1, merge: { merged: [L2, L1], already: [] } }]; }).startsWith(`rejected at ${headOf("T-1")} (`));
+});
+
+test("P-7.2 a task handed over along a chain never borrows the twin of a task outside it", () => {
+  const waivedT1 = (s, find) => {
+    shareCheck(find);
+    confirmLater(find);
+    Object.assign(find.task("T-1"), { status: "skipped", local_checks: [], ac_refs: [], resolution: { kind: "waived", by_task: null } });
+  };
+  assert.equal(lineAfter(waivedT1), "not run (T-1 was closed with resolve_task (waived))");
+  const pendingT9 = (s, find) => {
+    waivedT1(s, find);
+    s.tasks.push({ id: "T-9", source: "proposed", status: "pending", local_checks: [] });
+    find.task("T-1").resolution = { kind: "superseded_by", by_task: "T-9" };
+  };
+  assert.equal(lineAfter(pendingT9), "not run (T-9 was still open when the build closed: pending)");
+  assert.equal(lineAfter((s, find) => { pendingT9(s, find); s.tasks.pop(); }), "not run (T-1 was closed with resolve_task (superseded_by T-9))");
+  const circle = (s, find) => { pendingT9(s, find); Object.assign(find.task("T-9"), { status: "skipped", resolution: { kind: "superseded_by", by_task: "T-1" } }); };
+  assert.equal(lineAfter(circle), "not run (T-1 was closed with resolve_task (superseded_by T-9); T-9 was closed with resolve_task (superseded_by T-1))");
+});
+
+/** What retry_wave_verification and the merge after it leave of a wave's merge. */
+function retryMerge(wave) {
+  wave.verification_attempts = [...(wave.verification_attempts ?? []), { merge: wave.merge }];
+  wave.merge = { ...wave.merge, merged: [], already: [] };
+}
+
+test("P-7.1 a retry of the merge checks changes no line", async () => {
+  const run = await startBuild("retried");
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
+  const lane = await iterate(run, "T-1", FILES, { "P-1.1": TWIN });
+  await attest(run, lane, "T-1", { twinLines: [OK] });
+  await mergeAll(run);
+  const before = twinReportSection(stateOf(run));
+  assert.match(before[2], /^- P-1\.1: rejected at /);
+  const { command } = await D.call("retry_wave_verification", { run_id: run.run_id });
+  await D.runShellAsync(command);
+  await D.call("record_wave_merge", { run_id: run.run_id });
+  const [wave] = stateOf(run).waves;
+  assert.deepEqual([wave.verification_attempts[0].merge.merged, wave.merge.merged, wave.merge.already], [[lane.lane_id], [], []]);
+  assert.deepEqual(twinReportSection(stateOf(run)), before);
+
+  const changes = [(s, find) => { shareCheck(find); }, (s, find) => { shareCheck(find); confirmLater(find); }];
+  for (const change of changes) {
+    for (const retried of [[0], [1], [0, 1], [1, 1]]) {
+      const line = lineAfter((s, find) => { change(s, find); for (const i of retried) retryMerge(s.waves[i]); });
+      assert.equal(line, lineAfter(change), `retried: ${retried}`);
+    }
+  }
+});
+
+test("P-7.1 the report shows the pins of every Pins section, each id by its first declaration", () => {
+  const state = stateOf(landed);
+  const parse = (text) => parsePlan(text, process.env.PATH, landed.repo);
+  const more = "\n## Pins for edge cases\n\n- P-1.1 the first value is even\n  no twin: another case\n- P-1.3 the first value is a number\n  Wrong answer: returns a string\n";
+  const plan = parse(`${planText()}${more}\n## **Pins**\n\n- P-2.3 the second value is a number\n  no twin: nothing runs\n`);
+  assert.deepEqual(plan.pins.map(({ id }) => id), ["P-1.1", "P-1.2", "P-2.1", "P-2.2", "P-1.3", "P-2.3"]);
+  assert.deepEqual(plan.warnings.filter((line) => line.includes("duplicate pin")), ["pins: duplicate pin id P-1.1 (the first one is kept)"]);
+  assert.deepEqual(twinReportSection({ ...state, acs: plan.acs }).slice(2, -1), [
+    linesUnder(landedReport, HEADING)[0],
+    "- P-1.2: no twin: absence, nothing runs",
+    `- P-1.3: not run (${firstLane.lane_id} of T-1 did not run it on its attested head)`,
+    "- P-2.1: not run (several steps deliver AC-2)",
+    "- P-2.2: no twin: absence, nothing runs",
+    "- P-2.3: no twin: nothing runs",
+  ]);
+});
+
+test("P-7.1 a build from before the update takes a repeated pin's lines from its first declaration", async () => {
+  const repeated = `${NO_TWIN}- P-1.1 the first value is even\n  no twin: another case\n`;
+  const run = await startBuild("open-repeated", { second: repeated });
+  const state = stateOf(run);
+  delete state.twins;
+  for (const pin of state.acs.flatMap((a) => a.pins)) {
+    delete pin.wrong_answer;
+    delete pin.no_twin;
+  }
+  write(run.state_file, state);
+  const [first] = linesUnder(await closeWith(run, "aborted"), HEADING);
+  assert.equal(first, "- P-1.1: not run (this build did not ask for twins)");
 });
