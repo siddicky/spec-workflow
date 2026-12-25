@@ -3408,6 +3408,12 @@ export function registerImplTools(tools, H) {
       for (const a of s.acs ?? []) if (refs.has(a.ac) && a.check?.cmd) add(a.check.cmd);
       return cmds;
     };
+    const runningChecks = (s) => [...(s.tasks ?? []).flatMap((t) => t.local_checks ?? []), ...(s.run_checks ?? []), ...(s.merge_checks ?? [])].filter((c) => c.cmd);
+    const acsCheckedBy = (s, checks) => {
+      const cmds = new Set(checks.map((c) => c.cmd));
+      const sharingCommand = liveAcs(s).filter((a) => cmds.has(a.check?.cmd));
+      return [...checks, ...sharingCommand].map((c) => c.ac).filter(Boolean);
+    };
     const obligationAcs = (def) => {
       const acs = new Set();
       if (def.acceptance_criterion) acs.add(def.acceptance_criterion);
@@ -3466,6 +3472,9 @@ export function registerImplTools(tools, H) {
             if (matches) {
               for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
             }
+          }
+          if (multi(s) && normFile) {
+            for (const ac of acsCheckedBy(s, runningChecks(s).filter((c) => checkNamesFile(c.cmd, normFile)))) affectedAcs.add(ac);
           }
           if (!affectedAcs.size) continue;
           const holdText = `${flag.id} ${flag.file}: ${flag.kind}`;

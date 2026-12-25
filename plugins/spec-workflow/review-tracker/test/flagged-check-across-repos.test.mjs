@@ -61,7 +61,7 @@ const HELD_FORMS = [...TAGGED, ...THROUGH_WORKSPACE, ...THROUGH_PARENT];
 const tick = (text) => `\`${text}\``;
 const ownFile = (n) => `src/f${n}.mjs`;
 
-// steps[i] is step i + 1: it delivers AC-(i + 1), which has one clause E1
+// steps[i] is step i + 1: it delivers AC-(i + 1), which has one clause E1, together with step deliveredWith if that is set
 function planText(steps, repos) {
   const section = (title, lines) => [`## ${title}`, "", ...lines, ""];
   return [
@@ -79,8 +79,8 @@ function planText(steps, repos) {
     ...section("AC trace table", [
       "| AC | Delivering step | Verified by |",
       "|---|---|---|",
-      ...steps.map(({ cmd, runsIn }, i) => (cmd
-        ? `| AC-${i + 1} | ${i + 1} | [behavioral_test] [existing] ${runsIn ? `[${runsIn}] ` : ""}${tick(cmd)} |`
+      ...steps.map(({ cmd, runsIn, deliveredWith }, i) => (cmd
+        ? `| AC-${i + 1} | ${[i + 1, deliveredWith].filter(Boolean).join(", ")} | [behavioral_test] [existing] ${runsIn ? `[${runsIn}] ` : ""}${tick(cmd)} |`
         : `| AC-${i + 1} | ${i + 1} | [static_assertion] [new] ${tick(`test -f ${ownFile(i + 1)}`)} |`)),
     ]),
     ...section("Pins", steps.map((_, i) => `- P-${i + 1}.1 [AC-${i + 1}.E1] step ${i + 1} holds`)),
@@ -118,7 +118,7 @@ const newDir = () => {
 };
 
 async function createBuild(dir, place, steps, repos) {
-  const claims = steps.flatMap(({ repo, runsIn = repo }, i) => claimsOfStep(i + 1).slice(0, runsIn === repo ? 2 : 3));
+  const claims = steps.flatMap(({ repo, runsIn = repo, deliveredWith }, i) => claimsOfStep(i + 1).slice(0, runsIn === repo && !deliveredWith ? 2 : 3));
   const runtime = runtimeFor(claims);
   for (const check of Object.values(runtime.checks)) check.service = repos ? `web-${repos[0]}` : "web";
   const plan = path.join(dir, "build.plan.md");
@@ -170,6 +170,77 @@ for (const form of HELD_FORMS) {
   });
 }
 
+const RUNS_WEB_FILE = `node "$SPEC_RALPH_WS/web/${FLAGGED}"`;
+
+async function resolveTasks(run, resolutions) {
+  for (const [task, resolution, byTask] of resolutions) {
+    await D.call("resolve_task", {
+      run_id: run.run_id,
+      task_id: task,
+      resolution,
+      ...(byTask ? { by_task: byTask } : {}),
+      reason: "the operator closed it",
+    });
+  }
+}
+
+async function obligationsAfter(steps, resolutions) {
+  const { run } = await flaggedWorkspaceBuild([{ repo: "web", files: [FLAGGED] }, ...steps]);
+  await resolveTasks(run, resolutions);
+  const obligations = await obligationsOf(run);
+  assertHeld(obligations["AC-1.E1"], "the flag is open");
+  return obligations;
+}
+
+const HANDED_ON = [
+  { how: "resolved on_base", resolutions: [["T-2", "on_base"]] },
+  { how: "superseded by another api task", resolutions: [["T-2", "superseded_by", "T-3"]] },
+  { how: "handed on twice, to a task", resolutions: [["T-2", "superseded_by", "T-3"], ["T-3", "superseded_by", "T-4"]] },
+  { how: "handed on twice, to the run", resolutions: [["T-2", "superseded_by", "T-3"], ["T-3", "on_base"]] },
+];
+
+for (const { how, resolutions } of HANDED_ON) {
+  test(`P-6.1 a flag in web still holds the AC of an api task that was ${how}`, async () => {
+    const obligations = await obligationsAfter([{ repo: "api", cmd: RUNS_WEB_FILE }, { repo: "api" }, { repo: "api" }], resolutions);
+    assertHeld(obligations["AC-2.E1"], how);
+  });
+}
+
+test("P-6.1 two ACs with the same command are both held when one task takes over the other's check", async () => {
+  const obligations = await obligationsAfter(
+    [{ repo: "api", cmd: RUNS_WEB_FILE }, { repo: "api", cmd: RUNS_WEB_FILE }],
+    [["T-2", "superseded_by", "T-3"]],
+  );
+  assertHeld(obligations["AC-2.E1"], "the AC handed over");
+  assertHeld(obligations["AC-3.E1"], "the AC of the receiving task");
+});
+
+test("P-6.1 an AC checked at the merge is held after both tasks that deliver it are resolved on_base", async () => {
+  const obligations = await obligationsAfter(
+    [{ repo: "api", cmd: RUNS_WEB_FILE, deliveredWith: 3 }, { repo: "api" }],
+    [["T-2", "on_base"], ["T-3", "on_base"]],
+  );
+  assertHeld(obligations["AC-2.E1"], "the merge check");
+  assert.notEqual(obligations["AC-3.E1"].status, "blocked");
+});
+
+test("P-6.1 the check of a waived task holds nothing, also when another AC has the same command", async () => {
+  const obligations = await obligationsAfter(
+    [{ repo: "api", cmd: RUNS_WEB_FILE }, { repo: "api", cmd: RUNS_WEB_FILE }],
+    [["T-2", "waived"]],
+  );
+  assert.notEqual(obligations["AC-2.E1"].status, "blocked");
+  assertHeld(obligations["AC-3.E1"], "the AC whose check still runs");
+});
+
+test("P-6.5 a check handed over that runs only api's own copy is not held", async () => {
+  const obligations = await obligationsAfter(
+    [{ repo: "api", cmd: `node ${FLAGGED}` }, { repo: "api", cmd: `node "$SPEC_RALPH_WS/api/${FLAGGED}"` }, { repo: "api" }],
+    [["T-2", "on_base"], ["T-3", "superseded_by", "T-4"]],
+  );
+  for (const id of ["AC-2.E1", "AC-3.E1", "AC-4.E1"]) assert.notEqual(obligations[id].status, "blocked", id);
+});
+
 async function acceptFlaggedTask(run, flaggedLane) {
   const attest = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: flaggedLane });
   write(attest.output_file, "FLAG J-1: PROBLEM — an assertion was dropped\nATTEST T-1: PARTIAL — restore the assertion\n");
@@ -204,6 +275,19 @@ for (const form of HELD_FORMS) {
     assert.match(outstanding, /^contract obligations outstanding: .*AC-2\.E1 \(blocked\)/, message);
   });
 }
+
+test("P-6.4 complete is refused over the flag after the api task was resolved on_base", async () => {
+  const { run, flaggedLane } = await flaggedWorkspaceBuild([
+    { repo: "web", files: [FLAGGED] },
+    { repo: "api", dependsOn: 1, cmd: RUNS_WEB_FILE },
+  ]);
+  await acceptFlaggedTask(run, flaggedLane);
+  await resolveTasks(run, [["T-2", "on_base"]]);
+  await mergeWave(run);
+  const message = await refused(D.call("close_impl_run", { run_id: run.run_id, outcome: "complete" }));
+  const outstanding = message.slice(message.indexOf("contract obligations outstanding:"));
+  assert.match(outstanding, /^contract obligations outstanding: .*AC-2\.E1 \(blocked\)/, message);
+});
 
 test("P-6.5 a flag in web does not hold api checks that run api's own file with the same path", async () => {
   const commands = [
@@ -354,6 +438,16 @@ test("P-6.8 a single-repo build holds the checks it held before", async () => {
   const obligations = await obligationsOf(run);
   assertHeld(obligations["AC-2.E1"], "cd ../x && node t.test.mjs");
   assert.notEqual(obligations["AC-3.E1"].status, "blocked");
+});
+
+test("P-6.8 a single-repo build does not hold the AC of a task resolved on_base, as before", async () => {
+  const dir = newDir();
+  const repo = makeRepo(dir, "repo", { stateDir: env.stateDir, files: REPO_FILES });
+  const run = await createBuild(dir, { repo }, [{ files: [FLAGGED] }, { cmd: `node ${FLAGGED}` }]);
+  await weakenFlaggedTest(dir, run);
+  assertHeld((await obligationsOf(run))["AC-2.E1"], "before it is resolved");
+  await resolveTasks(run, [["T-2", "on_base"]]);
+  assert.notEqual((await obligationsOf(run))["AC-2.E1"].status, "blocked");
 });
 
 test("P-6.8 the matcher without a workspace keeps its results", () => {
