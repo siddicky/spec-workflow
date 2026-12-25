@@ -24,6 +24,12 @@ const CITED_EDIT = NOTED.replace(CITED, "GET / answers with nothing.");
 const L = lineOf(NOTED, CITED);
 const M = lineOf(NOTED, SECOND);
 
+const UNPINNED = reviewPlan({ extra: "" });
+const PINNED_EDIT = reviewPlan({ body: "GET / answers without a body." });
+const UNKNOWN_RECEIPT = `E-${"0".repeat(32)}`;
+const staleAnswer = (id, from, to) =>
+  `${id}: this answer was written about plan revision ${short(from)}, and the gated revision is now ${short(to)}: assign a new attest task`;
+
 const heldOn = (gate, id) => gate.unresolved_must_fix.some((entry) => entry.startsWith(`${id}(`));
 const runtimeClaim = (gate, id) => gate.runtime_claims.find((item) => item.claim === id);
 const gateOf = (run_id) => R.call("gate_status", { run_id });
@@ -155,6 +161,67 @@ for (const [change, planName, text, cite] of [
   });
 }
 
+async function assertAllRejected(run_id, task, verdicts, from, to) {
+  const { applied, rejected } = await R.recordAttest(run_id, task, verdicts);
+  assert.deepEqual([applied, rejected], [[], verdicts.map(([id]) => staleAnswer(id, from, to))]);
+  for (const [id] of verdicts) await assertNoVerdict(run_id, id);
+}
+
+async function bindToPin(run_id, ids) {
+  for (const id of ids) await R.adoptOnPin(run_id, id, { force: true });
+}
+
+for (const [name, planName, cite] of [
+  ["in place", PLAN_NAME, () => "plan:3"],
+  ["at another path", "renamed.plan.md", (plan) => `${plan}:3`],
+]) {
+  test(`P-1.2 record_result rejects the old answer when the new revision, ${name}, binds the finding to a pin`, async () => {
+    const { run_id, plan } = await R.startReview(`p12-bound-${planName.split(".")[0]}`, { text: UNPINNED });
+    const ids = await R.receiptFindings(run_id, 3);
+    const task = await R.assignAttest(run_id, ids);
+    await R.recordRevision(run_id, path.join(path.dirname(plan), planName), PINNED_EDIT);
+    await bindToPin(run_id, ids);
+    const evidence = `${cite(plan)} specifies a response body`;
+    await assertAllRejected(run_id, task, STANCES.map((stance, i) => [ids[i], stance, evidence]), UNPINNED, PINNED_EDIT);
+  });
+}
+
+test("P-1.2 record_result names both revisions when the plan moved and the old answer also cites a receipt", async () => {
+  const { run_id, plan } = await R.startReview("p12-moved-receipt");
+  const ids = await R.receiptFindings(run_id, 3);
+  const task = await R.assignAttest(run_id, ids);
+  await R.recordRevision(run_id, path.join(path.dirname(plan), "renamed.plan.md"), PINNED_EDIT);
+  const evidence = `${plan}:3 specifies a response body (see also ${UNKNOWN_RECEIPT})`;
+  await assertAllRejected(run_id, task, STANCES.map((stance, i) => [ids[i], stance, evidence]), PLAN, PINNED_EDIT);
+});
+
+test("P-1.2 record_result rejects the old answer when the new revision drops the pin of the finding", async () => {
+  const { run_id, plan } = await R.startReview("p12-unbound");
+  const ids = await R.pinnedFindings(run_id, 3);
+  const task = await R.assignAttest(run_id, ids);
+  await R.recordRevision(run_id, plan, UNPINNED);
+  await assertAllRejected(run_id, task, STANCES.map((stance, i) => [ids[i], stance, "plan:3 is what it says"]), PLAN, UNPINNED);
+});
+
+test("P-1.2 record_result names both revisions when the plan file holds yet another edit", async () => {
+  const { run_id, plan } = await R.startReview("p12-edited-again");
+  const ids = await R.receiptFindings(run_id, 3);
+  const task = await R.assignAttest(run_id, ids);
+  await R.recordRevision(run_id, plan, PINNED_EDIT);
+  write(plan, UNPINNED);
+  await assertAllRejected(run_id, task, STANCES.map((stance, i) => [ids[i], stance, "plan:3 is what it says"]), PLAN, PINNED_EDIT);
+});
+
+test("P-1.2 an answer that cites the old path of the same plan text is applied after a move", async () => {
+  const { run_id, plan } = await R.startReview("p12-same-text");
+  const ids = await R.receiptFindings(run_id, 3);
+  const task = await R.assignAttest(run_id, ids);
+  await R.recordRevision(run_id, path.join(path.dirname(plan), "renamed.plan.md"), PLAN);
+  const { applied, rejected } = await R.recordAttest(run_id, task, STANCES.map((stance, i) => [ids[i], stance, `${plan}:3 is what it says`]));
+  assert.deepEqual([applied, rejected], [STANCES.map((stance, i) => `${ids[i]}:${stance}`), []]);
+  for (const id of ids) assert.deepEqual((await R.attestationsOf(run_id, id)).map((a) => a.plan_citation), [true]);
+});
+
 test("P-1.2 the answer to a task from before the update, which names no revision, is recorded", async () => {
   const { run_id } = await R.startReview("p12-legacy");
   const [id] = await R.receiptFindings(run_id, 1);
@@ -239,6 +306,20 @@ test("P-1.6 a receipt still settles a verdict, and is not stored as a plan citat
   assert.deepEqual(runtimeClaim(await gateOf(run_id), fixed), { claim: fixed, status: "verified", evidence_id: replay });
 });
 
+test("P-1.6 an answer that rests on a receipt alone keeps the receipt rules after a new plan revision", async () => {
+  const { run_id, plan } = await R.startReview("p16-revised");
+  const [known, unknown] = await R.receiptFindings(run_id, 2);
+  const task = await R.assignAttest(run_id, [known, unknown]);
+  await R.recordRevision(run_id, plan, PINNED_EDIT);
+  const verified = await R.claimCheck(run_id, known);
+  const { applied, rejected } = await R.recordAttest(run_id, task, [
+    [known, "PARTIAL", `${verified} still prints no body`],
+    [unknown, "PARTIAL", `${UNKNOWN_RECEIPT} still prints no body`],
+  ]);
+  assert.deepEqual([applied, rejected.length], [[`${known}:PARTIAL`], 1]);
+  assert.ok(rejected[0].includes(`${UNKNOWN_RECEIPT} is not a receipt of this run`), rejected[0]);
+});
+
 test("P-1.7 the lane that authored the landed proposal cannot judge it by plan line", async () => {
   const { run_id } = await R.startReview("p17");
   const [id] = await R.receiptFindings(run_id, 1);
@@ -310,6 +391,22 @@ test("P-1.10 a finding bound to a live pin keeps its own rules through both tool
     for (const [i, stance] of STANCES.entries())
       assert.deepEqual((await R.attestationsOf(run_id, ids[i])).map((a) => [a.stance, "plan_citation" in a]), [[stance, false]]);
   }
+});
+
+test("P-1.10 a finding that stays bound to a live pin keeps its own rules over a new plan revision", async () => {
+  const { run_id, plan } = await R.startReview("p110-revised");
+  const evidence = { FIXED: "P-1.1 names the response", PARTIAL: "plan:3 names half of it", "NOT-FIXED": "plan:3 names no body" };
+  const recorded = await R.pinnedFindings(run_id, 3);
+  const byHand = await R.pinnedFindings(run_id, 3);
+  const task = await R.assignAttest(run_id, recorded);
+  await R.assignAttest(run_id, byHand);
+  await R.recordRevision(run_id, plan, PINNED_EDIT);
+  const { applied, rejected } = await R.recordAttest(run_id, task, STANCES.map((stance, i) => [recorded[i], stance, evidence[stance]]));
+  assert.deepEqual([applied, rejected], [STANCES.map((stance, i) => `${recorded[i]}:${stance}`), []]);
+  for (const [i, stance] of STANCES.entries()) await R.attest(run_id, byHand[i], stance, evidence[stance]);
+  for (const ids of [recorded, byHand])
+    for (const [i, stance] of STANCES.entries())
+      assert.deepEqual((await R.attestationsOf(run_id, ids[i])).map((a) => [a.stance, "plan_citation" in a]), [[stance, false]]);
 });
 
 for (const [name, change, evidence, text] of [
@@ -443,5 +540,37 @@ for (const stance of STANCES) {
     await R.assignAttest(run_id, [id]);
     await R.attest(run_id, id, stance, evidence, { snapshot: sha256(planB) });
     assert.deepEqual((await R.attestationsOf(run_id, id)).map((a) => [a.stance, a.plan_citation]), [[stance, true]]);
+  });
+
+  test(`P-1.13 attest refuses the old ${stance} by plan line after the new revision binds the finding to a pin`, async () => {
+    const { run_id, plan } = await R.startReview(`p113-bound-${stance.toLowerCase()}`, { text: UNPINNED });
+    const [id] = await R.receiptFindings(run_id, 1);
+    const evidence = "plan:3 specifies a response body";
+    const task = await R.assignAttest(run_id, [id]);
+    await R.recordRevision(run_id, plan, PINNED_EDIT);
+    await bindToPin(run_id, [id]);
+    const assertRefused = async () => {
+      for (const snapshot of [undefined, sha256(UNPINNED), sha256(PINNED_EDIT)]) {
+        assert.equal(await refused(R.attest(run_id, id, stance, evidence, { snapshot })), staleAnswer(id, UNPINNED, PINNED_EDIT));
+        await assertNoVerdict(run_id, id);
+      }
+    };
+    await assertRefused();
+    await assertAllRejected(run_id, task, [[id, stance, evidence]], UNPINNED, PINNED_EDIT);
+    await assertRefused();
+
+    await R.assignAttest(run_id, [id]);
+    await R.attest(run_id, id, stance, evidence);
+    assert.deepEqual((await R.attestationsOf(run_id, id)).map((a) => [a.stance, "plan_citation" in a]), [[stance, false]]);
+  });
+
+  test(`P-1.13 attest refuses the old ${stance} that cites the path the plan had when its task was assigned`, async () => {
+    const { run_id, plan } = await R.startReview(`p113-moved-${stance.toLowerCase()}`);
+    const [id] = await R.receiptFindings(run_id, 1);
+    await R.assignAttest(run_id, [id]);
+    await R.recordRevision(run_id, path.join(path.dirname(plan), "renamed.plan.md"), PINNED_EDIT);
+    const evidence = `${plan}:3 specifies a response body (see also ${UNKNOWN_RECEIPT})`;
+    assert.equal(await refused(R.attest(run_id, id, stance, evidence, { snapshot: sha256(PINNED_EDIT) })), staleAnswer(id, PLAN, PINNED_EDIT));
+    await assertNoVerdict(run_id, id);
   });
 }

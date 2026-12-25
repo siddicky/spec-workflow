@@ -1362,10 +1362,13 @@ function readPlanFile(state) {
   return null;
 }
 
-function gatedPlan(state, file = readPlanFile(state)) {
-  if (!file || file.sha256 !== gatedSnapshot(state)) return null;
-  try { return { text: file.text, pins: new Set(planRuntimePins(file.text).map((pin) => pin.id)) }; } catch {}
+function parsePlan(text) {
+  try { return { text, pins: new Set(planRuntimePins(text).map((pin) => pin.id)) }; } catch {}
   return null;
+}
+
+function gatedPlan(state, file = readPlanFile(state)) {
+  return file && file.sha256 === gatedSnapshot(state) ? parsePlan(file.text) : null;
 }
 
 const isDeployedPlanReview = (state) => Boolean(state.runtime) && !state.gate_for && (state.skeleton_stage ?? "ralplan") === "ralplan";
@@ -1400,9 +1403,12 @@ function planLines(text) {
 }
 
 // The line ranges of each plan citation in the evidence: "plan:3,7-9" is one citation, [[3, 3], [7, 9]].
-function planCitations(evidence, planPath) {
-  const folders = planPath.split("/");
-  const names = ["plan", planPath, ...folders.slice(1).map((_, i) => folders.slice(i + 1).join("/"))]
+function planCitations(evidence, planPaths) {
+  const pathAndSuffixes = (planPath) => {
+    const folders = planPath.split("/");
+    return [planPath, ...folders.slice(1).map((_, i) => folders.slice(i + 1).join("/"))];
+  };
+  const names = [...new Set(["plan", ...planPaths.flatMap(pathAndSuffixes)])]
     .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const range = "\\d+(?:[-\u2013]\\d+)?";
   const citations = new RegExp(`(?<![\\p{L}\\p{N}._/-])(?:${names.join("|")}):(${range}(?:[ \\t]*,[ \\t]*${range})*)`, "gu");
@@ -1412,13 +1418,13 @@ function planCitations(evidence, planPath) {
   }));
 }
 
-function citedPlanLines(evidence, planPath, planText) {
+function citedPlanLines(evidence, planPaths, planText) {
   const lines = planLines(planText);
-  return planCitations(evidence, planPath).flat().flatMap(([a, b]) => lines.slice(Math.max(Math.min(a, b), 1) - 1, Math.max(a, b)));
+  return planCitations(evidence, planPaths).flat().flatMap(([a, b]) => lines.slice(Math.max(Math.min(a, b), 1) - 1, Math.max(a, b)));
 }
 
-function citesPlanLine(evidence, planPath, planText) {
-  return citedPlanLines(evidence, planPath, planText).length > 0;
+function citesPlanLine(evidence, planPaths, lineCount) {
+  return planCitations(evidence, planPaths).flat().some(([a, b]) => Math.max(a, b) >= 1 && Math.min(a, b) <= lineCount);
 }
 
 function countPlanLines(text) {
@@ -1427,8 +1433,8 @@ function countPlanLines(text) {
   return counts;
 }
 
-function citedLineCounts(evidence, planPath, planText) {
-  const cited = new Set(citedPlanLines(evidence, planPath, planText).map((l) => l.trimEnd()));
+function citedLineCounts(evidence, planPaths, planText) {
+  const cited = new Set(citedPlanLines(evidence, planPaths, planText).map((l) => l.trimEnd()));
   const counts = countPlanLines(planText);
   return [...cited].filter(Boolean).map((text) => ({ text, count: counts.get(text) }));
 }
@@ -2791,6 +2797,16 @@ function renderAuxPrompt(state, kind, findings, planFile) {
   return out.join("\n\n") + "\n";
 }
 
+function assignedPlanFacts(state, planFile, findings) {
+  const pins = parsePlan(planFile.text)?.pins ?? new Set();
+  return {
+    snapshot: planFile.sha256,
+    plan_path: state.artifact_path,
+    plan_line_count: planLines(planFile.text).length,
+    pinned_finding_ids: findings.filter((f) => pins.has(f.runtime_obligation)).map((f) => f.id),
+  };
+}
+
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
     throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
@@ -2840,7 +2856,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     output_file: outputFile,
     err_file: errFile,
     cycle: state.cycle,
-    ...(planFile && isDeployedPlanReview(state) ? { snapshot: planFile.sha256 } : {}),
+    ...(planFile && isDeployedPlanReview(state) ? assignedPlanFacts(state, planFile, findings) : {}),
     assigned_at: nowIso(),
     assigned_at_ms: Date.now(),
     ...(ran ? { ran } : {}),
@@ -3065,10 +3081,9 @@ function latestAttestTask(state, laneName, findingId) {
     .at(-1);
 }
 
-function requireAnswerOnGatedPlan(state, f, task) {
-  const gated = gatedSnapshot(state);
-  if (task?.snapshot && task.snapshot !== gated)
-    throw new ToolError(`${f.id}: this answer was written about plan revision ${task.snapshot.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
+function assignedOnLivePin(state, f, task) {
+  const ids = task.finding_ids.filter((id) => G.liveRoot(state.findings, id)?.id === f.id);
+  return ids.length > 0 && ids.every((id) => task.pinned_finding_ids?.includes(id));
 }
 
 function requireReceiptEvidence(state, f, att) {
@@ -3120,20 +3135,26 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
   // receipt id must still validate: a wrong or stale E- id is an error, not a downgrade.
   const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
     Orb.runtimeAssertion(att.evidence) === undefined;
+  const task = isFix && isDeployedPlanReview(state) ? recordedTask ?? latestAttestTask(state, laneName, f.id) : undefined;
+  const assignedPath = task?.snapshot ? task.plan_path : undefined;
+  const planPaths = assignedPath && !pinned ? [state.artifact_path, assignedPath] : [state.artifact_path];
   const lineCount = plan ? planLines(plan.text).length : 0;
-  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, state.artifact_path, plan.text);
+  const citesLine = Boolean(plan) && citesPlanLine(att.evidence, planPaths, lineCount);
+  const citesAssignedLine = Boolean(assignedPath) && citesPlanLine(att.evidence, [assignedPath], task.plan_line_count);
   const citesReceipt = /\bE-[0-9a-f]{4,32}\b/.test(att.evidence ?? "");
   const planCitation = takesPlanLine && citesLine;
+  const restsOnPlan = citesLine || citesAssignedLine || Boolean(recordedTask && !citesReceipt);
+  const gated = gatedSnapshot(state);
+  const keepsLivePin = Boolean(task) && (plan ? pinned : Boolean(f.runtime_obligation)) && assignedOnLivePin(state, f, task);
+  const assignedOnOtherRevision = Boolean(task?.snapshot) && task.snapshot !== gated && !keepsLivePin;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
-    if (takesPlanLine && recordedTask && (!citesReceipt || planCitations(att.evidence, state.artifact_path).length)) requireAnswerOnGatedPlan(state, f, recordedTask);
+    if (takesPlanLine && !recordedTask && restsOnPlan && att.snapshot === undefined)
+      throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
+    if (assignedOnOtherRevision && restsOnPlan)
+      throw new ToolError(`${f.id}: this answer was written about plan revision ${task.snapshot.slice(0, 12)}, and the gated revision is now ${gated.slice(0, 12)}: assign a new attest task`);
     if (takesPlanLine && !citesLine && !citesReceipt)
       throw new ToolError(`${f.id}: ${att.stance} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
-    if (planCitation && !recordedTask) {
-      if (att.snapshot === undefined)
-        throw new ToolError(`${f.id}: say which plan this verdict is about: pass snapshot = the sha256 of the plan file the lane read`);
-      requireAnswerOnGatedPlan(state, f, latestAttestTask(state, laneName, f.id));
-    }
-    if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
+    if (att.snapshot !== undefined && att.snapshot !== gated) throw new ToolError("attestation snapshot is stale");
     if (rejectsPinnedFix && !citesLine)
       throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
     if (!pinned && !planCitation && !readGrade) {
@@ -3156,7 +3177,7 @@ function applyAttestation(state, laneName, att, source, force, recordedTask) {
     evidence: att.evidence ?? null,
     ...(readGrade ? { grade: "read" } : {}),
     ...(planCitation ? { plan_citation: true } : {}),
-    ...(planCitation && att.stance === "FIXED" ? { plan_lines: citedLineCounts(att.evidence, state.artifact_path, plan.text) } : {}),
+    ...(planCitation && att.stance === "FIXED" ? { plan_lines: citedLineCounts(att.evidence, planPaths, plan.text) } : {}),
     snapshot: att.snapshot ?? gatedSnapshot(state),
     cycle: state.cycle,
     ts: nowIso(),
