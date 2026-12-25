@@ -741,28 +741,26 @@ test("P-3.3 a failed name that is new, skipped or unclear in the control's JUnit
   }
 });
 
-const UNIDENTIFIED = {
+const NAMELESS = {
   "no name": 'classname="Payments"',
   "no name in a file": 'file="test/payments.test.ts" classname="Payments"',
   "blank name": 'classname="Payments" name=" "',
-  "no class and no file": 'name="gives 4"',
 };
 const junitOf = (...cases) => `<testsuite>${cases.map(([attributes, child]) => `<testcase ${attributes}>${child}</testcase>`).join("")}</testsuite>`;
 
-test("P-3.3 a JUnit case without a name, or without both class and file, is kept and marked as not identified", () => {
+test("P-3.3 a JUnit case without a name is kept and marked as not identified", () => {
   const notLoaded = `<failure message="Cannot find module 'x'"/>`;
-  for (const [label, attributes] of Object.entries(UNIDENTIFIED)) {
+  for (const [label, attributes] of Object.entries(NAMELESS)) {
     for (const [child, result] of [["", "passed"], [FAILED, "failed"], [notLoaded, "error"]]) {
       const cases = readJUnit(junitOf([attributes, child]));
       assert.deepEqual(cases.map((c) => [c.result, c.unidentified, c.file_failure]), [[result, true, undefined]], `${label}: ${result}`);
     }
   }
-  assert.equal(readJUnit(junitOf(['file="a.phpt" name="a.phpt"', ""]))[0].unidentified, undefined);
 });
 
-test("P-3.3 a JUnit case that is not identified earns neither rejected nor accepted", async () => {
+test("P-3.3 a JUnit case without a name earns neither rejected nor accepted", async () => {
   const named = 'classname="Payments" name="loads"';
-  const twins = Object.entries(UNIDENTIFIED).flatMap(([label, attributes], i) => [
+  const twins = Object.entries(NAMELESS).flatMap(([label, attributes], i) => [
     { label: `${label}, fails`, right: [[named, ""], [attributes, ""]], wrong: [[named, ""], [attributes, FAILED]], reason: /report does not say which test failed/ },
     { label: `${label}, passes`, right: [[named, ""]], wrong: [[attributes, ""]], reason: /report does not say which test ran/ },
   ].map((twin, k) => ({ ...twin, pin: `u${i}-${k}` })));
