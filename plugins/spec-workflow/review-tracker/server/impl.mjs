@@ -495,13 +495,14 @@ export function autoPlanReading(text, planHit) {
   return clean ? { planHit, planRated: rated, unclear: null } : { planHit, planRated: null, unclear: "the attestation's PLAN, FLAG or ATTEST lines cannot be read cleanly" };
 }
 
-export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, unclear = null }) {
+export function unsafeHold({ plan, problems = [], unanswered = [], contradiction = null, unclear = null, twins = [] }) {
   return [
     ...(unclear ? [unclear] : []),
     ...(plan?.verdict === "MISSING" ? ["no PLAN line"] : []),
     ...(plan?.verdict === "DEVIATES" && !plan.severity ? ["no FAILS-CLOSED rating"] : []),
     ...problems.map((f) => `FLAG ${f.id} answered PROBLEM`),
     ...unanswered.map((id) => `FLAG ${id} unanswered`),
+    ...twins.map(TW.twinDoubt),
     ...(contradiction ? [`verdict contradicted: ${String(contradiction).slice(0, 200)}`] : []),
   ];
 }
@@ -1908,6 +1909,28 @@ function scanRepros(text) {
   }
   end();
   return { blocks, notes, fenced };
+}
+// The lines an attester wrote itself: outside every code block, blockquote and HTML block (markdownOf), and outside a REPRO
+// block up to the end of its code. A fence that its list item ends before it is closed is not the end of that code. Pure.
+function attesterOwnLines(text) {
+  const lines = String(text ?? "").split(/\r\n|\r|\n/);
+  const { tokens, visible } = markdownOf(lines);
+  const quoted = new Set();
+  const codeEnds = new Set();
+  for (const { type, map, markup } of tokens) {
+    if (type === "blockquote_open") for (let i = map[0]; i < map[1]; i++) quoted.add(i);
+    if (type === "fence" && map[1] - map[0] > 1 && lines[map[1] - 1].trimEnd().endsWith(markup)) codeEnds.add(map[1] - 1);
+  }
+  const own = [];
+  let inRepro = false;
+  for (const [i, l] of lines.entries()) {
+    if (codeEnds.has(i)) inRepro = false;
+    if (!visible[i] || quoted.has(i)) continue;
+    if (REPRO_BOUNDARY_REPRO_RE.test(l)) inRepro = !REPRO_NONE_RE.test(l);
+    else if (REPRO_BOUNDARY_STOP_RE.test(l)) inRepro = false;
+    else if (!inRepro) own.push(l);
+  }
+  return own;
 }
 export function parseRepros(text) {
   const { blocks, notes } = scanRepros(text);
@@ -6993,6 +7016,7 @@ export function registerImplTools(tools, H) {
   };
 
   const twinsDir = (s, lane) => od(s, "lanes", lane.id, "twins");
+  const twinsUnconfirmed = (s, lane, task, answers = []) => TW.unconfirmedTwins({ lane, owed: TW.owedTwins(s, task), head: lane.last_head_sha, answers });
 
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
@@ -7029,7 +7053,7 @@ export function registerImplTools(tools, H) {
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
     }
-    out.push(...TW.wrongAnswersSection({ owed: TW.owedTwins(s, task), dir: twinsDir(s, lane), lane, testGlobs: laneTestPaths(s, lane) }));
+    out.push(...TW.wrongAnswersSection({ owed: TW.owedTwins(s, task), dir: twinsDir(s, lane), lane, lanes: s.lanes.filter((l) => l.task_id === task.id), testGlobs: laneTestPaths(s, lane) }));
     // property pins this task answers for: the rule's files are the plan's, not the lane's
     const props = taskPropertyAcs(s, task);
     if (props.length) {
@@ -8777,7 +8801,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_attest = {
     description:
-      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <effective base>..<head> (wave base, or merge-base(wave base, head) when a returned task continued from an earlier wave's branch). Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag.",
+      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <effective base>..<head> (wave base, or merge-base(wave base, head) when a returned task continued from an earlier wave's branch). Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). For each must-fail twin run on this head it shows the plan's wrong answer, the edits, the failing tests and the logs, and asks for a line `TWIN <pin>: OK|WRONG — reason`. Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -8834,6 +8858,11 @@ export function registerImplTools(tools, H) {
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const planAdherence = s.plan_adherence === true;
       const planReattest = planAdherence && prev?.missing_plan_line === true && prev.snapshot === lane.last_head_sha;
+      const twinReattest = prev?.unanswered_twins && prev.snapshot === lane.last_head_sha ? prev.unanswered_twins : null;
+      const judgedTwins = s.twins === true ? twinsOnHead(lane) : [];
+      const twinsNotRun = TW.owedTwins(s, task).filter(({ pin }) => !judgedTwins.some((twin) => twin.pin === pin));
+      const twinsAsked = judgedTwins.length + twinsNotRun.length;
+      const twinsRead = TW.readJudgedTwins({ judged: judgedTwins, dir: twinsDir(s, lane) });
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
@@ -8888,7 +8917,7 @@ export function registerImplTools(tools, H) {
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
         ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
-        ...TW.mustFailTwinsSection({ run: s, judged: lane.history.findLast((row) => row.head_sha === lane.last_head_sha)?.twins }),
+        ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
@@ -8932,9 +8961,9 @@ export function registerImplTools(tools, H) {
         ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         reproOn(s)
-          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
-          : flags.length || planAdherence
-            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
+          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${twinsAsked ? `the ${twinsAsked} TWIN line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
+          : flags.length || twinsAsked || planAdherence
+            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", twinsAsked ? `the ${twinsAsked} TWIN line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
             : "Finish with exactly one line, nothing after it:",
         `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <concise summary covering every blocking defect and concrete evidence: commands run, files, lines>`,
         "",
@@ -9012,8 +9041,12 @@ export function registerImplTools(tools, H) {
         execution: launchConfiguration({ vendor: H.laneBase(attester), model, effort }),
         flags,
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
-        flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest ? prev.flag_misses ?? 0 : 0,
-        ...(planAdherence ? { plan_misses: planReattest ? prev.plan_misses ?? 1 : 0 } : {}),
+        flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest || twinReattest ? prev.flag_misses ?? 0 : 0,
+        ...(planAdherence ? { plan_misses: planReattest ? prev.plan_misses ?? 1 : twinReattest ? prev.plan_misses ?? 0 : 0 } : {}),
+        ...(twinsAsked ? {
+          twins: twinsRead.map(({ pin, file_sha256 }) => ({ pin, file_sha256 })),
+          twin_misses: reattest || planReattest || twinReattest ? prev.twin_misses ?? 0 : 0,
+        } : {}),
       };
       H.pushEvent(s, `lane ${lane.id} attest assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
       H.saveRun(s);
@@ -9032,7 +9065,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -9040,6 +9073,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
       if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
+      if (lane.attest.unanswered_twins) throw new ToolError(`lane ${lane.id}: the last attestation left twin(s) ${lane.attest.unanswered_twins.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
       if (lane.attest.missing_plan_line) throw new ToolError(`lane ${lane.id}: the last attestation gave no PLAN line and was not recorded — assign_lane_attest again, then record that one`);
       if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) throw new ToolError(`attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
       if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
@@ -9072,6 +9106,9 @@ export function registerImplTools(tools, H) {
       }
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
+      const twinAnswers = TW.readTwinAnswers({ lines: attesterOwnLines(text), owed: TW.owedTwins(s, task), shown: lane.attest.twins });
+      const unconfirmed = twinsUnconfirmed(s, lane, task, twinAnswers);
+      const unansweredTwins = unconfirmed.filter((twin) => !twin.answer).map((twin) => twin.pin);
       const planAdherence = s.plan_adherence === true;
       let planHit = null;
       if (planAdherence) {
@@ -9086,7 +9123,8 @@ export function registerImplTools(tools, H) {
       if (planAdherence && holdPolicyOf(s) === "auto_policy") ({ planHit, planRated, unclear } = autoPlanReading(text, planHit));
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
-      if (flagReattest || planReattest) {
+      const twinReattest = unansweredTwins.length > 0 && !(lane.attest.twin_misses >= 1);
+      if (flagReattest || planReattest || twinReattest) {
         if (flagReattest) {
           lane.attest.flag_misses = 1;
           lane.attest.needs_reattest = unanswered;
@@ -9095,21 +9133,26 @@ export function registerImplTools(tools, H) {
           lane.attest.plan_misses = 1;
           lane.attest.missing_plan_line = true;
         }
-        const missing = [...(flagReattest ? [`flag(s) ${unanswered.join(", ")} unanswered`] : []), ...(planReattest ? ["no PLAN line"] : [])].join("; ");
+        if (twinReattest) {
+          lane.attest.twin_misses = 1;
+          lane.attest.unanswered_twins = unansweredTwins;
+        }
+        const missing = [...(flagReattest ? [`flag(s) ${unanswered.join(", ")} unanswered`] : []), ...(planReattest ? ["no PLAN line"] : []), ...(twinReattest ? [`twin(s) ${unansweredTwins.join(", ")} unanswered`] : [])].join("; ");
         // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
         // record, so a fixed-settings PARTIAL/NOT-FIXED holds the re-attestation too (step 5's lock, P-7.7)
         const attestTs = H.nowIso();
         (task.attest_runs ??= []).push({ ts: attestTs, verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
-        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, ...(flagReattest ? { unanswered_flags: unanswered } : {}), ...(planReattest ? { missing_plan_line: true } : {}), ...(finishedAt ? { finished_at: finishedAt } : {}) });
+        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, ...(flagReattest ? { unanswered_flags: unanswered } : {}), ...(planReattest ? { missing_plan_line: true } : {}), ...(twinAnswers.length ? { twin_answers: twinAnswers } : {}), ...(twinReattest ? { unanswered_twins: unansweredTwins } : {}), ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: ${missing} — re-attest`);
         H.saveRun(s);
-        const asks = [...(flagReattest ? [`answer ${unanswered.join(", ")} with FLAG lines`] : []), ...(planReattest ? ["give a PLAN line"] : [])].join(" and ");
+        const asks = [...(flagReattest ? [`answer ${unanswered.join(", ")} with FLAG lines`] : []), ...(planReattest ? ["give a PLAN line"] : []), ...(twinReattest ? [`answer ${unansweredTwins.join(", ")} with TWIN lines`] : [])].join(" and ");
         return {
           lane_id: lane.id,
           task_id: task.id,
           needs_reattest: true,
           ...(flagReattest ? { unanswered_flags: unanswered } : {}),
           ...(planReattest ? { missing_plan_line: true } : {}),
+          ...(twinReattest ? { unanswered_twins: unansweredTwins } : {}),
           lane_status: lane.status,
           next: `assign_lane_attest ${lane.id} again: the attester must ${asks}`,
         };
@@ -9138,6 +9181,13 @@ export function registerImplTools(tools, H) {
         contradiction = `recorded as PARTIAL: the verdict says FIXED but ${problems.map((f) => `FLAG ${f.id} (${f.file}) was answered PROBLEM${f.reason ? ` — ${f.reason}` : ""}`).join("; ")}`;
         stance = "PARTIAL";
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
+      if (hit[2].toUpperCase() === "FIXED" && unconfirmed.length) {
+        const why = `recorded as PARTIAL: the verdict says FIXED but ${unconfirmed.map(TW.twinDoubt).join("; ")}`;
+        const attesterSays = evidence && !contradiction ? `attester: ${evidence}` : evidence;
+        evidence = [why, attesterSays].filter(Boolean).join(" | ");
+        contradiction = [contradiction, why].filter(Boolean).join("; ");
+        stance = "PARTIAL";
       }
       if (s.repro_container?.on && stance === "FIXED") {
         const target = implRuntimeTarget(s, lane.id);
@@ -9193,6 +9243,7 @@ export function registerImplTools(tools, H) {
         ...attestExtra,
         ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
+        ...(twinAnswers.length ? { twin_answers: twinAnswers } : {}),
         ...(contradiction ? { contradiction } : {}),
         ...(plan ? { plan } : {}),
       });
@@ -9225,7 +9276,7 @@ export function registerImplTools(tools, H) {
         const runtimeReady = monotonicContainer && runtimeClaimsReady(s, lane, task);
         const blockedConvergence = ro?.blocked_convergence ?? [];
         const carriedReady = monotonicContainer && carriedConvergeable(task, fresh);
-        const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
+        const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length && !unconfirmed.length &&
           (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
           !(lane.attest.repros?.malformed ?? []).length &&
           (!monotonicContainer || (lane.attest.stance === "PARTIAL" && allVerifiedPass && runtimeReady && carriedReady && !blockedConvergence.length &&
@@ -9239,10 +9290,11 @@ export function registerImplTools(tools, H) {
         const fileCarried = () => carriedRepros().map(fileRepro);
         const stored = ro?.stored ?? [];
         const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&
-          !unanswered.length && !(lane.attest.repros?.malformed ?? []).length && !blockedConvergence.length && priorHist.all_fixed &&
+          !unanswered.length && !unconfirmed.length && !(lane.attest.repros?.malformed ?? []).length && !blockedConvergence.length && priorHist.all_fixed &&
           allVerifiedPass && runtimeReady && carriedReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
         if (holdReason) {
           const closes = lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial;
+          const unsafe = unsafeHold({ plan, problems, unanswered, contradiction, unclear, twins: unconfirmed });
           lane.plan_hold = {
             reason: holdReason,
             by: lane.attest.lane,
@@ -9252,7 +9304,7 @@ export function registerImplTools(tools, H) {
             at: H.nowIso(),
             ...(plan?.severity ? { severity: plan.severity } : {}),
             // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
-            ...(holdPolicyOf(s) === "auto_policy" && unsafeHold({ plan, problems, unanswered, contradiction, unclear }).length ? { unsafe: unsafeHold({ plan, problems, unanswered, contradiction, unclear }) } : {}),
+            ...(holdPolicyOf(s) === "auto_policy" && unsafe.length ? { unsafe } : {}),
             ...(notesOnly || unconfirmedPartial
               ? {
                   pending_close: {
@@ -9325,6 +9377,7 @@ export function registerImplTools(tools, H) {
           ...(prior.length ? { prior } : {}),
           ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.answer ?? "UNANSWERED"}${f.reason ? ` — ${f.reason}` : ""}`) } : {}),
           ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
+          ...(unconfirmed.length ? { unconfirmed_twins: unconfirmed.map(TW.twinDoubt) } : {}),
           ...(contradiction ? { contradiction } : {}),
           ...(reproAnswer ? { repros: reproAnswer } : {}),
           lane_status: lane.status,
@@ -11067,8 +11120,8 @@ export function registerImplTools(tools, H) {
               ? `reset_lane ${l.id} then assign_lane_iteration ${t.id}`
               : issue?.kind === "stale_attest"
                 ? `assign_lane_attest ${l.id} (re-assign: pending attestation used wave base instead of merge-base)`
-                : cur?.needs_reattest || cur?.missing_plan_line
-                  ? `assign_lane_attest ${l.id} (re-attest: ${[...(cur.needs_reattest ? [`flag(s) ${cur.needs_reattest.join(", ")} unanswered`] : []), ...(cur.missing_plan_line ? ["no PLAN line"] : [])].join("; ")})`
+                : cur?.needs_reattest || cur?.missing_plan_line || cur?.unanswered_twins
+                  ? `assign_lane_attest ${l.id} (re-attest: ${[...(cur.needs_reattest ? [`flag(s) ${cur.needs_reattest.join(", ")} unanswered`] : []), ...(cur.missing_plan_line ? ["no PLAN line"] : []), ...(cur.unanswered_twins ? [`twin(s) ${cur.unanswered_twins.join(", ")} unanswered`] : [])].join("; ")})`
                   : cur
                     ? `record_lane_attest ${l.id} (after the attester finishes)`
                     : `assign_lane_attest ${l.id}`,
@@ -11586,7 +11639,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -12160,7 +12213,7 @@ export function registerImplTools(tools, H) {
 
   tools.answer_plan_hold = {
     description:
-      "The operator's answer to a lane held for a plan decision (a PLAN: DEVIATES line, or no PLAN line twice). back_to_plan: task.plan_guidance gets {from_lane, head, deviates, reason, decision_ref, at}, the lane goes 'checking' ('returned' with its task, last_branch kept, at lane_iter_cap) and every later iteration prompt of the task gets a '## Return to the plan' section. accept_deviation: task.accepted_deviations gets {lane, head, deviates, reason, decision_ref, at} and the lane takes plan_hold.would ('done': task done, regression checks added and the close the hold kept back written; 'checking'; 'returned'); a later DEVIATES holds again. return_task: lane and task 'returned', last_branch kept. Each answer goes to lane.history and the task's notes, clears plan_hold, and is listed in the report's Plan holds section and close_impl_run's plan_holds. Works on a paused run without unpausing it (next then names unpause_impl_run). Refused for a lane that is not held, an unknown answer, a closed run, and auto: true (an operator answers, never --auto).",
+      "The operator's answer to a lane held for a plan decision (a PLAN: DEVIATES line, or no PLAN line twice). back_to_plan: task.plan_guidance gets {from_lane, head, deviates, reason, decision_ref, at}, the lane goes 'checking' ('returned' with its task, last_branch kept, at lane_iter_cap) and every later iteration prompt of the task gets a '## Return to the plan' section. accept_deviation: task.accepted_deviations gets {lane, head, deviates, reason, decision_ref, at} and the lane takes plan_hold.would ('done': task done, regression checks added and the close the hold kept back written; 'checking'; 'returned'); a must-fail twin whose last answer on the head is not OK turns 'done' into 'checking', or 'returned' at the cap (unconfirmed_twins); a later DEVIATES holds again. return_task: lane and task 'returned', last_branch kept. Each answer goes to lane.history and the task's notes, clears plan_hold, and is listed in the report's Plan holds section and close_impl_run's plan_holds. Works on a paused run without unpausing it (next then names unpause_impl_run). Refused for a lane that is not held, an unknown answer, a closed run, and auto: true (an operator answers, never --auto).",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -12228,6 +12281,8 @@ export function registerImplTools(tools, H) {
     const hold = lane.plan_hold;
     const at = H.nowIso();
     const decision = { reason, decision_ref, at };
+    const unconfirmed = twinsUnconfirmed(s, lane, task);
+    const would = hold.would !== "done" || !unconfirmed.length ? hold.would : lane.iterations >= s.lane_iter_cap ? "returned" : "checking";
     const who = auto ? `hold_policy ${auto.policy} (rule ${auto.rule})` : "the operator";
     const toReturned = () => {
       lane.status = "returned";
@@ -12243,26 +12298,26 @@ export function registerImplTools(tools, H) {
       noteText = `${lane.id} sent back to the plan by ${who}: ${reason} (${decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
     } else if (answer === "accept_deviation") {
       (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
-      if (hold.would === "done") {
+      if (would === "done") {
         closed = writeHeldClose(s, lane, task, hold);
         lane.status = "done";
         task.status = "done";
         addRegressionChecks(s, task, s.wave);
-      } else if (auto?.rule === 2) {
+      } else if (auto?.rule === 2 && !unconfirmed.length) {
         // hold_policy rule 2 closes the task whatever the verdict (PARTIAL, NOT-FIXED): the attester rated every remaining
         // finding FAILS-CLOSED, so each is filed as a note (a known issue, never a check) and the task is done. No
         // regression check is added: its finding may still reproduce, and a failing merge check would stop the build.
         closed = closeHeldByRule(lane, task, hold, auto.known_issue);
         lane.status = "done";
         task.status = "done";
-      } else if (hold.would === "returned") toReturned();
+      } else if (would === "returned") toReturned();
       else lane.status = "checking";
-      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}`;
+      noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}${would === hold.would ? "" : `; the task is not done: ${unconfirmed.map(TW.twinDoubt).join("; ")}`}`;
     } else {
       toReturned();
       noteText = `${lane.id} returned by ${who} after a plan hold: ${reason} (${decision_ref})`;
     }
-    lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status,
+    lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would, ...decision, status: lane.status,
       ...(auto ? { by: `hold_policy ${auto.policy}`, rule: auto.rule, severity: hold.severity ?? null, ...(auto.known_issue ? { known_issue: auto.known_issue } : {}) } : {}) });
     note(task, s.wave, noteText);
     delete lane.plan_hold;
@@ -12275,6 +12330,7 @@ export function registerImplTools(tools, H) {
       lane_status: lane.status,
       task_status: task.status,
       ...(closed ? { accepted_on_notes: closed } : {}),
+      ...(answer === "accept_deviation" && unconfirmed.length ? { unconfirmed_twins: unconfirmed.map(TW.twinDoubt) } : {}),
       ...(answer === "back_to_plan" ? { plan_guidance: task.plan_guidance.at(-1) } : {}),
       ...(answer === "accept_deviation" ? { accepted_deviation: task.accepted_deviations.at(-1) } : {}),
       next,
@@ -12323,6 +12379,8 @@ export function registerImplTools(tools, H) {
   }
   function answerHoldByPolicy(s, lane, task) {
     const hold = lane.plan_hold;
+    const doubts = twinsUnconfirmed(s, lane, task).map(TW.twinDoubt).filter((doubt) => !hold.unsafe?.includes(doubt));
+    if (doubts.length) hold.unsafe = [...(hold.unsafe ?? []), ...doubts];
     const rule = holdRuleFor(s, lane);
     const { answer, name } = HOLD_RULES[rule];
     const policy = holdPolicyOf(s);
