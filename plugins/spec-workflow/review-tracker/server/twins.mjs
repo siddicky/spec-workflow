@@ -11,7 +11,7 @@ const TWIN_ENTRY = /^twin /;
 export const planNamesTwins = (pins) => pins.some((pin) => Boolean(pin.wrong_answer || pin.no_twin));
 
 const holdsCheckOf = (task, { ac, check }) =>
-  (task.local_checks ?? []).some((c) => c.cmd === check.cmd && (c.ac === ac || (task.ac_refs ?? []).includes(ac)));
+  (task.local_checks ?? []).some((c) => c.cmd === check.cmd && [c.ac, ...(task.ac_refs ?? []), ...(task.delivers_acs ?? [])].includes(ac));
 
 const filesOfStep = (run, step) =>
   (run.tasks.find((t) => t.source === "plan" && t.plan_step === String(step))?.files_line ?? []).filter(Boolean);
@@ -37,6 +37,17 @@ function fileSha256(file) {
   }
 }
 
+const isText = (value) => typeof value === "string" && value.trim() !== "";
+
+function missingProof({ failed_tests, control_log, log, confirm_log }) {
+  return [
+    ...(Array.isArray(failed_tests) && failed_tests.some(isText) ? [] : ["a failing test"]),
+    ...(isText(control_log) ? [] : ["the control log"]),
+    ...(isText(log) ? [] : ["the patched log"]),
+    ...(isText(confirm_log) ? [] : ["the third run's log"]),
+  ];
+}
+
 function whyNotBelieved(twin, rows, headSha, fileSha) {
   if (rows === undefined) return "the iteration's result says nothing about twins";
   if (!Array.isArray(rows)) return "the iteration's result has no list of twins";
@@ -48,8 +59,10 @@ function whyNotBelieved(twin, rows, headSha, fileSha) {
   if (row.head_sha !== headSha) return `its row is for another head: ${JSON.stringify(row.head_sha)}`;
   if (!OUTCOMES.includes(row.outcome)) return `its row has no known outcome: ${JSON.stringify(row.outcome)}`;
   if (row.file_sha256 !== fileSha) return "its row is for another twin file than the one the lane holds";
-  if (row.outcome === "rejected" && !fileSha) return "its row says rejected, but the lane holds no twin file";
-  return null;
+  if (row.outcome !== "rejected") return null;
+  if (!fileSha) return "its row says rejected, but the lane holds no twin file";
+  const missing = missingProof(row);
+  return missing.length ? `its row says rejected, but does not name ${missing.join(", ")}` : null;
 }
 
 /**
@@ -88,6 +101,31 @@ export function twinsAloneWereCorrected({ lane, owed, dir }) {
     const now = fileSha256(twinPath(dir, pin));
     return now !== null && now !== before.twins?.find((twin) => twin.pin === pin)?.file_sha256;
   });
+}
+
+/**
+ * The attester's facts about the twins judged on the head under review; none when that head has none.
+ * @param {{run: object, judged: object[] | undefined}} o `judged`: what `judgeTwins` returned for that head
+ */
+export function mustFailTwinsSection({ run, judged }) {
+  if (run.twins !== true || !judged?.length) return [];
+  const pins = new Map(run.acs.flatMap((a) => a.pins ?? []).map((pin) => [pin.id, pin]));
+  const names = (tests) => (tests ?? []).filter(isText).map((name) => JSON.stringify(name)).join(", ") || "none";
+  const logPath = (file) => (file ? `\`${file}\`` : "none");
+  return [
+    "## Must-fail twins",
+    "The harness applied each wrong answer below alone to a copy of this head and ran the criterion's check without it, with it, and without it again.",
+    ...judged.flatMap(({ pin, ac, cmd, outcome, reason, failed_tests, control_log, log, confirm_log }) => [
+      `- ${pin} (${ac}), check \`${cmd}\``,
+      `  - Wrong answer: ${pins.get(pin)?.wrong_answer ?? "not in the plan any more"}`,
+      `  - Outcome: ${outcome ?? "not counted"} (${JSON.stringify(reason)})`,
+      `  - Failing tests: ${names(failed_tests)}`,
+      `  - Control log: ${logPath(control_log)}`,
+      `  - Patched log: ${logPath(log)}`,
+      `  - Third run's log: ${logPath(confirm_log)}`,
+    ]),
+    "",
+  ];
 }
 
 const EDITS_EXAMPLE = '{"edits": [{"file": "src/price.mjs", "before": "return net + tax;", "after": "return net;"}]}';
