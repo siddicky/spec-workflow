@@ -1,0 +1,8 @@
+# Known issues: small wrong changes that something must catch
+
+Limits of the plan for `.claude/specs/pdd-mutation.md` that its review or its author found and that ship as they are. None of them can show a change as caught or a guard as complete by itself. Review run `r-b4a777aa-4e4e-4685-84d4-e6288b80baf2`.
+
+| KI | From | Trigger | Signal in production | Fix if it happens | Status |
+|---|---|---|---|---|---|
+| KI-1 | plan F-019 | A step has fewer than five judged changes, and one that survives is truly equivalent. One claim is already more than 20 percent, so it is always refused. | A lane is returned at its cap, and its entry says that the claims were refused, `1 of 4`. | Close the task by hand, or give the limit a floor of one claim by a change of the spec. | open |
+| KI-2 | seen in the trial | The tracker accepts a second `assign_lane_attest` while one is in flight, and KI-20's model does not have that step. No scenario of the driver makes the call. | The change that drops `~assigned` stays open and goes to the reviewer. | Add the step to the model with a recheck of its rule, or let the tracker refuse the call. | open |
