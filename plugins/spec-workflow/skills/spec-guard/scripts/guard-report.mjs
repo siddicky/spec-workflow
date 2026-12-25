@@ -6,7 +6,7 @@
 //   `complete`. Each entry under <slug>.guards.evidence/ is listed from its latest attempt:
 //     - <KI>: checked: <rule names>; bounds <constants>; at <sha12>
 //     - <KI>: not checked: failed | blocked (<reason>) | stale (<reason>) | passed on another commit (<sha12>) |
-//       the attempt cannot be read
+//       recorded before this release; record it again | the attempt cannot be read
 //   Exit 0: the report was written, or already said the same. Exit 2: refused or failed, and the report is unchanged.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -147,6 +147,7 @@ function passEntry(id, attempt, repos) {
     && Array.isArray(attempt.repos) && attempt.repos.every(isRecordedRepo);
   if (!readable) return { id, checked: false, why: CANNOT_READ };
   if (!checker.pinned || !PINNED_CHECKER_MODES.includes(checker.mode)) return { id, checked: false, why: "blocked (unpinned checker)" };
+  if (attempt.bounds_without_comments !== true) return { id, checked: false, why: "recorded before this release; record it again" };
   const { onBuild, commit } = commitBinding(repos, attempt.repos);
   if (!onBuild) return { id, checked: false, why: `passed on another commit (${commit.slice(0, 12)})` };
   return { id, checked: true, rules: rules.map(inline), bounds: boundsText(bounds), commit };
