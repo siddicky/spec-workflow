@@ -9,6 +9,7 @@ import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, m
 import { failureSignatures } from "../bin/check-delta.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
 import { nodeReportFlags, readTestLines } from "../server/repro-evidence.mjs";
+import { readJUnit } from "../server/test-reports.mjs";
 import { judgeTwins, owedTwins, twinFailures } from "../server/twins.mjs";
 
 const T = setupTestEnv("rt-twin-iteration-");
@@ -617,13 +618,47 @@ const HELPER = "/repo/helper.mjs";
 const IN_A = { name: "/repo/a.test.mjs:4:9 gives 4", result: "passed" };
 const HELPER_IN_A = { name: "/repo/helper.mjs:4:9 /repo/a.test.mjs > gives 4", result: "passed" };
 const HELPER_UNKNOWN = { name: "/repo/helper.mjs:4:9 gives 4", result: "passed", unknown_entry: true };
+const HELPER_IN_B = { name: "/repo/helper.mjs:4:9 /repo/b.test.mjs > gives 4", result: "passed" };
+const IN_A_UNKNOWN = { ...IN_A, unknown_entry: true };
+const summary = (file, tests, suites = 0) => ({ type: "test:summary", data: { file, counts: { tests, suites } } });
+const fileEntry = (file, exitCode) => ({ type: exitCode ? "test:fail" : "test:pass", data: { nesting: 0, name: file, file, line: 1, column: 1,
+  details: exitCode ? { error: Object.assign(new Error("test failed"), { code: "ERR_TEST_FAILURE", failureType: "testCodeFailure", exitCode }) } : {} } });
 
 test("P-3.3 the test file that ran a test is read from what Node 22 and Node 24 say of it", async () => {
   const runner = { execArgv: ["--test"], named: [A, B] };
   for (const only of [announced(A), announced(A, A)])
     assert.deepEqual(await readEvents([only, ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_IN_A], `Node 22, one file: ${only.data.name}`);
-  assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A), ...passed(HELPER)], runner), [IN_A, HELPER_UNKNOWN], "Node 22, two files");
+  const two = [announced(A), announced(B)];
+  assert.deepEqual(await readEvents([...two, ...passed(A), ...passed(HELPER)], runner), [IN_A_UNKNOWN, HELPER_UNKNOWN], "Node 22 before 22.12, two files");
+  assert.deepEqual(await readEvents([...two, ...passed(A), ...passed(HELPER), summary(A, 2), ...passed(HELPER), summary(B, 1), summary(undefined, 3)], runner),
+    [IN_A, HELPER_IN_A, HELPER_IN_B], "Node 22, two files");
   assert.deepEqual(await readEvents([announced(A), announced(B), ...passed(A, A), ...passed(HELPER, A)], runner), [IN_A, HELPER_IN_A], "Node 24");
+});
+
+test("P-3.3 a file's closing summary on Node 22 speaks for the results before it only when they are all its own", async () => {
+  const runner = { execArgv: ["--test"], named: [A, B] };
+  const readTwo = (...events) => readEvents([announced(A), announced(B), ...events], runner);
+  assert.deepEqual(await readTwo(...passed(A), ...passed(HELPER), summary(B, 1)), [IN_A_UNKNOWN, HELPER_UNKNOWN], "the first file ended early with exit 0");
+  assert.deepEqual(await readTwo(...passed(A), fileEntry(A, 3), ...passed(HELPER), summary(B, 1)), [IN_A_UNKNOWN, HELPER_IN_B], "the first file ended early with exit 3");
+  assert.deepEqual(await readTwo(fileEntry(A, 1), ...passed(HELPER), summary(B, 1)), [HELPER_IN_B], "the first file did not load");
+  assert.deepEqual(await readTwo(fileEntry(A), ...passed(HELPER), summary(B, 1)), [HELPER_IN_B], "the first file registered no test");
+  assert.deepEqual(await readTwo(...passed(HELPER), summary(A, 1), ...passed(HELPER)), [HELPER_IN_A, HELPER_UNKNOWN], "the last file ended early");
+  assert.deepEqual(await readTwo(...passed(HELPER), { type: "test:summary", data: { file: A } }), [HELPER_UNKNOWN], "a summary without counts");
+});
+
+test("P-3.3 a check over two ordinary test files rejects the twin, and names the test of the file that failed", async () => {
+  const slow = testFile('test("waits", () => new Promise((done) => setTimeout(done, 500)));');
+  const { rows } = await runOnLane({ "src/value.mjs": VALUE(4), "test/slow.test.mjs": slow, "test/value.test.mjs": STRONG },
+    nodeTwin("node --test test/slow.test.mjs test/value.test.mjs"));
+  assert.equal(rows.p.outcome, "rejected", rows.p.reason);
+  assert.equal(rows.p.failed_tests.length, 1);
+  assert.match(rows.p.failed_tests[0], /^test\/value\.test\.mjs:\d+:\d+ gives 4$/);
+});
+
+test("P-3.3 a Node test without a stated place is not identified", async () => {
+  const nowhere = ["test:start", "test:pass"].map((type) => ({ type, data: { nesting: 0, name: "gives 4", details: {} } }));
+  const [unplaced] = await readEvents(nowhere, { execArgv: [], named: [A] });
+  assert.equal(unplaced.unidentified, true);
 });
 
 test("P-3.3 without isolation the test file that ran a test is known only when the command names one file", async () => {
@@ -679,15 +714,15 @@ function installRunners() {
     write(path.join(programs, name), standIn(summary));
     fs.chmodSync(path.join(programs, name), 0o755);
   }
-  return programs;
+  return [`mkdir -p vendor/bin && cp ${programs}/phpunit vendor/bin/phpunit`];
 }
+const RUNNERS = ["vitest run", "npx vitest run", "encore test", "vendor/bin/phpunit", "php artisan test", "pytest"];
 const ANSWER = [{ file: "src/answer.txt", before: "4", after: "5" }];
 
 test("P-3.3 a test that passed in a runner's JUnit file and fails with the edits rejects the twin, for every runner", async () => {
-  const programs = installRunners();
   const cmds = ["vitest run value.test.ts", "npx vitest run value.test.ts", "encore test value.test.ts", "vendor/bin/phpunit", "php artisan test", "pytest"];
   const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, cmds.map((cmd, i) => ({ pin: `r${i}`, cmd, edits: ANSWER })),
-    { setup: [`mkdir -p vendor/bin && cp ${programs}/phpunit vendor/bin/phpunit`] });
+    { setup: installRunners() });
   for (const [i, cmd] of cmds.entries()) {
     assert.equal(rows[`r${i}`].outcome, "rejected", `${cmd}: ${rows[`r${i}`].reason}`);
     assert.equal(rows[`r${i}`].failed_tests.length, 1, cmd);
@@ -695,12 +730,56 @@ test("P-3.3 a test that passed in a runner's JUnit file and fails with the edits
   }
 });
 
-test("P-3.3 a failed name that is new, skipped or unclear in the control's JUnit file proves nothing", async () => {
-  installRunners();
-  const pins = ["new", "skipped", "twice", "more"];
-  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, pins.map((pin) => ({ pin, cmd: `vitest run ${pin}.test.ts`, edits: ANSWER })));
-  for (const pin of pins) {
-    assert.equal(rows[pin].outcome, "unchecked", `${pin}: ${rows[pin].reason}`);
-    assert.match(rows[pin].reason, /new, skipped or unclear in the control run: .*gives 4/, pin);
+test("P-3.3 a failed name that is new, skipped or unclear in the control's JUnit file proves nothing, for every runner", async () => {
+  const cases = ["new", "skipped", "twice", "more"];
+  const twins = RUNNERS.flatMap((cmd, i) => cases.map((name) => ({ pin: `r${i}-${name}`, cmd: `${cmd} ${name}.test`, edits: ANSWER })));
+  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, twins, { setup: installRunners() });
+  assert.equal(Object.keys(rows).length, 24);
+  for (const { pin, cmd } of twins) {
+    assert.equal(rows[pin].outcome, "unchecked", `${cmd}: ${rows[pin].reason}`);
+    assert.match(rows[pin].reason, /new, skipped or unclear in the control run: .*gives 4/, cmd);
+  }
+});
+
+const UNIDENTIFIED = {
+  "no name": 'classname="Payments"',
+  "no name in a file": 'file="test/payments.test.ts" classname="Payments"',
+  "blank name": 'classname="Payments" name=" "',
+  "no class and no file": 'name="gives 4"',
+};
+const junitOf = (...cases) => `<testsuite>${cases.map(([attributes, child]) => `<testcase ${attributes}>${child}</testcase>`).join("")}</testsuite>`;
+
+test("P-3.3 a JUnit case without a name, or without both class and file, is kept and marked as not identified", () => {
+  const notLoaded = `<failure message="Cannot find module 'x'"/>`;
+  for (const [label, attributes] of Object.entries(UNIDENTIFIED)) {
+    for (const [child, result] of [["", "passed"], [FAILED, "failed"], [notLoaded, "error"]]) {
+      const cases = readJUnit(junitOf([attributes, child]));
+      assert.deepEqual(cases.map((c) => [c.result, c.unidentified, c.file_failure]), [[result, true, undefined]], `${label}: ${result}`);
+    }
+  }
+  assert.equal(readJUnit(junitOf(['file="a.phpt" name="a.phpt"', ""]))[0].unidentified, undefined);
+});
+
+test("P-3.3 a JUnit case that is not identified earns neither rejected nor accepted", async () => {
+  const named = 'classname="Payments" name="loads"';
+  const twins = Object.entries(UNIDENTIFIED).flatMap(([label, attributes], i) => [
+    { label: `${label}, fails`, right: [[named, ""], [attributes, ""]], wrong: [[named, ""], [attributes, FAILED]], reason: /report does not say which test failed/ },
+    { label: `${label}, passes`, right: [[named, ""]], wrong: [[attributes, ""]], reason: /report does not say which test ran/ },
+  ].map((twin, k) => ({ ...twin, pin: `u${i}-${k}` })));
+  const reports = Object.fromEntries(twins.map(({ pin, right, wrong }) => [pin, [junitOf(...right), junitOf(...wrong)]]));
+  const program = path.join(T.root, "programs", "phpunit");
+  write(program, `#!${process.execPath}
+const fs = require("node:fs");
+const [pin, , file] = process.argv.slice(2);
+const xml = ${JSON.stringify(reports)}[pin][fs.readFileSync("src/answer.txt", "utf8").trim() === "4" ? 0 : 1];
+fs.writeFileSync(file, xml);
+process.stdout.write(xml.includes("<failure") ? "1 failed\\n" : ${JSON.stringify(SUMMARY.phpunit)});
+process.exitCode = xml.includes("<failure") ? 1 : 0;
+`);
+  fs.chmodSync(program, 0o755);
+  const { rows } = await runOnLane({ "src/answer.txt": "4\n" }, twins.map(({ pin }) => ({ pin, cmd: `phpunit ${pin}`, edits: ANSWER })));
+  for (const { pin, label, reason } of twins) {
+    assert.equal(rows[pin].outcome, "unchecked", `${label}: ${rows[pin].reason}`);
+    assert.match(rows[pin].reason, reason, label);
   }
 });

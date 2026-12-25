@@ -151,6 +151,9 @@ export function twinRunner(cmd) {
   return calls.some((call) => runsScript(call) || runsNodeTests(call)) ? { kind: "node" } : null;
 }
 
+const states = (testcase, attribute) => Boolean(testcase.getAttribute(attribute)?.trim());
+const isIdentified = (testcase) => states(testcase, "name") && (states(testcase, "classname") || states(testcase, "file"));
+
 function testcaseResult(testcase) {
   const children = Array.from(testcase.childNodes);
   const has = (tag) => children.some(({ nodeName }) => nodeName === tag);
@@ -160,7 +163,7 @@ function testcaseResult(testcase) {
   const didNotLoad = failures.some((failure) => isLoadFailure({ type: failure.getAttribute("type") ?? "", message: failure.getAttribute("message") ?? "", text: failure.textContent }));
   if (!didNotLoad) return { result: "failed" };
   // Vitest reports a test file that did not load as a testcase named like the file
-  const isTestFile = testcase.getAttribute("name") === testcase.getAttribute("classname");
+  const isTestFile = states(testcase, "name") && testcase.getAttribute("name") === testcase.getAttribute("classname");
   return isTestFile ? { result: "failed", file_failure: true } : { result: "error" };
 }
 
@@ -223,8 +226,8 @@ function breaksCharacterRules(xml) {
 /**
  * The tests of a JUnit report, one entry per `testcase`. Null when the text is not well-formed XML or names no test.
  * `error`: the testcase has an `error`, or its `failure` is code that did not load. `file_failure`: the entry is no test but
- * a test file that did not load.
- * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true}[] | null}
+ * a test file that did not load. `unidentified`: the testcase has no name, or neither a class nor a file.
+ * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unidentified?: true}[] | null}
  */
 export function readJUnit(xml) {
   const text = String(xml ?? "").replace(/^\uFEFF/, "");
@@ -241,5 +244,6 @@ export function readJUnit(xml) {
   return testcases.map((testcase) => ({
     name: ["file", "classname", "name"].filter((key) => testcase.hasAttribute(key)).map((key) => testcase.getAttribute(key)).join(" | "),
     ...testcaseResult(testcase),
+    ...(isIdentified(testcase) ? {} : { unidentified: true }),
   }));
 }
