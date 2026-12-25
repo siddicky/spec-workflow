@@ -18,7 +18,7 @@ after(T.cleanup);
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
 const CLAIMS = ["AC-1", "P-1.1", "P-1.2"];
-const DOCKER = { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) };
+const DOCKER = { model: { services: { web: { build: { context: "." } } } }, exec: execRules([...CLAIMS, "AC-2", "P-2.1", "AC-3", "P-3.1"]) };
 const dock = installFakeDocker(T.root, DOCKER);
 const containerRuns = () => dock.calls().filter((c) => c.sub === "exec").length;
 
@@ -69,7 +69,7 @@ async function startBuild() {
   return { ...run, repo };
 }
 
-const assign = (run) => D.call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
+const assign = (run, task = "T-1") => D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
 const record = (run, lane) => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
 const twinsDirOf = (lane) => path.join(path.dirname(lane.qa_dir), "twins");
 const laneOf = (run, lane) => read(run.state_file).lanes.find((l) => l.id === lane.lane_id);
@@ -85,8 +85,8 @@ async function assertAttesterSees(run, lane, row) {
 }
 
 /** One iteration whose executor writes `files` in the worktree and `twins` in the lane's twins folder, up to its result file. */
-async function iterate(run, { files = {}, twins = {} } = {}) {
-  const lane = await assign(run);
+async function iterate(run, { files = {}, twins = {}, task } = {}) {
+  const lane = await assign(run, task);
   const asText = (twin) => (typeof twin === "string" ? twin : JSON.stringify(twin));
   const written = { ...files, ...Object.fromEntries(Object.entries(twins).map(([pin, twin]) => [path.join(twinsDirOf(lane), `${pin}.json`), asText(twin)])) };
   const executor = path.join(T.root, `executor-${lane.attempt_id}.mjs`);
@@ -320,6 +320,81 @@ async function rerunAfterOutage(run, name, body) {
   const [row] = read(path.join(rerun.out_dir, "result.json")).twins;
   return { lane, row };
 }
+
+test("P-3.5 a criterion is not handed to a task under attestation while its twin was not run on that head", async () => {
+  const plan = path.join(T.root, "late-hand-over.plan.md");
+  write(plan, `# Three steps
+> Status: APPROVED by user on 2026-12-24
+
+## Steps
+
+1. **Return the first value.**
+   Files: \`src/first.mjs\`, \`test/value.test.mjs\`.
+   Depends on: none
+2. **Return the second value.**
+   Files: \`src/second.mjs\`, \`test/value.test.mjs\`.
+   Depends on: none
+3. **Print nothing.**
+   Files: \`src/second.mjs\`, \`test/value.test.mjs\`.
+   Depends on: none
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [behavioral_test] [new] \`${CHECK}\` |
+| AC-2 | 2 | [behavioral_test] [new] \`${CHECK}\` |
+| AC-3 | 3 | [behavioral_test] [new] \`${CHECK}\` |
+
+## Pins
+
+- P-1.1 the first value is 4
+  Wrong answer: returns 5
+- P-2.1 the second value is 6
+  Wrong answer: returns 7
+- P-3.1 nothing is printed
+  no twin: absence, nothing runs
+`);
+  const files = { "src/first.mjs": "export const first = () => 4;\n", "src/second.mjs": "export const second = () => 0;\n" };
+  const repo = makeRepo(T.root, "late-hand-over", { stateDir: T.stateDir, files });
+  const run = await createNewRulesBuild(tools, T.root, { name: "late-hand-over", repo, plan, runtime: runtimeFor(["AC-1", "AC-2", "AC-3", "P-1.1", "P-2.1", "P-3.1"]) });
+  const handOver = async (task) => D.call("resolve_task", { run_id: run.run_id, task_id: task, resolution: "superseded_by", by_task: "T-2", reason: "one step delivers them all" });
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-2"] });
+  const lane = await iterate(run, {
+    task: "T-2",
+    files: {
+      "src/second.mjs": "export const second = () => 6;\n",
+      "test/value.test.mjs": `import test from "node:test";
+import assert from "node:assert/strict";
+import { first } from "../src/first.mjs";
+import { second } from "../src/second.mjs";
+test("the first is a number", () => assert.equal(typeof first(), "number"));
+test("the second is 6", () => assert.equal(second(), 6));
+`,
+    },
+    twins: { "P-2.1": { edits: [{ file: "src/second.mjs", before: "=> 6;", after: "=> 7;" }] } },
+  });
+  assert.equal((await record(run, lane)).lane_status, "attesting");
+  assert.deepEqual(laneOf(run, lane).history.at(-1).twins.map(({ pin, outcome }) => [pin, outcome]), [["P-2.1", "rejected"]]);
+
+  assert.deepEqual((await handOver("T-3")).handed.acs, ["AC-3"], "a criterion without a wrong answer is handed over as before");
+  assert.equal(laneOf(run, lane).status, "attesting");
+
+  const before = fs.readFileSync(run.state_file, "utf8");
+  await assert.rejects(handOver("T-1"), ({ message }) => {
+    for (const text of ["twin", "P-1.1", `reset_lane ${lane.lane_id}`, "assign_lane_iteration T-2", "record_lane_attest"]) assert.ok(message.includes(text), message);
+    assert.doesNotMatch(message, /P-2\.1|P-3\.1/);
+    return true;
+  });
+  assert.equal(fs.readFileSync(run.state_file, "utf8"), before);
+
+  await D.call("reset_lane", { run_id: run.run_id, lane_id: lane.lane_id });
+  assert.deepEqual((await handOver("T-1")).handed.acs, ["AC-1"]);
+  const next = await assign(run, "T-2");
+  const { args } = laneOf(run, next).launch_spec;
+  assert.deepEqual(read(args[args.indexOf("--twins-file") + 1]).twins.map(({ pin }) => pin), ["P-1.1", "P-2.1"]);
+  for (const text of ["P-1.1 (AC-1)", "P-2.1 (AC-2)"]) assert.ok(wrongAnswers(next).includes(text), wrongAnswers(next));
+});
 
 test("P-3.7 the attester's prompt holds the rows of the rerun", async () => {
   const run = await startBuild();
