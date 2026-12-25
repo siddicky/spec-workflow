@@ -1,0 +1,43 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 112 and seed 4001589731204660741 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 91833] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.UuGMRw/run1/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.UuGMRw/run1/C.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/TLC.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Sequences.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/FiniteSets.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module C
+Semantic processing of module Rules
+Starting... (2026-12-24 21:40:29)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-24 21:40:29.
+Error: Invariant Safe is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ n = 0
+/\ hit = FALSE
+
+State 2: <Inc line 7, col 8 to line 7, col 53 of module C>
+/\ n = 1
+/\ hit = FALSE
+
+State 3: <Inc line 7, col 8 to line 7, col 53 of module C>
+/\ n = 2
+/\ hit = TRUE
+
+State 4: <Inc line 7, col 8 to line 7, col 53 of module C>
+/\ n = 3
+/\ hit = TRUE
+
+State 5: <Bad line 9, col 8 to line 9, col 40 of module C>
+/\ n = 50
+/\ hit = TRUE
+
+6 states generated, 6 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-12-24 21:40:29)
