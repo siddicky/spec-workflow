@@ -86,6 +86,18 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `reference-oracle-and-evidence.test.mjs` | `reference-oracle.mjs`, `evidence-report.mjs`, `experiment.mjs`, `experiment-export.mjs` |
 | `spec-guard.test.mjs` | `tlc-check.sh` preflight, `guard-record.mjs`, `guard-maintain.mjs`, conformance pure helpers |
 | `study-cli.test.mjs` | `study-canonical.mjs`, `study-roster.mjs`, `study-candidate.mjs`, `study-packet.mjs`, `study-analyze.mjs` |
+| `plan-citation-verdict.test.mjs` | FIXED, PARTIAL and NOT-FIXED from a plan line on a finding with no pin: `attest`, `record_result`, the gate, and how long a FIXED counts |
+| `plan-citation-adoption.test.mjs` | `adjudicate` ADOPTED from a plan line on a finding whose every report is marked `coverage` |
+| `plan-citation-prompt.test.mjs` | What the attest prompt and `next_action` ask for on a finding with no pin |
+| `plan-citation-docs.test.mjs` | The plan-citation rule in the skill, the tracker README and the `attest` description, the known-issues rows, version agreement, unchanged dependencies |
+| `oracle-headings.test.mjs` | A plan with a second "Reference oracles" heading is refused |
+| `oracle-unread-lines.test.mjs` | Every oracle declaration that the section's reader does not get is reported; comments, fences and table rows are not |
+| `oracle-unread-repro-template-prefix.test.mjs` | Unread declarations beside template attributes whose value holds `<!--`, and a field name split by a tag |
+| `oracle-unread-repro-template-tags.test.mjs` | Unread declarations wrapped in tags with template attributes such as `@click` |
+| `flagged-check-across-repos.test.mjs` | Test-edit flags in a multi-repo build: checks matched by the repo they run in, `$SPEC_RALPH_WS`, `../`, refusal of `complete` |
+| `flagged-directory-option.test.mjs` | A flagged file reached through a directory option (`pnpm -C`, `make -C`) |
+| `flagged-quoted-expansion.test.mjs` | A flagged file reached through a quoted path with a space and an expansion |
+| `flagged-workspace-parent-option.test.mjs` | A flagged file reached through a directory option that leads through the workspace root's parent |
 
 For the Orca companion plugin:
 
@@ -93,7 +105,7 @@ For the Orca companion plugin:
 node --test orca-plugin/test/*.test.mjs
 ```
 
-No suite makes a paid model call or requires Docker. Shared helpers live in `test/helpers/env.mjs` and `test/helpers/realign.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
+No suite makes a paid model call or requires Docker. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs` and `test/helpers/plan-review.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
 
 ### Platform
 
