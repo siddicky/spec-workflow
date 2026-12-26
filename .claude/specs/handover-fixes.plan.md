@@ -32,7 +32,7 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/handover-fixes` (local, not pushed; from `feat/pdd-guards` with Specs A and B) | `f028aa08` |
+| repo | `feat/handover-fixes` (local, not pushed; from `feat/pdd-guards` with Specs A and B) | `f028aa08ff2f0dead013736f43c2401e5938610c` |
 
 ## Service status
 | Service | Status | Operator's answer | Evidence | Depends on it |
@@ -250,5 +250,6 @@ One file per command.
 - **Fixed, not attested:** F-016 to F-020 (MINOR and NOTE).
 - **Confirmed by the user with the plan:** D8 and D9 of the spec, both made after the spec's approval.
 - **Approved by the user on 2026-12-26** ("Approve"), with the build's Go in the same answer.
+- **Edited after the approval:** the research base is written as the full commit id, as the preflight asks. It is the same commit.
 - **Syntheses:** `review-run/r-fc729d37-9a65-46da-adfd-1af5ee467290/review-synthesis-c1.md`, `review-synthesis-c2.md` (not in git).
 - **Known issues:** 1 open (KI-1), in `.claude/specs/handover-fixes.known-issues.md`.
