@@ -1911,13 +1911,6 @@ export function deploymentStore(stateDir) {
   };
   const blockedRepro = (run, input) => writeRepro(run, input, { class: "unresolved", reason: input.reason, executed: 0,
     ...(input.monotonic_gate === true && input.unresolved_kind ? { unresolved_kind: input.unresolved_kind } : {}) });
-  // The deployment's own copy of the test, only while it is byte for byte the file whose digest the container reported.
-  const oracleText = (dir, oracle) => {
-    try {
-      const bytes = fs.readFileSync(path.join(dir, "source", oracle.path));
-      return evidenceDigest(bytes) === oracle.sha256 ? bytes.toString("utf8") : null;
-    } catch { return null; }
-  };
   const runRepro = async (run, input, ceiling = 120) => {
     const { deployment_id, oracle, service, cmd, phase, log_file } = input;
     const dir = location(run, deployment_id);
@@ -1956,8 +1949,7 @@ export function deploymentStore(stateDir) {
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate,
-      file: oracle.path, source: oracleText(dir, oracle) });
+    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate });
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit);
   };

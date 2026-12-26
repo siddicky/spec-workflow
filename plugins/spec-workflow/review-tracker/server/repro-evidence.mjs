@@ -356,93 +356,20 @@ const CLOSING_LINE = new RegExp([
   String.raw`Tests: \d+, Assertions: \d+[^\n]*`,
   String.raw`OK \(\d+ tests?[^\n]*`,
   String.raw`No tests executed!`,
-  String.raw`Tests:[ \t]+[^\n]*\d+ total`,
-  String.raw`No (?:tests|failed test) found[^\n]*`,
 ].map((line) => `^${line}[ \\t]*$`).join("|"), "gm");
-const NAMES_JEST = /(?:^|[\s/:;&|("'])jest(?:\.js)?(?=$|[\s@;&|)"'])/;
-// Jest writes a file without a folder as `./file`, adds the time of a slow one, and pads the word when it prints colors.
-const JEST_FILE_LINE = /^ ?(PASS|FAIL) +(?:\.\/)?(.+?)(?: \(\d+(?:\.\d+)? ?s\))?[ \t]*$/gm;
-const JEST_SUITES_LINE = /^Test Suites:[^\n]*/gm;
-const JEST_ROW = /\b(?:Test Suites|Tests|Snapshots):[ \t]+(?:\d+ [a-z]+, )*(?:\d+ of )?\d+ total/g;
-const JEST_BLOCK = /^ {2}● (?=\S)/m;
-const JEST_BLOCK_OF_NO_TEST = /^(?:Console|Test suite failed to run|Cannot log after tests are done[^\n]*)[ \t]*\n/;
-const STACK_FRAME = /^\s+at \S.*(?:\)|:\d+)\s*$/;
-const FRAME_PLACE = /^\s+at (?:.* \()?(?:async )?(.+):(\d+):(\d+)\)?\s*$/;
 
-const NON_CODE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|(?<=(?:^|[(,=:[!&|?{;>+*%~^-]|\b(?:return|typeof|case|void|await|yield))\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/g;
-const HOOK_OR_TEST_CALL = /(?<![\w$.])(beforeAll|beforeEach|before|afterEach|afterAll|test|it)((?:\s*\.\s*\w+)*)\s*(?=\()/g;
-const RUNNING_MODIFIERS = /^(?:\s*\.\s*(?:only|each|concurrent))*$/;
+const NAMES_JEST = /(?<![\w.@-])jest(?:-cli)?(?:\.js)?(?![\w./-])/;
+const JEST_SUMMARY_ROW = /(?:Test Suites|Tests|Snapshots):[ \t]+(?:\d+ [a-z]+, )*(?:\d+ of )?\d+ total\b/;
+const JEST_NO_TESTS = /No tests found(?:, exiting with code \d| related to files)|^\s*No (?:tests|failed test) found\b/m;
 
-const FUNCTION_HEAD = /^\s*(?:async\b\s*)?(?:function\b\s*\*?\s*[\w$]*\s*|[\w$]+\s*(?==>))?/;
-const BLOCK_AHEAD = /^(?:\s*:[^=(){}]*)?\s*(?=\{)/;
-const ARROW = /^(?:\s*:[^=(){}]*)?\s*=>\s*/;
-
-function closingBracket(code, open) {
-  let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if ("([{".includes(code[i])) depth++;
-    else if (")]}".includes(code[i]) && --depth === 0) return i;
-  }
-  return -1;
+// Jest reports a failed test also when a hook threw before the body started, and its output does not prove which file ran.
+// Vitest writes the same JSON report, but never `numRuntimeErrorTestSuites`.
+function isJestRun(cmd, output) {
+  const text = normalizedOutput(output);
+  return NAMES_JEST.test(String(cmd ?? "")) || JEST_SUMMARY_ROW.test(text) || JEST_NO_TESTS.test(text)
+    || (text.includes("numTotalTests") && text.includes("numRuntimeErrorTestSuites"));
 }
 
-// The second argument of the call's last argument list: `test.each(table)(name, body)` has two lists.
-function secondArgument(code, open) {
-  const close = closingBracket(code, open);
-  if (close < 0) return null;
-  const nextList = code.slice(close + 1).match(/^\s*\(/);
-  if (nextList) return secondArgument(code, close + nextList[0].length);
-  const commas = [];
-  for (let i = open + 1; i < close; i++) {
-    if ("([{".includes(code[i])) i = closingBracket(code, i);
-    else if (code[i] === ",") commas.push(i);
-  }
-  return commas.length ? { start: commas[0] + 1, end: commas[1] ?? close } : null;
-}
-
-// Where the test's body stands. Null unless a function written there is the whole second argument: any code around it runs
-// while the test is registered and can register a hook.
-function bodySpan(code, open) {
-  const argument = secondArgument(code, open);
-  if (!argument) return null;
-  const { start, end } = argument;
-  const [head] = code.slice(start, end).match(FUNCTION_HEAD);
-  let at = start + head.length;
-  if (code[at] === "(") at = closingBracket(code, at) + 1;
-  const beforeBody = code.slice(at, end).match(/\bfunction\b/.test(head) ? BLOCK_AHEAD : ARROW);
-  if (!beforeBody) return null;
-  at += beforeBody[0].length;
-  if (code[at] !== "{") return { start: at, end };
-  const close = closingBracket(code, at);
-  return code.slice(close + 1, end).trim() === "" ? { start: at, end: close } : null;
-}
-
-function inTestBody(source, line, column) {
-  const code = source.replace(NON_CODE, (text) => text.replace(/[^\n]/g, " "));
-  const rows = code.split("\n");
-  if (line < 1 || column < 1 || column > (rows[line - 1]?.length ?? 0)) return false;
-  const position = rows.slice(0, line - 1).reduce((sum, row) => sum + row.length + 1, 0) + column - 1;
-  const call = [...code.matchAll(HOOK_OR_TEST_CALL)].findLast((match) => match.index < position);
-  if (!call || !["test", "it"].includes(call[1]) || !RUNNING_MODIFIERS.test(call[2])) return false;
-  const body = bodySpan(code, call.index + call[0].length);
-  return body !== null && position >= body.start && position < body.end;
-}
-
-// A failure can hold several stacks (an error and its cause, or one that its message quotes): each must lead to a test's body.
-function failedInTestBody(failure, file, source) {
-  const outermost = [];
-  let inStack = false;
-  for (const row of failure.split("\n")) {
-    if (!STACK_FRAME.test(row)) { inStack = false; continue; }
-    if (!inStack) outermost.push(null);
-    inStack = true;
-    const [, place, line, column] = row.match(FRAME_PLACE) ?? [];
-    if (place === file) outermost[outermost.length - 1] = [Number(line), Number(column)];
-  }
-  return outermost.length > 0 && outermost.every((frame) => frame && inTestBody(source, ...frame));
-}
-
-const NOTHING_PROVEN = { passed: 0, failed: 0, red: true };
 const labelledCount = (line, label) => Number(line.match(new RegExp(String.raw`(\d+) ${label}(?=,| in )`))?.[1] ?? 0);
 
 function phpunitCounts(line) {
@@ -452,52 +379,20 @@ function phpunitCounts(line) {
   return { passed: Math.max(0, Tests - notPassed), failed: Failures, red: Failures > 0 || others.Errors > 0 };
 }
 
-// Jest takes its argument as a pattern, so the run may have been another file's: its text must name `file` and nothing else.
-// It also reports a failed test when a hook threw and the body never started: a failure counts only with a stack that leads
-// to a body, and once for each test. `before` is the output between the previous closing line and this one.
-function jestCounts(line, before, file, source) {
-  const suites = before.match(JEST_SUITES_LINE) ?? [];
-  const files = [...before.matchAll(JEST_FILE_LINE)];
-  const suiteFailed = / failed\b/.test(suites[0]);
-  const ranOnlyFile = suites.length === 1 && / 1 total[ \t]*$/.test(suites[0])
-    && files.length > 0 && files.every(([, result, name]) => name === file && (result === "FAIL") === suiteFailed);
-  if (!ranOnlyFile) return NOTHING_PROVEN;
-  const reported = labelledCount(line, "failed");
-  const inBody = typeof source !== "string" ? [] : before.split(JEST_BLOCK).slice(1)
-    .filter((block) => !JEST_BLOCK_OF_NO_TEST.test(block) && failedInTestBody(block, file, source)).map((block) => block.split("\n")[0].trim());
-  return { passed: labelledCount(line, "passed"), failed: Math.min(new Set(inBody).size, reported), red: suiteFailed || reported > 0 };
-}
-
-// Vitest writes the same report under Jest's names, but never `numRuntimeErrorTestSuites`.
-const holdsJestReport = (text, cmd) => /"numTotalTests"\s*:/.test(text) && (NAMES_JEST.test(cmd) || text.includes('"numRuntimeErrorTestSuites"'));
-
-function closingLineCounts(line, before, file, source) {
+function closingLineCounts(line) {
   if (/^Tests: \d+, Assertions: /.test(line)) return phpunitCounts(line);
   if (line.startsWith("OK (")) return { passed: Number(line.match(/\d+/)[0]), failed: 0, red: false };
-  if (line.startsWith("Tests:")) return jestCounts(line, before, file, source);
   const failed = labelledCount(line, "failed");
   return { passed: labelledCount(line, "passed"), failed, red: failed + labelledCount(line, "errors?") > 0 };
 }
 
-// What a pytest, PHPUnit or Jest output says of its run: the tests that passed, the ones whose body failed, and whether it
-// reports any failure or error. Each closing line is judged alone, and all must say the same; else no test is counted.
-// Jest's JSON report has absolute paths of an unknown root, so it cannot tell which file ran and proves nothing.
-// Null when the output is another runner's.
-function reportedCounts(output, cmd, file, source) {
-  const text = normalizedOutput(output);
-  if (holdsJestReport(text, cmd)) return NOTHING_PROVEN;
-  const closings = [...text.matchAll(CLOSING_LINE)];
-  const jest = closings.some(({ 0: line }) => /^Tests:[^\n]* total/.test(line));
-  if (NAMES_JEST.test(cmd) && !jest) return NOTHING_PROVEN;
-  if (!closings.length) return null;
-  let start = 0;
-  const runs = closings.map(({ 0: line, index }) => {
-    const before = text.slice(start, index);
-    start = index + line.length;
-    return closingLineCounts(line, before, file, source);
-  });
-  const unfinished = jest && text.slice(start).search(JEST_FILE_LINE) >= 0;
-  return !unfinished && runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : NOTHING_PROVEN;
+// What a pytest or PHPUnit output says of its run: the tests that passed, the ones that failed, and whether it reports any
+// failure or error. Each closing line is judged alone, and all must say the same; else no test is counted.
+// Null when the output has no such line.
+function reportedCounts(output) {
+  const runs = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(([line]) => closingLineCounts(line));
+  if (!runs.length) return null;
+  return runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : { passed: 0, failed: 0, red: true };
 }
 
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it
@@ -506,23 +401,22 @@ function reportedCounts(output, cmd, file, source) {
 // With `monotonicGate`, every unresolved result also carries `unresolved_kind`: "infra" | "test_shape" (infra first, fail closed).
 // `stderr` is the run's stderr alone (`text` stays the combined output): with `monotonicGate`, any stderr line other than a
 // Node process warning or Node's own reporter refusal makes the kind "infra". Without `stderr`, error lines in `text` do.
-// `file` and `source` are the path and the text of the reviewer's test: Jest's output counts only when it names
-// that file, and a failure in it only when its stack leads to a test's body in that text.
-// A pytest, PHPUnit or Jest output is counted by reportedCounts alone; checkResult counts the other runners, without the
-// rows of a Jest summary that a wrapper prefixed.
-export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false, file, source }) {
+// A run of Jest (isJestRun) is always unresolved with no executed test, whatever else its output or a Node report says.
+// A pytest or PHPUnit output is counted by reportedCounts alone; checkResult counts the other runners.
+export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false }) {
   text = String(text ?? "");
   // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
   const node = Boolean(report) || isNodeRun(cmd);
   const entries = node ? nodeFailedEntries(report) : null;
-  let executed, failed;
-  if (node) {
+  const jest = isJestRun(cmd, text);
+  let executed = 0, failed = false;
+  if (node && !jest) {
     executed = entries?.executed ?? 0;
     failed = (entries?.bodies ?? 0) > 0;
-  } else {
-    const run = reportedCounts(text, String(cmd ?? ""), file, source);
+  } else if (!jest) {
+    const run = reportedCounts(text);
     executed = run ? run.passed + run.failed
-      : checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text.replace(TERMINAL_CONTROL, "").replace(JEST_ROW, "") }).executed_count;
+      : checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text }).executed_count;
     failed = run && exit !== 0 ? run.failed > 0 : Boolean(run?.red) || reportedTestFailure(text);
   }
   const missingModule = /^(?:# )?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|\s*code: ['"](?:ERR_)?MODULE_NOT_FOUND['"])/m.test(text);
@@ -532,6 +426,7 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, 
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
     : refusal ? refusal
+    : jest ? "a test that runs with Jest is not credited: its output does not prove that the test's body ran"
     : node && !entries ? "no machine-readable Node test report"
     : nonRunReason(text) || (infrastructureFailure(text) || missingModule ? "infrastructure failure" : null) || (!(executed > 0) ? "no executed tests reported" : null);
   if (reason) return unresolved(reason, executed ?? 0);
