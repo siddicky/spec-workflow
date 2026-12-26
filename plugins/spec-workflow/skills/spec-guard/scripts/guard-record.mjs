@@ -71,7 +71,8 @@
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
+//   blocked  one reason, the first that fails: model content, coverage, a replay that disagreed or replays that cannot be read
+//            (guard-replay.mjs), approval, revision, consistency, checker, the runner's reason                      2
 //   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
 //   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
@@ -94,6 +95,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 import { driftReport, readCoverage } from "./guard-maintain.mjs";
+import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -405,9 +407,10 @@ function dispositionOf(id, last, fixSlug) {
   return "none";
 }
 
-// The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// The evidence classes of an attempt, four lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
 // pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
-// (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// (written by a later step); no implementation verifier exists, so that class is always unavailable. An attempt that did not record
+// what the replays of its model say was not compared with the code.
 // Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
 // drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
 function coverageShowsDrift(coverage) {
@@ -434,12 +437,15 @@ function replayClass(replay) {
   if (replay.verdict === "inconclusive") return `inconclusive (${shown(replay.why, "no reason recorded")})`;
   return "not run";
 }
+const NOT_COMPARED = "model not compared with the code";
 function evidenceClassLines(attempt) {
+  const { text } = obj(attempt.model_and_code);
   return [
     "- Evidence classes:",
     `  - model checker: ${checkerClass(attempt)}`,
     `  - counterexample replay: ${replayClass(attempt.replay)}`,
     "  - implementation verifier: unavailable (no implementation verifier configured)",
+    `  - model and code: ${typeof text === "string" && text ? inline(text) : NOT_COMPARED}`,
   ];
 }
 
@@ -1877,6 +1883,8 @@ function record(argv, own) {
       report: coverage.lines ?? [],
       new_writers: coverage.writers ?? [],
     };
+    const askReplays = replayReader({ specsDir, slug, id, snap, copyDir, revision });
+    let replays = askReplays();
     const property = model.property ?? null;
     const changes = approvable ? changesSince(history, current) : null;
     const approvalReason = unreadConstants ?? (approvable ? approvalProblem(changes, current, options.approveProperty) : null);
@@ -1947,6 +1955,7 @@ function record(argv, own) {
         model_digest: sha256(JSON.stringify(modelBefore)),
         configs: configs ?? {},
         coverage: coverageRecord,
+        model_and_code: replays.modelAndCode,
         checker,
         property,
         ...(approval ? { property_approval: approval } : {}),
@@ -2045,7 +2054,7 @@ function record(argv, own) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !approvalReason) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !replays.problem && !drifted && !approvalReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
@@ -2070,9 +2079,9 @@ function record(argv, own) {
         if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
-      // 1b. the coverage's own reason (model content), the approval of changed rules and bounds, then drift: stale; 4. checker (a
-      // holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-      reason = blockedBefore ?? model.reason ?? coverage.reason ?? approvalReason;
+      // 1b. the coverage's own reason (model content), the replays, the approval of changed rules and bounds, then drift: stale;
+      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? unreadConstants ?? replays.problem ?? approvalReason;
       if (!reason && drifted) {
         outcome = "stale";
         reason = `covered code changed: ${coverage.lines.join("; ")}`;
@@ -2085,6 +2094,10 @@ function record(argv, own) {
 
       readInputs();
       configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
+      if (outcome === "pass") {
+        replays = askReplays();
+        if (replays.problem) readFault(replays.problem);
+      }
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -2118,6 +2131,49 @@ function record(argv, own) {
   }
 }
 
+function checkConformanceReadable(folder) {
+  for (const place of [path.dirname(folder), folder]) {
+    if (fs.lstatSync(place, { throwIfNoEntry: false }) === undefined) return;
+    fs.readdirSync(place);
+  }
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    const name = path.relative(folder, file);
+    try {
+      const text = fs.statSync(file).isFile() ? fs.readFileSync(file, "utf8") : null;
+      if (name === "conformance.json") JSON.parse(text);
+    } catch (err) {
+      const isRenamedResult = err?.code === "ENOENT" && fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
+      if (!isRenamedResult) throw new Error(unreadable(name, err));
+    }
+  }
+}
+
+function askModelAndCode({ specsDir, slug, id, takeDigests }) {
+  try {
+    const { state, text } = modelAndCode({ specsDir, slug, id, digests: takeDigests() });
+    if (state === "disagrees") return { modelAndCode: { state, text }, problem: `the model ${text}` };
+    checkConformanceReadable(conformanceFolder(specsDir, slug, id));
+    return { modelAndCode: { state, text }, problem: null };
+  } catch (err) {
+    const problem = `the replays of the model cannot be read: ${errText(err)}`;
+    return { modelAndCode: { state: "not compared", text: `${NOT_COMPARED}: ${problem}` }, problem };
+  }
+}
+
+function replayReader({ specsDir, slug, id, snap, copyDir, revision }) {
+  const aliases = Object.keys(readCoverage(copyDir).coverage?.repos ?? {});
+  const { path: repo, head: commit } = revision.repos.find((r) => (r.alias ?? "repo") === aliases[0]) ?? {};
+  const model = snap.special.length ? null : modelDigest(snap.entries);
+  let code = null;
+  const takeDigests = () => {
+    const digests = digestsOf({ model, modelDir: copyDir, folder: conformanceFolder(specsDir, slug, id), repo, commit });
+    code ??= digests.code;
+    return { ...digests, code };
+  };
+  return () => askModelAndCode({ specsDir, slug, id, takeDigests });
+}
+
 // the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
 // each error's own words, as the guarded region's handler always has, and both places that build it read the same paths
 const faultText = (faults) => (faults?.length ? `attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}` : null);
@@ -2129,7 +2185,7 @@ const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.mi
 const propertyToken = (property) => approvalToken(property.sha256, property.rules.map((r) => [r.name, r.full_definition_sha256]));
 
 // a decided attempt: a pass or a failure from a pinned checker that is not in custom mode; a credited pass is one that passed
-const decided = (a) => ["pass", "failed"].includes(a.outcome) && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
+export const decided = (a) => ["pass", "failed"].includes(a.outcome) && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
 const credited = (a) => a.outcome === "pass" && decided(a);
 export const recordedRules = (a) => list(obj(a.property).rules).map(obj);
 
@@ -2409,6 +2465,65 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
     seamStep("after-guarded-write");   // nothing that can throw runs after this point, except process exit
   }
   return { status: next, published: published !== null };
+}
+
+/**
+ * Takes a guard's pass back, for a replay that disagreed: publishes the entry, under the publication lock and in the write-ahead's
+ * order, as if its latest attempt were a blocked one with `reason`. No attempt is recorded. An entry with no attempt and no
+ * `guarded` Status is left alone. Returns `{problem}`: null, or why the entry may still show its old result. Without the lock
+ * nothing is written.
+ */
+export function withdrawPass({ specsDir, slug, id, reason }) {
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  let holder = null;
+  try {
+    holder = acquireLock(lockFile);
+    return { problem: publishWithdrawal({ specsDir, slug, id, reason }) };
+  } catch (err) {
+    return { problem: errText(err) };
+  } finally {
+    if (holder !== null) releaseLock(lockFile, holder);
+  }
+}
+
+function publishWithdrawal({ specsDir, slug, id, reason }) {
+  const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
+  const now = new Date();
+  let problem = null;
+  let history = [];
+  let attempt = `${utcStamp(now)}-001`;
+  let guardsText = null;
+  try {
+    history = readAttempts(entryDir, slug, id);
+    attempt = nextAttemptId(entryDir, now);
+  } catch (err) {
+    problem = unreadable(path.relative(specsDir, entryDir), err);
+  }
+  try {
+    guardsText = readIfPresent(path.join(specsDir, `${slug}.guards.md`));
+    if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+  } catch (err) {
+    problem ??= err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`;
+  }
+  const kiLines = fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n");
+  const isGuarded = statusOf(kiLines[findRow(kiLines, id)]).startsWith("guarded ");
+  if (!isGuarded && !history.length) return problem;
+
+  const recorded = history.at(-1)?.fix_slug;
+  const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : `${slug}-${id.toLowerCase()}`;
+  const replays = askModelAndCode({ specsDir, slug, id, takeDigests: () => null });
+  const withdrawn = {
+    entry: id,
+    slug,
+    attempt,
+    date: today(),
+    outcome: "blocked",
+    reason,
+    fix_slug: fix,
+    ...(replays.problem ? { model_and_code: replays.modelAndCode } : {}),
+  };
+  publishAttempts({ specsDir, slug, id, fix, attempts: [...history, withdrawn], guardsText, guardsFault: problem !== null, kiLines });
+  return problem;
 }
 
 // The publication seam: writes the entry's section and Status from an already-decided pass or failed result, as a one-attempt

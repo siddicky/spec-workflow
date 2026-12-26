@@ -232,6 +232,44 @@ test("a replay during which the driver's file changed does not agree", () => {
   });
 });
 
+test("F-016 a model that is edited while the driver runs and put back before the end does not agree", () => {
+  const file = path.join(modelDir, "Budget.tla");
+  const wide = read(file);
+  const strict = replaced(wide, "left # Limit", "left \\in 1..(Limit - 1)");
+  const starts = path.join(env.root, "driver-starts");
+  const driver = `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(starts)}, "x");
+const start = fs.readFileSync(${JSON.stringify(starts)}, "utf8").length;
+const { atime, mtime } = fs.statSync(${JSON.stringify(file)});
+if (start === 1) fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(wide)});
+if (start === 2) fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(strict)});
+fs.utimesSync(${JSON.stringify(file)}, atime, mtime);
+${DRIVER}`;
+  withFile(file, strict, () => {
+    withFile(inFolder("driver.mjs"), driver, () => {
+      const { exit, lastLine } = replay(commitA);
+      assert.ok(read(starts).length >= 2, "the edit was undone");
+      assert.equal(read(file), strict);
+      assert.deepEqual([exit, lastLine], [2, "not established: the model changed during the replay"]);
+    });
+  });
+});
+
+test("F-016 a write that leaves the conformance folder as it was is noticed too", () => {
+  const extra = JSON.stringify(inFolder("extra.mjs"));
+  const view = JSON.stringify(inFolder("replay.json"));
+  const writes = {
+    "the view": `fs.writeFileSync(${view}, fs.readFileSync(${view}));`,
+    "the conformance folder": `fs.writeFileSync(${extra}, ""); fs.unlinkSync(${extra});`,
+  };
+  for (const [part, write] of Object.entries(writes)) {
+    withFile(inFolder("driver.mjs"), `import fs from "node:fs";\n${write}\nprocess.exit(7);\n`, () => {
+      const { exit, lastLine } = replay(commitA);
+      assert.deepEqual([exit, lastLine], [2, `not established: ${part} changed during the replay`]);
+    });
+  }
+});
+
 test("--repo names the repo of the code, and a result that cannot be written is never an agreement", () => {
   const elsewhere = path.join(env.root, "elsewhere");
   fs.cpSync(specsDir, elsewhere, { recursive: true });

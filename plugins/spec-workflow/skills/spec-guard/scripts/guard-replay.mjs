@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Compares a guard's model with the real code of a commit and stores the result in the guard's conformance folder,
- * `<specs dir>/<slug>.conformance/<KI>/`. It runs the repo's own code.
+ * `<specs dir>/<slug>.conformance/<KI>/`. It runs the repo's own code. After `disagrees` it also takes back what the guards file and
+ * the known-issues file show of a pass of the guard.
  *
  *   node guard-replay.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>]
  *
@@ -16,7 +17,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readCoverage } from "./guard-maintain.mjs";
-import { findRow, resolveCommit, walkModel } from "./guard-record.mjs";
+import { findRow, resolveCommit, walkModel, withdrawPass } from "./guard-record.mjs";
 import { REPO_VARIABLES, addResult, conformanceFolder, differingParts, digestsOf, modelDigest } from "./replay-results.mjs";
 import { pinnedChecker } from "./replay-trace.mjs";
 import { decide, driverFilesOf } from "./replay-verdict.mjs";
@@ -81,7 +82,7 @@ function readRequest(argv) {
   const commit = orRefuse(() => resolveCommit(repo, given, given, repo));
   const { reason } = pinnedChecker();
   if (reason) refuse(`no pinned checker: ${reason}`);
-  return { folder, modelDir, repo, commit };
+  return { specsDir, slug, id, folder, modelDir, repo, commit };
 }
 
 function realPathOf(file) {
@@ -130,31 +131,75 @@ function takeDigests({ folder, modelDir, repo, commit }) {
   return digestsOf({ model: isWhole ? modelDigest(entries) : null, modelDir, folder, repo, commit });
 }
 
-/** An agreement needs every digest, and nothing counts that was made while something changed. */
-function settle({ verdict, reason }, before, after) {
+/** Everything below a folder. It does not go through links, which a listing by name does. */
+const pathsBelow = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => path.join(entry.parentPath, entry.name));
+
+/** A program can set an mtime back, but not a ctime. */
+function stampOf(file) {
+  return [fs.lstatSync, fs.statSync].map((stat) => {
+    try {
+      const { dev, ino, size, mtimeNs, ctimeNs } = stat(file, { bigint: true });
+      return [dev, ino, size, mtimeNs, ctimeNs].join(" ");
+    } catch (err) {
+      return err.code;
+    }
+  }).join(", ");
+}
+
+function takeStamps({ folder, modelDir }) {
+  const partOf = (file) => ({ "replay.json": "the view", "edit.json": "the edit" })[path.relative(folder, file)] ?? "the driver";
+  const isOfResults = (file) => path.relative(folder, file).split(path.sep)[0] === "results";
+  const places = [
+    ["the model", modelDir],
+    ...pathsBelow(modelDir).map((file) => ["the model", file]),
+    ["the conformance folder", folder],
+    ...pathsBelow(folder).filter((file) => !isOfResults(file)).map((file) => [partOf(file), file]),
+  ];
+  return new Map(places.map(([part, file]) => [file, { part, stamp: stampOf(file) }]));
+}
+
+const touchedParts = (before, after) => [...new Set([...before.keys(), ...after.keys()])]
+  .filter((file) => before.get(file)?.stamp !== after.get(file)?.stamp)
+  .map((file) => (before.get(file) ?? after.get(file)).part);
+
+/** An agreement needs every digest, and nothing counts that was made while something changed or was written to. */
+function settle({ verdict, reason }, before, after, touched) {
   const missing = differingParts(before, before);
-  const changed = differingParts(before, after).filter((part) => !missing.includes(part));
+  const changed = [...new Set([...differingParts(before, after).filter((part) => !missing.includes(part)), ...touched])];
   if (changed.length) return notEstablished(`${changed.join(", ")} changed during the replay`);
   if (verdict === "agrees" && missing.length) return notEstablished(`${missing.join(", ")} cannot be read`);
   return { verdict, reason: reason === null ? null : oneLine(reason) };
 }
 
+function store(folder, result) {
+  try {
+    const id = addResult(folder, result);
+    console.log(`replay ${id}: ${path.join(folder, "results", `${id}.json`)}`);
+    return { id, problem: null };
+  } catch (err) {
+    const problem = `the result could not be written: ${oneLine(err.message)}`;
+    console.error(`guard-replay: ${problem}`);
+    return { id: null, problem };
+  }
+}
+
+function withdraw({ specsDir, slug, id }, replayId, reason) {
+  const { problem } = withdrawPass({ specsDir, slug, id, reason: `the model disagrees with the code (${replayId}): ${reason}` });
+  if (problem !== null) console.error(`guard-replay: ${id} still shows its old result: ${oneLine(problem)}; run this command again`);
+}
+
 async function replay(argv) {
   const request = readRequest(argv);
   const { folder, repo, commit } = request;
+  const stamps = takeStamps(request);
   const digests = takeDigests(request);
   const config = readConfig(folder);
   const { facts, ...decided } = await decide({ ...request, config });
-  const outcome = settle(decided, digests, takeDigests(request));
-  try {
-    const id = addResult(folder, { ...outcome, date: new Date().toISOString(), repo, commit, facts, digests });
-    console.log(`replay ${id}: ${path.join(folder, "results", `${id}.json`)}`);
-    return outcome;
-  } catch (err) {
-    const why = `the result could not be written: ${oneLine(err.message)}`;
-    console.error(`guard-replay: ${why}`);
-    return outcome.verdict === "agrees" ? notEstablished(why) : outcome;
-  }
+  const digestsAfter = takeDigests(request);
+  const outcome = settle(decided, digests, digestsAfter, touchedParts(stamps, takeStamps(request)));
+  const { id, problem } = store(folder, { ...outcome, date: new Date().toISOString(), repo, commit, facts, digests });
+  if (outcome.verdict === "disagrees") withdraw(request, id === null ? problem : `replay ${id}`, outcome.reason);
+  return problem !== null && outcome.verdict === "agrees" ? notEstablished(problem) : outcome;
 }
 
 function finish({ verdict, reason }) {
