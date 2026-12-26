@@ -1,5 +1,5 @@
 # A confirmed failing test is never lost, and an agreed review rule runs
-> Status: DRAFT — unapproved
+> Status: APPROVED by user on 2026-12-26
 
 ## Goal
 A reviewer in a build can attach a failing test to a rejected step. The tracker confirms it, and the step may only close once the test passes. Today such a test can move to another step that closes without ever running it, and the build then ends as `complete`. After this change no step closes that way. Two more defects on the same path are fixed: a step with an agreed review rule cannot run at all, and a failing test that is the only one in its run is counted as "no test ran" for pytest, PHPUnit and Jest.
@@ -30,6 +30,7 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
   - The same with `superseded_by` a step whose lane is held, once the operator accepts the deviation. Run on 2026-12-26.
   - The same with rule 2 of `hold_policy: auto_policy` on the last try. Run on 2026-12-26. Here `open_risks` names the test as a note.
   - A lane with a review rule ends at once with `unknown argument --review-rule-file`. With the argument listed, one try works from start to finish, and any try after the agreed check has passed ends with `agreed check did not fail on the pre-executor head`. Both run on 2026-12-26.
+  - The same with a test that passed on the other step's second try, when that lane was then given back with `reset_lane`: the merge has no row for it, and `open_risks` is empty. Run on 2026-12-26, after the approval.
   - `classifyRun` gives `unresolved`, `no executed tests reported` for `1 failed in 0.02s` (pytest), `Tests: 1, Assertions: 1, Failures: 1.` (PHPUnit) and `Tests: 1 failed, 1 total` (Jest). With one passing test beside it, and for Vitest, it gives `confirmed`. Run on 2026-12-26.
   - Neither Spec A's nor Spec B's build lost a test this way (both state files checked on 2026-12-26).
 - Research (unverified):
@@ -47,6 +48,7 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
 | D5 | A failing test counts as a test that ran, for pytest, PHPUnit and Jest. | 2 | A reviewer's single failing test decides nothing in those repos today |
 | D6 | "Never acceptable" is that of Specs A to C. A refusal that was not needed may ship. | 2 | |
 | D7 | The tracker fix lands before Spec C's build. The three guards are recorded after it. | operator, 2026-12-26 | Results and recordings are then made once |
+| D8 | A test counts as open also when it has passed only on a lane that was given back. **Added after the approval; the user confirms it with the plan.** | planning, 2026-12-26 | The merge does not run such a test either, so the hand-over loses it in the same way |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |
@@ -62,7 +64,7 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
 None
 
 ## Acceptance criteria
-"An open test" is a reviewer's test that is confirmed, or waits for its first judgment, and that has not passed on a lane of the step that holds it.
+"An open test" is a reviewer's test that is confirmed, or waits for its first judgment, and that no merge will run: it has not passed, or the lane it passed on was given back (D8).
 
 AC-1. **A step cannot hand an open test to a step that will not run it.** Fails today: the call succeeds.
 ```contract
