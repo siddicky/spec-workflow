@@ -70,13 +70,13 @@ Files: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-w
 Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (FLAGS :46-70, agreedBaselineFailed :1502, the checks-only mode :1597, the baseline :1657-1669, the passing line :1807, the result :1830), `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_iteration: the rule :8076-8087, its file :8186-8187, the argument :8319; attemptEvidence :8513-8523; rerun_lane_checks :11805-11812)
 
 - `lane-iter.mjs` lists `review-rule-file` among its arguments.
-- The file that `assign_lane_iteration` writes gets `failed_before: true` when a recorded try of the same task has a `result.json`, still with the sha256 its history names, whose `review_baseline` belongs to the same command. The runner writes `review_baseline` only after the check failed as agreed, so its presence is the proof.
+- The file that `assign_lane_iteration` writes gets `failed_before: true` when a recorded try of the same task has a `result.json`, still with the sha256 its history names, that has no `error` and whose `review_baseline` belongs to the same command. Both are needed: the runner stores `review_baseline` before it compares the output, so a try that stopped because the check did not fail as agreed has one too, together with an `error`. The rule itself cannot have changed between two tries (`:8085`).
 - With `failed_before` the runner does not run the check before the executor. Everything after it stays: the check has to exit 0 and print the agreed passing line.
 - Without it nothing changes: the first try ends with an error before the executor starts when the check does not fail with the agreed line. So does the first try after a rule was agreed for a task that had tries without one.
 - `rerun_lane_checks` keeps the argument, as its list of dropped ones already does.
 
 Acceptance condition: a second try starts although the first one made the agreed check pass.
-Falsifying example: a rule whose check never failed, taken as seen because the task had an earlier try.
+Falsifying example: a rule whose check never failed, taken as seen because an earlier try that stopped at it left a `review_baseline`.
 
 ### Step 3. A hand-over that would lose a test is refused
 Depends on: step 2
@@ -116,13 +116,13 @@ Depends on: step 1, step 4
 Files:
 - `.claude/specs/monotonic-gate-convergence.conformance/KI-14`
 - `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-20`
-- `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/handover-guards.test.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`
 Builds on: `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla` (TakeOver), `.claude/specs/monotonic-gate-convergence.conformance/KI-14/driver.mjs` (askTooEarlyOrTooLate, confirmOnOtherTask), `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync)
 
 - The coverage lists (`Coverage.json`) of KI-2, KI-14 and KI-20 are brought up to date with `guard-maintain.mjs`, and with them the `bound:` and `mirrors:` comments in `Settle.tla` (KI-2), `Converge.tla` (KI-14) and `Attest.tla` (KI-20). These four names stand here because the folders are protected paths, and a build lets a step change a protected file only when its text names it. A new writer that the drift report names (the new places that decide a closing) is settled as an item or as an exclusion with its reason.
 - In `Converge.tla` the comment above `TakeOver` says that the tracker takes the call for a done task, and that the step is left out. It now says that the tracker refuses the call then. In `Coverage.json` of KI-14 a reason that is not true after a take-over is corrected.
 - KI-14's driver asks for the take-over once more when the task is done and the other task still holds its confirmed test. It logs the call as `TakeOver` with `refused`, with the state after the call. It never asks when the other task holds no test, because the tracker allows that.
-- `replay-ki14.test.mjs` asks for at least one refused `TakeOver` with the task done.
+- `replay-ki14.test.mjs` keeps every assertion it has; it only learns the new call where it compares logged lines with recorded calls. The new `handover-guards.test.mjs` runs the driver for as few runs as show the refusal, and does not run the checker.
 - Nothing else in the three folders changes: no action, no rule, no constant, no bound. `Rules.tla`, `Property.md`, `Normal.cfg` and the broken configurations stay byte for byte.
 
 Acceptance condition: the three replays agree, and KI-14's logs show the refusal.
@@ -167,7 +167,7 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
 | AC-3 | 4 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-closings.test.mjs` |
 | AC-4 | 2 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/review-rule.test.mjs` |
 | AC-5 | 1 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/failed-test-counts.test.mjs` |
-| AC-6 | 5 | [behavioral_test] [existing] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` |
+| AC-6 | 5 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-guards.test.mjs` |
 | AC-7 | 6 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-instructions.test.mjs` |
 
 ## Pins
@@ -201,7 +201,7 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
   Wrong answer: the rule's file is ignored, so any exit code 0 passes.
 - P-4.2 [AC-4.E2] A first try whose check passes before the executor, and one whose check fails with another line, end with an error, and the executor's own trace file does not exist.
   Wrong answer: the check before the executor is skipped on every try.
-- P-4.3 [AC-4.E3] After a first try that passed and a PARTIAL verdict, the second try runs, its result has no error, and the task can be done. After a first try that did not pass, the second one runs too. In a task that had a try before the rule was agreed, the first try with the rule still needs the failing line. So does one whose earlier `result.json` was changed.
+- P-4.3 [AC-4.E3] After a first try that passed and a PARTIAL verdict, the second try runs, its result has no error, and the task can be done. After a first try that did not pass, the second one runs too. In a task that had a try before the rule was agreed, the first try with the rule still needs the failing line. So does one whose earlier `result.json` was changed, and one whose only earlier try stopped because the check did not fail as agreed.
   Wrong answer: any earlier try of the task counts as the agreed failure.
 - P-4.4 [AC-4.E4] After a try whose checks were spoiled by the infrastructure, the rerun of a check that exits 0 without the agreed line is recorded as failed.
   Wrong answer: the rerun drops the rule.
@@ -211,9 +211,9 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
   Wrong answer: every line with a number and the word "tests" counts.
 - P-5.3 [AC-5.E3] For one mixed output per runner that is known today (pytest, unittest, Jest, Vitest, PHPUnit's `OK`, mocha, cargo, go, node), `checkResult` gives the count written in the test, which is the one it gives before this change: `1 failed, 1 passed` is 1.
   Wrong answer: the failed tests are added to a count that is there already.
-- P-6.1 [AC-6.E1] KI-14's replay on this tree agrees. Its logs have at least one refused `TakeOver` whose state has the task done, each belongs to a recorded `resolve_task` call that the tracker refused, and no run asks for it when the other task holds no test.
+- P-6.1 [AC-6.E1] The first runs of KI-14's driver on this tree have a refused `TakeOver` whose state has the task done. Each such line belongs to a recorded `resolve_task` call that the tracker refused with a message naming the other task's test, and no run asks for it when the other task holds no test. The whole replay agrees (`replay-ki14.test.mjs` in Verification).
   no twin: the step's files are data under `.claude/` and a test, and a twin may edit neither
-- P-6.2 [AC-6.E2, AC-6.I1] The coverage lists of the three guards match the code of the tree, the replays of KI-2 and KI-20 agree, and `Rules.tla`, `Property.md` and every `.cfg` of the three folders have the bytes of the commit this work starts from.
+- P-6.2 [AC-6.E2, AC-6.I1] The coverage lists of the three guards match the code of the tree, and each names the function that decides about a hand-over, or excludes it with a reason. `Rules.tla` and every `.cfg` of the three folders have the sha256 they have in `f028aa08`, written in the test. Each `Property.md` has the same sentence and the same `Rules:` line; its other lines may change only when the operator records the guard. The three replays agree (Verification).
   no twin: the step's files are data under `.claude/` and a test, and a twin may edit neither
 - P-7.1 [AC-7.E1] The visible text of the two guard files has no "Known defect beside KI-14". That of `spec-ralph/SKILL.md` names the done task, the held lane and the workspace build, and one way out for each. It says that the agreed check has to fail once, before the first try.
   Wrong answer: only one of the two guard files is changed.
@@ -231,6 +231,7 @@ One file per command.
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-instructions.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/connected-guards-current.test.mjs` after step 5
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` after step 5
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki2.test.mjs` after step 5
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` after step 5
 
