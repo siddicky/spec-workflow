@@ -1369,6 +1369,13 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
+const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
+const FAILED_TEST_COUNTS = [
+  ["pytest", /^(?:=+ )?([1-9]\d*) failed(?:, \d+ [a-z]+(?: [a-z]+)*)* in \d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))?(?: =+)?[ \t]*$/gm],
+  ["phpunit", new RegExp(PHPUNIT_FAILURES, "gm")],
+  ["vitest-jest", /^Tests:[ \t]+([1-9]\d*) failed(?:, \d+ (?:skipped|todo))*, \d+ total[ \t]*$/gm],
+];
+
 // A runner can report a failure even when a shell wrapper exits zero.
 export function reportedTestFailure(output) {
   // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
@@ -1378,7 +1385,7 @@ export function reportedTestFailure(output) {
   // skipped", where the zero belongs to the word after it.
   const labelledZero = /(?:(?<==\s*)[1-9]\d* (?:failed|failing|failures?)\s*=\s*0(?![\d.])|(?<=:\s*)[1-9]\d* (?:failed|failing|failures?)\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))/;
   const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
-  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b`, "m");
+  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b|${PHPUNIT_FAILURES}`, "m");
   if (failedSummary.test(text)) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
@@ -1483,6 +1490,12 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     for (const [name, pattern] of patterns) {
       const matches = [...text.matchAll(pattern)];
       if (matches.length) { adapter = name; executed = Math.max(0, matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0) - (notRun[name]?.() ?? 0)); break; }
+    }
+  }
+  if (executed === null) {
+    for (const [name, pattern] of FAILED_TEST_COUNTS) {
+      const matches = [...text.matchAll(pattern)];
+      if (matches.length) { adapter = name; executed = matches.reduce((sum, m) => sum + Number(m[1]), 0); break; }
     }
   }
   const oracleFacts = check.oracle ? harnessFacts(text, check.oracle.ac) : null;
