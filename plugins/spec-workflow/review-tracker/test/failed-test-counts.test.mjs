@@ -29,6 +29,8 @@ const jestRun = (blocks, tests = "1 failed, 1 total") => lines(`FAIL ./${JEST_FI
 const FAILING_BODY = 'test("one", () => { expect(1).toBe(2); });\n';
 const IN_BODY = `Object.toBe (${JEST_FILE}:1:31)`;
 const jestOracle = { file: JEST_FILE, source: FAILING_BODY };
+const jestPass = (name = `./${JEST_FILE}`, count = 1) =>
+  lines(`PASS ${name}`, "Test Suites: 1 passed, 1 total", `Tests:       ${count} passed, ${count} total`, "Snapshots:   0 total");
 
 const singleFailures = [
   ["pytest", PYTEST, "1 failed in 0.02s\n"],
@@ -48,14 +50,14 @@ for (const [runner, cmd, text, oracle] of singleFailures) {
   });
 }
 
-for (const [runner, cmd, text] of [
+for (const [runner, cmd, text, oracle] of [
   ["pytest", PYTEST, "1 passed in 0.02s\n"],
   ["pytest with the row of =", PYTEST, "=================== 1 passed in 0.02s ===================\n"],
   ["PHPUnit", PHPUNIT, "OK (1 test, 1 assertion)\n"],
-  ["Jest", JEST, lines("Test Suites: 1 passed, 1 total", "Tests:       1 passed, 1 total", "Snapshots:   0 total")],
+  ["Jest", JEST, jestPass(), jestOracle],
 ]) {
   test(`P-5.1 ${runner}: the same test is passed after the fix`, () => {
-    const result = classify("fix", cmd, 0, text);
+    const result = classify("fix", cmd, 0, text, oracle);
     assert.equal(result.class, "passed");
     assert.ok(result.executed > 0);
   });
@@ -226,7 +228,7 @@ for (const [what, cmd, exit, text, oracle] of [
 const mixedRuns = [
   ["pytest", PYTEST, "1 failed, 1 passed in 0.01s\n", "5 passed in 0.02s\n"],
   ["PHPUnit", PHPUNIT, lines("FAILURES!", "Tests: 2, Assertions: 2, Failures: 1."), "OK (5 tests, 5 assertions)\n"],
-  ["Jest", JEST, jestRun([jestBlock(TO_BE, [IN_BODY])], "1 failed, 1 passed, 2 total"), "Tests:       5 passed, 5 total\n", jestOracle],
+  ["Jest", JEST, jestRun([jestBlock(TO_BE, [IN_BODY])], "1 failed, 1 passed, 2 total"), jestPass(undefined, 5), jestOracle],
 ];
 
 for (const [runner, cmd, mixed, , oracle] of mixedRuns) {
@@ -241,7 +243,7 @@ const twoRuns = [
   ["pytest: a failing run and a pass", PYTEST, "1 failed in 0.02s\n", "1 passed in 0.01s\n"],
   ["PHPUnit: a failing run and a pass", PHPUNIT, "Tests: 1, Assertions: 1, Failures: 1.\n", "OK (1 test, 1 assertion)\n"],
   ["PHPUnit: no test and a pass", PHPUNIT, "No tests executed!\n", "OK (1 test, 1 assertion)\n"],
-  ["Jest: a failing run and a pass", JEST, jestRun([jestBlock(TO_BE, [IN_BODY])]), "Tests:       1 passed, 1 total\n", jestOracle],
+  ["Jest: a failing run and a pass", JEST, jestRun([jestBlock(TO_BE, [IN_BODY])]), jestPass(), jestOracle],
   ...mixedRuns.map(([runner, cmd, mixed, other, oracle]) => [`${runner}: a mixed run and another one`, cmd, other, mixed, oracle]),
 ];
 
@@ -278,41 +280,93 @@ for (const [what, cmd, text] of [
   });
 }
 
-const jestJson = (tests, counts, names = [`/app/${JEST_FILE}`]) => JSON.stringify({
-  numFailedTests: 0, numPassedTests: 0, numRuntimeErrorTestSuites: 0, numTotalTests: tests.length, success: false, ...counts,
-  testResults: names.map((name, i) => ({ name, assertionResults: i === 0 ? tests : [] })),
-});
-const failedTest = (title, frame) => ({ title, fullName: title, status: "failed", failureMessages: [
-  `Error: ${TO_BE}\n    at ${frame}\n    at new Promise (<anonymous>)\n    at _callCircusTest (/app/node_modules/jest-circus/build/run.js:212:40)`] });
-const JEST_JSON = "npx jest --json bug.test.js";
-const ABSOLUTE_BODY = `Object.toBe (/app/${JEST_FILE}:1:31)`;
-
-test("F-001 Jest's JSON report: a stack that leads to the body is confirmed", () => {
-  const text = jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 });
-  assert.deepEqual(classify("validate", JEST_JSON, 1, text, jestOracle), { class: "confirmed", executed: 1 });
-  assert.deepEqual(classify("validate", JEST_JSON, 1, JSON.stringify(JSON.parse(text), null, 2), jestOracle), { class: "confirmed", executed: 1 });
+const jestJson = (status) => JSON.stringify({
+  numFailedTests: Number(status === "failed"), numPassedTests: Number(status === "passed"), numRuntimeErrorTestSuites: 0, numTotalTests: 1,
+  success: status === "passed", testResults: [{ name: `/app/${JEST_FILE}`, assertionResults: [{ title: "one", fullName: "one", status,
+    failureMessages: status === "failed" ? [`Error: ${TO_BE}\n    at Object.toBe (/app/${JEST_FILE}:1:31)`] : [] }] }],
 });
 
-test("F-001 Jest's JSON report: a passed test is passed after the fix", () => {
-  const text = jestJson([{ title: "one", status: "passed", failureMessages: [] }], { numPassedTests: 1, success: true });
-  assert.deepEqual(classify("fix", JEST_JSON, 0, text, jestOracle), { class: "passed", executed: 1 });
+test("F-001 Jest's JSON report is no evidence, in every phase, whole or cut off, alone or beside Jest's text", () => {
+  for (const [status, exit, own] of [["failed", 1, jestRun([jestBlock(TO_BE, [IN_BODY])])], ["passed", 0, jestPass()]]) {
+    const report = jestJson(status);
+    for (const json of [report, JSON.stringify(JSON.parse(report), null, 2), report.slice(0, -1)])
+      for (const text of [json, lines(json, own), own + json])
+        for (const phase of ["validate", "fix"]) for (const cmd of ["npx jest --json bug.test.js", "npm test -- bug.test.js"]) {
+          const result = classify(phase, cmd, exit, text, jestOracle);
+          assert.deepEqual([result.class, result.executed], ["unresolved", 0], `${phase}, ${cmd}: ${text}`);
+        }
+  }
 });
 
-for (const [what, text] of [
-  ["a hook failed beside a test that passed", jestJson([failedTest("one", `Object.<anonymous> (/app/${JEST_FILE}:2:1)`)], { numFailedTests: 1, numPassedTests: 1 })],
-  ["two files of the run end with the test's path", jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 }, [`/app/${JEST_FILE}`, `/app/other/${JEST_FILE}`])],
-  ["the hook's message holds a count and other output follows", lines(jestJson([failedTest("only 1 passed the probe", "open (/app/db.js:1:1)")], { numFailedTests: 1 }), "npm notice")],
-  ["an earlier report has the failing body", lines(jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 }), jestJson([], {}))],
+const NESTED = `tests/${JEST_FILE}`;
+const SIBLING = `packages/api/${NESTED}`;
+const nestedOracle = { file: NESTED, source: FAILING_BODY };
+const nestedFailure = (name, frame) => lines(`FAIL ${name}`, ...jestBlock(TO_BE, [frame]), ...jestClosing("1 failed, 1 total"));
+const nestedJest = `npx jest ${NESTED}`;
+
+for (const [what, name, oracle] of [
+  ["a file in a folder", NESTED, nestedOracle],
+  ["a slow file", `${NESTED} (5.322 s)`, nestedOracle],
+  ["a slow file without a folder", `./${JEST_FILE} (12.1 s)`, jestOracle],
 ]) {
-  test(`F-001 Jest's JSON report: ${what}: the test stays unresolved`, () => {
-    assert.equal(classify("validate", JEST_JSON, 1, text, jestOracle).class, "unresolved");
+  test(`F-001 Jest: a run that names ${what} counts`, () => {
+    assert.deepEqual(classify("fix", nestedJest, 0, jestPass(name), oracle), { class: "passed", executed: 1 });
+    assert.deepEqual(classify("validate", nestedJest, 1, nestedFailure(name, `Object.toBe (${oracle.file}:1:31)`), oracle), { class: "confirmed", executed: 1 });
   });
 }
 
-test("F-001 Jest's JSON report: one that is cut off beside a pass counts no test", () => {
-  const cut = jestJson([], {}).slice(0, -1);
-  const result = classify("fix", JEST_JSON, 0, lines(cut, "Tests:       1 passed, 1 total"), jestOracle);
+test("F-001 Jest: a run printed in colors counts", () => {
+  const text = "\x1b[0m\x1b[7m\x1b[1m\x1b[32m PASS \x1b[39m\x1b[22m\x1b[27m\x1b[0m \x1b[2m./\x1b[22m\x1b[1mbug.test.js\x1b[22m\n"
+    + "\x1b[1mTest Suites: \x1b[22m\x1b[1m\x1b[32m1 passed\x1b[39m\x1b[22m, 1 total\n\x1b[1mTests:       \x1b[22m\x1b[1m\x1b[32m1 passed\x1b[39m\x1b[22m, 1 total\n";
+  assert.deepEqual(classify("fix", JEST, 0, text, jestOracle), { class: "passed", executed: 1 });
+});
+
+const passedSuites = (names, suites, tests = "1 passed, 1 total") => lines(...names.map((name) => `PASS ${name}`), `Test Suites: ${suites}`, `Tests:       ${tests}`);
+for (const [what, exit, text, cmd = nestedJest] of [
+  ["a sibling of the same name passed", 0, jestPass(SIBLING)],
+  ["a sibling's hook failed where the file has its body", 1, nestedFailure(SIBLING, `Object.<anonymous> (${NESTED}:1:31)`)],
+  ["a sibling's hook failed in the sibling", 1, nestedFailure(SIBLING, `Object.<anonymous> (${SIBLING}:1:31)`)],
+  ["the file passed beside a sibling", 0, passedSuites([SIBLING, NESTED], "2 passed, 2 total", "2 passed, 2 total")],
+  ["a sibling passed beside the file, which was skipped", 0, passedSuites([SIBLING], "1 skipped, 1 passed, 1 of 2 total", "1 skipped, 1 passed, 2 total")],
+  ["a second suite is only in the closing lines", 0, passedSuites([NESTED], "2 passed, 2 total")],
+  ["ten more suites are only in the closing lines", 0, passedSuites([NESTED], "11 passed, 11 total")],
+  ["a sibling is only in the line of its file", 0, passedSuites([SIBLING, NESTED], "1 passed, 1 total")],
+  ["no line names a file", 0, passedSuites([], "1 passed, 1 total")],
+  ["no line counts the suites", 0, lines(`PASS ${NESTED}`, "Tests:       1 passed, 1 total")],
+  ["the line has a project's display name", 0, jestPass(`api ${NESTED}`)],
+  ["the file's line and the closing lines differ", 0, passedSuites([NESTED], "1 failed, 1 total")],
+  ["another reporter prints another runner's words", 0, "  1 passing (5ms)\n"],
+  ["a test logs another runner's closing line", 0, "1 passed in 0.02s\n"],
+  ["a second run did not end", 0, `${jestPass(NESTED)}FAIL ${NESTED}\n`],
+  ["a wrapper prefixed every line", 0, jestPass(SIBLING).replace(/^/gm, "api:test: "), "npx turbo run test"],
+]) {
+  test(`F-001 Jest: no test counts when ${what}`, () => {
+    for (const phase of ["validate", "fix"]) {
+      const result = classify(phase, cmd, exit, text, nestedOracle);
+      assert.deepEqual([result.class, result.executed], ["unresolved", 0], phase);
+    }
+  });
+}
+
+test("F-001 Jest: a pass counts only for a known file", () => {
+  const result = classify("fix", JEST, 0, jestPass());
   assert.deepEqual([result.class, result.executed], ["unresolved", 0]);
+});
+
+test("F-001 Jest: two runs with the same passes differ when a suite failed in one of them", () => {
+  const loadError = lines(`FAIL ${SIBLING}`, "  ● Test suite failed to run", "", "    SyntaxError: Unexpected token", "")
+    + passedSuites([NESTED], "1 failed, 1 passed, 2 total");
+  const lateHook = lines(`FAIL ${NESTED}`, "  ● Test suite failed to run", "", "    no database", "",
+    "Test Suites: 1 failed, 1 total", "Tests:       1 passed, 1 total");
+  for (const other of [loadError, lateHook]) for (const text of [jestPass(NESTED) + other, other + jestPass(NESTED)]) {
+    const result = classify("fix", nestedJest, 0, text, nestedOracle);
+    assert.deepEqual([result.class, result.executed], ["unresolved", 0], text);
+  }
+});
+
+test("F-001 another runner keeps its count when its output quotes a row of Jest", () => {
+  const text = lines("parsed Tests: 1 passed, 1 total", " Test Files  1 passed (1)", "      Tests  3 passed (3)");
+  assert.deepEqual(classify("fix", "npx vitest run bug.test.ts", 0, text), { class: "passed", executed: 3 });
 });
 
 test("F-001 Vitest's JSON report through a script keeps the count that checkResult gives", () => {
@@ -402,34 +456,9 @@ test("F-001 the container's reproduction run uses no text that is not the approv
   assert.equal((await containerRun(FAILING_BODY, { stderr: jestRun([jestBlock(TO_BE, [IN_BODY])]), deployed: `${FAILING_BODY}\n` })).class, "unresolved");
 });
 
-const SETUP_SOURCE = `beforeEach(() => { if (process.env.FAIL_SETUP) ${THROWS} });\n${FAILING_BODY}`;
-const passedTest = { title: "one", fullName: "one", status: "passed", failureMessages: [] };
-const JEST_PASS = lines(`PASS ./${JEST_FILE}`, "Test Suites: 1 passed, 1 total", "Tests:       1 passed, 1 total");
-
-test("F-001 the container's run: a body that failed on stderr does not credit a JSON report whose setup failed", async () => {
-  assert.deepEqual(await containerRun(SETUP_SOURCE, {
-    cmd: `npx jest ${JEST_FILE}; FAIL_SETUP=1 npx jest --json ${JEST_FILE} 2>/dev/null`,
-    stdout: lines(jestJson([failedTest("one", frameAt(SETUP_SOURCE, "new Error").replace("(", "(/app/"))], { numFailedTests: 1 })),
-    stderr: jestRun([jestBlock(TO_BE, [frameAt(SETUP_SOURCE, "toBe(2)", "Object.toBe")])]),
-  }), { class: "unresolved", executed: 0 });
-});
-
-test("F-001 the container's run: a pass on stderr does not credit a JSON report that skipped the test", async () => {
+test("F-001 the container's run: Jest's JSON report on stdout takes the credit from its text on stderr", async () => {
   assert.deepEqual(await containerRun(PASSING_BODY, {
-    phase: "fix", status: 0, cmd: `npx jest ${JEST_FILE}; npx jest --json ${JEST_FILE} -t absent 2>/dev/null`,
-    stdout: lines(jestJson([{ title: "one", status: "pending", failureMessages: [] }], { success: true })),
-    stderr: JEST_PASS,
+    phase: "fix", status: 0, cmd: `npx jest --json ${JEST_FILE}`, stdout: lines(jestJson("passed")), stderr: jestPass(),
   }), { class: "unresolved", executed: 0 });
-});
-
-test("F-001 the container's run: jest --json reports a failing body on both streams, and it counts once", async () => {
-  assert.deepEqual(await containerRun(FAILING_BODY, {
-    cmd: JEST_JSON, stdout: lines(jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 })), stderr: jestRun([jestBlock(TO_BE, [IN_BODY])]),
-  }), { class: "confirmed", executed: 1 });
-});
-
-test("F-001 the container's run: jest --json reports a pass on both streams, and it counts once", async () => {
-  assert.deepEqual(await containerRun(PASSING_BODY, {
-    phase: "fix", status: 0, cmd: JEST_JSON, stdout: lines(jestJson([passedTest], { numPassedTests: 1, success: true })), stderr: JEST_PASS,
-  }), { class: "passed", executed: 1 });
+  assert.deepEqual(await containerRun(PASSING_BODY, { phase: "fix", status: 0, stderr: jestPass() }), { class: "passed", executed: 1 });
 });
