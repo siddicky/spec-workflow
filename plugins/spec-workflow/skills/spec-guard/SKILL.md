@@ -178,19 +178,20 @@ The view, `replay.json`, has exactly these keys: `{"schema_version": 1, "driver"
 The edit that removes the guard, `edit.json`, is a list of exact replacements: `{"edits": [{"file": "<covered file>", "before": "<exact text>", "after": "<text>"}]}`
 
 - The first line of a run has the action `Init`, the last one is the `end` line. `state` holds every name of the view, `inputs` every parameter of the action. A TLA+ set is written `{"$set": [...]}`.
-- `"refused": true` marks a step that the driver asked for and the code did not take. The values are then the ones from before.
+- `"refused": true` marks a step that the driver asked for and the code did not take. Its `state` is what the code shows after the call, as for any other step.
 - An input is written from what the driver did before the call, never from the call's result. An input that the driver cannot bring about on the real code is left out of the scenarios. Every value in `state` is read from what the code left, never from the driver's own bookkeeping.
 - A driver has to make the same runs for the same number: a replay that gets to its end runs it three times, once with `runs` and twice with `control_runs`, without and with the edit. One that is decided earlier stops earlier.
 - The driver gets a home, temp, state, config, cache and data folder of its own and none of the caller's variables. It must use only the folders it is given: it can reach any file whose absolute path it names, and nothing on the disk stops it.
 
 **A guard without a driver** has no `replay.json` in `<slug>.conformance/<KI>/`, and its section says `model not compared with the code`. It is recorded as before. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver, and KI-69 of `guard-integrity` has a harness of its own (`### Conformance (E4, KI-69)`).
 
-**Known defect beside KI-14.** The tracker has a defect that the guard of KI-14 does not cover, and it gets a fix of its own. A reviewer's confirmed failing test can end up on a task that closes without running it. No merge runs the test then, and `open_risks` does not name it. It happens in two ways:
+**Known defect beside KI-14.** The tracker has a defect that the guard of KI-14 does not cover, and it gets a fix of its own. A reviewer's confirmed failing test can end up on a task that closes without running it. No merge runs the test then, and in the first two ways `open_risks` does not name it. It happens in three ways:
 
 - A task that holds such a test is closed with `landed_by` or `superseded_by` in favour of a task that is already done.
 - It is closed with `superseded_by` in favour of a task whose lane is held because its diff departs from the plan, and the deviation is then accepted.
+- It is closed with `superseded_by` in favour of a task whose lane waits for its review on the last try, the reviewer finds a departure from the plan that fails closed, and `hold_policy: auto_policy` accepts it. Here `open_risks` does name the test, as a note.
 
-Until that is fixed, do not close a task in either way.
+Until that is fixed, do not close a task in any of these ways.
 
 ### After a replay
 
@@ -232,7 +233,7 @@ What may change in a model, and what shows it:
 **What blocks a recording.** The attempt is `blocked`, exit 2, and the checker is not run. When it starts to apply while the checker runs, a pass becomes `blocked` too.
 
 - After a replay that disagreed, with the reason `the model disagrees with the code (replay <id>, run <r>, line <l>)`. It lasts until a later replay agrees on the same commit or on one that is not in that commit's history. A changed model, driver or code does not end it, and neither does a `not established`. A result file that cannot be read counts as a disagreement that no later replay ends: restore the file.
-- While a replay runs, and after one that was stopped or whose result could not be saved. The build's report, once it is written again, lists a guard that passed as `not checked: a replay has not finished or could not save its result`. When no replay of the guard is running any more, run the replay again; the guard can pass again after one that agrees. When the reason says that a claim cannot be read, also delete the file it names after that.
+- While a replay runs, and after one that was stopped or whose result could not be saved. The build's report, once it is written again, lists a guard that passed as `not checked: a replay has not finished or could not save its result`. When no replay of the guard is running any more, run the replay again. The guard can pass again after one that agrees on the commit of the unfinished replay, or on one that is not in that commit's history. When the reason says that a claim cannot be read, also delete the file it names after that.
 - When the conformance folder is there and cannot be read.
 
 ## After the results
