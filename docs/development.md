@@ -174,6 +174,10 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `handover-closings.test.mjs` | Rule 2 of `auto_policy` and the wave gate close no task that holds an open test; `complete` waits for a merge that ran a confirmed one |
 | `handover-guards.test.mjs` | The guards KI-2, KI-14 and KI-20 after the refusal: KI-14's driver logs it, the coverage lists match the code, the rules are unchanged |
 | `handover-instructions.test.mjs` | The guard texts, the spec-ralph skill and the release notes on hand-overs, the known-issues rows, version agreement |
+| `handover-guide-conditions-repro.test.mjs` | The spec-ralph skill on lanes superseded by the same call, a twin under review, and an interrupted try with a usable result |
+| `handover-instructions-conditions-regression.test.mjs` | The skill and the release notes on passes from a superseded lane and on a twin with no row on the reviewed head |
+| `handover-jest-upgrade-repro.test.mjs` | The release notes on retiring an old Jest test before a finished try is recorded |
+| `handover-jest-retirement-guidance.test.mjs` | The release notes on the fields `disposition_repro` needs and on the lane status it accepts |
 
 For the Orca companion plugin:
 
