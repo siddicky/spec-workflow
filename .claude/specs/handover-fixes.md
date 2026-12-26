@@ -48,8 +48,8 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
 | D5 | A failing test counts as a test that ran, for pytest, PHPUnit and Jest. | 2 | A reviewer's single failing test decides nothing in those repos today |
 | D6 | "Never acceptable" is that of Specs A to C. A refusal that was not needed may ship. | 2 | |
 | D7 | The tracker fix lands before Spec C's build. The three guards are recorded after it. | operator, 2026-12-26 | Results and recordings are then made once |
-| D9 | Three sentences follow the code: AC-1.E2 and AC-2.E3 name `monotonic_gate` beside the container tests, AC-1.E2 also names an interrupted lane, and AC-3.E3 no longer speaks of tests from the same review, because rule 2 never accepts a review with a code block. **Changed after the approval; the user confirms it with the plan.** | plan review, 2026-12-26 | Without `monotonic_gate` a PARTIAL with only notes closes a step whatever its tests say; the old AC-3.E3 described a case that cannot happen |
-| D8 | A test counts as open also when it has passed only on a lane that was given back. **Added after the approval; the user confirms it with the plan.** | planning, 2026-12-26 | The merge does not run such a test either, so the hand-over loses it in the same way |
+| D9 | Three sentences follow the code: AC-1.E2 and AC-2.E3 name `monotonic_gate` beside the container tests, AC-1.E2 also names an interrupted lane, and AC-3.E3 no longer speaks of tests from the same review, because rule 2 never accepts a review with a code block. Changed after the approval, confirmed by the user with the plan on 2026-12-26. | plan review, 2026-12-26 | Without `monotonic_gate` a PARTIAL with only notes closes a step whatever its tests say; the old AC-3.E3 described a case that cannot happen |
+| D8 | A test counts as open also when it has passed only on a lane that was given back. Added after the approval, confirmed by the user with the plan on 2026-12-26. | planning, 2026-12-26 | The merge does not run such a test either, so the hand-over loses it in the same way |
 
 ## Alternatives considered
 | Option | Trade-offs | Verdict | Round |

@@ -1,5 +1,5 @@
 # Plan: A confirmed failing test is never lost, and an agreed review rule runs
-> Status: DRAFT
+> Status: APPROVED by user on 2026-12-26
 
 Spec: `.claude/specs/handover-fixes.md` (APPROVED by user on 2026-12-26; D8, the meaning of "an open test", was added afterwards and is put to the user with this plan).
 
@@ -240,3 +240,15 @@ One file per command.
 ## Receipts (run once, by hand)
 - R-1: after the merge, with the operator: KI-2, KI-14 and KI-20 are resynced, replayed and recorded (this is Spec B's receipt R-1, made once for both). KI-14's prepared description is corrected first: it calls the lost test "not covered", and the tracker now refuses it.
 - R-2: the three proofs of 2026-12-26 are run again on the merged commit. Each call that lost a test is refused, or the task is returned.
+
+## Review record
+- **Run:** `r-fc729d37-9a65-46da-adfd-1af5ee467290`, mode adversary, 2 of 2 cycles, both with the review strategy, confirmation scope `diff`. Gate **OPEN** at close on `6791f68af5eb4572e37b509b4073711b4f3ae9a67cd67c1fafbd2ca4534ee8b8`.
+- **Lanes (2, under the usual 3):** `codex` verify (gpt-6.3-astra, lens AC trace + check strength); `claude-blind` discover (claude-fable-5-2, same vendor as the plan's author). No failover, Daybreak off. `coverage_not_independent`: none.
+- **Findings:** 20, none open. Must-fixes per cycle: 7, 4. Every must-fix is attested FIXED by a lane that did not report it. Cycle 2: codex FIX-FIRST, claude-blind SHIP.
+- **Late findings (outside the diff of cycle 2, fixed and attested):** F-012 (MAJOR, P-2.2: a test nobody has judged yet is followed after an allowed hand-over), F-014 (MAJOR, P-5.2: a skipped test is not counted as run).
+- **Not reviewed blind after the fix:** F-013 (P-3.1: a test that comes with a pass from a lane given back) and F-015 (P-7.1: the whole warning goes).
+- **Fixed, not attested:** F-016 to F-020 (MINOR and NOTE).
+- **Confirmed by the user with the plan:** D8 and D9 of the spec, both made after the spec's approval.
+- **Approved by the user on 2026-12-26** ("Approve"), with the build's Go in the same answer.
+- **Syntheses:** `review-run/r-fc729d37-9a65-46da-adfd-1af5ee467290/review-synthesis-c1.md`, `review-synthesis-c2.md` (not in git).
+- **Known issues:** 1 open (KI-1), in `.claude/specs/handover-fixes.known-issues.md`.
