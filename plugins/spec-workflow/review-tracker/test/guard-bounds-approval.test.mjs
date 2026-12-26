@@ -106,7 +106,9 @@ function makeGuard({ covered }) {
       repo.git("add", "src/a.mjs");
       repo.git("commit", "-qm", "Change the covered code");
     },
-    propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [["AtMostOneCharge", sha256(RULE)]]),
+    propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [
+      ["AtMostOneCharge", sha256(fs.readFileSync(path.join(modelDir, "Rules.tla")))],
+    ]),
     record({ token, finds = "nothing" } = {}) {
       fs.rmSync(checkerLog, { force: true });
       const before = attempts();
