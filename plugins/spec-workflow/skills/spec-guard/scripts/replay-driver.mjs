@@ -1,16 +1,25 @@
+/**
+ * Runs a guard's driver on a throwaway copy of a commit, with folders and an environment of its own.
+ * Known limit: the driver is not locked out of the disk, so it can still reach a file whose absolute path it is given.
+ */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { isTestPath } from "../../../review-tracker/server/test-paths.mjs";
+import { toTla } from "./replay-trace.mjs";
+
+const TWIN_RUNNER = new URL("../../../review-tracker/bin/twin-run.mjs", import.meta.url).href;
 
 const WATCH_EVERY_MS = 200;
 const KILL_LIMIT_MS = 10_000;
-const UNLISTED = "the processes that the driver left could not be listed";
+const UNLISTED = "the processes of the driver could not be listed";
 const CLOSE_LIMIT_MS = 5_000;
 const MAX_TIMEOUT_SEC = 24 * 60 * 60;
 const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const MAX_REASON_CHARS = 600;
+const SYSTEM_TEMPORARY_FOLDER = "/tmp";
 const SYSTEM_FOLDERS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 const REPO_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"];
@@ -59,39 +68,63 @@ function run(command, args, options) {
   return r.stdout;
 }
 
-function askRepo(repo, ...args) {
+function askGit(cwd, ...args) {
   const env = { ...process.env };
   for (const name of REPO_VARIABLES) delete env[name];
-  return run("git", ["rev-parse", "--path-format=absolute", ...args], { cwd: repo, env }).toString("utf8").replace(/\n$/, "");
+  return run("git", args, { cwd, env });
+}
+
+const askPath = (cwd, encoding, ...args) => askGit(cwd, "rev-parse", "--path-format=absolute", ...args).toString(encoding).replace(/\n$/, "");
+
+/** The folder's device and inode, which are the same by every path that leads to it, or null when there is no such folder. */
+function identityOf(folder) {
+  const st = fs.statSync(Buffer.from(folder, "latin1"), { bigint: true, throwIfNoEntry: false });
+  return st ? `${st.dev}:${st.ino}` : null;
+}
+
+/** Whether a folder lies in a checkout of the repo, the primary one and every linked worktree, or in its common git folder. */
+function checkoutTest(repo) {
+  const commonOf = (folder) => identityOf(askPath(folder, "latin1", "--git-common-dir"));
+  const common = commonOf(repo);
+  const listed = askGit(repo, "worktree", "list", "--porcelain", "-z").toString("latin1").split("\0")
+    .filter((line) => line.startsWith("worktree ")).map((line) => identityOf(line.slice("worktree ".length)));
+  const own = new Set([common, identityOf(askPath(repo, "latin1", "--show-toplevel")), ...listed]);
+  const isCheckout = (folder) => fs.existsSync(path.join(folder, ".git")) && readOr(null, () => commonOf(folder)) === common;
+  return (folder) => {
+    for (let at = fs.realpathSync(folder); ; at = path.dirname(at)) {
+      if (own.has(identityOf(asBytes(at))) || isCheckout(at)) return true;
+      if (at === path.dirname(at)) return false;
+    }
+  };
 }
 
 function makeWorkFolder(repo) {
-  const base = fs.realpathSync(os.tmpdir());
-  for (const own of [askRepo(repo, "--show-toplevel"), askRepo(repo, "--git-common-dir")]) {
-    if (isInside(base, fs.realpathSync(own))) refuse(`the folder for temporary files ${base} lies in the repo`);
-  }
-  return fs.mkdtempSync(path.join(base, "guard-replay-"));
+  const liesInRepo = checkoutTest(repo);
+  const folders = [os.tmpdir(), SYSTEM_TEMPORARY_FOLDER];
+  const base = folders.find((folder) => !liesInRepo(folder));
+  if (base === undefined) refuse(`every folder for temporary files lies in the repo: ${[...new Set(folders)].join(", ")}`);
+  return fs.mkdtempSync(path.join(fs.realpathSync(base), "guard-replay-"));
 }
 
+/** The environment in which git uses the run's own git folder, which only borrows the repo's objects. */
+const gitEnvironment = ({ repo, copy, work, env }) => ({
+  ...env,
+  GIT_DIR: path.join(work, "git"),
+  GIT_WORK_TREE: copy,
+  GIT_INDEX_FILE: path.join(work, "index"),
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(askPath(repo, "utf8", "--git-path", "objects")),
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+});
+
 /**
- * Writes the files of the commit to `copy` through a git folder of its own, which only borrows the repo's objects. The repo's
- * configuration, hooks, filters and index play no part, and git has no reason to write there.
+ * Writes the files of the commit to `copy` through the run's own git folder. The repo's configuration, hooks, filters and index
+ * play no part, and git has no reason to write there.
  * Returns the mode of each entry by its path, one latin1 character per byte.
  */
-function copyCommit({ repo, commit, copy, work, env }) {
-  const git = (...args) => run("git", args, {
-    cwd: copy,
-    env: {
-      ...env,
-      GIT_DIR: path.join(work, "git"),
-      GIT_WORK_TREE: copy,
-      GIT_INDEX_FILE: path.join(work, "index"),
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(askRepo(repo, "--git-path", "objects")),
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_ATTR_NOSYSTEM: "1",
-    },
-  });
+function copyCommit({ commit, copy, gitEnv }) {
+  const git = (...args) => run("git", args, { cwd: copy, env: gitEnv });
   git("init", "-q", "--template=");
   if (git("cat-file", "-t", commit).toString("utf8").trim() !== "commit") refuse(`${commit} is not a commit`);
   git("read-tree", commit);
@@ -154,13 +187,13 @@ function searchPath() {
   return [...new Set([path.dirname(process.execPath), gitFolder, ...SYSTEM_FOLDERS])].join(path.delimiter);
 }
 
-function makeEnvironment(work) {
+function makeEnvironment(work, homeName) {
   const folder = (name) => {
     fs.mkdirSync(path.join(work, name));
     return path.join(work, name);
   };
   return {
-    HOME: folder("home"),
+    HOME: folder(homeName),
     TMPDIR: folder("tmp"),
     XDG_STATE_HOME: folder("state"),
     XDG_CONFIG_HOME: folder("config"),
@@ -202,9 +235,40 @@ function editableFile(file, covered, modes) {
   return rel;
 }
 
+const EDIT_JUDGE = `const [module, request] = process.argv.slice(1);
+const { runTwins } = await import(module);
+process.stdout.write(JSON.stringify(await runTwins(JSON.parse(request))));`;
+const SCRIPTS_WITHOUT_REPORT = "true npm";
+const EDIT_ALLOWED = "the check has no test report that names its tests";
+
+/**
+ * Refuses the edit of a file that Spec A's twins may not edit, by asking `runTwins` itself. Its check is a command that counts
+ * as one that runs the repo's scripts, so a file that a package script or a recipe names is refused, and that has no test
+ * report, so `runTwins` ends after the rules for edits, before it makes a worktree or runs anything.
+ * The test globs, checks and setup commands of a plan cannot be known from the repo. They count only when the caller, who may
+ * know the plan, hands them in as `testGlobs` and `checks`. Commands of a CI workflow are not looked at.
+ */
+function refuseWhatTwinsRefuse({ text, covered, testGlobs = [], checks = [] }, { commit, copy, work, gitEnv }) {
+  const dir = path.join(work, "twin");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "edit.json"), text);
+  const request = {
+    repo: copy, worktree: copy, headSha: commit, dir, outDir: dir, testGlobs, checks: checks.map((cmd) => ({ cmd })),
+    twins: [{ pin: "edit", cmd: SCRIPTS_WITHOUT_REPORT, files: covered }],
+  };
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", EDIT_JUDGE, TWIN_RUNNER, JSON.stringify(request)], { cwd: work, env: gitEnv, maxBuffer: MAX_OUTPUT_BYTES });
+  if (r.error || r.status !== 0) refuse(`the rules for edits could not be read${r.error ? `: ${r.error.message}` : whyItFailed(r.stderr)}`);
+  const [{ outcome, reason }] = JSON.parse(r.stdout.toString("utf8"));
+  if (outcome === "refused") refuse(reason);
+  if (reason !== EDIT_ALLOWED) refuse(`the rules for edits gave no answer: ${reason}`);
+}
+
 // One latin1 character per byte, so a file that is not UTF-8 survives the edit unchanged.
-function applyEdits({ text, covered }, copy, modes) {
+function applyEdits(edit, place, modes) {
+  const { text, covered, testGlobs = [], checks = [] } = edit;
+  const { copy } = place;
   if (typeof text !== "string" || !Array.isArray(covered) || !covered.every(isText)) refuse("its text or the list of covered files is missing");
+  if (![testGlobs, checks].every((list) => Array.isArray(list) && list.every(isText))) refuse("its test globs or checks are not lists of texts");
   const files = new Map();
   for (const [i, { file, before, after }] of readEdits(text).entries()) {
     const rel = editableFile(file, covered, modes);
@@ -219,26 +283,28 @@ function applyEdits({ text, covered }, copy, modes) {
     if (entry.edited.lastIndexOf(wanted) !== at) refuse(`edit ${i + 1}: before is found more than once in ${rel}`);
     entry.edited = entry.edited.slice(0, at) + asBytes(after) + entry.edited.slice(at + wanted.length);
   }
-  for (const [rel, { original, edited }] of files) {
-    if (edited === original) refuse(`its edits change nothing in ${rel}`);
-    fs.writeFileSync(path.join(copy, rel), edited, "latin1");
-  }
+  for (const [rel, { original, edited }] of files) if (edited === original) refuse(`its edits change nothing in ${rel}`);
+  refuseWhatTwinsRefuse(edit, place);
+  for (const [rel, { edited }] of files) fs.writeFileSync(path.join(copy, rel), edited, "latin1");
 }
 
-function editCopy(edit, copy, modes) {
+function editCopy(edit, place, modes) {
   try {
-    applyEdits(edit, copy, modes);
+    applyEdits(edit, place, modes);
   } catch (err) {
     throw new Refusal(`the edit is refused: ${err.message}`);
   }
 }
 
-/** Every process as `{pid, ppid, pgid, zombie, start}` by pid, or null when they cannot be listed. `start` grows with time. */
+/**
+ * Every process, or those of `pids`, as `{pid, ppid, pgid, zombie, start}` by pid, or null when none can be listed.
+ * `start` grows with time.
+ */
 const listProcesses = process.platform === "linux" ? listFromProc : listFromPs;
 
-function listFromProc() {
+function listFromProc(pids = readOr([], () => fs.readdirSync("/proc"))) {
   const processes = new Map();
-  for (const name of readOr([], () => fs.readdirSync("/proc"))) {
+  for (const name of pids) {
     const stat = /^\d+$/.test(name) ? readOr(null, () => fs.readFileSync(`/proc/${name}/stat`, "latin1")) : null;
     if (!stat) continue;
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
@@ -252,8 +318,8 @@ function ps(...args) {
   return r.error || r.status !== 0 ? null : r.stdout.split("\n");
 }
 
-function listFromPs() {
-  const lines = ps("-axo", "pid=,ppid=,pgid=,stat=,lstart=");
+function listFromPs(pids) {
+  const lines = ps(...(pids ? ["-p", pids.join(",")] : ["-ax"]), "-o", "pid=,ppid=,pgid=,stat=,lstart=");
   if (!lines) return null;
   const processes = new Map();
   for (const line of lines) {
@@ -263,104 +329,142 @@ function listFromPs() {
   return processes.size ? processes : null;
 }
 
-/** The pids that were started with this home folder. macOS shows no environment for the programs of the system. */
-function pidsWithHome(home, candidates) {
-  const entry = asBytes(`HOME=${home}`);
-  if (process.platform === "linux") {
-    return candidates.filter(({ pid }) => readOr("", () => fs.readFileSync(`/proc/${pid}/environ`, "latin1")).split("\0").includes(entry)).map(({ pid }) => pid);
-  }
-  const lines = ps("-axEww", "-o", "pid=,command=");
-  if (!lines) throw new Error("ps did not list the environments");
-  return lines.filter((line) => `${line} `.includes(` ${entry} `)).map((line) => Number.parseInt(line, 10));
+/**
+ * What only the driver and its descendants can have inherited: a random name in `HOME`, and on Linux a random limit of the
+ * address space, larger than any program can use, which also stays when a program is started without its environment.
+ */
+const makeMark = () => ({
+  homeName: `home-${crypto.randomBytes(8).toString("hex")}`,
+  addressSpace: String(2n ** 61n + BigInt(`0x${crypto.randomBytes(6).toString("hex")}`)),
+});
+
+/** Makes the function that finds, among processes whose parent is not known, those that the driver's family started. */
+const makeFinder = process.platform === "linux" ? findOnLinux : findOnMac;
+
+function findOnLinux(child, { addressSpace }, env) {
+  spawnSync("prlimit", ["--pid", String(child.pid), `--as=${addressSpace}:`], { env, stdio: "ignore" });
+  const read = (pid, name) => readOr("", () => fs.readFileSync(`/proc/${pid}/${name}`, "latin1"));
+  const home = asBytes(`HOME=${env.HOME}`);
+  const limit = new RegExp(`^Max address space +${addressSpace} `, "m");
+  return (family, orphans) => orphans.filter(({ pid }) => read(pid, "environ").split("\0").includes(home) || limit.test(read(pid, "limits")));
 }
 
-/** The pids whose working directory or an open file lies in the folder. */
-function pidsUsing(folder, candidates) {
-  if (candidates.length === 0) return [];
-  const own = asBytes(folder);
-  if (process.platform === "linux") {
-    return candidates.filter(({ pid }) => {
-      const fds = readOr([], () => fs.readdirSync(`/proc/${pid}/fd`)).map((fd) => `fd/${fd}`);
-      return ["cwd", ...fds].some((link) => isInside(readOr("", () => fs.readlinkSync(`/proc/${pid}/${link}`, "latin1")), own));
-    }).map(({ pid }) => pid);
-  }
-  const r = spawnSync("/usr/sbin/lsof", ["-nP", "-w", "-Fpn", "-p", candidates.map(({ pid }) => pid).join(",")], { encoding: "latin1", maxBuffer: MAX_OUTPUT_BYTES, timeout: CLOSE_LIMIT_MS });
-  if (r.error) throw r.error;
-  const pids = new Set();
-  let pid = 0;
-  for (const line of r.stdout.split("\n")) {
-    if (line[0] === "p") pid = Number(line.slice(1));
-    else if (line[0] === "n" && isInside(line.slice(1), own)) pids.add(pid);
-  }
-  return [...pids];
+// proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO): the version of a process, a number the kernel gives out once, and the version
+// of the parent that started it, which stays when that parent ends. No program of macOS prints them.
+const READ_VERSIONS = `for my $pid (@ARGV) {
+  my $info = "\\0" x 56;
+  print join(" ", $pid, unpack("x32LL", $info)), "\\n" if syscall(336, 2, $pid + 0, 17, 0, $info, 56) == 56;
+}`;
+
+function findOnMac(child, { homeName }) {
+  const versions = new Set();
+  const readVersions = (processes) => {
+    const r = spawnSync("/usr/bin/perl", ["-e", READ_VERSIONS, ...processes.map(({ pid }) => String(pid))], { encoding: "latin1", env: {}, stdio: ["ignore", "pipe", "ignore"] });
+    return new Map((r.stdout ?? "").split("\n").filter(Boolean).map((line) => line.split(" ").map(Number)).map(([pid, own, parent]) => [pid, { own, parent }]));
+  };
+  const remember = (version) => { if (version?.own) versions.add(version.own); };
+  remember(readVersions([child]).get(child.pid));
+  return (family, orphans) => {
+    const found = readVersions([...family, ...orphans]);
+    for (const { pid } of family) remember(found.get(pid));
+    const marked = pidsWithHome(homeName, orphans);
+    return orphans.filter(({ pid }) => marked.has(pid) || versions.has(found.get(pid)?.parent));
+  };
+}
+
+/** The pids that have the run's `HOME` in their environment. macOS shows no environment for the programs of the system. */
+function pidsWithHome(homeName, candidates) {
+  if (candidates.length === 0) return new Set();
+  const list = (...options) => {
+    const lines = ps(...options, "-ww", "-o", "pid=,command=", "-p", [1, ...candidates.map(({ pid }) => pid)].join(","));
+    if (!lines) throw new Error("ps did not list the processes");
+    return new Map(lines.map((line) => /^\s*(\d+) (.*)$/.exec(line)).filter(Boolean).map(([, pid, text]) => [Number(pid), text]));
+  };
+  const home = new RegExp(` HOME=(?:(?! \\w+=).)*/${homeName}(?: |$)`);
+  const commands = list();
+  const withEnvironment = list("-E");
+  return new Set(candidates.map(({ pid }) => pid).filter((pid) => {
+    const command = commands.get(pid);
+    const text = withEnvironment.get(pid);
+    return command !== undefined && text?.startsWith(command) && home.test(text.slice(command.length));
+  }));
 }
 
 /**
  * Follows the driver and everything it starts. A process belongs to the driver when its parent does, when it is in a process
- * group of the driver's, when it was started with the driver's own home folder, or when it lost its parent and uses the run's
- * folder. It is known by its pid and its start time together, so a pid that was given to another process is never signalled.
- * `look` has to be called while the driver runs; `end` kills them all and returns what went wrong, or null.
+ * group of the driver's, when it has inherited the run's mark, or, on macOS, when the kernel says that a process of the driver
+ * started it. A path it uses proves nothing. It is known by its pid and its start time together, and both are read again right
+ * before it is signalled, so a pid that was given to another process is left alone.
+ * `look` has to be called while the driver runs, so that a process that loses its parent is known by then. `end` kills them all
+ * and returns what went wrong, or null.
+ * Known limit: a process is missed when no look saw it or its parent and it has no mark that can be read. On macOS that is a
+ * program of the system whose parent also came and went between two looks, on Linux one without the run's `HOME` where there is
+ * no `prlimit`.
  */
-function followProcesses(child, work, home) {
+function followProcesses(child, mark, env) {
+  const find = makeFinder(child, mark, env);
   const known = new Map();
   const groups = new Set([child.pid]);
   const isKnown = (p) => p !== undefined && known.get(p.pid) === p.start;
-  const mayBeOurs = (p) => p.pid > 1 && p.pid !== process.pid && !p.zombie && !isKnown(p);
+  const holdsItsPid = () => child.exitCode === null && child.signalCode === null;
   let since = Infinity;
   let outcome;
 
-  const look = () => {
-    const processes = listProcesses();
-    if (!processes) return null;
-    const all = [...processes.values()];
-    if (known.size === 0 && processes.has(child.pid)) {
-      since = processes.get(child.pid).start;
-      known.set(child.pid, since);
-    }
-    for (const group of groups) if (!all.some((p) => p.pgid === group)) groups.delete(group);
+  const addFamily = (processes, all, mayBeOurs) => {
     for (let grew = true; grew;) {
       grew = false;
       for (const p of all) {
         if (isKnown(p)) groups.add(p.pgid);
         if (!mayBeOurs(p)) continue;
         const leader = processes.get(p.pgid);
-        const inGroup = groups.has(p.pgid) && p.start >= since && (!leader || isKnown(leader));
+        const inGroup = groups.has(p.pgid) && (!leader || isKnown(leader));
         if (!inGroup && !isKnown(processes.get(p.ppid))) continue;
         known.set(p.pid, p.start);
         grew = true;
       }
     }
-    return { all, live: all.filter((p) => isKnown(p) && !p.zombie) };
   };
 
-  const findStrays = (all) => {
-    const candidates = all.filter((p) => mayBeOurs(p) && p.start >= since);
-    const pids = new Set([...pidsWithHome(home, candidates), ...pidsUsing(work, candidates.filter(({ ppid }) => ppid === 1))]);
-    const strays = candidates.filter(({ pid }) => pids.has(pid));
-    for (const { pid, start } of strays) known.set(pid, start);
-    return strays.length;
+  const look = () => {
+    const processes = listProcesses();
+    if (!processes) return null;
+    const all = [...processes.values()];
+    if (known.size === 0 && holdsItsPid() && processes.has(child.pid)) {
+      since = processes.get(child.pid).start;
+      known.set(child.pid, since);
+    }
+    for (const group of groups) if (!all.some((p) => p.pgid === group)) groups.delete(group);
+    const mayBeOurs = (p) => p.pid > 1 && p.pid !== process.pid && !p.zombie && !isKnown(p) && p.start >= since;
+    const live = () => all.filter((p) => isKnown(p) && !p.zombie);
+    for (;;) {
+      addFamily(processes, all, mayBeOurs);
+      const orphans = all.filter((p) => mayBeOurs(p) && (process.platform === "linux" || p.ppid === 1));
+      const found = readOr(null, () => find(live(), orphans));
+      if (!found) return null;
+      if (found.length === 0) return live();
+      for (const { pid, start } of found) known.set(pid, start);
+    }
   };
 
-  const kill = (pid) => readOr(false, () => process.kill(pid, "SIGKILL"));
+  const signal = (pid) => readOr(false, () => process.kill(pid, "SIGKILL"));
+  // While the driver was not waited for, no other process or group can get its number.
+  const endOwnGroup = () => holdsItsPid() && signal(-child.pid);
+  const isStillThere = ({ pid, start }) => listProcesses([pid])?.get(pid)?.start === start;
 
   const endAll = () => {
     const until = Date.now() + KILL_LIMIT_MS;
+    let quietLooks = 0;
     for (;;) {
-      const seen = look();
-      if (!seen || known.size === 0) {
-        if (child.exitCode === null && child.signalCode === null) kill(-child.pid);
+      const live = look();
+      if (!live || known.size === 0) {
+        endOwnGroup();
         return UNLISTED;
       }
-      const { all, live } = seen;
-      if (live.length === 0) {
-        const strays = readOr(null, () => findStrays(all));
-        if (strays === null) return UNLISTED;
-        if (strays === 0) return null;
-      }
+      quietLooks = live.length === 0 ? quietLooks + 1 : 0;
+      if (quietLooks === 2) return null;
       if (Date.now() > until) return `processes of the driver could not be ended: ${live.map(({ pid }) => pid).join(", ")}`;
-      const isOurs = (group) => group > 1 && all.every((p) => p.pgid !== group || p.zombie || isKnown(p));
-      for (const group of new Set(live.map(({ pgid }) => pgid))) if (isOurs(group)) kill(-group);
-      for (const { pid } of live) kill(pid);
+      endOwnGroup();
+      for (const p of live) if (isStillThere(p)) signal(p.pid);
       sleepSync(10);
     }
   };
@@ -376,14 +480,14 @@ function whyItFailed(stderr) {
 }
 
 /** Runs the command and returns what it printed. Every process of the driver has ended when the promise settles. */
-function runCommand({ command, cwd, env, limitSec, held }) {
+function runCommand({ command, cwd, env, mark, limitSec, held }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     if (child.pid === undefined) {
       child.once("error", (err) => reject(new Refusal(`the driver did not start: ${err.message}`)));
       return;
     }
-    held.processes = followProcesses(child, held.work, env.HOME);
+    held.processes = followProcesses(child, mark, env);
     const output = [];
     const errors = [];
     let size = 0;
@@ -436,6 +540,15 @@ function readLine(text) {
   if (!isText(line.action)) throw new Error("it has no action");
   if (!isObject(line.inputs)) throw new Error("its inputs are not an object");
   if (!isObject(line.state)) throw new Error("its state is not an object");
+  for (const part of ["inputs", "state"]) {
+    for (const [name, value] of Object.entries(line[part])) {
+      try {
+        toTla(value);
+      } catch (err) {
+        throw new Error(`run ${line.run} has ${JSON.stringify(name)} in its ${part}: ${err.message}`);
+      }
+    }
+  }
   if (Object.hasOwn(line, "refused") && typeof line.refused !== "boolean") throw new Error("its refused is not true or false");
   if (line.action === "Init" && line.refused) throw new Error("Init cannot be refused");
   return line;
@@ -530,15 +643,17 @@ async function drive({ repo, commit, driverFiles, config, runs, edit }, held) {
   checkRequest({ repo, commit, driverFiles, config, runs });
   held.work = makeWorkFolder(repo);
   const { work } = held;
-  const env = makeEnvironment(work);
+  const mark = makeMark();
+  const env = makeEnvironment(work, mark.homeName);
   const copy = path.join(work, "copy");
   const driver = path.join(work, "driver");
   fs.mkdirSync(copy);
-  const modes = copyCommit({ repo, commit, copy, work, env });
+  const gitEnv = gitEnvironment({ repo, copy, work, env });
+  const modes = copyCommit({ commit, copy, gitEnv });
   copyDriver(driverFiles, driver);
-  if (edit !== undefined && edit !== null) editCopy(edit, copy, modes);
+  if (edit !== undefined && edit !== null) editCopy(edit, { commit, copy, work, gitEnv }, modes);
   const words = config.driver.map((word) => (driverFiles.names.includes(path.normalize(word)) ? path.join(driver, word) : word));
-  const output = await runCommand({ command: [...words, "--runs", String(runs)], cwd: copy, env, limitSec: config.timeout_sec, held });
+  const output = await runCommand({ command: [...words, "--runs", String(runs)], cwd: copy, env, mark, limitSec: config.timeout_sec, held });
   return readRuns(output, runs);
 }
 
@@ -547,7 +662,8 @@ async function drive({ repo, commit, driverFiles, config, runs, edit }, held) {
  * and folders and an environment of its own; nothing is written to the repo.
  * `driverFiles` is `{folder, names}`, the driver's folder and the files of it to copy, relative to it. `config` is the guard's
  * `replay.json`, of which `driver` and `timeout_sec` are used. `edit`, when there is one, is `{text, covered}`: the text of the
- * guard's `edit.json` and the paths that its `Coverage.json` covers.
+ * guard's `edit.json` and the paths that its `Coverage.json` covers. It may also have `testGlobs` and `checks`, the extra test
+ * globs and the commands of the plan the code was built from.
  * Resolves to `{runs}`, a list of lines per run without the line that ends it, or to `{reason}`. It never rejects, and the
  * driver has ended and its folder is gone when it resolves.
  */

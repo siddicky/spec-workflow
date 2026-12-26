@@ -446,7 +446,7 @@ class UnreadableLine extends Error {}
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-function toTla(value) {
+export function toTla(value) {
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (Number.isInteger(value) && Math.abs(value) <= MAX_TLC_INT) return value < 0 ? `(${value})` : String(value);
   if (typeof value === "string" && /^[ -~]*$/.test(value)) return JSON.stringify(value);
