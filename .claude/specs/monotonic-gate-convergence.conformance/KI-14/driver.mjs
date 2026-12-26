@@ -136,6 +136,11 @@ function creditOnHead(reproductions, head) {
   return last.every((run) => run.class === "passed") ? "pass" : "fail";
 }
 
+function hasFindingSinceFixed(history) {
+  const last = history.findLast(({ attest }) => attest !== undefined);
+  return last !== undefined && last.attest !== "FIXED";
+}
+
 function readView({ helpers }, build) {
   const state = helpers.read(build.state_file);
   const task = state.tasks.find(({ id }) => id === TASK);
@@ -148,10 +153,11 @@ function readView({ helpers }, build) {
     verified: verified.length > 0,
     unsettled: (task.repros ?? []).some(({ status, unresolved_kind }) => status === "unresolved" && unresolved_kind === "infra"),
     credit: creditOnHead(verified, lane?.last_head_sha),
+    earlierFinding: hasFindingSinceFixed(lane?.history ?? []),
   };
 }
 
-/** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews and the last answer. */
+/** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews since the last FIXED and the last answer. */
 function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null }) {
   let { lane, iterations, findings, lastReview } = earlier;
   const { drive, helpers, ToolError } = tracker;
@@ -171,12 +177,8 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
     return answer;
   };
 
-  /** The rest of what closes a PARTIAL: each earlier finding is answered FIXED, and without a filed note there has to be one. */
-  const recordInputs = ({ v, block, answered }) => {
-    const { b } = BLOCKS[block];
-    const others = findings.every((finding) => answered.includes(finding)) && (b === "filed" || findings.length > 0);
-    return { v, b, others };
-  };
+  /** `others`: the answer says FIXED for every earlier finding, also when there is none. */
+  const recordInputs = ({ v, block, answered }) => ({ v, b: BLOCKS[block].b, others: findings.every((finding) => answered.includes(finding)) });
   const record = () => {
     answerReproductions(tracker, BLOCKS[lastReview.block].container ?? PASS);
     return step("Record", recordInputs(lastReview), () => drive.call("record_lane_attest", { ...onBuild, lane_id: lane }));
@@ -195,7 +197,8 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
       const { output_file } = await drive.call("assign_lane_attest", { ...onBuild, lane_id: lane });
       lastReview = { v, block, answered: answersEarlier ? findings : [] };
       helpers.write(output_file, writeAnswer(TASK, { ...lastReview, name: `review_${iterations}` }));
-      if (await record()) findings = [...findings, `${lane}#${iterations}`];
+      const recorded = await record();
+      if (recorded) findings = recorded.stance === "FIXED" ? [] : [...findings, `${lane}#${iterations}`];
     },
     takeOver: () => step("TakeOver", {}, () => drive.call("resolve_task", {
       ...onBuild, task_id: OTHER_TASK, resolution: "superseded_by", by_task: TASK, reason: "both steps fix the same defect",

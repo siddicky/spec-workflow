@@ -30,12 +30,13 @@ function readState(text) {
   const history = lane?.history ?? [];
   const iterations = history.filter(({ iter }) => Number.isInteger(iter));
   const attestations = history.filter(({ attest }) => attest !== undefined);
+  const findings = attestations.slice(attestations.findLastIndex(({ attest }) => attest === "FIXED") + 1);
   const reproductions = task.repros ?? [];
   const verified = reproductions.filter(({ status }) => status === "verified");
   return {
     lane,
     verified,
-    findings: attestations.map((review) => {
+    findings: findings.map((review) => {
       const { iter } = history.slice(0, history.indexOf(review)).findLast((entry) => Number.isInteger(entry.iter));
       return `${lane.id}#${iter}`;
     }),
@@ -46,6 +47,7 @@ function readState(text) {
       verified: verified.length > 0,
       unsettled: reproductions.some(({ status, runs }) => status === "unresolved" && runs.at(-1).unresolved_kind === "infra"),
       credit: creditOf(verified, iterations.at(-1)?.head_sha),
+      earlierFinding: findings.length > 0,
     },
   };
 }
@@ -72,9 +74,8 @@ function readReview(call, calls) {
   const [, v] = /^ATTEST T-1: (FIXED|PARTIAL|NOT-FIXED) /m.exec(text);
   const b = readBlock(text, JSON.parse(call.before(dockerControlOf(calls))));
   const answered = [...text.matchAll(/^PRIOR (L-\d+#\d+): FIXED /gm)].map(([, finding]) => finding);
-  const answersEveryFinding = before.findings.every((finding) => answered.includes(finding));
-  const others = answersEveryFinding && (b === "filed" || before.findings.length > 0);
-  return { v, b, others, answersEveryFinding, before, after, answer: call.answer };
+  const others = before.findings.every((finding) => answered.includes(finding));
+  return { v, b, others, before, after, answer: call.answer };
 }
 
 function isAboutOtherTask({ tool, args, after: textAfter }, stateFile) {
@@ -190,11 +191,26 @@ test("P-8.2 a lane is not attested after an iteration in which a verified reprod
 test("P-8.2 a later PARTIAL with only a note closes the task only when it answers every earlier finding with FIXED", () => {
   const reviews = reviewsOf(replayed.recordings[0]).filter(({ v, b, before: { findings, view } }) =>
     v === "PARTIAL" && b === "filed" && findings.length > 0 && !view.unsettled && (!view.verified || view.credit === "pass"));
-  const { true: answering = [], false: silent = [] } = Object.groupBy(reviews, ({ answersEveryFinding }) => answersEveryFinding);
+  const { true: answering = [], false: silent = [] } = Object.groupBy(reviews, ({ others }) => others);
   assert.ok(answering.length > 0, "no review answers the earlier findings");
   assert.ok(silent.length > 0, "no review leaves an earlier finding out");
   for (const { after: { view } } of answering) assert.equal(view.taskStatus, "done");
   for (const { after: { view } } of silent) assert.equal(view.taskStatus, "open");
+});
+
+test("P-8.2 a PARTIAL without a note closes the task only when an earlier review found a defect, and one with only a note also on the first review", () => {
+  const reviews = reviewsOf(replayed.recordings[0]).filter(({ v, b, others, before: { view } }) =>
+    v === "PARTIAL" && ["none", "stored_unconfirmed", "filed"].includes(b) && others && !view.unsettled && (!view.verified || view.credit === "pass"));
+  const statusesOf = (block, earlierFinding) => {
+    const taken = reviews.filter(({ b, before: { view } }) => b === block && view.earlierFinding === earlierFinding);
+    return [...new Set(taken.map(({ after: { view } }) => view.taskStatus))];
+  };
+  for (const b of ["none", "stored_unconfirmed"]) {
+    assert.deepEqual(statusesOf(b, false), ["open"], `first review, ${b}`);
+    assert.deepEqual(statusesOf(b, true), ["done"], `later review, ${b}`);
+  }
+  assert.deepEqual(statusesOf("filed", false), ["done"]);
+  assert.deepEqual(statusesOf("filed", true), ["done"]);
 });
 
 test("P-8.2 most runs have one or two iterations and a few have three", () => {

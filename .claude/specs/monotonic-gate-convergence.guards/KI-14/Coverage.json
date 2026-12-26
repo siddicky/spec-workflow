@@ -125,6 +125,16 @@
         9386,
         9410
       ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+      "symbol": "priorHistoryStatus",
+      "definition": "^export function priorHistoryStatus\\(",
+      "lines": [
+        262,
+        275
+      ]
     }
   ],
   "writers": [
