@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isTestPath } from "../../../review-tracker/server/test-paths.mjs";
 import { toTla } from "./replay-trace.mjs";
 
@@ -44,6 +45,14 @@ const readOr = (fallback, read) => {
 };
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** `keys` are the keys that lead to the number and `value` is all of the text, as `JSON.parse` reads it. */
+class InexactNumber extends Error {
+  constructor(token, keys, value) {
+    super(`${token} is not a whole number that can be read exactly`);
+    Object.assign(this, { keys, value });
+  }
+}
+
 /** `JSON.parse` keeps the last of two equal keys and rounds a number it cannot hold; here both are errors. */
 function parseWhole(text) {
   const value = JSON.parse(text);
@@ -56,7 +65,7 @@ function parseWhole(text) {
       if (open.at(-1).has(key)) throw new Error(`the key ${JSON.stringify(key)} is there twice`);
       open.at(-1).add(key);
     } else if (token[0] !== '"' && !(/^-?(?:0|[1-9]\d*)$/.test(token) && Number.isSafeInteger(Number(token)))) {
-      throw new Error(`${token} is not a whole number that can be read exactly`);
+      throw new InexactNumber(token, open.map((keys) => [...keys].at(-1)), value);
     }
   }
   return value;
@@ -82,7 +91,20 @@ function identityOf(folder) {
   return st ? `${st.dev}:${st.ino}` : null;
 }
 
-/** Whether a folder lies in a checkout of the repo, the primary one and every linked worktree, or in its common git folder. */
+/** A place that exists, by its real path, and every folder above it. */
+function* upwardsFrom(place) {
+  for (let at = fs.realpathSync.native(place); ; at = path.dirname(at)) {
+    yield at;
+    if (at === path.dirname(at)) return;
+  }
+}
+
+function liesUnder(place, folder) {
+  const wanted = identityOf(asBytes(folder));
+  return upwardsFrom(place).some((at) => identityOf(asBytes(at)) === wanted);
+}
+
+/** Whether a place lies in a checkout of the repo, the primary one and every linked worktree, or in its common git folder. */
 function checkoutTest(repo) {
   const commonOf = (folder) => identityOf(askPath(folder, "latin1", "--git-common-dir"));
   const common = commonOf(repo);
@@ -90,18 +112,12 @@ function checkoutTest(repo) {
     .filter((line) => line.startsWith("worktree ")).map((line) => identityOf(line.slice("worktree ".length)));
   const own = new Set([common, identityOf(askPath(repo, "latin1", "--show-toplevel")), ...listed]);
   const isCheckout = (folder) => fs.existsSync(path.join(folder, ".git")) && readOr(null, () => commonOf(folder)) === common;
-  return (folder) => {
-    for (let at = fs.realpathSync(folder); ; at = path.dirname(at)) {
-      if (own.has(identityOf(asBytes(at))) || isCheckout(at)) return true;
-      if (at === path.dirname(at)) return false;
-    }
-  };
+  return (place) => upwardsFrom(place).some((at) => own.has(identityOf(asBytes(at))) || isCheckout(at));
 }
 
-function makeWorkFolder(repo) {
-  const liesInRepo = checkoutTest(repo);
+function makeWorkFolder(liesInRepo) {
   const folders = [os.tmpdir(), SYSTEM_TEMPORARY_FOLDER];
-  const base = folders.find((folder) => !liesInRepo(folder));
+  const base = folders.find((folder) => !liesInRepo(fs.realpathSync(folder)));
   if (base === undefined) refuse(`every folder for temporary files lies in the repo: ${[...new Set(folders)].join(", ")}`);
   return fs.mkdtempSync(path.join(fs.realpathSync(base), "guard-replay-"));
 }
@@ -160,6 +176,53 @@ function copyDriver({ folder, names }, target) {
     fs.mkdirSync(path.dirname(path.join(target, name)), { recursive: true });
     fs.copyFileSync(from, path.join(target, name), fs.constants.COPYFILE_EXCL);
   }
+}
+
+/** The path a text stands for, which may be written as a `file:` URL, and how to write another path in the same way. */
+function readPath(text) {
+  const url = readOr(null, () => new URL(text));
+  const file = url?.protocol === "file:" ? readOr(null, () => fileURLToPath(url)) : null;
+  if (file === null) return { file: text, rewrite: (target) => target };
+  return { file, rewrite: (target) => pathToFileURL(target).href + url.search + url.hash };
+}
+
+/** Both readings of a path with `..` after a link: node takes the `..` off the text, and the system follows the link first. */
+const followed = (file, base) => (path.isAbsolute(file) ? file : `${base}/${file}`);
+const readingsOf = (file, base) => [path.resolve(base, file), followed(file, base)];
+
+const realPathOf = (file) => readOr(null, () => fs.realpathSync.native(file));
+
+function nearestPlace(file) {
+  let at = file;
+  while (realPathOf(at) === null) at = path.dirname(at);
+  return at;
+}
+
+/**
+ * Makes the function that gives a word of the command as the driver gets it. A path is the word itself or what follows its
+ * first `=`: in an option only the latter, elsewhere the latter first unless there is a file with the name of the whole word.
+ * One that leads to a declared file of the driver, from the driver's folder or from the copy, becomes the copied file. Any other
+ * that leads from the copy into the driver's real folder or into the repo is refused, also when only the folder it would be made
+ * in is there.
+ */
+function wordReader({ folder, names }, { work, copy, driver, liesInRepo }) {
+  const source = fs.realpathSync(folder);
+  const copied = new Map(names.map((name) => [realPathOf(path.join(source, name)), path.join(driver, name)]));
+  const copiedFile = (file) => [source, copy].flatMap((base) => readingsOf(file, base)).map((reading) => copied.get(realPathOf(reading))).find(Boolean);
+  const isThere = (word) => [source, copy].some((base) => realPathOf(followed(word, base)) !== null);
+  const isReal = (place) => !liesUnder(place, work) && (liesUnder(place, source) || liesInRepo(place));
+  return (word) => {
+    const value = word.indexOf("=") + 1;
+    const starts = value === 0 ? [0] : word.startsWith("-") ? [value] : isThere(word) ? [0, value] : [value, 0];
+    const paths = starts.map((start) => ({ before: word.slice(0, start), ...readPath(word.slice(start)) }));
+    for (const { before, file, rewrite } of paths) {
+      const target = copiedFile(file);
+      if (target !== undefined) return before + rewrite(target);
+    }
+    const leadsOut = paths.some(({ file }) => readingsOf(file, copy).some((reading) => isReal(nearestPlace(reading))));
+    if (leadsOut) refuse(`the word ${JSON.stringify(word)} of the driver's command leads into the repo or the driver's real folder`);
+    return word;
+  };
 }
 
 function checkRequest({ repo, commit, driverFiles, config, runs }) {
@@ -400,6 +463,8 @@ function pidsWithHome(homeName, candidates) {
  * Known limit: a process is missed when no look saw it or its parent and it has no mark that can be read. On macOS that is a
  * program of the system whose parent also came and went between two looks, on Linux one without the run's `HOME` where there is
  * no `prlimit`.
+ * Known limit: a process that something else started with this run's `HOME` on purpose is taken for the driver's and is ended.
+ * Known limit: the driver's own group is signalled without reading its start time again while the driver was not waited for.
  */
 function followProcesses(child, mark, env) {
   const find = makeFinder(child, mark, env);
@@ -527,8 +592,19 @@ function runCommand({ command, cwd, env, mark, limitSec, held }) {
   });
 }
 
+function parseLine(text) {
+  try {
+    return parseWhole(text);
+  } catch (err) {
+    if (!(err instanceof InexactNumber) || !Number.isSafeInteger(err.value?.run)) throw err;
+    const [part, name] = err.keys;
+    const place = name === undefined ? `a wrong ${JSON.stringify(part)}` : `${JSON.stringify(name)} in its ${part}`;
+    throw new Error(`run ${err.value.run} has ${place}: ${err.message}`);
+  }
+}
+
 function readLine(text) {
-  const line = parseWhole(text);
+  const line = parseLine(text);
   if (!isObject(line)) throw new Error("it is not an object");
   if (!Number.isSafeInteger(line.run)) throw new Error("it has no number of its run");
   if (Object.hasOwn(line, "end")) {
@@ -641,7 +717,8 @@ function release(held) {
 
 async function drive({ repo, commit, driverFiles, config, runs, edit }, held) {
   checkRequest({ repo, commit, driverFiles, config, runs });
-  held.work = makeWorkFolder(repo);
+  const liesInRepo = checkoutTest(repo);
+  held.work = makeWorkFolder(liesInRepo);
   const { work } = held;
   const mark = makeMark();
   const env = makeEnvironment(work, mark.homeName);
@@ -652,7 +729,7 @@ async function drive({ repo, commit, driverFiles, config, runs, edit }, held) {
   const modes = copyCommit({ commit, copy, gitEnv });
   copyDriver(driverFiles, driver);
   if (edit !== undefined && edit !== null) editCopy(edit, { commit, copy, work, gitEnv }, modes);
-  const words = config.driver.map((word) => (driverFiles.names.includes(path.normalize(word)) ? path.join(driver, word) : word));
+  const words = config.driver.map(wordReader(driverFiles, { work, copy, driver, liesInRepo }));
   const output = await runCommand({ command: [...words, "--runs", String(runs)], cwd: copy, env, mark, limitSec: config.timeout_sec, held });
   return readRuns(output, runs);
 }
@@ -661,7 +738,9 @@ async function drive({ repo, commit, driverFiles, config, runs, edit }, held) {
  * Runs a guard's driver on a copy of a commit and reads the runs it prints. The driver gets the copy as its working directory
  * and folders and an environment of its own; nothing is written to the repo.
  * `driverFiles` is `{folder, names}`, the driver's folder and the files of it to copy, relative to it. `config` is the guard's
- * `replay.json`, of which `driver` and `timeout_sec` are used. `edit`, when there is one, is `{text, covered}`: the text of the
+ * `replay.json`, of which `driver` and `timeout_sec` are used. A word of `driver`, or the path after its first `=`, that leads to
+ * one of the driver's files means the copied file, and one that leads elsewhere into the driver's folder or the repo is refused:
+ * a path of the commit is written relative to the copy. `edit`, when there is one, is `{text, covered}`: the text of the
  * guard's `edit.json` and the paths that its `Coverage.json` covers. It may also have `testGlobs` and `checks`, the extra test
  * globs and the commands of the plan the code was built from.
  * Resolves to `{runs}`, a list of lines per run without the line that ends it, or to `{reason}`. It never rejects, and the

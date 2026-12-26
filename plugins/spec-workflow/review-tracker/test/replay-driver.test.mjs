@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { createReplayGuard } from "./helpers/replay-guard.mjs";
 import { cleanChildEnv, initGitRepo, setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
 
@@ -265,6 +266,104 @@ test("the driver runs the code of the commit and not of the working copy, and it
   }
 });
 
+const SHOW_WORDS = `import fs from "node:fs";
+fs.writeFileSync(new URL("./sidecar.txt", import.meta.url), "replayed");
+const state = { driver: import.meta.filename, cwd: process.cwd(), args: process.argv.slice(2) };
+console.log(JSON.stringify({ run: 1, action: "Init", inputs: {}, state }));
+console.log(JSON.stringify({ run: 1, end: true }));
+`;
+
+function repoWithDriver(name) {
+  const primary = initGitRepo(path.join(env.root, name), {
+    "conformance/driver.mjs": SHOW_WORDS,
+    "conformance/lib/data.json": "{}\n",
+    "conformance/sidecar.txt": "original\n",
+    "conformance/undeclared.mjs": SHOW_WORDS,
+    "src/app.mjs": "export const ok = true;\n",
+  });
+  const linked = path.join(env.root, `${name}-linked`);
+  primary.git("worktree", "add", "-q", "--detach", linked);
+  const folder = path.join(primary.dir, "conformance");
+  const link = path.join(env.root, `${name}-link`);
+  fs.symlinkSync(folder, link);
+  const fileLink = path.join(env.root, `${name}-driver-link.mjs`);
+  fs.symlinkSync(path.join(folder, "driver.mjs"), fileLink);
+  const files = () => [primary.dir, linked].map(filesUnder);
+  const call = (driver, options) => runDriver({
+    repo: primary.dir, commit: primary.head(), driverFiles: { folder, names: ["driver.mjs", "lib/data.json", "sidecar.txt"] },
+    config: { driver, timeout_sec: 60 }, runs: 1, ...options,
+  });
+  return { primary, linked, folder, link, fileLink, files, call };
+}
+
+const fromTheCopy = (target) => path.relative(path.join(temporary, "guard-replay-000000", "copy"), target);
+
+test("a word that names a file of the driver means the copied file, however it is written", async () => {
+  const { folder, link, fileLink, files, call } = repoWithDriver("spelled");
+  const before = files();
+  const spellings = [
+    "driver.mjs", "./driver.mjs", "lib/../driver.mjs", "none/../driver.mjs", "../conformance/driver.mjs",
+    path.join(folder, "driver.mjs"), `${folder}/lib/../driver.mjs`, `${folder}//driver.mjs`,
+    path.join(link, "driver.mjs"), `${link}/lib/../driver.mjs`, `${link}/../conformance/driver.mjs`, fileLink,
+    fromTheCopy(path.join(folder, "driver.mjs")),
+  ];
+  for (const word of spellings) {
+    const { runs, reason } = await call(["node", word, word, `--driver=${word}`, `driver=${word}`]);
+    assert.equal(reason, undefined, word);
+    const { driver, cwd, args } = runs[0][0].state;
+    const copied = path.join(path.dirname(cwd), "driver", "driver.mjs");
+    assert.equal(driver, copied, word);
+    assert.deepEqual(args, [copied, `--driver=${copied}`, `driver=${copied}`, "--runs", "1"], word);
+    assert.deepEqual(files(), before, word);
+  }
+  const equals = driverFolder(SHOW_WORDS);
+  fs.writeFileSync(path.join(equals.folder, "a=driver.mjs"), "");
+  const named = await call(["node", "driver.mjs", "./a=driver.mjs"], { driverFiles: { ...equals, names: ["driver.mjs", "a=driver.mjs"] } });
+  assert.equal(path.basename(named.runs[0][0].state.args[0]), "a=driver.mjs");
+  assert.equal(path.dirname(named.runs[0][0].state.args[0]), path.dirname(named.runs[0][0].state.driver));
+  const { href } = pathToFileURL(path.join(folder, "lib/data.json"));
+  const { runs, reason } = await call(["node", "driver.mjs", href, `--data=${href}?a=b`, "--data=lib/data.json"]);
+  assert.equal(reason, undefined);
+  const { cwd, args } = runs[0][0].state;
+  const copied = path.join(path.dirname(cwd), "driver/lib/data.json");
+  assert.deepEqual(args, [pathToFileURL(copied).href, `--data=${pathToFileURL(copied).href}?a=b`, `--data=${copied}`, "--runs", "1"]);
+});
+
+test("a word that leads elsewhere into the driver's folder or the repo is refused by name, and the driver is not started", async () => {
+  const { primary, linked, folder, link, files, call } = repoWithDriver("led");
+  const outside = path.join(env.root, "led-driver");
+  fs.cpSync(folder, outside, { recursive: true });
+  const started = path.join(env.root, "led-started");
+  fs.writeFileSync(path.join(outside, "driver.mjs"), `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "");\n${ONE_RUN}`);
+  const before = [...files(), filesUnder(outside)];
+  const places = [
+    path.join(folder, "undeclared.mjs"), folder, path.join(link, "undeclared.mjs"), `${link}/../src/app.mjs`,
+    primary.dir, path.join(primary.dir, "src/app.mjs"), path.join(primary.dir, ".git"), path.join(primary.dir, ".git/HEAD"),
+    linked, path.join(linked, "src/app.mjs"), path.join(linked, "conformance/driver.mjs"),
+    outside, path.join(outside, "undeclared.mjs"), pathToFileURL(path.join(primary.dir, "src/app.mjs")).href,
+    fromTheCopy(path.join(primary.dir, "src/app.mjs")), path.join(primary.dir, "src/not-there-yet.txt"),
+  ];
+  for (const place of places) {
+    for (const word of [place, `--option=${place}`, `NAME=${place}`]) {
+      const result = await call(["node", "driver.mjs", word], { driverFiles: { folder: outside, names: ["driver.mjs"] } });
+      assert.deepEqual(result, { reason: `the word ${JSON.stringify(word)} of the driver's command leads into the repo or the driver's real folder` });
+      assert.equal(fs.existsSync(started), false, word);
+      assert.deepEqual(fs.readdirSync(temporary), [], word);
+    }
+  }
+  assert.deepEqual([...files(), filesUnder(outside)], before);
+});
+
+test("a word that leads to the copy, to no place or outside the repo is left as it is, also when the run's folder lies in the driver's", async () => {
+  const { folder, call } = repoWithDriver("left");
+  const words = ["src/app.mjs", "--file=src/app.mjs", ".", "conformance/undeclared.mjs", "--none", "--none=", "a=b=c", "/usr/bin/env", "--program=/usr/bin/env", "https://localhost/a"];
+  for (const driverFiles of [{ folder, names: ["driver.mjs"] }, { folder: env.root, names: ["left/conformance/driver.mjs"] }]) {
+    const { runs, reason } = await call(["node", path.join(folder, "driver.mjs"), ...words], { driverFiles });
+    assert.equal(reason, undefined);
+    assert.deepEqual(runs[0][0].state.args, [...words, "--runs", "1"]);
+  }
+});
+
 test("an edit that is not exact, or not of covered code, is refused", async () => {
   const one = { file: "src/spend.mjs", before: "return true;", after: "return false;" };
   const refusals = [
@@ -338,6 +437,20 @@ test("a value that the trace check cannot read gives a reason with the run and t
   ];
   for (const [part, value] of unreadable) {
     assert.match(await reasonOf(output(part, value)), new RegExp(`^line 2 of the driver's output cannot be read: run 1 has "unobserved" in its ${part}: .* is not a value`));
+  }
+});
+
+test("a number that is refused in inputs or state gives a reason with the run and the line, at every depth", async () => {
+  const second = (line) => line.replace('"run":1', '"run":2');
+  for (const number of ["1.5", "1e400", "9007199254740993"]) {
+    for (const part of ["inputs", "state"]) {
+      for (const value of [number, `[1,${number}]`, `{"$set":[{"a":${number}}]}`]) {
+        const line = '{"run":2,"action":"Spend","inputs":{},"state":{}}'.replace(`"${part}":{}`, () => `"${part}":{"left":3,"spent":${value}}`);
+        const output = [INIT, END, second(INIT), line, second(END)].join("\n");
+        const reason = await reasonOf(`process.stdout.write(${JSON.stringify(output)});`, { runs: 2 });
+        assert.equal(reason, `line 4 of the driver's output cannot be read: run 2 has "spent" in its ${part}: ${number} is not a whole number that can be read exactly`);
+      }
+    }
   }
 });
 
