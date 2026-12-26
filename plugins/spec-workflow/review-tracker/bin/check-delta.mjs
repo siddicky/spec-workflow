@@ -1369,6 +1369,8 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
+const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
+
 // A runner can report a failure even when a shell wrapper exits zero.
 export function reportedTestFailure(output) {
   // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
@@ -1378,7 +1380,7 @@ export function reportedTestFailure(output) {
   // skipped", where the zero belongs to the word after it.
   const labelledZero = /(?:(?<==\s*)[1-9]\d* (?:failed|failing|failures?)\s*=\s*0(?![\d.])|(?<=:\s*)[1-9]\d* (?:failed|failing|failures?)\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))/;
   const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
-  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b`, "m");
+  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b|${PHPUNIT_FAILURES}`, "m");
   if (failedSummary.test(text)) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {

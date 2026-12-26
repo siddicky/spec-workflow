@@ -4671,7 +4671,8 @@ export function registerImplTools(tools, H) {
   // when it refuses.
   //   gate (the gate attested every finding of a gate-finding task FIXED on the merged head): the task becomes
   //     done and stays the holder of its findings and checks, as any done task; only the record and its
-  //     regression checks are added. Its checks have not run at a merge with the task done, so this is a change.
+  //     regression checks are added. Its checks and confirmed tests have not run at a merge with the task done,
+  //     so when it holds any this is a change.
   //   superseded_by / landed_by X: X takes over the acceptance checks (they are X's own checks from now on: its
   //     lane runs them, and every merge once X is done), the findings (X is the single owner), the ACs whose
   //     merge check waited on the task, and its dependents (they depend on X now). X must be open or done: a
@@ -4694,9 +4695,13 @@ export function registerImplTools(tools, H) {
       task.gate_closed = gate;
       task.resolution = { kind, by_task: by?.id ?? null, auto: true, reason, at: H.nowIso() };
       note(task, wave, `closed without a lane: ${reason}${by ? `; landed by ${by.id} per the adjudication note` : ""}`);
-      // a done task's acceptance checks run at every merge, and no merge has run these with the task done (its
-      // lane never did, or the task was reopened since): the run is unverified until the next one
-      if ((task.local_checks ?? []).length) stamp(s, { kind: "resolved", task: task.id, what: `${task.id} was closed by the gate with ${task.local_checks.length} acceptance check(s) no merge has run for it` });
+      // a done task's acceptance checks and confirmed tests run at every merge, and no merge has run these with the
+      // task done (its lane never did, or the task was reopened since): the run is unverified until the next one
+      const unrun = [];
+      if (task.local_checks?.length) unrun.push(`${task.local_checks.length} acceptance check(s)`);
+      const tests = verifiedRepros(task).map((rep) => rep.id);
+      if (tests.length) unrun.push(`confirmed test(s) ${tests.join(", ")}`);
+      if (unrun.length) stamp(s, { kind: "resolved", task: task.id, what: `${task.id} was closed by the gate with ${unrun.join(" and ")} no merge has run for it` });
       addRegressionChecks(s, task, wave);
       return { group: [task] };
     }
@@ -4876,14 +4881,69 @@ export function registerImplTools(tools, H) {
 
   // An attestation covers the twins judged on the head under review. This names the pins whose twins a hand-over would add to a
   // task under attestation without such a row; the hand-over is done on a copy of the run, so nothing is written.
-  function twinsUnjudgedAfterHandOver(s, { task, by, lane, ...how }) {
+  function twinsUnjudgedAfterHandOver(s, handOver) {
+    const { by } = handOver;
     const attesting = by && s.lanes.find((l) => l.task_id === by.id && l.status === "attesting");
     if (s.twins !== true || !attesting) return null;
-    const after = structuredClone(s);
-    closeTask(after, taskOf(after, task.id), { ...how, by: taskOf(after, by.id), lane: lane ? laneOf(after, lane.id) : null });
+    const { after } = handOverOnCopy(s, handOver);
     const covered = [...TW.owedTwins(s, by), ...(attesting.history.findLast((row) => row.head_sha === attesting.last_head_sha)?.twins ?? [])];
     const pins = TW.owedTwins(after, taskOf(after, by.id)).map(({ pin }) => pin).filter((pin) => !covered.some((twin) => twin.pin === pin));
     return pins.length ? { lane: attesting, pins } : null;
+  }
+
+  function handOverOnCopy(s, { task, by, lane, ...how }) {
+    const after = structuredClone(s);
+    const closed = closeTask(after, taskOf(after, task.id), { ...how, by: taskOf(after, by.id), lane: lane ? laneOf(after, lane.id) : null });
+    return { after, closing: closed.group.map(({ id }) => taskOf(s, id)), retiring: new Set(closed.retired) };
+  }
+
+  const laneBehindMergeTest = (s, rep, landing) => {
+    if (rep.status !== "verified" || !rep.passed) return null;
+    const lane = s.lanes.find((l) => l.id === rep.passed.lane);
+    return lane && (landing.has(lane.id) || lane.merged === true || lane.status === "superseded") ? lane : null;
+  };
+
+  const isActiveRepro = (rep) => ["verified", "proposed"].includes(rep.status);
+  const openTests = (s, tasks, retiring = new Set()) => tasks.flatMap((task) =>
+    (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !laneBehindMergeTest(s, rep, retiring)).map((rep) => ({ task, rep })));
+
+  function whyTestsWouldNotRun(s, task, by) {
+    if (by.status === "done")
+      return {
+        why: `${by.id} is done, and a merge runs only a test that passed on a lane that lands`,
+        instead: `work on ${task.id} itself (route_wave or assign_lane_iteration), hand it to an open task (superseded_by), or close it with on_base or waived, which leaves each test by name on the task that holds it`,
+      };
+    const lane = s.lanes.find((l) => l.task_id === by.id && ["held", "running", "interrupted", "attesting"].includes(l.status));
+    if (!lane) return null;
+    if (lane.status === "held")
+      return {
+        why: `lane ${lane.id} of ${by.id} is held for an operator decision, which can close ${by.id} on what was decided before the hand-over`,
+        instead: `answer_plan_hold ${lane.id} first, then resolve_task`,
+      };
+    if (s.repro_container?.on && s.monotonic_gate === true) return null;
+    if (lane.status === "attesting")
+      return {
+        why: `lane ${lane.id} of ${by.id} is under review, and the verdict can close ${by.id} on a head the test did not run on`,
+        instead: `record_lane_attest ${lane.id} first, or reset_lane ${lane.id}, then resolve_task`,
+      };
+    const why = `lane ${lane.id} of ${by.id} is ${lane.status}, and its iteration ${lane.current_iter} was launched without the test`;
+    if (lane.status === "running")
+      return { why, instead: `wait for the iteration and record_lane_iteration ${lane.id}, then resolve_task once the lane is not under review` };
+    return {
+      why,
+      instead: resultExists(lane) && !resultUnusable(s, lane)
+        ? `its result is there: record_lane_iteration ${lane.id} first, then resolve_task once the lane is not under review`
+        : `assign_lane_iteration ${by.id} and record that iteration first, then resolve_task once the lane is not under review`,
+    };
+  }
+
+  function testsLostByHandOver(s, handOver) {
+    const { task, by } = handOver;
+    const refusal = by && whyTestsWouldNotRun(s, task, by);
+    if (!refusal) return null;
+    const { closing, retiring } = handOverOnCopy(s, handOver);
+    const tests = openTests(s, closing, retiring);
+    return tests.length ? { ...refusal, tests } : null;
   }
 
   // A tracker written before the hand-over model keeps a closed task's obligations on the closed task and expects
@@ -5931,7 +5991,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem and no reproduction without a pass on the lane's head -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
@@ -7235,13 +7295,24 @@ export function registerImplTools(tools, H) {
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
   const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
     (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
+  const creditOnHead = (s, lane, task) => {
+    const target = implRuntimeTarget(s, lane.id);
+    const headIter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
+    return (rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter));
+  };
   const priorVerifiedPass = (s, lane, task, fresh) => {
     try {
-      const target = implRuntimeTarget(s, lane.id);
-      const headIter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
-      return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every((rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter)));
+      return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every(creditOnHead(s, lane, task));
     } catch { return false; }
   };
+  const passedOnHead = (s, lane, task, rep) => {
+    if (rep.status !== "verified") return false;
+    if (!s.repro_container?.on) return rep.passed?.lane === lane.id && rep.passed.head_sha === lane.last_head_sha;
+    try {
+      return creditOnHead(s, lane, task)(rep);
+    } catch { return false; }
+  };
+  const testsNotRunOnHead = (s, lane, task) => (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !passedOnHead(s, lane, task, rep));
   const carriedConvergeable = (task, fresh) =>
     (task.repros ?? []).filter((rep) => !fresh.has(rep) && !["verified", "rejected", "retired"].includes(rep.status))
       .every((rep) => rep.status === "unresolved" && isConvergeableUnconfirmed(rep));
@@ -7493,9 +7564,8 @@ export function registerImplTools(tools, H) {
     for (const t of s.tasks) {
       if (t.status !== "done") continue;
       for (const rep of t.repros ?? []) {
-        if (rep.status !== "verified" || !rep.passed) continue;
-        const lane = s.lanes.find((l) => l.id === rep.passed.lane);
-        if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
+        const lane = laneBehindMergeTest(s, rep, mergingIds);
+        if (!lane) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
         const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
         if (have.length) {
@@ -8050,6 +8120,18 @@ export function registerImplTools(tools, H) {
     return own?.executor_high ? { vendor: lane.executor, ...own.executor_high } : null;
   };
 
+  const agreedCheckFailedBefore = (s, task) =>
+    s.lanes.filter((lane) => lane.task_id === task.id).flatMap((lane) => lane.history ?? []).some((entry) => {
+      if (!entry.result_path || !entry.result_sha256) return false;
+      let result;
+      try {
+        result = readJson(entry.result_path, "recorded iteration result");
+      } catch {
+        return false;
+      }
+      return sha256(JSON.stringify(result)) === entry.result_sha256 && !result.error && result.review_baseline?.cmd === task.review_rule.command;
+    });
+
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
@@ -8184,7 +8266,7 @@ export function registerImplTools(tools, H) {
       const laneApproved = approvedEditsAt(task, waveBase(s, wave, laneRepo(s, lane)));
       fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks).map((c) => withOracle(s, c, laneApproved)), null, 2) + "\n");
       const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
-      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
+      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify({ ...task.review_rule, ...(agreedCheckFailedBefore(s, task) ? { failed_before: true } : {}) }));
       const promptFile = path.join(outDir, "prompt.md");
       const assignedAt = H.nowIso();
       if (params.operator_note !== undefined) {
@@ -10710,7 +10792,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks and confirmed tests have not run at a merge with the task done, so when it holds any of either the run is unverified until the next merge. One that holds a test no merge will run is not closed: it stays pending or returned with a note, for route_wave to pick. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -10847,11 +10929,17 @@ export function registerImplTools(tools, H) {
       for (const t of s.tasks.filter((x) => x.source === "gate-finding" && (x.status === "pending" || x.status === "returned"))) {
         const fs_ = taskFindings(t).map((id) => gs.findings.find((f) => f.id === id));
         if (!fs_.length || fs_.some((f) => !f || f.disposition !== "ADOPTED" || !gateLiveFixed(f, snapshot, gs.cycle))) continue;
+        const fixed = `${fs_.map((f) => f.id).join(", ")} attested FIXED on ${String(snapshot).slice(0, 10)} (gate cycle ${gs.cycle})`;
+        const unrun = openTests(s, [t]);
+        if (unrun.length) {
+          note(t, wave.n, `not closed by the gate: ${fixed}, but no merge will run ${unrun.map(({ rep }) => `${rep.id} (${rep.file}: ${rep.behaviour})`).join(", ")}; ${t.id} stays ${t.status}`);
+          continue;
+        }
         const named = fs_.flatMap((f) => [...String(f.disposition_note ?? "").matchAll(/\bT-\d+\b/g)].map((m) => m[0])).find((id) => id !== t.id && s.tasks.some((x) => x.id === id));
         closeTask(s, t, {
           kind: "landed_by",
           by: named ? s.tasks.find((x) => x.id === named) : null,
-          reason: `${fs_.map((f) => f.id).join(", ")} attested FIXED on ${String(snapshot).slice(0, 10)} (gate cycle ${gs.cycle})`,
+          reason: fixed,
           wave: wave.n,
           gate: { cycle: gs.cycle, snapshot },
         });
@@ -11637,7 +11725,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK, a reproduction with no pass on the lane's head) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -12356,7 +12444,7 @@ export function registerImplTools(tools, H) {
   //   1. iterations left on the lane -> back_to_plan;
   //   2. last iteration, the attester rated the deviation and its defects FAILS-CLOSED, and nothing the tracker measured
   //      contradicts it -> accept_deviation, filed as a known issue;
-  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem) -> return_task, filed as a
+  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem, a test that did not run on the head) -> return_task, filed as a
   //      known issue. What cannot be judged is rule 3, never a stop.
   // hold_policy always_back: rule 1, and on the last iteration rule 4: return_task, filed as a known issue. Never rule 2.
   const HOLD_RULES = {
@@ -12377,7 +12465,10 @@ export function registerImplTools(tools, H) {
   }
   function answerHoldByPolicy(s, lane, task) {
     const hold = lane.plan_hold;
-    const doubts = twinsUnconfirmed(s, lane, task).map(TW.twinDoubt).filter((doubt) => !hold.unsafe?.includes(doubt));
+    const doubts = [
+      ...twinsUnconfirmed(s, lane, task).map(TW.twinDoubt),
+      ...testsNotRunOnHead(s, lane, task).map((rep) => `${rep.id}${rep.moved_from ? ` (from ${rep.moved_from})` : ""} was not run on this head`),
+    ].filter((doubt) => !hold.unsafe?.includes(doubt));
     if (doubts.length) hold.unsafe = [...(hold.unsafe ?? []), ...doubts];
     const rule = holdRuleFor(s, lane);
     const { answer, name } = HOLD_RULES[rule];
@@ -12744,7 +12835,7 @@ export function registerImplTools(tools, H) {
 
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -12790,8 +12881,12 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
       const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
-      if (unjudged)
-        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`);
+      const lost = testsLostByHandOver(s, { task, by, lane, kind, reason });
+      const refusals = [
+        ...(unjudged ? [`lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`] : []),
+        ...(lost ? [`${lost.tests.map(({ task: holder, rep }) => `${holder.id}/${rep.id} (${rep.file}: ${rep.behaviour})`).join("; ")} would be lost: ${lost.why}. Instead: ${lost.instead}`] : []),
+      ];
+      if (refusals.length) throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${refusals.join(". Also, ")}`);
       // every obligation the task holds changes hands here, or the call is refused with nothing written
       const done = closeTask(s, task, { kind, by, reason, lane, wave: s.wave });
       note(task, s.wave, `resolved ${kind}${by ? ` ${by.id}` : ""}: ${reason}`);

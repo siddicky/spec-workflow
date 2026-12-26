@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "d905a134c4c06e42cf6de01affc6c9b26e3c816b"
+      "synced": "dc1376126a532a60d4e5e5492e2b9d2a092dd402"
     }
   },
   "items": [
@@ -92,8 +92,8 @@
       "symbol": "settleCapped",
       "definition": "^  function settleCapped\\(gs, wave\\) \\{$",
       "lines": [
-        10700,
-        10709
+        10782,
+        10791
       ]
     },
     {
@@ -142,6 +142,14 @@
       "repo": "repo",
       "pattern": "capped_settled = \\{",
       "label": "a settlement"
+    }
+  ],
+  "excluded_writers": [
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "  function testsLostByHandOver(s, handOver) {",
+      "reason": "decides only whether resolve_task refuses a hand-over that would lose a reproduction, on a copy of the run and before anything is written: it settles, caps, links and adjudicates no finding, and a hand-over it lets pass changes which task owns a finding, not its severity or its reports"
     }
   ]
 }

@@ -74,7 +74,7 @@ A guard that models shipped code declares what the body mirrors in `Coverage.jso
 - `writers` are patterns for the lines that write what the rule observes; the scan is of HEAD, and a hit outside every covered range is a finding. A hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`; an exclusion names a line of the HEAD scan, so its `path` must be a regular file at HEAD, and a `path` that is missing there is a validation reason: the attempt is `blocked`, never `stale` (the outcome ladder in Which result means what).
 - `replay` declares the counterexample replay: `argv` runs without a shell in a throwaway checkout of the replay repo's bound head and is killed after `timeout_sec` (default 600); it counts as reproduced when it exits `reproduces_exit` (default 1) and printed `replay: reproduced`, as not reproduced when it exits 0 and printed `replay: not reproduced`, and any other outcome is inconclusive.
 
-The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. The `pending` marker is itself a finding of the report, so the guard stays `stale` until the next resync clears it. A guard whose registry does not match the code is `stale`, not `guarded`; a registry that cannot be read or validated is a broken input, and the attempt is `blocked`. Validated means at the revision the item names: an ordinary item's `lines` at `synced`, a pending item's `lines` at HEAD, a restated `head_lines` at HEAD. An ordinary item whose range validated at `synced` but whose definition and body are found nowhere at HEAD is reported `unlocated`, a finding of the drift report, and the attempt is `stale`, never `blocked`.
+The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. The `pending` marker is itself a finding of the report, so the guard stays `stale` until the next resync clears it. A guard whose registry does not match the code is `stale`, not `guarded`; a registry that cannot be read or validated is a broken input, and the attempt is `blocked`. Validated means at the revision the item names: an ordinary item's `lines` at `synced`, a pending item's `lines` at HEAD, a restated `head_lines` at HEAD. An ordinary item whose range validated at `synced` but whose definition and body are found nowhere at HEAD is reported `unlocated`, a finding of the drift report. It makes the attempt `stale`, unless something else blocks the recording first: a replay that disagreed or did not finish, or an approval that is missing.
 
 ## Counterexample review
 
@@ -144,7 +144,7 @@ The edit that removes the guard, `edit.json`, is a list of exact replacements: `
 - A value is `true` or `false`, a whole number, a printable ASCII string, a list, a record, or a set, written `{"$set": [...]}`.
 - **An input is written from what the driver did before the call, never from the call's result.** An input that the driver cannot bring about on the real code is left out of the scenarios. An input chosen to fit the result can make a wrong model agree.
 - Read every value in `state` from what the code left (its state file, its database), never from the driver's own bookkeeping. A driver that works out the state itself can agree with any code.
-- Log refused steps too, with `"refused": true`: make the call and see the code refuse it. The values are then the ones from before. The replay disagrees when the model could take that step with those inputs, which is how a model that allows too much can be noticed.
+- Log refused steps too, with `"refused": true`: make the call and see the code refuse it. Its `state` is what the code shows after the call, as for any other step. The replay disagrees when the model could take that step with those inputs, which is how a model that allows too much can be noticed.
 - Go on from the state you find. When the code ends a scenario earlier than you expected, end the run there.
 - A driver has to make the same runs for the same number: a replay that gets to its end runs it three times, once with `runs` and twice with `control_runs`, without and with the edit. One that is decided earlier stops earlier. No random choice, no clock.
 - It runs in a throwaway copy of the commit, which is its working directory, with a home, temp, state, config, cache and data folder of its own and none of the caller's variables. Load the code by a path relative to the working directory. A driver can reach any file whose absolute path it names, and nothing on the disk stops it: it must use only the folders it is given.
@@ -158,7 +158,7 @@ The edit that removes the guard, `edit.json`, is a list of exact replacements: `
 
 ### The edit that removes the guard
 
-- It makes the code behave as `Broken.cfg` does. Each `before` must be found exactly once in its file, and `file` must be a file that `Coverage.json` covers, not a test, not a file under `.claude/` and not one that a script of the repo names.
+- It makes the code behave as `Broken.cfg` does. Each `before` must be found exactly once in its file, and `file` must be a file that `Coverage.json` covers, not a test, not a file under `.claude/` and not one that a package script or the environment recipe names. Scripts that only a CI workflow runs are not looked at.
 - The driver must still complete its runs on the edited code, and at least one of the `control_runs` runs must then be rejected, at a line up to which the run with the guard asked for the same steps. So put a scenario that breaks the rule without the guard among the runs that the driver makes for that number.
 
 ### What makes a replay `not established`
@@ -184,19 +184,12 @@ Never change a model to accept a run that breaks the rule: that run is a defect 
 
 - A model may gain a step that the code takes, as long as the rule holds in it. The rule, its bounds and what the broken configuration breaks stay as they are.
 - An edit of a definition in a model file other than `Rules.tla` asks for no approval. Only a replay compares such a definition with the code, so on a guard without a driver nothing would show a wrong one.
-- Any edit of `Rules.tla`, also of a comment or of a definition that no rule reads, and any edit of the description asks for one approval, on every guard. `guard-changes.mjs` lists past changes without approval. It compares recorded attempts with each other and does not look at the files in the model folder. When the later attempt of a pair was approved with an earlier recorder, whose approval covers only the rules' own lines, and `Rules.tla` differs between the two attempts, the later one is listed once as `cannot be compared`.
+- Any edit of `Rules.tla`, also of a comment or of a definition that no rule reads, and any edit of the description asks for one approval, on every guard. `guard-changes.mjs` lists past changes without approval. It compares recorded attempts with each other and does not look at the files in the model folder. When the later attempt of a pair was approved with an earlier recorder, whose approval covers only the rules' own lines, and `Rules.tla` differs between the two attempts, the later one is listed once as `cannot be compared`. When the pair is so old that neither attempt has a hash of a whole definition, that approval counts and nothing is listed.
 - While a replay runs, and after one that disagreed, was stopped or could not save its result, no recording of that guard passes until a replay agrees, and the build's report, once it is written again, lists the guard as not checked. When no replay is running any more, run the replay again.
 
 ### Guards with and without a driver
 
 A guard without a driver has no `replay.json` in `<slug>.conformance/<KI id>/`, and its section says `model not compared with the code`. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver and are the examples to read. KI-69 of `guard-integrity` has a harness of its own.
-
-**Known defect beside KI-14.** The tracker has a defect that the guard of KI-14 does not cover, and it gets a fix of its own. A reviewer's confirmed failing test can end up on a task that closes without running it. No merge runs the test then, and `open_risks` does not name it. It happens in two ways:
-
-- A task that holds such a test is closed with `landed_by` or `superseded_by` in favour of a task that is already done.
-- It is closed with `superseded_by` in favour of a task whose lane is held because its diff departs from the plan, and the deviation is then accepted.
-
-Until that is fixed, do not close a task in either way.
 
 ## Bounds and assumptions
 
