@@ -129,7 +129,7 @@ function readView({ helpers }, { build, gateFile }) {
     if (!placeOf.has(key)) throw new Error(`a settlement names ${key}, which is no report`);
     return placeOf.get(key);
   });
-  const settlementOf = ({ capped_settled: settled }) => (settled ? { has: true, c: settled.cycle, keys: { $set: placesOf(settled.settled_report_keys) } } : NO_FINDING.st);
+  const settlementOf = ({ capped_settled: settled }) => (settled ? { has: true, c: settled.cycle, keys: { $set: placesOf(settled.settled_report_keys).sort((a, b) => a - b) } } : NO_FINDING.st);
   return {
     findings: Array.from({ length: FINDING_SLOTS }, (_, n) => {
       const finding = findings[n];
