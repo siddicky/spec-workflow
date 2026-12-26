@@ -522,9 +522,10 @@ function twinNames(model, names) {
  * Only a copied action moves `GR_i`, so a step that `Next` takes without one leaves `GR_i` unset, which TLC reports as an
  * error. A step must also be one of the model's own `Next`. TLC evaluates an invariant once per distinct state, so `GR_Seen`
  * prints one line for each state that fits the log. The `GR_N` definitions make TLC look up the names that only the guard's
- * own configuration uses; it allows a prime on nothing but a state predicate.
+ * own configuration uses; it allows a prime on nothing but a state predicate. With `leftOut`, a list of names per run, the
+ * last line of a run is compared without them.
  */
-function traceModule({ model, shape, names, view, logs, twins, marker }) {
+function traceModule({ model, shape, names, view, logs, twins, marker, leftOut }) {
   const variables = `<<${model.variables.join(", ")}>>`;
   const next = model.defs.get(shape.next);
   const twinNext = twins.get(shape.next);
@@ -536,6 +537,13 @@ function traceModule({ model, shape, names, view, logs, twins, marker }) {
     const call = params.length ? `(${params.join(", ")})` : "";
     return `${twins.get(name)}${call} == GR_e.a = "${name}" /\\ GR_e.in = <<${params.join(", ")}>> /\\ GR_i' = GR_i + 1 /\\ ${name}${call}`;
   };
+  const setOf = (left) => `{${left.map((name) => `"${name}"`).join(", ")}}`;
+  const compares = leftOut ? `GR_Out == <<${leftOut.map(setOf).join(", ")}>>
+GR_Compares(GR_n) == GR_i + 2 \\in DOMAIN GR_Log \\/ GR_n \\notin GR_Out[GR_tr]
+` : "";
+  const fits = (prime) => (leftOut
+    ? view.map((name) => `(GR_Compares("${name}") => ${name}${prime} = GR_e.s.${name})`).join(" /\\ ")
+    : `GR_View${prime} = GR_e.s`);
   return `---- MODULE ${TRACE_MODULE} ----
 EXTENDS Rules, Integers, TLC
 VARIABLES GR_tr, GR_i
@@ -544,18 +552,18 @@ GR_Logs == <<${logs.map((_, n) => `GR_L${n + 1}`).join(", ")}>>
 GR_Log == GR_Logs[GR_tr]
 GR_e == GR_Log[GR_i + 1]
 GR_View == [${view.map((name) => `${name} |-> ${name}`).join(", ")}]
-${[...shape.actions, ...shape.idle].map(copyOfAction).join("\n")}
+${compares}${[...shape.actions, ...shape.idle].map(copyOfAction).join("\n")}
 ${copyOfNext}
 
 ${lookUps.map((read, n) => `GR_N${n + 1} == ${read}`).join("\n")}
 
 GR_Init == GR_tr \\in DOMAIN GR_Logs /\\ GR_i = 0 /\\ ${shape.init}
-GR_Stay == GR_View = GR_e.s /\\ GR_i' = GR_i + 1 /\\ UNCHANGED ${variables}
+GR_Stay == ${fits("")} /\\ GR_i' = GR_i + 1 /\\ UNCHANGED ${variables}
 GR_Next == /\\ GR_i + 1 \\in DOMAIN GR_Log
            /\\ GR_tr' = GR_tr
            /\\ IF GR_i = 0 THEN GR_Stay
               ELSE IF GR_e.no THEN ~ENABLED ${twinNext} /\\ GR_Stay
-              ELSE ${twinNext} /\\ GR_View' = GR_e.s /\\ ${shape.next}
+              ELSE ${twinNext} /\\ ${fits("'")} /\\ ${shape.next}
 GR_Spec == GR_Init /\\ [][GR_Next]_<<GR_tr, GR_i, ${model.variables.join(", ")}>>
 GR_Seen == PrintT(<<"${marker}", GR_tr, GR_i>>)
 ====
@@ -609,11 +617,16 @@ function runChecker({ checker, dir, module, config, limitMs }) {
   }
 }
 
-function verdicts(log, runs, marker) {
+/** Per run the number of states of the model that fit it before its first line and after each of its lines. */
+function countFitting(log, runs, marker) {
   const fitting = runs.map((run) => new Array(run.length + 1).fill(0));
   for (const [, run, line] of log.matchAll(new RegExp(`^<<"${marker}", (\\d+), (\\d+)>>$`, "gm"))) fitting[run - 1][line] += 1;
   const unstarted = fitting.findIndex((states) => states[0] === 0);
   if (unstarted >= 0) return { reason: `no verdict: run ${unstarted + 1} was not started by the checker` };
+  return { fitting };
+}
+
+function verdicts(fitting) {
   for (const [r, states] of fitting.entries()) {
     const line = states.findIndex((count, l) => l > 0 && count > 1);
     if (line > 0) return { reason: `no verdict: run ${r + 1}, line ${line}: the model has ${states[line]} states that fit the log` };
@@ -626,13 +639,7 @@ function verdicts(log, runs, marker) {
   };
 }
 
-/**
- * Asks the pinned TLC whether the model in `dir` can take every line of every run. A run is its list of lines
- * `{action, inputs, state, refused}`, the first one `Init`; `view` names the variables and definitions compared with `state`.
- * Returns `{runs, checker}` with `{accepted: true}` or `{accepted: false, line}` (counted from 1) per run, or `{reason}` when
- * nothing was decided.
- */
-export function judge(dir, runs, view, { limitMs = CHECK_LIMIT_MS } = {}) {
+function fitRuns({ dir, runs, view, leftOut, limitMs }) {
   const cfg = fs.readFileSync(path.join(dir, "Normal.cfg"), "utf8");
   const model = readModel(dir);
   const shape = modelShape(model, cfg);
@@ -656,8 +663,32 @@ export function judge(dir, runs, view, { limitMs = CHECK_LIMIT_MS } = {}) {
   const names = { specs: operands.SPECIFICATION, rules: operands.INVARIANT };
   const marker = crypto.randomBytes(16).toString("hex");
   const config = ["SPECIFICATION GR_Spec", "INVARIANT GR_Seen", ...constants.map((text) => `CONSTANTS${text}`)].join("\n");
-  const module = traceModule({ model, shape, names, view, logs, twins, marker });
+  const module = traceModule({ model, shape, names, view, logs, twins, marker, leftOut });
   const check = runChecker({ checker, dir, module, config: `${config}\n`, limitMs });
   if (check.reason) return { reason: `no verdict: ${check.reason}`, checker };
-  return { ...verdicts(check.log, runs, marker), checker };
+  return { ...countFitting(check.log, runs, marker), checker };
+}
+
+/**
+ * Asks the pinned TLC whether the model in `dir` can take every line of every run. A run is its list of lines
+ * `{action, inputs, state, refused}`, the first one `Init`; `view` names the variables and definitions compared with `state`.
+ * Returns `{runs, checker}` with `{accepted: true}` or `{accepted: false, line}` (counted from 1) per run, or `{reason}` when
+ * nothing was decided.
+ */
+export function judge(dir, runs, view, { limitMs = CHECK_LIMIT_MS } = {}) {
+  const { fitting, ...rest } = fitRuns({ dir, runs, view, limitMs });
+  return fitting ? { ...verdicts(fitting), ...rest } : rest;
+}
+
+/**
+ * Counts the states of the model in `dir` that fit each run, when its last line is compared without the names that `leftOut`
+ * lists for that run; the lines before it are compared with the whole `view`. `runs` and `view` are those of `judge`. Returns
+ * `{runs, checker}` with one number per line for every run, or `{reason}` when nothing was counted.
+ */
+export function countStates(dir, runs, view, leftOut, { limitMs = CHECK_LIMIT_MS } = {}) {
+  if (leftOut.length !== runs.length) return { reason: "there is not one list of names to leave out for every run" };
+  const unknown = leftOut.flat().find((name) => !view.includes(name));
+  if (unknown !== undefined) return { reason: `${unknown} is left out and not in the view` };
+  const { fitting, ...rest } = fitRuns({ dir, runs, view, leftOut, limitMs });
+  return fitting ? { runs: fitting.map((states) => states.slice(1)), ...rest } : rest;
 }
