@@ -185,14 +185,6 @@ The edit that removes the guard, `edit.json`, is a list of exact replacements: `
 
 **A guard without a driver** has no `replay.json` in `<slug>.conformance/<KI>/`, and its section says `model not compared with the code`. It is recorded as before. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver, and KI-69 of `guard-integrity` has a harness of its own (`### Conformance (E4, KI-69)`).
 
-**Known defect beside KI-14.** The tracker has a defect that the guard of KI-14 does not cover, and it gets a fix of its own. A reviewer's confirmed failing test can end up on a task that closes without running it. No merge runs the test then, and in the first two ways `open_risks` does not name it. It happens in three ways:
-
-- A task that holds such a test is closed with `landed_by` or `superseded_by` in favour of a task that is already done.
-- It is closed with `superseded_by` in favour of a task whose lane is held because its diff departs from the plan, and the deviation is then accepted.
-- It is closed with `superseded_by` in favour of a task whose lane waits for its review on the last try, the reviewer finds a departure from the plan that fails closed, and `hold_policy: auto_policy` accepts it. Here `open_risks` does name the test, as a note.
-
-Until that is fixed, do not close a task in any of these ways.
-
 ### After a replay
 
 A replay adds a file `results/<id>.json` in the conformance folder, unless it was refused, was stopped or could not save it; earlier results stay as they are. The texts that show the guard's state do not all follow by themselves:

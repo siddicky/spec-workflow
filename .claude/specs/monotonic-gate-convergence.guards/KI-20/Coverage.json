@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "d905a134c4c06e42cf6de01affc6c9b26e3c816b"
+      "synced": "dc1376126a532a60d4e5e5492e2b9d2a092dd402"
     }
   },
   "items": [
@@ -12,8 +12,8 @@
       "symbol": "record_lane_iteration attesting",
       "definition": "^        lane\\.status = \"attesting\";$",
       "lines": [
-        8660,
-        8660
+        8742,
+        8742
       ]
     },
     {
@@ -22,8 +22,8 @@
       "symbol": "assign_lane_attest reattest",
       "definition": "^      const reattest = prev\\?\\.needs_reattest && prev\\.snapshot === lane\\.last_head_sha \\? prev\\.needs_reattest : null;$",
       "lines": [
-        8856,
-        8856
+        8938,
+        8938
       ]
     },
     {
@@ -32,8 +32,8 @@
       "symbol": "assign_lane_attest flag_misses",
       "definition": "^        flag_misses: reattest \\? prev\\.flag_misses \\?\\? 1 : planReattest \\|\\| twinReattest \\? prev\\.flag_misses \\?\\? 0 : 0,$",
       "lines": [
-        9042,
-        9042
+        9124,
+        9124
       ]
     },
     {
@@ -42,8 +42,8 @@
       "symbol": "record_lane_attest first miss",
       "definition": "^      const flagReattest = unanswered\\.length > 0 && !\\(lane\\.attest\\.flag_misses >= 1\\);$",
       "lines": [
-        9122,
-        9157
+        9204,
+        9239
       ]
     },
     {
@@ -52,8 +52,8 @@
       "symbol": "record_lane_attest FIXED demotions",
       "definition": "^      if \\(stance === \"FIXED\" && unanswered\\.length && \\(task\\.review_rule \\|\\| s\\.monotonic_gate === true\\)\\) \\{$",
       "lines": [
-        9170,
-        9182
+        9252,
+        9264
       ]
     },
     {
@@ -62,8 +62,8 @@
       "symbol": "record_lane_attest notesOnly",
       "definition": "^        const notesOnly = lane\\.attest\\.stance !== \"FIXED\" && !contradiction",
       "lines": [
-        9277,
-        9281
+        9359,
+        9363
       ]
     },
     {
@@ -72,8 +72,8 @@
       "symbol": "record_lane_attest unconfirmedPartial",
       "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer",
       "lines": [
-        9290,
-        9292
+        9372,
+        9374
       ]
     },
     {
@@ -82,8 +82,8 @@
       "symbol": "record_lane_attest closure",
       "definition": "^        \\} else if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$",
       "lines": [
-        9335,
-        9354
+        9417,
+        9436
       ]
     }
   ],
@@ -112,6 +112,12 @@
       "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
       "text": "        task.status = \"done\";",
       "reason": "applyPlanHoldAnswer's two closures, an accepted plan hold, which this model does not have: the first closes only where record_lane_attest found the task closable; the second (hold_policy rule 2) is refused while a flag is unanswered (unsafeHold)"
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "  function testsLostByHandOver(s, handOver) {",
+      "reason": "decides only whether resolve_task refuses a hand-over that would lose a reproduction, on a copy of the run and before anything is written: it sets no task done and answers no test-integrity flag, and the flags of the receiving task's attestation stay as they were asked"
     }
   ]
 }

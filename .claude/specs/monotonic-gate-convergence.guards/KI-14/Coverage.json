@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "d905a134c4c06e42cf6de01affc6c9b26e3c816b"
+      "synced": "dc1376126a532a60d4e5e5492e2b9d2a092dd402"
     }
   },
   "items": [
@@ -12,8 +12,48 @@
       "symbol": "closeTask reproductions handed over",
       "definition": "^      if \\(by && \\(g\\.repros \\?\\? \\[\\]\\)\\.length\\) \\{$",
       "lines": [
-        4833,
-        4845
+        4838,
+        4850
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "laneBehindMergeTest",
+      "definition": "^  const laneBehindMergeTest = \\(s, rep, landing\\) => \\{$",
+      "lines": [
+        4900,
+        4904
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "openTests",
+      "definition": "^  const isActiveRepro = \\(rep\\) => ",
+      "lines": [
+        4906,
+        4908
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "whyTestsWouldNotRun",
+      "definition": "^  function whyTestsWouldNotRun\\(s, task, by\\) \\{$",
+      "lines": [
+        4910,
+        4938
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "testsLostByHandOver",
+      "definition": "^  function testsLostByHandOver\\(s, handOver\\) \\{$",
+      "lines": [
+        4940,
+        4947
       ]
     },
     {
@@ -22,8 +62,18 @@
       "symbol": "isConvergeableUnconfirmed",
       "definition": "^  const isConvergeableUnconfirmed = \\(rep\\) =>",
       "lines": [
-        7236,
-        7237
+        7296,
+        7297
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "creditOnHead",
+      "definition": "^  const creditOnHead = \\(s, lane, task\\) => \\{$",
+      "lines": [
+        7298,
+        7302
       ]
     },
     {
@@ -32,8 +82,8 @@
       "symbol": "priorVerifiedPass",
       "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$",
       "lines": [
-        7238,
-        7244
+        7303,
+        7307
       ]
     },
     {
@@ -42,8 +92,8 @@
       "symbol": "carriedConvergeable",
       "definition": "^  const carriedConvergeable = \\(task, fresh\\) =>$",
       "lines": [
-        7245,
-        7247
+        7316,
+        7318
       ]
     },
     {
@@ -52,8 +102,8 @@
       "symbol": "record_lane_iteration fix runs",
       "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(",
       "lines": [
-        8468,
-        8468
+        8550,
+        8550
       ]
     },
     {
@@ -62,8 +112,8 @@
       "symbol": "record_lane_iteration reproduction failures",
       "definition": "^      const reproFailures = \\[\\];$",
       "lines": [
-        8579,
-        8590
+        8661,
+        8672
       ]
     },
     {
@@ -72,8 +122,8 @@
       "symbol": "record_lane_iteration lane status",
       "definition": "^      if \\(allPassed && !failing\\.length && emptyDiff\\) \\{$",
       "lines": [
-        8643,
-        8679
+        8725,
+        8761
       ]
     },
     {
@@ -82,8 +132,8 @@
       "symbol": "record_lane_attest container FIXED demotion",
       "definition": "^      if \\(s\\.repro_container\\?\\.on && stance === \"FIXED\"\\) \\{$",
       "lines": [
-        9190,
-        9201
+        9272,
+        9283
       ]
     },
     {
@@ -92,8 +142,8 @@
       "symbol": "record_lane_attest convergence inputs",
       "definition": "^        const monotonicContainer = s\\.monotonic_gate === true && Boolean\\(s\\.repro_container\\?\\.on\\);$",
       "lines": [
-        9270,
-        9281
+        9352,
+        9363
       ]
     },
     {
@@ -102,8 +152,8 @@
       "symbol": "record_lane_attest unconfirmedPartial",
       "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer",
       "lines": [
-        9290,
-        9292
+        9372,
+        9374
       ]
     },
     {
@@ -112,8 +162,8 @@
       "symbol": "record_lane_attest closure",
       "definition": "^        \\} else if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$",
       "lines": [
-        9335,
-        9354
+        9417,
+        9436
       ]
     },
     {
@@ -122,8 +172,18 @@
       "symbol": "record_lane_attest stored reproductions",
       "definition": "^      const ro = reproOn\\(s\\) \\? storeRepros\\(",
       "lines": [
-        9386,
-        9410
+        9468,
+        9492
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "resolve_task hand-over refusal",
+      "definition": "^      const lost = testsLostByHandOver\\(s, ",
+      "lines": [
+        12884,
+        12889
       ]
     },
     {
@@ -161,7 +221,7 @@
       "repo": "repo",
       "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
       "text": "        task.status = \"done\";",
-      "reason": "applyPlanHoldAnswer's two closures, an accepted plan hold, which this model does not have: the first closes only where record_lane_attest found the task closable; the second (hold_policy rule 2) needs an attesting lane, which an iteration with an uncredited verified reproduction does not reach, and refuses an attestation that brings a reproduction block"
+      "reason": "applyPlanHoldAnswer's two closures, an accepted plan hold, which this model does not have: the first closes only where record_lane_attest found the task closable, and a held lane is refused a reproduction that no merge runs; the second (hold_policy rule 2) is not taken while a verified reproduction, one taken over under review included, has no credited pass on the lane's head: answerHoldByPolicy names it in hold.unsafe, which gives rule 3"
     }
   ]
 }

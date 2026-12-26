@@ -157,6 +157,11 @@ function readView({ helpers }, build) {
   };
 }
 
+function otherHoldsConfirmed({ helpers }, build) {
+  const { repros = [] } = helpers.read(build.state_file).tasks.find(({ id }) => id === OTHER_TASK);
+  return repros.some(({ status }) => status === "verified");
+}
+
 /** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews since the last FIXED and the last answer. */
 function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null }) {
   let { lane, iterations, findings, lastReview } = earlier;
@@ -205,11 +210,12 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
     })),
   };
 
-  /** Asks for the step that the tracker has to refuse in the state the run is in. */
+  /** Asks for the steps that the tracker has to refuse in the state the run is in. */
   const askTooEarlyOrTooLate = async () => {
-    const { laneStatus } = view();
+    const { laneStatus, taskStatus } = view();
     if (["attesting", "done"].includes(laneStatus)) await step("Iterate", {}, () => drive.call("assign_lane_iteration", { ...onBuild, task_id: TASK }));
     if (laneStatus !== "attesting" && lastReview) await record();
+    if (taskStatus === "done" && otherHoldsConfirmed(tracker, build)) await taken.takeOver();
   };
 
   const isPossible = (one) => {
