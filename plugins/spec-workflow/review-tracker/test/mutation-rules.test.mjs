@@ -1,0 +1,238 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { applyMutation, languageOf, mutationsOf, orderOf } from "../server/mutation-rules.mjs";
+
+const lines = (...parts) => parts.join("\n");
+const made = (text, language) => mutationsOf(text, language).map(({ id, after }) => [id, after]);
+const changedLines = (text, language) => mutationsOf(text, language).map(({ after }) => after);
+
+const FIXED_LISTS = {
+  javascript: {
+    text: lines("a <= b", "a + b", "a && b", "true", "!a", "7", "a === b", "a++", "a -= b"),
+    changes: [
+      ["comparison@1:3", "a < b"], ["arithmetic@2:3", "a - b"], ["logical@3:3", "a || b"], ["boolean@4:1", "false"],
+      ["negation@5:1", "a"], ["number@6:1.1", "8"], ["number@6:1.2", "6"], ["comparison@7:3", "a !== b"],
+      ["arithmetic@8:2", "a--"], ["arithmetic@9:3", "a += b"],
+    ],
+  },
+  typescript: {
+    text: lines("a <= b", "a + b", "a && b", "true", "!a", "7", "let m: Map<string, Set<T>>;"),
+    changes: [
+      ["comparison@1:3", "a < b"], ["arithmetic@2:3", "a - b"], ["logical@3:3", "a || b"], ["boolean@4:1", "false"],
+      ["negation@5:1", "a"], ["number@6:1.1", "8"], ["number@6:1.2", "6"],
+    ],
+  },
+  php: {
+    text: lines("<?php", "$a <= $b;", "$a + $b;", "$a && $b;", "true;", "!$a;", "7;", "$a <=> $b;", "$a->b;", "$a => 1;"),
+    changes: [
+      ["comparison@2:4", "$a < $b;"], ["arithmetic@3:4", "$a - $b;"], ["logical@4:4", "$a || $b;"], ["boolean@5:1", "false;"],
+      ["negation@6:1", "$a;"], ["number@7:1.1", "8;"], ["number@7:1.2", "6;"],
+      ["number@10:7.1", "$a => 2;"], ["number@10:7.2", "$a => 0;"],
+    ],
+  },
+  python: {
+    text: lines("a <= b", "a + b", "a and b", "a or b", "True", "not a", "7", "a += b"),
+    changes: [
+      ["comparison@1:3", "a < b"], ["arithmetic@2:3", "a - b"], ["logical@3:3", "a or b"], ["logical@4:3", "a and b"],
+      ["boolean@5:1", "False"], ["negation@6:1", "a"], ["number@7:1.1", "8"], ["number@7:1.2", "6"], ["arithmetic@8:3", "a -= b"],
+    ],
+  },
+  tla: {
+    text: lines("A == a <= b", "B == a + b", "C == a /\\ b", "D == a \\/ b", "E == TRUE", "F == ~a", "G == 7", "H == /\\ a", "     /\\ b", "     /\\ c"),
+    changes: [
+      ["comparison@1:8", "A == a < b"], ["arithmetic@2:8", "B == a - b"], ["logical@3:8", "C == a \\/ b"], ["logical@4:8", "D == a /\\ b"],
+      ["boolean@5:6", "E == FALSE"], ["negation@6:6", "F == a"], ["number@7:6.1", "G == 8"], ["number@7:6.2", "G == 6"],
+      ["condition@9:1", ""], ["logical@9:6", "     \\/ b"], ["condition@10:1", ""], ["logical@10:6", "     \\/ c"],
+    ],
+  },
+};
+
+for (const [language, { text, changes }] of Object.entries(FIXED_LISTS)) {
+  test(`P-1.1 the rules of ${language} give exactly the listed changes`, () => {
+    assert.deepEqual(made(text, language), changes);
+  });
+}
+
+const NOT_CODE = {
+  javascript: {
+    "a line comment": "// a < b",
+    "a block comment": "/* a < b\n a < b */",
+    "a string": "'a < b'",
+    "a string with an escaped quote": "'\\' a < b'",
+    "the text of a template": "`a < b ${c} a < b`",
+    "the text after a nested template": "`${`a < b ${c}`} a < b`",
+    "a regular expression after return": "return /a<b/.test(x)",
+    "a spaced regular expression after return": "return /a < b/.test(x)",
+    "a regular expression with a slash in a class": "x = /[/] < 7/g",
+    "a regular expression after the head of an if": "if (x) / < 7/.test(y)",
+    "a regular expression as the default export": "export default / < 7/",
+    "the first line that names the interpreter": "#!/usr/bin/env -S node --test",
+  },
+  python: {
+    "a comment": "# a < b",
+    "a string": "'a < b'",
+    "a three-quoted string": '"""a < b\n a < b"""',
+    "a three-quoted string with an escaped quote": '"""a \\""" b < c"""',
+    "an f-string that holds its own quotes": "f'{f(', a < b')}'",
+  },
+  php: {
+    "a # comment": "<?php # a < b",
+    "a // comment": "<?php // a < b",
+    "a block comment": "<?php /* a < b ?> a < b */",
+    "a string over two lines": "<?php 'a\n a < b';",
+    "a double-quoted string": '<?php "a < b \\" a < b";',
+    "a heredoc": "<?php <<<EOT\na < b\nEOTX a < b\n  EOT;",
+    "a nowdoc": "<?php <<<'EOT'\na < b\nEOT;",
+    "HTML outside the tags": "a < b <?php f(); ?> a < b <?= $x ?> a < b",
+    "HTML after a comment that the closing tag ends": "<?php // x ?> a < b",
+  },
+  tla: {
+    "a line comment": "\\* a < b",
+    "a nested comment": "(* (* *) a < b *)",
+    "a string": 'A == "a < b"',
+    "the text around the module": "a < b\n---- MODULE M ----\n====\na < b",
+  },
+};
+
+for (const [language, texts] of Object.entries(NOT_CODE)) {
+  for (const [place, text] of Object.entries(texts)) {
+    test(`P-1.2 ${language}: no change starts inside ${place}`, () => {
+      assert.deepEqual(made(text, language), []);
+    });
+  }
+}
+
+const STILL_CODE = [
+  ["javascript", "the number between two divisions", "x / 2 / y", ["x / 3 / y", "x / 1 / y"]],
+  ["javascript", "the number after two divisions", "a / b / 2", ["a / b / 3", "a / b / 1"]],
+  ["javascript", "the number after a division of a call and an index", "f(x) / y[i] / 2", ["f(x) / y[i] / 3", "f(x) / y[i] / 1"]],
+  ["javascript", "the comparison inside ${} of a template", "`a < b ${a < b} a < b`", ["`a < b ${a <= b} a < b`"]],
+  ["javascript", "the code after an object inside ${}", "`${{ a }} < 7` && b", ["`${{ a }} < 7` || b"]],
+  ["javascript", "the code after a comment and a string", "/* 1 */ '2' < b // 3", ["/* 1 */ '2' <= b // 3"]],
+  ["python", "the code after a three-quoted string", '"""1""" < b # 2', ['"""1""" <= b # 2']],
+  ["python", "the code after an f-string with a quote in its format", "f\"{x:'>1}\" < b", ["f\"{x:'>1}\" <= b"]],
+  ["php", "an attribute, which # does not hide", "<?php #[A(0)]", ["<?php #[A(1)]"]],
+  ["php", "the code behind the end of a heredoc", "<?php f(<<<EOT\n1\n EOT, $a < $b);", [" EOT, $a <= $b);"]],
+  ["php", "the code in a short echo tag", "1 <?= $a < $b ?> 2", ["1 <?= $a <= $b ?> 2"]],
+  ["tla", "the code after a nested comment", "A == (* (* 1 *) 2 *) a < b", ["A == (* (* 1 *) 2 *) a <= b"]],
+];
+
+for (const [language, place, text, expected] of STILL_CODE) {
+  test(`P-1.2 ${language}: ${place} is changed`, () => {
+    assert.deepEqual(changedLines(text, language), expected);
+  });
+}
+
+const SAMPLE = lines("if (a < 1 && b) {", "  c = a + 2;", "  return !d || true;", "}", "x = y >= 3 ? 4 : 5;");
+
+test("P-1.3 the same text gives the same list, in file order", () => {
+  const first = mutationsOf(SAMPLE, "javascript");
+  assert.deepEqual(mutationsOf(SAMPLE, "javascript"), first);
+  assert.ok(first.length > 6);
+  assert.deepEqual(first.map(({ start }) => start), first.map(({ start }) => start).sort((a, b) => a - b));
+  assert.equal(new Set(first.map(({ id }) => id)).size, first.length);
+});
+
+test("P-1.3 a seed gives one order, which starts with one change of each kind", () => {
+  const changes = mutationsOf(SAMPLE, "javascript");
+  const given = structuredClone(changes);
+  const order = orderOf(changes, "seed");
+  assert.deepEqual(orderOf(changes, "seed"), order);
+  assert.deepEqual(changes, given);
+
+  const kinds = new Set(changes.map(({ kind }) => kind));
+  assert.deepEqual([...kinds].sort(), ["arithmetic", "boolean", "comparison", "logical", "negation", "number"]);
+  assert.deepEqual(new Set(order.slice(0, kinds.size).map(({ kind }) => kind)), kinds);
+
+  const ids = (list) => list.map(({ id }) => id);
+  assert.deepEqual(ids(order).sort(), ids(changes).sort());
+  const orders = ["seed", "a", "b", "c", "d"].map((seed) => ids(orderOf(changes, seed)).join(" "));
+  assert.ok(new Set(orders).size > 1);
+});
+
+test("P-1.3 with lines only the changes of those lines come back, with the ids of the whole list", () => {
+  const all = mutationsOf(SAMPLE, "javascript");
+  const some = mutationsOf(SAMPLE, "javascript", { lines: new Set([5]) });
+  assert.deepEqual(some.map(({ id }) => id), ["comparison@5:7", "number@5:10.1", "number@5:10.2", "number@5:14.1", "number@5:14.2", "number@5:18.1", "number@5:18.2"]);
+  assert.deepEqual(some, all.filter(({ line }) => line === 5));
+  assert.deepEqual(mutationsOf(SAMPLE, "javascript", { lines: new Set() }), []);
+});
+
+test("P-1.4 the first bullet stays, the second is swapped and dropped, and an action that changes nothing is left alone", () => {
+  const text = lines("Init == /\\ a = 0", "        /\\ b = 0", "Done == a = 1 /\\ UNCHANGED vars", "");
+  assert.deepEqual(made(text, "tla"), [
+    ["comparison@1:14", "Init == /\\ a # 0"],
+    ["number@1:16", "Init == /\\ a = 1"],
+    ["condition@2:1", ""],
+    ["logical@2:9", "        \\/ b = 0"],
+    ["comparison@2:14", "        /\\ b # 0"],
+    ["number@2:16", "        /\\ b = 1"],
+  ]);
+});
+
+test("P-1.4 a first bullet on a line of its own, after a comment or inside another list is neither swapped nor dropped", () => {
+  const text = lines("A ==", "  \\* why", "  /\\ a", "  /\\ \\/ b", "     \\/ c", "  /\\ d =>", "       /\\ e");
+  assert.deepEqual(mutationsOf(text, "tla").map(({ id }) => id), ["condition@4:1", "logical@4:3", "logical@5:6", "condition@6:1", "logical@6:3"]);
+});
+
+const MODULE = ["---- MODULE M ----", "EXTENDS Naturals", "VARIABLES a,", "  b", "vars == <<a, b>>"];
+const changedDefinition = (...definition) => mutationsOf(lines(...MODULE, ...definition, "===="), "tla").length > 0;
+
+test("P-1.4 a definition is left alone only when UNCHANGED of every variable is all it does", () => {
+  assert.equal(changedDefinition("Done ==", "  /\\ a = 1", "  /\\ UNCHANGED vars"), false);
+  assert.equal(changedDefinition("Done == a = 1 /\\ UNCHANGED <<a, b>>"), false);
+  assert.equal(changedDefinition("Done == /\\ a = 1", "        /\\ UNCHANGED a", "        /\\ UNCHANGED b"), false);
+  assert.equal(changedDefinition("Done == (a = 1 \\/ b = 1) /\\ UNCHANGED vars"), false);
+  assert.equal(changedDefinition("Wait == a = 1 /\\ UNCHANGED a"), true);
+  assert.equal(changedDefinition("Step == a' = 1 /\\ UNCHANGED b"), true);
+});
+
+test("P-1.4 a next-state definition that holds the idle action beside a real one is changed", () => {
+  const text = lines(...MODULE, "Step == a' = b /\\ b' = a", "Next == Step \\/ UNCHANGED vars", "====");
+  assert.ok(changedLines(text, "tla").includes("Next == Step /\\ UNCHANGED vars"));
+  const fromAnotherModule = lines("---- MODULE N ----", "EXTENDS M", "Next == Step \\/ UNCHANGED vars", "====");
+  assert.deepEqual(changedLines(fromAnotherModule, "tla"), ["Next == Step /\\ UNCHANGED vars"]);
+});
+
+test("a change names its place and its text, and applyMutation makes it", () => {
+  const text = lines("x;", "if (a <= b) y;", "z;");
+  const [change, ...others] = mutationsOf(text, "javascript");
+  assert.deepEqual(others, []);
+  assert.deepEqual(change, {
+    id: "comparison@2:7", kind: "comparison", line: 2, column: 7, start: 9, end: 11,
+    original: "<=", replacement: "<", before: "if (a <= b) y;", after: "if (a < b) y;",
+  });
+  assert.equal(applyMutation(text, change), lines("x;", "if (a < b) y;", "z;"));
+});
+
+test("a dropped condition takes its whole line with it, whatever ends that line", () => {
+  const dropped = (text) => applyMutation(text, mutationsOf(text, "tla").find(({ kind }) => kind === "condition"));
+  assert.equal(dropped("A == /\\ a\n     /\\ b\n     /\\ c\n"), "A == /\\ a\n     /\\ c\n");
+  assert.equal(dropped("A == /\\ a\r\n     /\\ b\r\n     /\\ c\r\n"), "A == /\\ a\r\n     /\\ c\r\n");
+  assert.equal(dropped("A == /\\ a\n     /\\ b"), "A == /\\ a\n");
+});
+
+test("a condition whose line opens a comment that runs on is not dropped", () => {
+  const kinds = mutationsOf("A == /\\ a\n     /\\ b (* c\n d *)\n", "tla").map(({ kind }) => kind);
+  assert.deepEqual(kinds, ["logical"]);
+});
+
+test("a + beside a string joins text and is not changed", () => {
+  assert.deepEqual(made("a + 'x' + b", "javascript"), []);
+  assert.deepEqual(changedLines("a + 'x'.length", "javascript"), ["a - 'x'.length"]);
+});
+
+test("languageOf knows the files the rules can change", () => {
+  const known = {
+    javascript: ["a.js", "a.mjs", "a.cjs", "a.jsx"], typescript: ["a.ts", "a.mts", "a.cts", "src/a.test.tsx"],
+    php: ["a.php"], python: ["a.py"], tla: ["a.tla"],
+  };
+  for (const [language, files] of Object.entries(known)) {
+    for (const file of files) assert.equal(languageOf(file), language, file);
+  }
+  for (const file of ["a.rs", "a.json", "a.cfg", "Makefile", "a.js.map", "php"]) assert.equal(languageOf(file), null, file);
+});
+
+test("a language without rules is refused", () => {
+  assert.throws(() => mutationsOf("a < b", null), /no mutation rules/);
+});
