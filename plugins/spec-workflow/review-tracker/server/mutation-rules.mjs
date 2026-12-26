@@ -189,6 +189,7 @@ const DECLARATION_PREFIX = new RegExp(`(?:${beforeName("declare|abstract").sourc
 const BODY_DECLARATION = beforeName("interface|enum|namespace|module");
 const GLOBAL_DECLARATION = /global(?=\s*\{)/y;
 const TYPE_ALIAS = new RegExp(String.raw`type\s+${SCRIPT_WORD}+\s*[=<]`, "y");
+const ONE_LINE_TYPE_ALIAS = new RegExp(String.raw`type${SAME_LINE_SPACE}+${SCRIPT_WORD}`, "y");
 const EXPORT_LIST = /export\s*(?:type\s*)?[*{]/y;
 const IMPORT_EXPRESSION = /import\s*[(.]/y;
 const ASYNC_FUNCTION = new RegExp(String.raw`async${SAME_LINE_SPACE}+function(?![\w$])`, "y");
@@ -204,7 +205,8 @@ const TYPE_PARAMETER = /\s+extends\s+[^\s=>/]/y;
 
 /**
  * Reads JavaScript or TypeScript once from the start and keeps on a stack what is open, so that at every place it knows
- * what may stand there. `spans` holds the parts that are no code.
+ * what may stand there. `spans` holds the parts that are no code,
+ * and the bodies of `type` and `interface` declarations, which are erased before the code runs.
  */
 class ScriptReader {
   spans = [];
@@ -220,7 +222,7 @@ class ScriptReader {
   constructor(text, { hasTypes }) {
     this.#text = text;
     this.#hasTypes = hasTypes;
-    this.#open({ start: STATEMENT, scope: { isTop: true } });
+    this.#open({ start: STATEMENT, scope: { isTop: true }, isErased: false });
     let at = text.startsWith("#!") ? this.#hide(0, scriptLineEnd(text, 0), COMMENT) : 0;
     while (at < text.length) at = this.#read(at);
   }
@@ -247,8 +249,8 @@ class ScriptReader {
    * Opens a part that starts in the state `start` and leaves the state `after` behind it. `scope` is the function around it.
    * The `bodies` of a part are those its declarations announced and whose `{` has not come yet.
    */
-  #open({ open = "", start = OPERAND, after = VALUE, scope = this.#frame.scope, isType = false, ...rest }) {
-    this.#frames.push({ open, start, after, scope, outerScope: scope, isType, inType: isType, conditionals: 0, bodies: [], ...rest });
+  #open({ open = "", start = OPERAND, after = VALUE, scope = this.#frame.scope, isType = false, isErased = this.#isErased, ...rest }) {
+    this.#frames.push({ open, start, after, scope, outerScope: scope, isType, inType: isType, isErased, conditionals: 0, bodies: [], ...rest });
     this.#state = start;
   }
 
@@ -277,6 +279,7 @@ class ScriptReader {
     Object.assign(frame, {
       scope: frame.outerScope, inType: frame.isType, conditionals: 0, bodies: [],
       isModuleDeclaration: false, isVariableList: false, isBare: false, isAlias: false, isCase: false,
+      isErasedAlias: false, isErasedAliasBody: false,
       isAsserted: false, isReturnType: false, mayHaveReturnType: false, isAsync: false, isGenerator: false,
     });
     this.#state = frame.start;
@@ -284,6 +287,10 @@ class ScriptReader {
 
   get #isInType() {
     return this.#frame.inType || this.#frame.isAsserted === true;
+  }
+
+  get #isErased() {
+    return this.#frame.isErased || this.#frame.isErasedAliasBody === true;
   }
 
   get #holdsStatements() {
@@ -303,6 +310,11 @@ class ScriptReader {
   }
 
   #read(at) {
+    const end = this.#readToken(at);
+    return this.#isErased ? this.#hide(at, end, STRING) : end;
+  }
+
+  #readToken(at) {
     const text = this.#text;
     const char = text[at];
     if (text.startsWith("//", at)) return this.#hide(at, scriptLineEnd(text, at), COMMENT);
@@ -505,11 +517,13 @@ class ScriptReader {
       return true;
     } else if (this.#is(TYPE_ALIAS, at)) {
       frame.isAlias = true;
+      frame.isErasedAlias = this.#hasTypes && this.#is(ONE_LINE_TYPE_ALIAS, at);
       frame.inType = true;
       this.#state = OPERAND;
     } else if (this.#is(BODY_DECLARATION, at)) {
       const start = word === "interface" || word === "enum" ? MEMBER : STATEMENT;
-      frame.bodies.push({ start, after: frame.start, isType: word === "interface" });
+      const isType = word === "interface";
+      frame.bodies.push({ start, after: frame.start, isType, isErased: this.#isErased || (isType && this.#hasTypes) });
       this.#state = OPERAND;
     } else if (this.#is(GLOBAL_DECLARATION, at)) {
       frame.bodies.push({ start: STATEMENT, after: frame.start });
@@ -593,6 +607,7 @@ class ScriptReader {
       if (token === "=") {
         frame.inType = frame.isType || frame.isAlias === true;
         frame.isBare = false;
+        frame.isErasedAliasBody = frame.isErasedAlias;
       }
       this.#state = OPERAND;
     }
