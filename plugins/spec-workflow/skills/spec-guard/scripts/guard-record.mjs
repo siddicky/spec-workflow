@@ -71,8 +71,9 @@
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, coverage, a replay that disagreed or replays that cannot be read
-//            (guard-replay.mjs), approval, revision, consistency, checker, the runner's reason                      2
+//   blocked  one reason, the first that fails: model content, coverage, a replay that disagreed, has not finished or could not
+//            save its result, or replays that cannot be read (guard-replay.mjs), approval, revision, consistency,
+//            checker, the runner's reason                                                                           2
 //   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
 //   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
@@ -1972,6 +1973,10 @@ function record(argv, own) {
         evidence_runs: parsed?.evidence ?? [],
       };
     };
+    const readReplaysAgain = () => {
+      const isInReason = replays.problem !== null && (reason ?? "").includes(replays.problem);
+      if (!isInReason) replays = askReplays();
+    };
     const resultText = () => `${JSON.stringify(buildResult(), null, 2)}\n`;
 
     // The one place an error of the guarded region lands. result.json is rewritten (temp file and rename; this attempt's own file, no
@@ -2003,6 +2008,7 @@ function record(argv, own) {
     };
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
+      readReplaysAgain();
       const why = errText(err);
       const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
@@ -2094,10 +2100,8 @@ function record(argv, own) {
 
       readInputs();
       configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
-      if (outcome === "pass") {
-        replays = askReplays();
-        if (replays.problem) readFault(replays.problem);
-      }
+      readReplaysAgain();
+      if (outcome === "pass" && replays.problem) readFault(replays.problem);
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -2151,8 +2155,9 @@ function checkConformanceReadable(folder) {
 
 function askModelAndCode({ specsDir, slug, id, takeDigests }) {
   try {
-    const { state, text } = modelAndCode({ specsDir, slug, id, digests: takeDigests() });
+    const { state, text, openClaim } = modelAndCode({ specsDir, slug, id, digests: takeDigests() });
     if (state === "disagrees") return { modelAndCode: { state, text }, problem: `the model ${text}` };
+    if (openClaim !== undefined) return { modelAndCode: { state, text }, problem: text };
     checkConformanceReadable(conformanceFolder(specsDir, slug, id));
     return { modelAndCode: { state, text }, problem: null };
   } catch (err) {
@@ -2469,7 +2474,7 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
 
 /**
  * Takes a guard's pass back, for a replay that disagreed: publishes the entry, under the publication lock and in the write-ahead's
- * order, as if its latest attempt were a blocked one with `reason`. No attempt is recorded. An entry with no attempt and no
+ * order, as if its latest attempt had been blocked with `reason` today. No attempt is recorded. An entry with no attempt and no
  * `guarded` Status is left alone. Returns `{problem}`: null, or why the entry may still show its old result. Without the lock
  * nothing is written.
  */
@@ -2509,18 +2514,19 @@ function publishWithdrawal({ specsDir, slug, id, reason }) {
   const isGuarded = statusOf(kiLines[findRow(kiLines, id)]).startsWith("guarded ");
   if (!isGuarded && !history.length) return problem;
 
-  const recorded = history.at(-1)?.fix_slug;
+  const latest = history.at(-1);
+  const recorded = latest?.fix_slug;
   const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : `${slug}-${id.toLowerCase()}`;
   const replays = askModelAndCode({ specsDir, slug, id, takeDigests: () => null });
   const withdrawn = {
+    ...(latest === undefined || latest.unreadable ? { attempt } : latest),
     entry: id,
     slug,
-    attempt,
     date: today(),
     outcome: "blocked",
     reason,
     fix_slug: fix,
-    ...(replays.problem ? { model_and_code: replays.modelAndCode } : {}),
+    model_and_code: replays.problem ? replays.modelAndCode : null,
   };
   publishAttempts({ specsDir, slug, id, fix, attempts: [...history, withdrawn], guardsText, guardsFault: problem !== null, kiLines });
   return problem;

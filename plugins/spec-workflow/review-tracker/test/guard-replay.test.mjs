@@ -146,6 +146,26 @@ test("P-1.5 every replay adds a file, whose id comes after a later one than the 
   assert.deepEqual(others, before);
 });
 
+test("F-021 a claim is there while the driver runs, and gone when the result is stored, whatever the verdict", () => {
+  for (const run of [agreeing, disagreeing]) for (const name of Object.keys(run.files)) assert.match(name, /\.json$/);
+
+  const seen = path.join(env.root, "claims-seen");
+  const driver = `import fs from "node:fs";
+const results = ${JSON.stringify(resultsDir)};
+const claims = fs.readdirSync(results).filter((name) => name.endsWith(".claim"));
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(claims.map((name) => JSON.parse(fs.readFileSync(results + "/" + name, "utf8")))));
+process.exit(7);
+`;
+  withFile(inFolder("driver.mjs"), driver, () => {
+    const { exit, lastLine } = replay(commitB);
+    assert.deepEqual([exit, lastLine], [2, "not established: the driver ended with exit 7"]);
+  });
+  const [claim, ...others] = JSON.parse(read(seen));
+  assert.deepEqual([claim.commit, claim.repo, others], [commitB, fs.realpathSync(repo.dir), []]);
+  assert.ok(Math.abs(Date.now() - Date.parse(claim.date)) < 10 * 60 * 1000, claim.date);
+  assert.deepEqual(resultNames().filter((name) => !name.endsWith(".json")), []);
+});
+
 const started = path.join(env.root, "driver-started");
 const MARKING_DRIVER = `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(started)}, "");\n${DRIVER}`;
 
@@ -268,6 +288,54 @@ test("F-016 a write that leaves the conformance folder as it was is noticed too"
       assert.deepEqual([exit, lastLine], [2, `not established: ${part} changed during the replay`]);
     });
   }
+});
+
+test("a folder that holds the model folder or the conformance folder and is exchanged and put back is noticed", () => {
+  const parents = {
+    "the folder that holds the model folder": path.dirname(modelDir),
+    "the folder that holds the conformance folder": path.dirname(conformanceDir),
+  };
+  for (const [part, parent] of Object.entries(parents)) {
+    const [here, aside] = [parent, `${parent}-aside`].map((dir) => JSON.stringify(dir));
+    const exchange = `import fs from "node:fs";
+fs.renameSync(${here}, ${aside});
+fs.mkdirSync(${here});
+fs.rmdirSync(${here});
+fs.renameSync(${aside}, ${here});
+process.exit(7);
+`;
+    withFile(inFolder("driver.mjs"), exchange, () => {
+      const { exit, lastLine } = replay(commitA);
+      assert.deepEqual([exit, lastLine], [2, `not established: ${part} changed during the replay`]);
+    });
+  }
+});
+
+test("a new file in the conformance folder or the model folder of another guard does not disturb a replay", () => {
+  const others = [conformanceDir, modelDir].map((dir) => path.join(path.dirname(dir), "KI-2"));
+  for (const dir of others) fs.mkdirSync(dir);
+  const files = others.map((dir) => path.join(dir, "new.json"));
+  const driver = `import fs from "node:fs";\nfor (const file of ${JSON.stringify(files)}) fs.writeFileSync(file, "");\nprocess.exit(7);\n`;
+  withFile(inFolder("driver.mjs"), driver, () => {
+    const { exit, lastLine } = replay(commitA);
+    assert.deepEqual([exit, lastLine], [2, "not established: the driver ended with exit 7"]);
+  });
+  for (const file of files) assert.ok(fs.existsSync(file), file);
+  for (const dir of others) fs.rmSync(dir, { recursive: true });
+});
+
+test("F-021 without a claim the driver is not started", () => {
+  const aside = `${resultsDir}-aside`;
+  fs.renameSync(resultsDir, aside);
+  fs.writeFileSync(resultsDir, "not a folder");
+  withFile(inFolder("driver.mjs"), MARKING_DRIVER, () => {
+    const { exit, lastLine } = replay(commitA);
+    assert.equal(exit, 2);
+    assert.match(lastLine, /^not established: the result could not be written: /);
+  });
+  assert.equal(fs.existsSync(started), false, "the driver was started");
+  fs.rmSync(resultsDir);
+  fs.renameSync(aside, resultsDir);
 });
 
 test("--repo names the repo of the code, and a result that cannot be written is never an agreement", () => {
