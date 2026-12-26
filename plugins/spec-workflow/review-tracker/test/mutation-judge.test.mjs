@@ -2,6 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { createMutationGuard } from "./helpers/mutation-guard.mjs";
 import { setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
 import { mutationsOf } from "../server/mutation-rules.mjs";
@@ -289,4 +290,137 @@ test("what the checker printed and its exit code have to agree", () => {
   ];
   for (const [output, status, kind] of kinds) assert.equal(endingOf(output, status).kind, kind, `exit ${status}: ${output}`);
   assert.equal(endingOf(violated + end, 12).rule, "Rule");
+});
+
+const ENDS = "Finished in 00s at (2026-12-26 10:00:00)\n";
+const PATH_TO_IT = "Error: The behavior up to this point is:\nState 1: <Initial predicate>\n/\\ left = 4\n\n";
+const TOLD_ENDINGS = [
+  ["violated", 12, `Error: Invariant Rule is violated.\n${PATH_TO_IT}`],
+  ["violated", 12, "Error: Invariant Rule is violated by the initial state:\n/\\ left = 4\n\n"],
+  ["deadlock", 11, `Error: Deadlock reached.\n${PATH_TO_IT}`],
+  ["clean", 0, "Model checking completed. No error has been found.\n9 states generated, 4 distinct states found, 0 states left on queue.\n"],
+  ["model error", 76, `Error: Evaluating invariant Rule failed.\n${PATH_TO_IT}Error: The error occurred when TLC was evaluating the nested\nexpressions at the following positions:\n`],
+  ["model error", 150, "***Parse Error***\nEncountered \"0\" at line 13, column 37\n\ntla2sany.semantic.AbortException\n\nError: Parsing or semantic analysis failed.\n"],
+];
+
+test("a sign that the checker failed outweighs every ending, wherever it stands", () => {
+  const signs = [
+    "Error: Disk I/O error accessing the file for states.",
+    "Error:Disk I/O error accessing the file for states.",
+    "  Error: Failed to recover the next state from its fingerprint.",
+    "Progress(3) Error: TLC threw an unexpected exception.",
+    'Exception in thread "TLCWorker" java.lang.OutOfMemoryError: Java heap space',
+    "Exception in thread main",
+    "java.io.IOException: No space left on device",
+    "The exception was a java.lang.NullPointerException",
+    "java.lang.RuntimeException",
+    "java.lang.RuntimeException: java.io.EOFException",
+    "util.Assert$TLCRuntimeException",
+    "OutOfMemoryError: Metaspace",
+    "Caused by: a full disk",
+    "\tat java.base/java.lang.Thread.run(Thread.java:1583)",
+    "Java ran out of memory.",
+  ];
+  for (const [kind, status, told] of TOLD_ENDINGS) {
+    assert.equal(endingOf(told + ENDS, status).kind, kind, told);
+    for (const sign of signs) {
+      for (const output of [`${sign}\n${told}${ENDS}`, `${told}${sign}\n${ENDS}`, `${told}${ENDS}\n${sign}\n`]) {
+        assert.equal(endingOf(output, status).kind, "failed", output);
+      }
+    }
+  }
+});
+
+test("two endings in one output are none, and a path without its violation is an error", () => {
+  const [violated, , deadlock, clean] = TOLD_ENDINGS.map(([, , told]) => told);
+  const outputs = [
+    [violated + clean, 12],
+    [clean + violated, 12],
+    [deadlock + clean, 11],
+    [violated + deadlock, 12],
+    [deadlock + violated, 11],
+    [clean + PATH_TO_IT, 0],
+  ];
+  for (const [output, status] of outputs) assert.equal(endingOf(output + ENDS, status).kind, "failed", output);
+});
+
+test("what the model prints is no sign that the checker failed, and no ending", () => {
+  const failure = '"Error: java.lang.OutOfMemoryError: \\"heap\\" \\n Error: Disk I/O error"';
+  const edits = [
+    ["EXTENDS Integers", "EXTENDS Integers, TLC"],
+    ["VARIABLES left, refills", "VARIABLES left, refills, note"],
+    ["vars == <<left, refills>>", "vars == <<left, refills, note>>"],
+    ["refills = 0\n", `refills = 0 /\\ note = ${failure} /\\ PrintT(note)\n`],
+    ["/\\ UNCHANGED refills", "/\\ UNCHANGED <<refills, note>>"],
+    ["/\\ refills' = refills + 1", "/\\ refills' = refills + 1 /\\ UNCHANGED note"],
+  ];
+  const model = edits.reduce((text, [before, after]) => {
+    assert.ok(text.includes(before), before);
+    return text.replace(before, () => after);
+  }, fs.readFileSync(path.join(modelDir, "Budget.tla"), "utf8"));
+  const dir = modelWith({ "Budget.tla": model });
+  assert.equal(judgeOriginal({ modelDir: dir, runs: spentRuns, view }), true);
+  const change = ruleChange("Budget.tla", "/\\ CheckFunds => amount <= left", "", dir);
+  assert.deepEqual(judgeChange({ modelDir: dir, change, runs: [], view }), { outcome: "caught", by: "rule", detail: "NeverOverdrawn is violated" });
+
+  const quoted = '"Model checking completed. No error has been found."\n"9 states generated, 4 distinct states found, 0 states left on queue."\n';
+  assert.equal(endingOf(quoted + ENDS, 0).kind, "failed");
+});
+
+/** Runs `use` with `java` and the temporary folder replaced by ones that stay empty when nothing is run or written. */
+function withNothingToRun(use) {
+  const place = fs.mkdtempSync(path.join(env.root, "untouched-"));
+  const [bin, temporary, starts] = ["bin", "temporary", "starts"].map((name) => path.join(place, name));
+  for (const dir of [bin, temporary]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(bin, "java"), `#!/bin/sh\necho "$*" >> '${starts}'\nexit 1\n`, { mode: 0o755 });
+  const { PATH: searchPath, TMPDIR: previous } = process.env;
+  process.env.PATH = `${bin}${path.delimiter}${searchPath}`;
+  process.env.TMPDIR = temporary;
+  try {
+    use();
+  } finally {
+    process.env.PATH = searchPath;
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  assert.deepEqual(fs.readdirSync(temporary), []);
+  assert.equal(fs.existsSync(starts), false);
+}
+
+test("a model's folder with anything but files and folders is refused before anything is run or written", () => {
+  const outside = path.join(env.root, "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "Other.tla"), "");
+  const entries = [
+    ["Witness.cfg", (place) => fs.symlinkSync("Budget.tla", place)],
+    ["TlcWitnessCheck.tla", (place) => fs.symlinkSync("Budget.tla", place)],
+    ["Gone.tla", (place) => fs.symlinkSync("missing.tla", place)],
+    ["more", (place) => fs.symlinkSync(outside, place)],
+    [path.join("deep", "er", "Linked.tla"), (place) => fs.symlinkSync(path.join(outside, "Other.tla"), place)],
+    ["pipe", (place) => execFileSync("mkfifo", [place])],
+  ];
+  for (const [name, make] of entries) {
+    const dir = modelWith({});
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    make(path.join(dir, name));
+    const contents = () => [fs.readFileSync(path.join(dir, "Budget.tla"), "utf8"), fs.readdirSync(dir, { recursive: true })];
+    const before = contents();
+    const refused = ({ message }) => message.startsWith(`${name} in `) && /symbolic link|not a regular file/.test(message);
+    withNothingToRun(() => {
+      assert.throws(() => judgeChange({ modelDir: dir, change: LEVEL, runs: spentRuns, view }), refused, name);
+      assert.throws(() => judgeOriginal({ modelDir: dir, runs: spentRuns, view }), refused, name);
+    });
+    assert.deepEqual(contents(), before);
+  }
+});
+
+test("a guard's folder that is reached through a link, or holds the names of the witness's files, is only read", () => {
+  const dir = modelWith({ "Witness.cfg": "mine", "TlcWitnessCheck.tla": "mine" });
+  const link = path.join(env.root, "linked-model");
+  fs.symlinkSync(dir, link);
+  const contents = () => fs.readdirSync(dir).map((name) => [name, fs.readFileSync(path.join(dir, name), "utf8")]);
+  const before = contents();
+  const { outcome, by } = judgeChange({ modelDir: link, change: LEVEL, runs: [], view });
+  assert.deepEqual([outcome, by], ["undecided", null]);
+  assert.deepEqual(contents(), before);
 });
