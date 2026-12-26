@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { setupTestEnv, cleanChildEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
+import { setupTestEnv, cleanChildEnv, initGitRepo, PLUGIN_ROOT, TRACKER_ROOT } from "./helpers/env.mjs";
 
 const env = setupTestEnv("rt-guard-changes-");
 after(env.cleanup);
@@ -20,6 +20,13 @@ const tokenOver = (description, rules) => sha256(JSON.stringify({
   rules: Object.entries(rules).map(([name, text]) => [name, sha256(text)]).sort(([a], [b]) => (a < b ? -1 : 1)),
 }));
 
+const approvalOf = (description, rules) => ({
+  token: tokenOver(description, rules),
+  property_sha256: sha256(description),
+  rules: Object.entries(rules).map(([name, text]) => ({ name, definition_sha256: sha256(text) })),
+  approved_at: "2026-12-01",
+});
+
 const firstParagraph = (text) => text.split("\n\n")[0];
 const HASHES = {
   covering: (text) => ({ definition_sha256: sha256(firstParagraph(text)), full_definition_sha256: sha256(text), full_definition_covers: "rule" }),
@@ -34,10 +41,12 @@ const RULE_B = { Limit: "Limit == charges <= 2" };
 const DESCRIPTION = "A payment is charged at most once.";
 const OTHER_DESCRIPTION = "A payment is charged at most twice.";
 const OWN = {};
+const PINNED = { pinned: true, mode: "local" };
+const NEVER_RAN = { pinned: false, mode: null };
 
 function attempt({
   rules = RULE_A, description = DESCRIPTION, hashes = "covering", rulesFile = JSON.stringify(rules),
-  outcome = "pass", checker = { pinned: true, mode: "local" }, approves = null,
+  outcome = "pass", checker = outcome === "stale" ? NEVER_RAN : PINNED, approves = null,
 } = {}) {
   return {
     schema_version: 1,
@@ -48,7 +57,7 @@ function attempt({
       sha256: sha256(description),
       rules: Object.entries(rules).map(([name, text]) => ({ name, ...HASHES[hashes](text) })),
     },
-    ...(approves ? { property_approval: { token: tokenOver(approves.description ?? description, approves.rules ?? rules) } } : {}),
+    ...(approves ? { property_approval: approvalOf(approves.description ?? description, approves.rules ?? rules) } : {}),
   };
 }
 
@@ -64,6 +73,9 @@ const withoutCovers = (result) => {
   return result;
 };
 const withMoreRules = (result, more) => ({ ...result, property: { ...result.property, rules: [...result.property.rules, ...more] } });
+const withApproval = (result, change) => ({ ...result, property_approval: change(result.property_approval) });
+const withModelFile = (result, file) => ({ ...result, model: [...result.model, file] });
+const refused = (...model) => ({ ...attempt({ outcome: "blocked", checker: NEVER_RAN }), property: null, model });
 const withRules = (rules) => ({ ...attempt(), property: { sha256: sha256(DESCRIPTION), rules } });
 
 let folders = 0;
@@ -216,6 +228,30 @@ describe("a changed description", () => {
       `demo KI-4: ${FIRST} -> ${SECOND}: changed Limit`,
     ]);
   });
+
+  test("P-11.4 an approval of another description or rule that holds only its token does not hide the change", () => {
+    const onlyToken = (options) => withApproval(attempt(options), ({ token }) => ({ token }));
+    assertPair(attempt(), onlyToken({ description: OTHER_DESCRIPTION, approves: { description: DESCRIPTION } }), [changed("the description")]);
+    assertPair(attempt(), onlyToken({ rules: RULE_B, approves: { rules: { Limit: "Limit == charges <= 3" } } }), [changed("Limit")]);
+  });
+
+  for (const part of ["token", "property_sha256", "rules", "approved_at"]) {
+    test(`P-11.4 an approval without its ${part} does not count`, () => {
+      const without = (result) => withApproval(result, ({ [part]: _, ...rest }) => rest);
+      assertPair(attempt(), without(attempt({ rules: RULE_B, description: OTHER_DESCRIPTION, approves: OWN })), [changed("the description, Limit")]);
+      assertPair(attempt(), without(attempt({ approves: OWN })), []);
+    });
+  }
+
+  test("P-11.4 a changed description is listed on one line with whatever else the pair shows", () => {
+    const short = (rulesFile, options) => attempt({ hashes: "short", rulesFile, ...options });
+    const described = { description: OTHER_DESCRIPTION };
+    assertPair(short("one"), short("two", described), [changed("the description, the text of Rules.tla")]);
+    assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two", ...described }), [changed("the description, the text of Rules.tla")]);
+    assertPair(short("one"), short("two", { ...described, approves: OWN }), []);
+    assertPair(short("one"), short("one", { ...described, rules: RULE_B }), [changed("the description, Limit")]);
+    assertPair(short("one"), short("one", { ...described, rules: RULE_B, approves: OWN }), [contradicted("Limit")]);
+  });
 });
 
 describe("attempts that cannot be compared", () => {
@@ -293,7 +329,7 @@ describe("attempts that cannot be compared", () => {
       attempt({ checker: { pinned: "yes", mode: "local" } }), "it does not say whether its checker was pinned",
     ],
     "the outcome blocked and rules that are not a list": [{ ...withRules({}), outcome: "blocked" }, "it has no rules"],
-    "the outcome stale and rules that are not a list": [{ ...withRules({}), outcome: "stale" }, "it has no rules"],
+    "the outcome stale and rules that are not a list": [{ ...withRules({}), outcome: "stale", checker: NEVER_RAN }, "it has no rules"],
     "the outcome blocked and a property that is text": [
       { ...attempt({ outcome: "blocked" }), property: "Limit" }, "it has no sha256 of the description",
     ],
@@ -321,25 +357,113 @@ describe("attempts that cannot be compared", () => {
       "a hash of rule Limit is not a sha256",
     ],
     "no checker": [{ ...attempt(), checker: null }, "it does not say whether its checker was pinned"],
+    "an unknown checker mode": [attempt({ checker: { pinned: true, mode: "remote" } }), "its checker has the unknown mode remote"],
+    "the outcome blocked and a pinned checker without a mode": [
+      attempt({ outcome: "blocked", checker: { pinned: true, mode: null } }), "the mode of its checker is not text",
+    ],
+    "the outcome stale and a checker that ran": [
+      attempt({ outcome: "stale", checker: PINNED }), "it names a checker and could not have run one",
+    ],
+    "the outcome blocked, a null property and a checker that ran": [
+      { ...refused(), checker: PINNED }, "it names a checker and could not have run one",
+    ],
+    "the outcome stale and a null property": [
+      { ...attempt({ outcome: "stale" }), property: null }, "it has no sha256 of the description",
+    ],
+    "the outcome pass and a null property": [{ ...attempt(), property: null }, "it has no sha256 of the description"],
+    "the outcome blocked, a null property and an approval": [
+      { ...refused(), property_approval: approvalOf(DESCRIPTION, RULE_A) }, "it has an approval and no property",
+    ],
+    "the outcome blocked, a null property and a null file hash with no mark": [
+      refused({ path: "Rules.tla", sha256: null }), "nothing says why Rules.tla has no hash",
+    ],
+    "the outcome blocked, a null property and no hash of a file": [
+      refused({ path: "Rules.tla", unreadable: "EACCES" }), "the hash of Rules.tla is not a sha256",
+    ],
+    "the outcome blocked, a null property and a null mark": [
+      refused({ path: "Rules.tla", sha256: null, unreadable: null }), "the read error of Rules.tla is not text",
+    ],
+    "the outcome blocked, a null property and the same file twice": [
+      refused({ path: "a", sha256: sha256("a") }, { path: "a", sha256: sha256("b") }), "its model names a twice",
+    ],
+    "a file that has a hash and a read error": [
+      withModelFile(attempt(), { path: "body.tla", sha256: sha256("b"), unreadable: "EACCES" }), "body.tla has a read error and was read",
+    ],
+    "a link that is null": [
+      withModelFile(attempt(), { path: "body.tla", sha256: sha256("b"), link: null }), "the link of body.tla is not text",
+    ],
+    "a link without a hash beside a property": [
+      withModelFile(attempt(), { path: "body.tla", sha256: null, link: "gone" }), "the hash of body.tla is not a sha256",
+    ],
+    "a Property.md of another description": [
+      withModelFile(attempt(), { path: "Property.md", sha256: sha256(OTHER_DESCRIPTION) }),
+      "the hash of the description is not the one of its Property.md",
+    ],
   };
+  const APPROVALS = {
+    "that is null": [() => null, "its approval is not a record"],
+    "that is a list": [() => [], "its approval is not a record"],
+    "with a null token": [(a) => ({ ...a, token: null }), "the token of its approval is not a sha256"],
+    "with a null description": [(a) => ({ ...a, property_sha256: null }), "the hash of the description in its approval is not a sha256"],
+    "with rules that are not a list": [(a) => ({ ...a, rules: {} }), "the rules of its approval are not a list"],
+    "with a rule that is null": [(a) => ({ ...a, rules: [null] }), "a rule of its approval has no name or no sha256"],
+    "with a rule without a hash": [(a) => ({ ...a, rules: [{ name: "Limit" }] }), "a rule of its approval has no name or no sha256"],
+    "with a null date": [(a) => ({ ...a, approved_at: null }), "the date of its approval is not a date"],
+    "with a day that does not exist": [(a) => ({ ...a, approved_at: "2026-02-31" }), "the date of its approval is not a date"],
+    "with the description of another token": [
+      (a) => ({ ...a, property_sha256: sha256(OTHER_DESCRIPTION) }), "the parts of its approval do not agree",
+    ],
+    "with the rules of another token": [
+      (a) => ({ ...a, rules: approvalOf(DESCRIPTION, RULE_A).rules }), "the parts of its approval do not agree",
+    ],
+    "with the token of other parts": [(a) => ({ ...a, token: sha256("other") }), "the parts of its approval do not agree"],
+    "with its own token, another description and no date": [
+      ({ token }) => ({ token, property_sha256: sha256(OTHER_DESCRIPTION) }), "the parts of its approval do not agree",
+    ],
+  };
+  for (const outcome of ["pass", "blocked", "stale"]) {
+    for (const [what, [change, why]] of Object.entries(APPROVALS)) {
+      UNREADABLE[`the outcome ${outcome} and an approval ${what}`] = [
+        withApproval(attempt({ outcome, rules: RULE_B, approves: OWN }), change), why,
+      ];
+    }
+  }
   for (const [what, [result, why]] of Object.entries(UNREADABLE)) {
     test(`P-11.2 an attempt with ${what} is listed and the pair around it is compared`, () => {
-      const around = (last) => makeSpecs({ "demo KI-1": { [FIRST]: attempt(), [SECOND]: result, [THIRD]: last } });
-      assertListed(around(attempt({ rules: RULE_B })), [notCompared(why), changed("Limit", FIRST, THIRD)]);
-      assertListed(around(attempt()), [notCompared(why)]);
+      const around = (last) => ({ [FIRST]: attempt(), [SECOND]: result, [THIRD]: last });
+      assertListed(makeSpecs({ "demo KI-1": around(attempt({ rules: RULE_B })), "demo KI-2": around(attempt()) }), [
+        notCompared(why),
+        changed("Limit", FIRST, THIRD),
+        `demo KI-2 ${SECOND}: cannot be compared: ${why}`,
+      ]);
     });
   }
 
+  test("P-11.2 an approval of other rules is listed when its pair has no change, and the pair around it is compared", () => {
+    const others = (options) => attempt({ approves: { rules: { Limit: "Limit == charges <= 3" } }, ...options });
+    const why = "its approval is of other rules or another description";
+    const around = (middle) => makeSpecs({ "demo KI-1": { [FIRST]: attempt(), [SECOND]: middle, [THIRD]: attempt({ rules: RULE_B }) } });
+    assertListed(around(others()), [notCompared(why), changed("Limit", FIRST, THIRD)]);
+    assertListed(around(others({ outcome: "stale" })), [notCompared(why), changed("Limit", FIRST, THIRD)]);
+    assertListed(around(others({ rules: RULE_B })), [changed("Limit")]);
+  });
+
   test("P-11.2 blocked attempts of the shapes a recording leaves before the checker ran are not listed", () => {
-    const neverRan = { pinned: false, mode: null };
     const unreadModel = [{ path: "Rules.tla", sha256: null, unreadable: "EACCES" }];
     assertListed(makeSpecs({
       "demo KI-1": {
         [FIRST]: attempt(),
-        [SECOND]: { ...attempt({ outcome: "blocked", checker: neverRan }), model: unreadModel, property: null },
-        [THIRD]: attempt({ outcome: "blocked", checker: neverRan, rules: RULE_B }),
-        [FOURTH]: attempt({ outcome: "blocked", checker: neverRan, rules: {} }),
+        [SECOND]: { ...attempt({ outcome: "blocked", checker: NEVER_RAN }), model: unreadModel, property: null },
+        [THIRD]: attempt({ outcome: "blocked", checker: NEVER_RAN, rules: RULE_B }),
+        [FOURTH]: attempt({ outcome: "blocked", checker: NEVER_RAN, rules: {} }),
         [FIFTH]: attempt(),
+      },
+      "demo KI-2": {
+        [FIRST]: refused(),
+        [SECOND]: refused({ path: "Rules.tla", sha256: null, link: "gone" }),
+        [THIRD]: refused({ path: ".", sha256: null, unreadable: "EACCES" }),
+        [FOURTH]: attempt({ outcome: "stale", rules: {} }),
+        [FIFTH]: withModelFile(attempt(), { path: "body.tla", sha256: sha256("b"), link: "shared.tla" }),
       },
     }), []);
   });
@@ -444,12 +568,6 @@ describe("attempts that cannot be compared", () => {
     });
   }
 
-  test("P-11.2 a changed description is listed beside hashes that do not decide", () => {
-    const later = (approves) => attempt({ hashes: "short", rulesFile: "two", description: OTHER_DESCRIPTION, approves });
-    assertPair(attempt({ hashes: "short", rulesFile: "one" }), later(null), [changed("the description"), notCompared(OLDER_HASHES)]);
-    assertPair(attempt({ hashes: "short", rulesFile: "one" }), later(OWN), []);
-  });
-
   test("P-11.2 an attempt with full hashes for some of its rules only has no valid approval", () => {
     const safe = { Safe: "Safe == TRUE" };
     const [safeEntry] = attempt({ hashes: "short", rules: safe }).property.rules;
@@ -494,6 +612,132 @@ describe("attempts that cannot be compared", () => {
     assertPair(older, coveringTheFile("two", { approves: OWN }), [notCompared(OLDER_HASHES)]);
     assertPair(older, coveringTheFile("two", { approves: { rules: { Limit: "two" } } }), []);
     assertPair(older, coveringTheFile("one"), []);
+  });
+});
+
+const GUARD_RECORD = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-record.mjs");
+const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
+const STUB_JAVA = `if [ "$1" = "-version" ]; then
+  [ "$CHECKER_FINDS" = nothing-to-run ] && exit 1
+  echo 'openjdk version "21.0.1" 2023-10-17' >&2; exit 0
+fi
+violated() {
+  printf '%s\\n' "Error: Invariant $1 is violated." "Error: The behavior up to this point is:" "State 1: <Initial predicate>" \\
+    "/\\\\ charges = 0" "" "3 states generated, 2 distinct states found, 1 states left on queue." "Finished in 00s at (2026-12-25 00:00:00)"
+  exit 12
+}
+case " $* " in
+  *" Witness.cfg "*) violated NotWitness ;;
+  *" Broken.cfg "*) violated AtMostOneCharge ;;
+esac
+[ "$CHECKER_FINDS" = violation ] && violated AtMostOneCharge
+printf '%s\\n' "Model checking completed. No error has been found." \\
+  "3 states generated, 2 distinct states found, 0 states left on queue." "Finished in 00s at (2026-12-25 00:00:00)"
+`;
+
+function makeRecorder() {
+  const root = path.join(env.root, "recorder");
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const stub = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}`, { mode: 0o755 });
+  stub("sha256sum", `echo "${PINNED_JAR_SHA256}  $1"\n`);
+  stub("docker", "exit 1\n");
+  stub("java", STUB_JAVA);
+  const jar = path.join(root, "tla2tools.jar");
+  fs.writeFileSync(jar, "not a real jar\n");
+
+  const repo = initGitRepo(path.join(root, "repo"), { "src/a.mjs": "export const alpha = 1;\n" });
+  const specsDir = path.join(repo.dir, ".claude", "specs");
+  const modelDir = path.join(specsDir, "demo.guards", "KI-1");
+  const entryDir = path.join(specsDir, "demo.guards.evidence", "KI-1");
+  fs.cpSync(path.join(TRACKER_ROOT, "test", "fixtures", "tlc", "checkout"), modelDir, { recursive: true });
+  fs.writeFileSync(path.join(specsDir, "demo.md"), "# Demo\n> Status: APPROVED by user\n");
+  fs.writeFileSync(
+    path.join(specsDir, "demo.known-issues.md"),
+    "# Known issues\n\n| ID | Issue | Status |\n|---|---|---|\n| KI-1 | Sample issue | open |\n",
+  );
+  fs.writeFileSync(path.join(modelDir, "Coverage.json"), JSON.stringify({
+    schema_version: 1,
+    repos: { repo: { synced: repo.head() } },
+    items: [{ repo: "repo", path: "src/a.mjs", symbol: "alpha", definition: "^export const alpha", lines: [1, 1] }],
+  }));
+
+  const attempts = () => (fs.existsSync(entryDir) ? fs.readdirSync(entryDir).sort() : []);
+  const resultFile = (name) => path.join(entryDir, name, "result.json");
+  const read = (name) => JSON.parse(fs.readFileSync(resultFile(name), "utf8"));
+  return {
+    repo, specsDir, modelDir, attempts, read,
+    rewrite: (name, change) => fs.writeFileSync(resultFile(name), JSON.stringify(change(read(name)))),
+    record({ finds = "nothing", token = null, custom = null } = {}) {
+      const childEnv = cleanChildEnv({ HOME: env.home, PATH: `${bin}:${process.env.PATH}`, TLA2TOOLS_JAR: jar, CHECKER_FINDS: finds });
+      delete childEnv.TLC_CMD;
+      delete childEnv.TLC_FORCE_CONTAINER;
+      if (custom) childEnv.TLC_CMD = custom;
+      const args = [GUARD_RECORD, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()];
+      const { stdout, stderr } = spawnSync(process.execPath, [...args, ...(token ? ["--approve-property", token] : [])], {
+        encoding: "utf8", env: childEnv,
+      });
+      assert.ok(attempts().length > 0, stdout + stderr);
+      return read(attempts().at(-1));
+    },
+  };
+}
+
+describe("attempts that guard-record.mjs wrote", () => {
+  test("P-11.1 an attempt of every kind it can record is read, and only the change whose approval is taken away is listed", () => {
+    const { repo, specsDir, modelDir, attempts, read, rewrite, record } = makeRecorder();
+    const inModel = (name) => path.join(modelDir, name);
+    const setAlpha = (value) => {
+      fs.writeFileSync(path.join(repo.dir, "src", "a.mjs"), `export const alpha = ${value};\n`);
+      repo.git("commit", "-qam", `Set alpha to ${value}`);
+    };
+    const shapeOf = ({ outcome, checker, property, model, property_approval: approval }) => [
+      outcome, checker.mode, checker.pinned, property !== null, model.some((file) => file.sha256 === null), approval !== undefined,
+    ];
+    const shapes = [];
+    const add = (options) => {
+      const result = record(options);
+      shapes.push(shapeOf(result));
+      return result;
+    };
+
+    add();
+    const rulesText = fs.readFileSync(inModel("Rules.tla"), "utf8");
+    fs.writeFileSync(inModel("Rules.tla"), rulesText.replace("charges <= 1", "charges <= 2"));
+    const [token] = /[0-9a-f]{64}/.exec(add().reason);
+    add({ token });
+    add({ finds: "violation" });
+    add({ custom: path.join(path.dirname(repo.dir), "bin", "java") });
+    add({ finds: "nothing-to-run" });
+    setAlpha(2);
+    add();
+    setAlpha(1);
+    fs.symlinkSync("gone", inModel("notes.txt"));
+    add();
+    fs.rmSync(inModel("notes.txt"));
+    fs.renameSync(inModel("Property.md"), inModel("Description.md"));
+    add();
+    fs.renameSync(inModel("Description.md"), inModel("Property.md"));
+    add();
+
+    assert.deepEqual(shapes, [
+      ["pass", "local", true, true, false, false],
+      ["blocked", null, false, true, false, false],
+      ["pass", "local", true, true, false, true],
+      ["failed", "local", true, true, false, false],
+      ["blocked", "custom", false, true, false, false],
+      ["blocked", null, false, true, false, false],
+      ["stale", null, false, true, false, false],
+      ["blocked", null, false, false, true, false],
+      ["blocked", null, false, false, false, false],
+      ["pass", "local", true, true, false, false],
+    ]);
+    assertListed(specsDir, []);
+
+    const [first, , approved] = attempts();
+    assert.equal(read(approved).property_approval.token, token);
+    rewrite(approved, ({ property_approval: _, ...result }) => result);
+    assertListed(specsDir, [changed("AtMostOneCharge", first, approved)]);
   });
 });
 
