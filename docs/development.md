@@ -103,6 +103,31 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `guard-bounds-approval.test.mjs` | `guard-record.mjs`: changed constants are blocked until their token is given, older attempts as the baseline |
 | `guard-conformance-current.test.mjs` | The committed KI-69 conformance report is bound to the recorder that ships |
 | `guard-report.test.mjs` | `guard-report.mjs`: which attempts read as checked, the refusals, and that the rest of the report stays as it was |
+| `guard-rule-baseline.test.mjs` | `guard-record.mjs`: a changed rule or description is blocked until its token is given, on every guard, also after a failed first attempt |
+| `guard-changes.test.mjs` | `guard-changes.mjs`: which pairs of attempts are listed as changed without an approval, which attempts cannot be compared, and that nothing is written |
+| `guard-changes-approval-scope.test.mjs` | An approval of older text does not cover a recorded full definition |
+| `guard-changes-malformed.test.mjs` | A malformed attempt record is listed, and the attempts around it are compared |
+| `guard-changes-null-record-fields.test.mjs` | The same for a pass whose record has null fields |
+| `guard-changes-record-shape.test.mjs` | The same for records of a shape the recorder does not write |
+| `replay-trace.test.mjs` | `replay-trace.mjs`: which logged runs the pinned checker accepts, refused lines, definitions in the view, models and configurations that cannot be compared |
+| `replay-trace-next-semantics.test.mjs` | A condition beside a step in `Next` counts for taken and for refused lines |
+| `replay-trace-invalid-config.test.mjs` | A malformed configuration gives no verdict |
+| `replay-driver.test.mjs` | `replay-driver.mjs`: the driver's copy, folders and environment, the edit, the output it reads, and that the repo stays as it was however the driver ends |
+| `replay-driver-absolute-argv.test.mjs` | An absolute path to a file of the driver means the copied file |
+| `replay-verdict.test.mjs` | `replay-verdict.mjs`: when a replay agrees, disagrees or is not established, and both controls |
+| `replay-results.test.mjs` | `replay-results.mjs`: what the stored results say together, what changed since a replay, and replays that did not finish |
+| `guard-replay.test.mjs` | `guard-replay.mjs`: exit codes, refusals, the stored result, and changes during a replay |
+| `guard-record-replay.test.mjs` | `guard-record.mjs` after a replay: blocked recordings, a pass that is taken back, the `model and code` line |
+| `guard-report-replay.test.mjs` | `guard-report.mjs`: when a line says that the model agrees with the code |
+| `guard-conformance-relative-imports.test.mjs` | A mutant of the recorder with a relative import that is not listed is refused, however the import is written |
+| `connected-guards-current.test.mjs` | The guards KI-2, KI-14 and KI-20: no drift, the rule holds and is violated without its guard, rules and constants as last decided |
+| `replay-ki20.test.mjs` | The replay of KI-20 on this tree and without its guard, and that each logged line is a real call of the tracker |
+| `replay-ki14.test.mjs` | The same for KI-14 |
+| `replay-ki14-first-prior.test.mjs` | A first PARTIAL of KI-14's driver logs the same `others` with and without a note |
+| `replay-ki2.test.mjs` | The same as for KI-20, for KI-2, with links in both directions in the second cycle |
+| `replay-instructions.test.mjs` | Both guard texts on the replay: the three rules, the formats, the commands and the texts of the `model and code` line |
+| `replay-instructions-refresh-visible-evidence.test.mjs` | The procedure after a replay in `SKILL.md` names the command that writes the build's report |
+| `replay-instructions-blocked-recovery.test.mjs` | Neither guard text tells the reader to change the model for every `blocked` recording |
 | `evidence-labels.test.mjs` | The title and label of each "Evidence by class" section, the bounded-models section |
 | `pin-wrong-answers.test.mjs` | `Wrong answer:` and `no twin:` lines in `parsePlan` and `pinLines`, `twin_problems` and the exit code of `contract-check.mjs`, old plans |
 | `pin-twin-bare-pin-boundary.test.mjs` | A pin written on its own line needs its own declaration |
@@ -144,7 +169,7 @@ For the Orca companion plugin:
 node --test orca-plugin/test/*.test.mjs
 ```
 
-No suite makes a paid model call or requires Docker. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs` and `test/helpers/plan-review.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
+No suite makes a paid model call or requires Docker. The tests that judge replays need the pinned `tla2tools-1.7.4.jar` (`TLA2TOOLS_JAR`, else the one in `~/.cache/tlc/`) and Java 11 or newer, and fail without them. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs`, `test/helpers/plan-review.mjs`, `test/helpers/replay-guard.mjs` and `test/helpers/replay-connected.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
 
 ### Platform
 
