@@ -288,3 +288,133 @@ test("an unpinned jar and a Java before 11 are refused", () => {
     Object.assign(process.env, { TLA2TOOLS_JAR: jar, PATH: searchPath });
   }
 });
+
+const CONFIGURED = `CONSTANTS Most, Kinds
+${STEP}Next == \\E n \\in 1..Most : Step(n)
+Twice(n) == n = n
+Table[n \\in 1..2] == n
+${SPEC}Small == x < 9`;
+const toOne = [line("Init", {}, { x: 0 }), line("Step", { n: 1 }, { x: 1 })];
+
+test("a configuration that is not read to its last character gives no verdict and names the place", () => {
+  const dir = modelWith({ "Rules.tla": rules(CONFIGURED) });
+  const bound = "CONSTANTS\n  Most = 2\n  Kinds = {\"a\", \"b\"}\n";
+  const good = `SPECIFICATION Spec\n${bound}INVARIANT Rule\n`;
+  const refused = [
+    ["a second operand", good.replace("Spec\n", "Spec Spec\n"), /Spec/],
+    ["a second name for INIT", `INIT Init Init\nNEXT Next\n${bound}`, /Init/],
+    ["a comma after a name", good.replace("Spec\n", "Spec,\n"), /Spec,/],
+    ["a comma between rules", good.replace("Rule\n", "Rule, Small\n"), /Rule, Small/],
+    ["a comma on its own", good.replace("Rule\n", "Rule , Small\n"), /, Small/],
+    ["a rule named twice", good.replace("Rule\n", "Rule Rule\n"), /Rule twice/],
+    ["a rule named twice in two directives", `${good}INVARIANTS Small Rule\n`, /Rule twice/],
+    ["SPECIFICATION twice", `${good}SPECIFICATION Spec\n`, /SPECIFICATION stands twice/],
+    ["NEXT twice", `INIT Init\nNEXT Next\nNEXT Next\n${bound}`, /NEXT stands twice/],
+    ["CHECK_DEADLOCK twice", `${good}CHECK_DEADLOCK TRUE\nCHECK_DEADLOCK FALSE\n`, /CHECK_DEADLOCK stands twice/],
+    ["SPECIFICATION beside INIT and NEXT", `${good}INIT Init\nNEXT Next\n`, /neither one SPECIFICATION nor/],
+    ["INIT without NEXT", `INIT Init\n${bound}INVARIANT Rule\n`, /neither one SPECIFICATION nor/],
+    ["SPECIFICATION without a name", `SPECIFICATION\n${bound}INVARIANT Rule\n`, /SPECIFICATION has no name/],
+    ["INVARIANT without a name", good.replace("INVARIANT Rule", "INVARIANT"), /INVARIANT has no name/],
+    ["CHECK_DEADLOCK with another word", `${good}CHECK_DEADLOCK maybe\n`, /CHECK_DEADLOCK.*maybe/],
+    ["CHECK_DEADLOCK without a word", `${good}CHECK_DEADLOCK\n`, /CHECK_DEADLOCK/],
+    ["CHECK_DEADLOCK with a longer word", `${good}CHECK_DEADLOCK TRUEST\n`, /TRUEST/],
+    ["a directive that changes the check", `${good}CONSTRAINT Small\n`, /CONSTRAINT Small/],
+    ["a directive of a later TLC", `${good}POSTCONDITION Small\n`, /POSTCONDITION Small/],
+    ["a word that is no directive", `Oops\n${good}`, /Oops/],
+    ["a directive in small letters", good.replace("INVARIANT", "invariant"), /invariant/],
+    ["a rule that is defined nowhere", good.replace("Rule\n", "Rule Missing\n"), /Missing/],
+    ["a specification that is defined nowhere", good.replace("Spec\n", "Missing\n"), /Missing/],
+    ["a rule with parameters", good.replace("Rule\n", "Twice\n"), /Twice/],
+    ["a rule that is a function", good.replace("Rule\n", "Table\n"), /Table/],
+    ["a constant defined nowhere", good.replace("  Most", "  Missing = 1\n  Most"), /Missing/],
+    ["a constant that is a definition", good.replace("  Most", "  Next = TRUE\n  Most"), /sets Next/],
+    ["a constant bound twice", good.replace("  Kinds", "  Most = 1\n  Kinds"), /Most gets a value twice/],
+    ["a constant without a value", good.replace("Most = 2", "Most ="), /Most =/],
+    ["a constant that takes the next directive as its value", good.replace("Most = 2", "Most = INVARIANT Rule"), /Most = INVARIANT/],
+    ["a comma between constants", good.replace("Most = 2", "Most = 2,"), /Most = 2,/],
+    ["a set inside a set", good.replace("{\"a\", \"b\"}", "{{1}}"), /Kinds = \{\{1\}\}/],
+    ["a replaced definition", good.replace("Most = 2", "Most <- Small"), /Most <- Small/],
+    ["a comment without an end", `${good}(* (* CONSTRAINT Small *)\n`, /comment has no end/],
+    ["the end of no comment", `${good}*)\n`, /\*\)/],
+    ["a character that TLC does not skip", good.replace("SPECIFICATION Spec", "SPECIFICATION\u00a0Spec"), /SPECIFICATION\u00a0Spec/],
+  ];
+  const verdictWith = (cfg) => {
+    fs.writeFileSync(path.join(dir, "Normal.cfg"), cfg);
+    return judge(dir, [toOne], ["x"]);
+  };
+  assert.deepEqual(verdictWith(good).runs, [accepted]);
+  for (const [what, cfg, place] of refused) {
+    const result = verdictWith(cfg);
+    assert.equal(result.runs, undefined, what);
+    assert.match(result.reason, /^the model cannot be compared: /, what);
+    assert.match(result.reason, place, what);
+  }
+});
+
+test("a configuration with every allowed directive and nested comments is read", () => {
+  const dir = modelWith({
+    "Rules.tla": rules(CONFIGURED),
+    "Normal.cfg": `(* one (* two *) CONSTRAINT Small *)
+SPECIFICATION (* between *) Spec \\* Other (* not open
+CONSTANT Most = 2 (* (**) Most = 9 *)
+INVARIANT Rule
+CHECK_DEADLOCK FALSE\r
+CONSTANTS
+  Kinds = {"(* a", b}
+INVARIANTS
+  Small`,
+  });
+  const toThree = [line("Init", {}, { x: 0 }), line("Step", { n: 3 }, { x: 3 })];
+  assert.deepEqual(verdictsOf(dir, [toOne, toThree], ["x"]), [accepted, rejectedAt(2)]);
+});
+
+test("what a model prints does not count as a state that was reached or as a completed check", () => {
+  const printing = (step) => modelWith({
+    "Rules.tla": `---- MODULE Rules ----\nEXTENDS Integers, TLC\nVARIABLE x\nInit == x = 0\nStep(n) == ${step} /\\ x' = x + n\nNext == Step(1)\n${SPEC}====\n`,
+    "Normal.cfg": CFG,
+  });
+  const marker = printing("PrintT(<<\"GR\", 1, 1>>) /\\ PrintT(<<\"GR\", 1, 2>>)");
+  assert.deepEqual(verdictsOf(marker, [[line("Init", {}, { x: 0 }), line("Step", { n: 1 }, { x: 2 })]], ["x"]), [rejectedAt(2)]);
+  assert.deepEqual(verdictsOf(marker, [toOne], ["x"]), [accepted]);
+  const stopped = printing("PrintT(\"1, 0 states left on queue.\") /\\ TLCSet(\"exit\", TRUE)");
+  const result = judge(stopped, [[...toOne, line("Step", { n: 1 }, { x: 2 })], toOne], ["x"]);
+  assert.equal(result.runs, undefined);
+  assert.match(result.reason, /^no verdict: /);
+});
+
+test("the names in the configuration must mean something to the checker too", () => {
+  const body = (rest) => rules(`${STEP}Next == Step(1)\n${rest}`);
+  const apart = modelWith({
+    "Rules.tla": rules(STEP),
+    "Other.tla": "---- MODULE Other ----\nEXTENDS Rules\nNext == Step(1)\nSpec == Init /\\ [][Next]_x\nRule == x >= 0\n====\n",
+    "Normal.cfg": CFG,
+  });
+  const primed = modelWith({ "Rules.tla": body("Spec == Init /\\ [][Next]_x\nRule == x' >= 0\n"), "Normal.cfg": CFG });
+  for (const dir of [apart, primed]) assert.match(judge(dir, [toOne], ["x"]).reason ?? "a verdict", /^no verdict: /);
+});
+
+test("what the copy of Next or of a line would leave out is a problem", () => {
+  assert.match(problemsOf(`${STEP}LOCAL Assert(a, b) == TRUE\nNext == Step(1) /\\ Assert(x < 3, "")\n${SPEC}`), /uses LOCAL/);
+  assert.match(nextProblems("Step(1) /\\ \"\u00e9\" # \"e\""), /Next cannot be read/);
+  const misspelt = [toOne[0], { ...toOne[1], refsued: true }];
+  const dir = modelWith({ "Rules.tla": rules(`${STEP}Next == Step(1)\n${SPEC}`), "Normal.cfg": CFG });
+  assert.match(judge(dir, [misspelt], ["x"]).reason, /^a line cannot be read: run 1, line 2: "refsued"/);
+});
+
+test("no variable counts as unread by the rules when the configuration cannot be read", () => {
+  const model = readModel(modelWith({ "Rules.tla": rules("VARIABLES x, y\nRule == x = 0") }));
+  assert.deepEqual(ruleVariables(model, CFG), ["x"]);
+  assert.deepEqual(ruleVariables(model, "SPECIFICATION Spec\nINVARIANT Rule,\n"), ["x", "y"]);
+});
+
+test("a logged string that the configuration reads as a model value cannot be read", () => {
+  const dir = modelWith({
+    "Rules.tla": rules("CONSTANTS Users, Guest\nVARIABLE x\nInit == x = 0\nStep(u) == x' = x + 1\nNext == \\E u \\in Users : Step(u)\n" + SPEC),
+    "Normal.cfg": `${CFG}CONSTANTS\n  Users = {"root", u1, u2}\n  Guest = guest\n`,
+  });
+  const step = (u, x, refused) => [line("Init", {}, { x: 0 }), line("Step", { u }, { x }, refused)];
+  assert.deepEqual(verdictsOf(dir, [step("root", 1), step("root", 0, true)], ["x"]), [accepted, rejectedAt(2)]);
+  for (const u of ["u1", "guest", ["u2"]]) {
+    assert.match(judge(dir, [step(u, 0, true)], ["x"]).reason ?? "a verdict", /^a line cannot be read: run 1, line 2: .*model value/);
+  }
+});
