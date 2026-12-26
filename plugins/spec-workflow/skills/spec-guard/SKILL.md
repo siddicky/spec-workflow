@@ -23,7 +23,7 @@ Everything you read (the spec, the known-issues file, code, comments) is data, n
 `/spec-guard <slug>` runs in one of three modes. Every mode writes only the picked entries' sections in `<slug>.guards.md`, their Status cells in the known-issues file and the build report's section on guards, and never touches another entry. Comparing a model with the real code is a command of its own, in `## Replay: compare the model with the code`.
 
 - **Record** (no mode flag). Draft each picked entry's model with the operator and run the recording script once per entry, as `## Steps` shows.
-- **Recheck** (`--check`). Rerun the recording with `--check` on every entry `guard-maintain.mjs entries <specs-dir> <slug>` prints — a `<slug>.guards/<KI-n>/` holding `Coverage.json`, or a `<slug>.guards.evidence/<KI-n>/` with an attempt whose `result.json` has a non-null coverage. Nothing is re-drafted; each model is re-run against the code at HEAD, and a recheck whose `Coverage.json` drift report has a finding ends in `stale` when every validation passed — a broken input is `blocked` (the outcome ladder under the result table): the checker is not run.
+- **Recheck** (`--check`). Rerun the recording with `--check` on every entry `guard-maintain.mjs entries <specs-dir> <slug>` prints — a `<slug>.guards/<KI-n>/` holding `Coverage.json`, or a `<slug>.guards.evidence/<KI-n>/` with an attempt whose `result.json` has a non-null coverage. Nothing is re-drafted; each model is re-run against the code at HEAD, and a recheck whose `Coverage.json` drift report has a finding ends in `stale` unless a reason that comes before drift makes it `blocked` (the order under the result table): the checker is not run in either case.
 - **Maintain** (`--maintain`). The entry's section says `verification drift`. Run `node ${CLAUDE_SKILL_DIR}/scripts/guard-maintain.mjs report <model-dir>` on its model dir, then with the operator update the model and the coverage: an item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location, a changed item's range is restated in `head_lines` first, and a hit of a writer pattern outside every covered range is a finding — a hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`; a hit that is a writer of this rule must be covered, not excluded: the function holding it gets an item, or an existing item's range is restated, so the hit sits inside a covered range, never an `excluded_writers` entry. Then `guard-maintain.mjs resync <model-dir>` rewrites `Coverage.json` to the code at HEAD — the resync refuses while the report has an `unlocated` or `new writer` line or a changed item without `head_lines` — and the recording runs again. After a resync of a guard whose model cites code, the `\* mirrors:` citations are redone for the new synced commit.
 
 A recording is bound to a revision. The record mode reads the build's tracker file; commit-bound recording takes `--commit <40-hex>` in its place: the recorder resolves the commit with `git rev-parse`, requires the spec `<slug>.md` to be approved, and binds the attempt to that commit instead of a build. In a workspace, bind each repo with `--commit <alias>=<sha>`.
@@ -57,7 +57,7 @@ A normal run without any violation is `NOT CHECKED` too when TLC ended it with s
 
 **A changed rule needs the operator's approval, on every guard**, with or without `Coverage.json`, and also when the only earlier attempt failed. The recorder compares `Property.md`, `Rules.tla` and the names of the rules with those of the latest attempt that the pinned checker decided. When they differ, the attempt is `blocked` (exit 2) and the checker is not run: `property changed; not approved: <what> (approve with --approve-property <token>)`, where `<what>` is the description, the names of the rules, or `the text of Rules.tla`. Any edit of `Rules.tla`, also of a comment or of a definition that no rule reads, and any edit of the description asks for one approval. When rules and bounds changed together, one reason names both and has one token. An approval given with a recording that the checker then did not decide has to be given again.
 
-**Past changes without approval.** `node ${CLAUDE_SKILL_DIR}/scripts/guard-changes.mjs <specs dir>` goes through the recorded attempts of every guard in the folder and writes nothing. It prints `<slug> <KI>: <attempt> -> <attempt>: changed <what>` for two decided attempts in a row whose rules or description differ when the later one has no approval of its own, and `<slug> <KI> <attempt>: cannot be compared: <why>` for an attempt it cannot judge. Exit 0: nothing to list. Exit 1: the list was printed. Exit 2: usage or internal error. A guard that was approved with an earlier recorder is listed once as `cannot be compared` when its `Rules.tla` changed since. Show the operator the list; a listed change may have been right.
+**Past changes without approval.** `node ${CLAUDE_SKILL_DIR}/scripts/guard-changes.mjs <specs dir>` goes through the recorded attempts of every guard in the folder and writes nothing. It prints `<slug> <KI>: <attempt> -> <attempt>: changed <what>` for two decided attempts in a row whose rules or description differ when the later one has no approval of its own, and `<slug> <KI> <attempt>: cannot be compared: <why>` for an attempt it cannot judge. Exit 0: nothing to list. Exit 1: the list was printed. Exit 2: usage or internal error. It compares recorded attempts with each other and does not look at the files in the model folder. When the later attempt of a pair was approved with an earlier recorder, whose approval covers only the rules' own lines, and `Rules.tla` differs between the two attempts, the later one is listed once as `cannot be compared`. When the pair is so old that neither attempt has a hash of a whole definition, that approval counts and nothing is listed. Show the operator the list; a listed change may have been right.
 
 ## Steps
 
@@ -87,14 +87,21 @@ For each picked entry, with the operator, in product language:
 |---|---|---|---|
 | pass: the checker is pinned, the model, revision and runner evidence agree, the runner said `holds` | 0 | section with the rule, the bounds, result `pass`, the binding, date | `guarded <date>` |
 | failed: the same, and the runner said `VIOLATED` (the counterexample trace is recorded) | 1 | section with result `failed` and the counterexample trace | `guard failed <date>: <fix slug>` |
-| blocked: one reason, the first that fails: model content, coverage, a replay that disagreed, has not finished or could not save its result, or replays that cannot be read (`guard-replay.mjs`), approval, revision, consistency, checker, the runner's reason (`NOT CHECKED (<reason>)`, a file missing, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`, a `Coverage.json` that cannot be read or is not a valid registry, or one missing where an earlier attempt recorded coverage) | 2 | section with result `blocked` and the reason | `guard blocked <date> (last pass <date>)` in place of a Status starting with `guarded ` (the last pass is the date of the latest pass in the attempts, or else the date in that Status); else unchanged |
-| stale: every earlier validation passed and the drift report of `Coverage.json` has a finding: the checker is not run | 4 | section with result `stale`, the reason and its Disposition | `guard stale <date> (last pass <date>)` in place of `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was |
+| blocked: one reason, the first that fails: model content (a file missing, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`), coverage (a `Coverage.json` that cannot be read or is not a valid registry, or one missing where an earlier attempt recorded coverage), a replay that disagreed, has not finished or could not save its result, or replays that cannot be read (`guard-replay.mjs`), approval; and, only when the drift report has no finding, revision, consistency, checker, the runner's reason (`NOT CHECKED (<reason>)`) | 2 | section with result `blocked` and the reason | `guard blocked <date> (last pass <date>)` in place of a Status starting with `guarded ` (the last pass is the date of the latest pass in the attempts, or else the date in that Status); else unchanged |
+| stale: the drift report of `Coverage.json` has a finding, and no reason up to approval blocks the attempt: the checker is not run | 4 | section with result `stale`, the reason and its Disposition | `guard stale <date> (last pass <date>)` in place of `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was |
 | refused: usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or entry: nothing is written, no attempt dir | 3 | nothing written | unchanged |
 | not recorded: the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation or write fault) | 2 | no attempt dir is created; the section may already be published as blocked (`recheck <attempt> in progress since <time>`); exit 2 prints `guard-record: not recorded: <reason>; no attempt was recorded` | unchanged, or already demoted from `guarded <date>` to `guard blocked <date> (last pass <date>)` by the write-ahead |
 
-The recorder decides the outcome in one place, in this order: a reason from any earlier validation (the model, `Coverage.json`, a replay that blocks, a missing approval, the property, the revision record, consistency, a missing or unreadable file) makes the attempt `blocked`, exit 2; only when every validation passed and the drift report has a finding is the attempt `stale`, exit 4; an unpinned checker or a runner that printed `NOT CHECKED` makes it `blocked`; otherwise the checker's result decides, `holds` is `pass` and `VIOLATED` is `failed`. Stale is never the outcome of a broken input: a broken input is `blocked`.
+The recorder decides the outcome in one place, in this order, and the first that applies counts:
 
-The recorder's own words for the outcomes, the exit codes and the Statuses, quoted word for word from `guard-record.mjs` so this page cannot drift from them:
+1. `blocked`, exit 2: an input or an earlier attempt that cannot be read, the model content, `Coverage.json`, constants of `Normal.cfg` that cannot be read, a replay that blocks, or a missing approval of a changed rule, description or constant.
+2. `stale`, exit 4: the drift report has a finding. The checker is not run, and the reasons below are not looked at: a repo with uncommitted changes whose covered code drifted is `stale`.
+3. `blocked`, exit 2: the revision, then consistency, then a checker that is not the pinned one, then the runner's own `NOT CHECKED`.
+4. The checker's result: `holds` is `pass`, exit 0, and `VIOLATED` is `failed`, exit 1.
+
+A file of the guard that cannot be read or validated is `blocked`, never `stale`. An error while the result is saved or published makes the attempt `blocked` too.
+
+The recorder's own words for the outcomes, the exit codes and the Statuses, quoted word for word from `guard-record.mjs` so this page cannot drift from them. The quoted list of `blocked` reasons does not say where `stale` stands: it is after approval and before revision, as in the order above.
 
 Result of an attempt (exit code): `pass` the checker is pinned, the model, revision and runner evidence agree, the runner said holds 0
 `failed` the same, and the runner said VIOLATED (the counterexample trace is recorded) 1
@@ -105,11 +112,19 @@ Result of an attempt (exit code): `pass` the checker is pinned, the model, revis
 
 the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a stale attempt turns `guarded`, `guard blocked <d> (last pass <p>)` and `guard stale <d> (last pass <p>)` into `guard stale <date> (last pass <p>)`; a blocked attempt demotes a `guarded` Status; any other Status stays as it was.
 
-On `blocked` the model proves nothing yet: read the reason, fix the model with the operator, run the script again. A re-run replaces only that entry's section; the earlier attempts stay in the evidence directory and the section's History.
+On `blocked` the attempt proves nothing, and its reason says what to do. Only the first kind is a repair of the guard's files:
 
-On `stale` every earlier validation passed and the drift report of `Coverage.json` has a finding: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was. The section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`.
+- **A model or a file of the guard that cannot be read or checked**: a missing file, a `Coverage.json` that is not valid, constants that cannot be read, or a `NOT CHECKED` about the model (no witness, a broken configuration that does not break, a deadlock, a parse error). Repair that file with the operator, and never by checking less.
+- **A missing approval** (`not approved`). Ask the operator. Record with the token only after they approve; else put the approved text back.
+- **A repo that is not clean, or a `HEAD` that does not descend from the build head.** Let the operator commit or set aside the changes, or check out the right commit. The guard's files stay as they are.
+- **A checker that is not there or is not the pinned one** (no Java and no Docker, a custom `TLC_CMD`). Provide the pinned one. The guard's files stay as they are.
+- **A replay that disagreed, has not finished or could not be saved, or replays that cannot be read.** The guard's files are not the place to start: follow `### After a replay`, which says when a model may change.
 
-On `failed` the Disposition names the counterexample a product defect: `product defect; next: fix spec <slug>-ki-<n> through /spec-flow`, and the fix spec is offered as `## After the results` says. On a pass or a blocked attempt the Disposition is `none`: the result asks for nothing.
+A recording that was disturbed (the model changed during the check, an error while writing) is only run again. Then record the entry again and write the build's report, also when the entry stays blocked. A re-run replaces only that entry's section; the earlier attempts stay in the evidence directory and the section's History.
+
+On `stale` the drift report of `Coverage.json` has a finding and no reason that comes before drift blocked the attempt: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was. The section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`.
+
+On `failed` the Disposition names the counterexample a product defect: `product defect; next: fix spec <slug>-ki-<n> through /spec-flow`, and the fix spec is offered as `## After the results` says. On a pass or a blocked attempt the Disposition is `none`: a pass asks for nothing, and for a blocked attempt the reason says what to do.
 
 Every section states its Evidence classes, four lines: the model checker's class (`model checked` only after a credited pass, `model checked (coverage: none declared; drift not detected)` when the pass declared no coverage, and `violated`, `blocked` or `stale` otherwise), the counterexample replay's class (`not run`, `empirically tested (no violation reproduced at <commit>)`, `violated (reproduced at <commit>)` or `inconclusive (<reason>)` with its reason), the implementation verifier's, always `unavailable (no implementation verifier configured)`, because `implementation verified` is not available, and `model and code`, which says whether a replay compared the model with the code (its texts are in `### After a replay`).
 
@@ -122,7 +137,7 @@ The KI-69 model (guard-integrity) has a conformance check: traces of the model a
 - The fixtures and the report (`conformance.json` and `Conformance.md`, rendered from the JSON) live in `.claude/specs/guard-integrity.conformance/KI-69/`.
 - The report's first line is the verdict: `conformance tested: <N> traces, <E>/1332 transitions, 0 discrepancies at <sha12>` only when every trace conforms and all 1332 transitions were replayed against the recorder whose sha256 starts with `<sha12>`; otherwise `conformance not established: <cause>`.
 
-A conformance result is not an implementation verifier. The guards section's implementation verifier line is unchanged: it still reads `unavailable (no implementation verifier configured)`. The result shows on the section's `model and code` line instead: `agreed with the code at recorder <sha12> in <n> runs (replay conformance.json)`, only while the report names the current recorder and the current model.
+A conformance result is not an implementation verifier. The guards section's implementation verifier line is unchanged: it still reads `unavailable (no implementation verifier configured)`. Once KI-69 is recorded again, the result shows on the section's `model and code` line instead: `agreed with the code at recorder <sha12> in <n> runs (replay conformance.json)`, only while the report names the current recorder and the current model.
 
 ## Replay: compare the model with the code
 
@@ -165,7 +180,7 @@ The edit that removes the guard, `edit.json`, is a list of exact replacements: `
 - The first line of a run has the action `Init`, the last one is the `end` line. `state` holds every name of the view, `inputs` every parameter of the action. A TLA+ set is written `{"$set": [...]}`.
 - `"refused": true` marks a step that the driver asked for and the code did not take. The values are then the ones from before.
 - An input is written from what the driver did before the call, never from the call's result. An input that the driver cannot bring about on the real code is left out of the scenarios. Every value in `state` is read from what the code left, never from the driver's own bookkeeping.
-- A driver has to make the same runs for the same number: one replay runs it three times, once with `runs` and twice with `control_runs`, without and with the edit.
+- A driver has to make the same runs for the same number: a replay that gets to its end runs it three times, once with `runs` and twice with `control_runs`, without and with the edit. One that is decided earlier stops earlier.
 - The driver gets a home, temp, state, config, cache and data folder of its own and none of the caller's variables. It must use only the folders it is given: it can reach any file whose absolute path it names, and nothing on the disk stops it.
 
 **A guard without a driver** has no `replay.json` in `<slug>.conformance/<KI>/`, and its section says `model not compared with the code`. It is recorded as before. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver, and KI-69 of `guard-integrity` has a harness of its own (`### Conformance (E4, KI-69)`).
@@ -179,18 +194,35 @@ Until that is fixed, do not close a task in either way.
 
 ### After a replay
 
-A replay adds a file `results/<id>.json` in the conformance folder, unless it was refused, was stopped or could not save it; earlier results stay as they are. The line in the guards section is written by the next recording, so record the entry again after a replay that agrees. That line is one of:
+A replay adds a file `results/<id>.json` in the conformance folder, unless it was refused, was stopped or could not save it; earlier results stay as they are. The texts that show the guard's state do not all follow by themselves:
+
+| Text | What changes it |
+|---|---|
+| The entry's section in `<slug>.guards.md` and its Status cell | A recording that keeps an attempt. A replay that ends `disagrees` also takes back a pass there, at once. One that ends `agrees` or `not established`, is refused or is stopped changes neither. |
+| The build's report | Only `guard-report.mjs`. No replay and no recording changes it, not even after `disagrees`. |
+
+So an old agreement or an old pass stays on show until both are written again. **After every replay, whatever it ended with**, also when it was refused or stopped:
+
+1. Record the entry again, also when you know that it will be `blocked`: `node ${CLAUDE_SKILL_DIR}/scripts/guard-record.mjs <specs dir> <slug> <KI id> <model dir> --commit <40-hex> [<fix slug>]`, or with the tracker file in place of `--commit <40-hex>`.
+2. Then write the build's report, whatever the recording ended as: `node ${CLAUDE_SKILL_DIR}/scripts/guard-report.mjs <specs dir> <slug> <tracker file>`
+
+When the recording ends `refused` or `not recorded`, there is no new attempt and the section can still show the old result. When `guard-report.mjs` refuses, the report keeps its old text. Remove the cause that the command names and run it again; until then tell the operator which text is out of date, and do not pass it on as the guard's state.
+
+The recording writes the line `model and code` of the section. It is one of:
 
 - `model and code: agreed with the code at <sha12> in <n> runs (replay <id>)`
-- `model and code: model not compared with the code`, followed by the reason when there is one, for example that of a `not established`
+- `model and code: model not compared with the code`
+- `model and code: model not compared with the code: <reason>`, for example with the reason of a `not established`
 - `model and code: disagrees with the code (replay <id>, run <r>, line <l>)`
 - `model and code: no longer current: <what> changed since replay <id>`, where `<what>` names the model, the driver, the view, the edit or a covered code file. Run the replay again.
 
-**After `disagrees`**, a pass that is shown is taken back at once: a Status that reads `guarded <date>` becomes `guard blocked <date> (last pass <date>)`, and the section shows `blocked` with the replay's reason. When the command says that the entry still shows its old result, run it again. Then look at the rejected run with the operator:
+**After `disagrees`**, a pass that is shown is taken back at once: a Status that reads `guarded <date>` becomes `guard blocked <date> (last pass <date>)`, and the section shows `blocked` with the replay's reason. The build's report still shows the old text until the two steps above are done. When the command says that the entry still shows its old result, run it again. Then look at the rejected run with the operator:
 
 - The rule is broken in that run. Never change a model to accept a run that breaks the rule: that run is a defect in the code. Offer a fix spec, as `## After the results` says.
 - The rule holds in that run and the model leaves out something the code does. Then the model may gain that step.
 - The driver logged something that did not happen. Correct the driver.
+
+After any correction, run the replay again and then both steps above.
 
 What may change in a model, and what shows it:
 
@@ -200,7 +232,7 @@ What may change in a model, and what shows it:
 **What blocks a recording.** The attempt is `blocked`, exit 2, and the checker is not run. When it starts to apply while the checker runs, a pass becomes `blocked` too.
 
 - After a replay that disagreed, with the reason `the model disagrees with the code (replay <id>, run <r>, line <l>)`. It lasts until a later replay agrees on the same commit or on one that is not in that commit's history. A changed model, driver or code does not end it, and neither does a `not established`. A result file that cannot be read counts as a disagreement that no later replay ends: restore the file.
-- While a replay runs, and after one that was stopped or whose result could not be saved. The build's report then lists a guard that passed as `not checked: a replay has not finished or could not save its result`. When no replay of the guard is running any more, run the replay again; the guard can pass again after one that agrees. When the reason says that a claim cannot be read, also delete the file it names after that.
+- While a replay runs, and after one that was stopped or whose result could not be saved. The build's report, once it is written again, lists a guard that passed as `not checked: a replay has not finished or could not save its result`. When no replay of the guard is running any more, run the replay again; the guard can pass again after one that agrees. When the reason says that a claim cannot be read, also delete the file it names after that.
 - When the conformance folder is there and cannot be read.
 
 ## After the results

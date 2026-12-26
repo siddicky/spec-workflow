@@ -25,6 +25,7 @@ const CHANGES_COMMAND = "node ${CLAUDE_SKILL_DIR}/scripts/guard-changes.mjs <spe
 const LINE_TEXTS = {
   agrees: "agreed with the code at <sha12> in <n> runs (replay <id>)",
   "not compared": "model not compared with the code",
+  "not established": "model not compared with the code: <reason>",
   disagrees: "disagrees with the code (replay <id>, run <r>, line <l>)",
   changed: "no longer current: <what> changed since replay <id>",
 };
@@ -55,7 +56,16 @@ for (const file of ["SKILL.md", "property-checks.md"]) {
     const logged = shown.filter((one) => Object.hasOwn(one, "run"));
     assert.equal(logged[0].action, "Init");
     assert.deepEqual(logged.at(-1), { run: 1, end: true });
+    assert.equal(new Set(logged.map((one) => one.run)).size, 1, "the lines are not of one run");
+    for (const line of logged.slice(0, -1)) {
+      const { refused, ...always } = line;
+      assert.deepEqual(Object.keys(always), ["run", "action", "inputs", "state"]);
+      assert.ok(Object.keys(line.state).length > 0, "a line shows no state");
+      assert.ok(refused === undefined || refused === true);
+    }
+    assert.equal(logged[0].refused, undefined);
     const steps = logged.slice(1, -1);
+    assert.ok(steps.some((step) => !Object.hasOwn(step, "refused")), "no step that was taken is shown");
     for (const step of steps) for (const key of ["action", "inputs", "state"]) assert.ok(Object.hasOwn(step, key), `a step has no ${key}`);
     assert.ok(steps.some((step) => step.refused === true), "no refused step is shown");
     includes(lines.join("\n"), '{"$set": [...]}');
@@ -83,9 +93,12 @@ test("P-13.1 SKILL.md holds the texts of the model and code line as the recorder
 
   const agreed = store("KI-1", "agrees", null, null);
   const disagreed = store("KI-2", "disagrees", "run 7, line 3: the model cannot take Record with {}", { run: 7, line: 3 });
+  const undecided = "only 40 of 120 runs are different, and 100 are needed";
+  store("KI-4", "not established", undecided, null);
   const written = {
     agrees: ask("KI-1").text.replace(commit.slice(0, 12), "<sha12>").replace("120", "<n>").replace(agreed, "<id>"),
     "not compared": ask("KI-3").text,
+    "not established": ask("KI-4").text.replace(undecided, "<reason>"),
     disagrees: ask("KI-2").text.replace(disagreed, "<id>").replace("run 7", "run <r>").replace("line 3", "line <l>"),
     changed: ask("KI-1", { ...digests, driver: sha("6") }).text.replace("the driver", "<what>").replace(agreed, "<id>"),
   };

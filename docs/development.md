@@ -126,6 +126,8 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `replay-ki14-first-prior.test.mjs` | A first PARTIAL of KI-14's driver logs the same `others` with and without a note |
 | `replay-ki2.test.mjs` | The same as for KI-20, for KI-2, with links in both directions in the second cycle |
 | `replay-instructions.test.mjs` | Both guard texts on the replay: the three rules, the formats, the commands and the texts of the `model and code` line |
+| `replay-instructions-refresh-visible-evidence.test.mjs` | The procedure after a replay in `SKILL.md` names the command that writes the build's report |
+| `replay-instructions-blocked-recovery.test.mjs` | Neither guard text tells the reader to change the model for every `blocked` recording |
 | `evidence-labels.test.mjs` | The title and label of each "Evidence by class" section, the bounded-models section |
 | `pin-wrong-answers.test.mjs` | `Wrong answer:` and `no twin:` lines in `parsePlan` and `pinLines`, `twin_problems` and the exit code of `contract-check.mjs`, old plans |
 | `pin-twin-bare-pin-boundary.test.mjs` | A pin written on its own line needs its own declaration |
