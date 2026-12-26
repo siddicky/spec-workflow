@@ -214,7 +214,7 @@ test("the real models have a Next that can be compared", () => {
   const guards = path.resolve(PLUGIN_ROOT, "../../.claude/specs/monotonic-gate-convergence.guards");
   for (const [id, actions] of [
     ["KI-2", ["NewFinding", "ReReport", "Link", "WaveGate", "NextCycle"]],
-    ["KI-14", ["Iterate", "Record"]],
+    ["KI-14", ["Iterate", "TakeOver", "Record"]],
     ["KI-20", ["Iterate", "AssignAttest", "FirstMiss", "Record"]],
   ]) {
     const model = readModel(path.join(guards, id));
