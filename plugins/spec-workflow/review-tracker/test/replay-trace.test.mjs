@@ -1,0 +1,222 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createReplayGuard } from "./helpers/replay-guard.mjs";
+import { setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
+
+const env = setupTestEnv("rt-replay-trace-");
+after(env.cleanup);
+
+const { judge, modelShape, readModel, ruleVariables } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/replay-trace.mjs"));
+
+const guard = createReplayGuard(path.join(env.root, "repo"));
+const accepted = { accepted: true };
+const rejectedAt = (line) => ({ accepted: false, line });
+
+const line = (action, inputs, state, refused) => ({ action, inputs, state, ...(refused ? { refused } : {}) });
+const account = (left, refills) => ({ left, refills, Level: left <= 1 ? "low" : "ok" });
+const start = line("Init", {}, account(4, 0));
+const spend = (amount, left) => line("Spend", { amount }, account(left, 0));
+const refusedSpend = (amount, left) => line("Spend", { amount }, account(left, 0), true);
+
+function changed(run, at, change) {
+  const copy = structuredClone(run);
+  change(copy[at - 1]);
+  return copy;
+}
+
+function verdictsOf(dir, runs, view) {
+  const result = judge(dir, runs, view);
+  assert.equal(result.reason, undefined);
+  return result.runs;
+}
+
+let models = 0;
+function modelWith(files) {
+  const dir = path.join(env.root, `model-${++models}`);
+  fs.mkdirSync(dir);
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+  return dir;
+}
+
+const rules = (body) => `---- MODULE Rules ----\nEXTENDS Integers, Sequences\n${body}\n====\n`;
+const SPEC = "Spec == Init /\\ [][Next]_x\nRule == x >= 0\n";
+const CFG = "SPECIFICATION Spec\nINVARIANT Rule\n";
+const STEP = "VARIABLES x\nInit == x = 0\nStep(n) == x' = x + n\n";
+const problemsOf = (body, cfg = CFG) => {
+  const model = readModel(modelWith({ "Rules.tla": rules(body) }));
+  return [...model.problems, ...modelShape(model, cfg).problems].join("; ");
+};
+
+test("P-14.2 a run of the real code is accepted, and each change of it is rejected at its line", () => {
+  const run = guard.drive(7)[6];
+  assert.deepEqual(run.map((l) => [l.action, l.inputs.amount, l.state.left, Boolean(l.refused)]), [
+    ["Init", undefined, 4, false],
+    ["Refill", undefined, 4, true],
+    ["Spend", 1, 3, false],
+    ["Spend", 2, 1, false],
+    ["Spend", 2, 1, true],
+    ["Spend", 2, 1, true],
+  ]);
+  const otherInput = changed(run, 3, (l) => { l.inputs.amount = 2; });
+  const otherAction = changed(run, 4, (l) => { l.action = "Refill"; l.inputs = {}; });
+  const otherValue = changed(run, 4, (l) => { l.state.refills = 1; });
+  const missingLine = run.toSpliced(2, 1);
+  const otherStart = changed(run, 1, (l) => { l.state.left = 3; });
+  assert.deepEqual(
+    verdictsOf(guard.modelDir, [run, otherInput, otherAction, otherValue, missingLine, otherStart], guard.view),
+    [accepted, rejectedAt(3), rejectedAt(4), rejectedAt(4), rejectedAt(3), rejectedAt(1)],
+  );
+});
+
+test("P-14.1 a refused line is accepted only when the model cannot take the action with those inputs", () => {
+  const impossible = [start, spend(2, 2), refusedSpend(3, 2), spend(2, 0)];
+  const possible = [start, spend(2, 2), refusedSpend(2, 2)];
+  const otherValues = [start, spend(2, 2), refusedSpend(3, 1)];
+  assert.deepEqual(
+    verdictsOf(guard.modelDir, [impossible, possible, otherValues], guard.view),
+    [accepted, rejectedAt(3), rejectedAt(3)],
+  );
+});
+
+test("P-14.3 there is no verdict when a free choice outside the view leaves more than one state", () => {
+  const dir = modelWith({
+    "Rules.tla": rules(`VARIABLES x, mood
+Init == x = 0 /\\ mood = "calm"
+Step(n) == x' = x + n /\\ UNCHANGED mood
+Turn(n) == x' = x + n /\\ mood' \\in {"calm", "angry"}
+Same == \\E twice \\in 1..2 : x' = x + 1 /\\ UNCHANGED mood
+Next == (\\E n \\in 1..3 : Step(n) \\/ Turn(n)) \\/ Same
+Spec == Init /\\ [][Next]_<<x, mood>>
+Rule == x >= 0`),
+    "Normal.cfg": CFG,
+  });
+  const at = (x, mood) => ({ x, mood });
+  const settled = [line("Init", {}, at(0, "calm")), line("Step", { n: 2 }, at(2, "calm")), line("Same", {}, at(3, "calm"))];
+  const free = [...settled.slice(0, 2), line("Turn", { n: 1 }, at(3, "angry"))];
+  assert.deepEqual(verdictsOf(dir, [settled], ["x"]), [accepted]);
+  const result = judge(dir, [settled, free], ["x"]);
+  assert.equal(result.runs, undefined);
+  assert.match(result.reason, /^no verdict: run 2, line 3\b/);
+  assert.deepEqual(verdictsOf(dir, [settled, free], ["x", "mood"]), [accepted, accepted]);
+});
+
+test("P-14.4 a definition in the view is compared like a variable, and any other name is a problem", () => {
+  const run = [start, spend(1, 3), spend(2, 1), spend(1, 0)];
+  const wrong = changed(run, 3, (l) => { l.state.Level = "ok"; });
+  assert.deepEqual(verdictsOf(guard.modelDir, [run, wrong], guard.view), [accepted, rejectedAt(3)]);
+  for (const name of ["Missing", "Spend", "Limit", "Refill", "Done", "Next"]) {
+    assert.match(judge(guard.modelDir, [run], ["left", name]).reason, new RegExp(`\\b${name}\\b`));
+  }
+});
+
+test("every kind of value a line can hold reaches the checker unchanged", () => {
+  const dir = modelWith({
+    "Rules.tla": rules(`VARIABLES x
+Box == [text |-> "a\\"b\\\\c (* d", n |-> -3, list |-> <<1, 2>>, none |-> <<>>, on |-> TRUE, tags |-> {"p", "q"}]
+Init == x = Box
+Put(v) == x' = [x EXCEPT !.text = v]
+Next == \\E v \\in {"\\\\*", "z"} : Put(v)
+Spec == Init /\\ [][Next]_x
+Rule == x.on`),
+    "Normal.cfg": CFG,
+  });
+  const box = { text: 'a"b\\c (* d', n: -3, list: [1, 2], none: [], on: true, tags: { $set: ["q", "p"] } };
+  const run = [line("Init", {}, { x: box }), line("Put", { v: "\\*" }, { x: { ...box, text: "\\*" } })];
+  const wrong = changed(run, 2, (l) => { l.state.x.n = 3; });
+  assert.deepEqual(verdictsOf(dir, [run, wrong], ["x"]), [accepted, rejectedAt(2)]);
+});
+
+test("a line that is not one the model can be asked about cannot be read", () => {
+  const good = [start, spend(1, 3)];
+  const unreadable = [
+    ["a fraction", (l) => { l.state.left = 1.5; }],
+    ["a number the checker cannot hold", (l) => { l.state.left = 2 ** 31; }],
+    ["null", (l) => { l.state.left = null; }],
+    ["a string outside ASCII", (l) => { l.state.Level = "bas\u00e9"; }],
+    ["an empty object", (l) => { l.state.left = {}; }],
+    ["a name of the view left out", (l) => { delete l.state.Level; }],
+    ["an input that is no parameter", (l) => { l.inputs.reason = "x"; }],
+    ["an input left out", (l) => { l.inputs = {}; }],
+    ["an unknown action", (l) => { l.action = "Steal"; }],
+    ["a refused that is no boolean", (l) => { l.refused = "yes"; }],
+  ];
+  for (const [what, change] of unreadable) {
+    assert.match(judge(guard.modelDir, [good, changed(good, 2, change)], guard.view).reason, /^a line cannot be read: run 2, line 2\b/, what);
+  }
+  assert.match(judge(guard.modelDir, [good.slice(1)], guard.view).reason, /^a line cannot be read: run 1, line 1\b/);
+});
+
+test("a model that this reader cannot follow is a problem that names the place", () => {
+  assert.equal(problemsOf(`${STEP}Next == \\E n \\in 1..2 : Step(n)\n${SPEC}`), "");
+  assert.match(problemsOf(`${STEP}Next == Step(1)\n${SPEC}M == INSTANCE Other\n`), /INSTANCE/);
+  assert.match(problemsOf(`${STEP}Next == Step(1)\n${SPEC}Rule == TRUE\n`), /Rule is defined twice/);
+  assert.match(problemsOf(`${STEP}a ++ b == a + b\nNext == Step(1)\n${SPEC}`), /Rules\.tla:6 has a definition whose head cannot be read/);
+  assert.match(problemsOf(`${STEP}Next == Step(1) \\/ x' = 5\n${SPEC}`), /Next itself changes x/);
+  assert.match(problemsOf(`${STEP}Next == Step(1) \\/ UNCHANGED x\n${SPEC}`), /Next itself says UNCHANGED/);
+  assert.match(problemsOf(`${STEP}Next == Step(1) \\/ (~ENABLED Step(1) /\\ Step(2))\n${SPEC}`), /Next itself uses ENABLED/);
+  assert.match(problemsOf(`${STEP}Tick == x' = x\nNext == Step(1) /\\ Tick\n${SPEC}`), /Next joins Step and Tick/);
+  assert.match(problemsOf(`${STEP}Any == Step(1) \\/ Step(2)\nNext == Any\n${SPEC}`), /reaches Step only through Any/);
+  assert.match(problemsOf(`${STEP}  Hidden == x' = 7\nNext == Step(1) \\/ Hidden\n${SPEC}`), /Hidden/);
+  assert.match(problemsOf(`${STEP}Next == Step(1)\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\nRule == x >= 0\n`), /Spec is not Init/);
+  assert.match(problemsOf(`${STEP}Next == Step(1)\n${SPEC}`, `${CFG}CONSTANTS\n  Rule <- Init\n`), /Rule <- Init/);
+  assert.match(problemsOf(`${STEP}Next == Step(1)\n${SPEC}`, `${CFG}CONSTRAINT Rule\n`), /CONSTRAINT/);
+});
+
+test("INIT and NEXT are read as SPECIFICATION is, and comments nest in the configuration", () => {
+  const dir = modelWith({
+    "Rules.tla": rules(`CONSTANTS Most
+${STEP}Steps == 1..Most \\* Step(9) == "not read"
+Next == \\E n \\in Steps :
+          \\/ Step(n)
+${SPEC}`),
+    "Normal.cfg": "INIT Init\nNEXT Next\n(* outer (* inner *) SPECIFICATION Other\nCONSTANTS Most <- Steps *)\nCONSTANTS\n  Most = 2 \\* Most = 5\nINVARIANT Rule\n",
+  });
+  const runOf = (n) => [line("Init", {}, { x: 0 }), line("Step", { n }, { x: n })];
+  assert.deepEqual(verdictsOf(dir, [runOf(2), runOf(3)], ["x"]), [accepted, rejectedAt(2)]);
+});
+
+test("the variables of a rule are found through every definition, also an indented one", () => {
+  const model = readModel(modelWith({
+    "Rules.tla": rules(`VARIABLES direct, called, \\* unread
+          local,
+          indented, unread
+Total(n) == n + called
+Helper == TRUE
+  Deep == indented = 0
+Rule == LET
+sum == Total(1) + local
+IN direct = sum /\\ Deep
+Other == unread = "direct"`),
+  }));
+  assert.deepEqual(model.variables, ["direct", "called", "local", "indented", "unread"]);
+  assert.deepEqual(ruleVariables(model, CFG), ["direct", "called", "local", "indented"]);
+  assert.deepEqual(ruleVariables(model, "SPECIFICATION Spec\nINVARIANTS Other\n"), ["unread"]);
+});
+
+test("a check that the pinned checker did not complete gives no verdict", () => {
+  const run = [start, spend(1, 3)];
+  const otherType = changed(run, 2, (l) => { l.state.left = "three"; });
+  assert.match(judge(guard.modelDir, [run, otherType], guard.view).reason, /^no verdict: Error: /);
+  assert.equal(judge(guard.modelDir, [run], guard.view, { limitMs: 1 }).reason, "no verdict: the checker did not end within 0.001 s");
+});
+
+test("an unpinned jar and a Java before 11 are refused", () => {
+  const run = [start, spend(1, 3)];
+  const { TLA2TOOLS_JAR: jar, PATH: searchPath } = process.env;
+  const otherJar = path.join(env.root, "other.jar");
+  const bin = path.join(env.root, "old-java");
+  fs.writeFileSync(otherJar, "another jar\n");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "java"), "#!/bin/sh\necho 'java version \"1.8.0_401\"' >&2\n", { mode: 0o755 });
+  try {
+    process.env.TLA2TOOLS_JAR = otherJar;
+    assert.match(judge(guard.modelDir, [run], guard.view).reason, /^no pinned checker: .*other\.jar has sha256/);
+    process.env.TLA2TOOLS_JAR = jar;
+    process.env.PATH = `${bin}:${searchPath}`;
+    assert.match(judge(guard.modelDir, [run], guard.view).reason, /^no pinned checker: java is older than 11/);
+  } finally {
+    Object.assign(process.env, { TLA2TOOLS_JAR: jar, PATH: searchPath });
+  }
+});

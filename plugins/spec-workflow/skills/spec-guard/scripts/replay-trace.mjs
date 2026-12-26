@@ -1,0 +1,466 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { TLA2TOOLS_VERSION, fileSha256, readPinnedJarSha } from "./conformance/traces.mjs";
+
+const CHECK_LIMIT_MS = 300_000;
+const MIN_JAVA = 11;
+const MAX_TLC_INT = 2 ** 31 - 1;
+const OWN_PREFIX = "GR_";
+const TRACE_MODULE = `${OWN_PREFIX}Trace`;
+
+const WORD = /\w*[A-Za-z]\w*/g;
+const NAME = /(?<![\\.\w])\w*[A-Za-z]\w*/g;
+const HEAD = /(?<!\w)(\w*[A-Za-z]\w*)\s*(?:\(([^()]*(?:\([^()]*\)[^()]*)*)\)|\[[^[\]]*(?:\[[^[\]]*\][^[\]]*)*\])?\s*$/;
+const BEFORE_HEAD = /(?:^|-{4}|[\w)\]}"']|>>)\s*$/;
+const OPERATOR_WORD = /\\[a-z]+\s*$/;
+const MODULE_START = /-{4,}[ \t]*MODULE\s+(\w+)\s*-{4,}/;
+const MODULE_END = /^[ \t]*={4,}/m;
+const UNIT = "^(?:(?:LOCAL\\s+)?(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE)\\b|-{4,})";
+const STRUCTURE = new RegExp(`${UNIT}|\\bLET\\b|\\bIN\\b|(?<!=)==(?!=)`, "gm");
+const VARIABLE_LIST = /\bVARIABLES?\s+(\w+(?:\s*,\s*\w+)*)/g;
+
+const CONFIG_KEYWORD = new RegExp(`\\b(?:${[
+  "SPECIFICATION", "INIT", "NEXT", "INVARIANTS?", "PROPERTY", "PROPERTIES", "CONSTANTS?", "CONSTRAINTS?", "ACTION_CONSTRAINTS?",
+  "SYMMETRY", "VIEW", "TYPE", "TYPE_CONSTRAINT", "ALIAS", "POSTCONDITION", "CHECK_DEADLOCK", "TERMINAL",
+].join("|")})\\b`, "g");
+const CONFIG_ALLOWED = new Set(["SPECIFICATION", "INIT", "NEXT", "INVARIANT", "CONSTANT", "CHECK_DEADLOCK"]);
+
+const wordsOf = (code) => new Set(code.match(WORD) ?? []);
+const namesOf = (code) => new Set(code.match(NAME) ?? []);
+
+/**
+ * The source in two versions with every character in its old column: `text` without comments, `code` also without what is
+ * inside strings. Block comments nest, and a carriage return ends a line, as in TLC.
+ */
+function withoutComments(source) {
+  const input = source.replace(/\r\n?/g, "\n");
+  let text = "";
+  let code = "";
+  let depth = 0;
+  let i = 0;
+  const blank = (count) => {
+    const gap = input.slice(i, i + count).replace(/[^\n\t]/g, " ");
+    text += gap;
+    code += gap;
+    i += count;
+  };
+  while (i < input.length) {
+    const two = input.slice(i, i + 2);
+    if (two === "(*") {
+      depth += 1;
+      blank(2);
+    } else if (depth > 0) {
+      if (two === "*)") depth -= 1;
+      blank(two === "*)" ? 2 : 1);
+    } else if (two === "\\*") {
+      const end = input.indexOf("\n", i);
+      blank((end < 0 ? input.length : end) - i);
+    } else if (input[i] === '"') {
+      const literal = /^"(?:\\.|[^"\\\n])*"?/.exec(input.slice(i))[0];
+      const inside = literal.length > 1 && literal.endsWith('"') ? literal.length - 2 : literal.length - 1;
+      text += literal;
+      code += `"${" ".repeat(inside)}${literal.slice(1 + inside)}`;
+      i += literal.length;
+    } else {
+      text += input[i];
+      code += input[i];
+      i += 1;
+    }
+  }
+  return { text, code };
+}
+
+const paramsOf = (list) => (list ?? "").replace(/\([^()]*\)/g, "").split(",").map((p) => p.trim()).filter(Boolean);
+const lineOf = (code, index) => code.slice(0, index).split("\n").length;
+
+function readModule(file, source) {
+  const start = MODULE_START.exec(source.replace(/\r\n?/g, "\n"));
+  if (!start) return { problems: [`${file} has no module`], top: [], inner: [], variables: [], words: new Set() };
+  const whole = withoutComments(source.replace(/\r\n?/g, "\n").slice(start.index + start[0].length));
+  const end = MODULE_END.exec(whole.code)?.index ?? whole.code.length;
+  const code = whole.code.slice(0, end);
+  const text = whole.text.slice(0, end);
+  const firstLine = lineOf(source.replace(/\r\n?/g, "\n"), start.index + start[0].length);
+
+  const problems = [];
+  if (/\bINSTANCE\b/.test(code)) problems.push(`${file} uses INSTANCE`);
+  if (MODULE_START.test(code)) problems.push(`${file} has a module inside its module`);
+
+  const heads = [];
+  const cuts = [code.length];
+  let letDepth = 0;
+  let after = 0;
+  for (const token of code.matchAll(STRUCTURE)) {
+    if (token[0] === "LET") letDepth += 1;
+    else if (token[0] === "IN") letDepth = Math.max(0, letDepth - 1);
+    else if (token[0] !== "==") {
+      if (letDepth === 0) cuts.push(token.index);
+    } else {
+      const before = code.slice(after, token.index);
+      const head = HEAD.exec(before);
+      const lead = head ? before.slice(0, head.index) : "";
+      after = token.index + 2;
+      if (!head || !BEFORE_HEAD.test(lead) || OPERATOR_WORD.test(lead)) {
+        problems.push(`${file}:${firstLine + lineOf(code, token.index) - 1} has a definition whose head cannot be read`);
+        continue;
+      }
+      const nameAt = token.index - before.length + head.index;
+      const lineStart = code.lastIndexOf("\n", nameAt - 1) + 1;
+      const top = letDepth === 0 && /^(?:LOCAL\s+)?$/.test(code.slice(lineStart, nameAt));
+      if (top) cuts.push(lineStart);
+      heads.push({ name: head[1], params: paramsOf(head[2]), top, from: top ? lineStart : nameAt, body: after });
+    }
+  }
+  cuts.sort((a, b) => a - b);
+  const definitions = heads.map(({ name, params, top, from, body }) => {
+    const to = cuts.find((cut) => cut > from);
+    return { name, params, top, code: code.slice(from, to), text: text.slice(from, to), bodyAt: body - from };
+  });
+  return {
+    problems,
+    top: definitions.filter((d) => d.top),
+    inner: definitions.filter((d) => !d.top),
+    variables: [...code.matchAll(VARIABLE_LIST)].flatMap((m) => m[1].split(",").map((v) => v.trim())),
+    words: new Set([start[1], ...wordsOf(code)]),
+  };
+}
+
+/**
+ * Reads the `.tla` files of a model folder. `defs` holds the definitions that start a line, `inner` those inside or indented
+ * under another one (a list per name), and `problems` what this reader cannot follow.
+ */
+export function readModel(dir) {
+  const model = { defs: new Map(), inner: new Map(), variables: [], words: new Set(), problems: [] };
+  for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".tla")).sort()) {
+    const module = readModule(file, fs.readFileSync(path.join(dir, file), "utf8"));
+    model.problems.push(...module.problems);
+    model.variables.push(...module.variables);
+    for (const word of module.words) model.words.add(word);
+    for (const def of module.top) {
+      if (model.defs.has(def.name)) model.problems.push(`${def.name} is defined twice`);
+      model.defs.set(def.name, def);
+    }
+    for (const def of module.inner) model.inner.set(def.name, [...(model.inner.get(def.name) ?? []), def]);
+  }
+  for (const word of model.words) if (word.startsWith(OWN_PREFIX)) model.problems.push(`${word} starts with ${OWN_PREFIX}, which the trace check uses`);
+  return model;
+}
+
+const definitionsOf = (model, name) => [model.defs.get(name), ...(model.inner.get(name) ?? [])].filter(Boolean);
+
+function reachedFrom(model, name) {
+  const seen = new Set();
+  const todo = [name];
+  while (todo.length) {
+    const next = todo.pop();
+    if (seen.has(next)) continue;
+    seen.add(next);
+    for (const def of definitionsOf(model, next)) todo.push(...wordsOf(def.code));
+  }
+  return seen;
+}
+
+const isPrimed = (model, name) => definitionsOf(model, name).some((def) => def.code.includes("'"));
+const saysUnchanged = (model, name) => definitionsOf(model, name).some((def) => /\bUNCHANGED\b/.test(def.code));
+
+function readConfig(cfg) {
+  const { text, code } = withoutComments(cfg);
+  const marks = [...code.matchAll(CONFIG_KEYWORD)];
+  const problems = [];
+  if (code.slice(0, marks[0]?.index).trim()) problems.push("the configuration starts with something that is no directive");
+  const directives = marks.map((mark, n) => {
+    const from = mark.index + mark[0].length;
+    const to = marks[n + 1]?.index;
+    return { keyword: mark[0].replace(/^(INVARIANT|CONSTANT)S$/, "$1"), code: code.slice(from, to), text: text.slice(from, to) };
+  });
+  for (const { keyword, code: value } of directives) {
+    if (!CONFIG_ALLOWED.has(keyword)) problems.push(`the configuration uses ${keyword}`);
+    if (keyword === "CONSTANT" && value.includes("<-")) problems.push(`the configuration replaces a definition: ${value.split("\n").find((l) => l.includes("<-")).trim()}`);
+  }
+  const namesIn = (keyword) => directives.filter((d) => d.keyword === keyword).flatMap((d) => [...wordsOf(d.code)]);
+  return { problems, namesIn, constants: directives.filter((d) => d.keyword === "CONSTANT").map((d) => d.text) };
+}
+
+function initAndNext(model, config) {
+  const [specs, inits, nexts] = ["SPECIFICATION", "INIT", "NEXT"].map(config.namesIn);
+  if (specs.length === 0 && inits.length === 1 && nexts.length === 1) return { init: inits[0], next: nexts[0] };
+  if (specs.length !== 1 || inits.length || nexts.length) return { problem: "the configuration names neither one SPECIFICATION nor one INIT and one NEXT" };
+  const def = model.defs.get(specs[0]);
+  const form = /^\s*(?:\/\\\s*)?(\w+)\s*\/\\\s*\[\]\s*\[\s*(\w+)\s*\]_(?:\w+|<<[^<>]*>>)\s*$/.exec(def?.code.slice(def.bodyAt) ?? "");
+  return form ? { init: form[1], next: form[2] } : { problem: `${specs[0]} is not Init /\\ [][Next]_vars` };
+}
+
+/**
+ * The names of the initial predicate and the next-state relation, the actions that `Next` names, and the definitions named
+ * there that change nothing (`idle`). `problems` says why a trace check cannot be made from this model.
+ */
+export function modelShape(model, cfg) {
+  const config = readConfig(cfg);
+  const shape = { init: null, next: null, actions: [], idle: [], problems: [...config.problems] };
+  const { init, next, problem } = initAndNext(model, config);
+  if (problem) return { ...shape, problems: [...shape.problems, problem] };
+  Object.assign(shape, { init, next });
+  for (const name of [init, next]) if (!model.defs.has(name)) shape.problems.push(`${name} is not a definition this reader found`);
+  if (!model.defs.has(next)) return shape;
+
+  const def = model.defs.get(next);
+  const body = def.code.slice(def.bodyAt);
+  for (const [, name] of body.matchAll(/([\w)\]]+)\s*'/g)) shape.problems.push(`${next} itself changes ${name}, in a step with no name`);
+  if (/\bUNCHANGED\b/.test(body)) shape.problems.push(`${next} itself says UNCHANGED, in a step with no name`);
+  if (/\bENABLED\b/.test(body)) shape.problems.push(`${next} itself uses ENABLED`);
+  const bound = boundNames(body);
+  for (const name of namesOf(body)) {
+    if (bound.has(name)) continue;
+    const reached = [...reachedFrom(model, name)];
+    const action = reached.find((other) => isPrimed(model, other));
+    if (!action && !reached.some((other) => saysUnchanged(model, other))) continue;
+    if (!model.defs.has(name)) shape.problems.push(`${next} names ${name}, whose definition does not start a line`);
+    else if (!action) shape.idle.push(name);
+    else if (isPrimed(model, name)) shape.actions.push(name);
+    else shape.problems.push(`${next} reaches ${action} only through ${name}`);
+  }
+  shape.problems.push(...joinedSteps(shape, body));
+  return shape;
+}
+
+function boundNames(body) {
+  const binders = [...body.matchAll(/\\[EA]\b([^:]*):/g)].map((m) => m[1]);
+  return new Set(binders.flatMap((binder) => [...binder.matchAll(/((?:\w+\s*,\s*)*\w+)\s*\\in\b/g)].flatMap((m) => m[1].split(",").map((name) => name.trim()))));
+}
+
+function joinedSteps({ next, actions, idle }, body) {
+  const steps = [...body.matchAll(NAME)].filter(([name]) => actions.includes(name) || idle.includes(name));
+  return steps.slice(1).flatMap((step, n) => {
+    const between = body.slice(steps[n].index + steps[n][0].length, step.index);
+    return /\\\/|\\lor\b|\bELSE\b|\[\]/.test(between) ? [] : [`${next} joins ${steps[n][0]} and ${step[0]} in one step`];
+  });
+}
+
+/** The variables that the invariants of the configuration read, directly or through any definition. */
+export function ruleVariables(model, cfg) {
+  const rules = readConfig(cfg).namesIn("INVARIANT");
+  if (rules.some((rule) => definitionsOf(model, rule).length === 0)) return [...model.variables];
+  const read = new Set(rules.flatMap((rule) => [...reachedFrom(model, rule)]));
+  return model.variables.filter((variable) => read.has(variable));
+}
+
+function viewProblems(model, view) {
+  if (!Array.isArray(view) || view.length === 0) return ["the view names nothing"];
+  return view.flatMap((name, n) => {
+    if (view.indexOf(name) !== n) return [`the view names ${name} twice`];
+    if (model.variables.includes(name)) return [];
+    const def = model.defs.get(name);
+    if (!def) return [`the view names ${name}, which is neither a variable nor a definition of the model`];
+    if (def.params.length) return [`the view names ${name}, a definition with parameters`];
+    const primed = [...reachedFrom(model, name)].some((other) => isPrimed(model, other) || saysUnchanged(model, other));
+    return primed ? [`the view names ${name}, a definition that reads the next state`] : [];
+  });
+}
+
+class UnreadableLine extends Error {}
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function toTla(value) {
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  if (Number.isInteger(value) && Math.abs(value) <= MAX_TLC_INT) return value < 0 ? `(${value})` : String(value);
+  if (typeof value === "string" && /^[ -~]*$/.test(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) return `<<${value.map(toTla).join(", ")}>>`;
+  if (isObject(value)) {
+    const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] === "$set" && Array.isArray(value.$set)) return `{${value.$set.map(toTla).join(", ")}}`;
+    if (keys.length && keys.every((key) => /^[A-Za-z]\w*$/.test(key))) return `[${keys.map((key) => `${key} |-> ${toTla(value[key])}`).join(", ")}]`;
+  }
+  throw new UnreadableLine(`${JSON.stringify(value) ?? String(value)} is not a value the model can have`);
+}
+
+function lineToTla(line, first, model, shape, view) {
+  if (!isObject(line) || !isObject(line.state)) throw new UnreadableLine("it has no state");
+  const { action, inputs = {}, state, refused = false } = line;
+  if (first !== (action === "Init")) throw new UnreadableLine(first ? "the first line of a run is not Init" : "Init comes after the first line");
+  if (!first && !shape.actions.includes(action) && !shape.idle.includes(action)) throw new UnreadableLine(`${JSON.stringify(action)} is not an action of the model`);
+  if (typeof refused !== "boolean" || (first && refused)) throw new UnreadableLine("its refused is not one a line can have");
+  if (!isObject(inputs)) throw new UnreadableLine("its inputs are not an object");
+  const params = first ? [] : model.defs.get(action).params;
+  const unknown = Object.keys(inputs).find((name) => !params.includes(name));
+  if (unknown !== undefined) throw new UnreadableLine(`${unknown} is not a parameter of ${action}`);
+  const valueOf = (from, name, what) => {
+    if (!Object.hasOwn(from, name)) throw new UnreadableLine(`it has no value for the ${what} ${name}`);
+    return toTla(from[name]);
+  };
+  const values = view.map((name) => `${name} |-> ${valueOf(state, name, "observed")}`);
+  return `[a |-> "${action}", in |-> <<${params.map((name) => valueOf(inputs, name, "input")).join(", ")}>>, `
+    + `no |-> ${refused ? "TRUE" : "FALSE"}, s |-> [${values.join(", ")}]]`;
+}
+
+function runsToTla(runs, model, shape, view) {
+  return runs.map((run, r) => {
+    if (!Array.isArray(run) || run.length === 0) throw new UnreadableLine(`run ${r + 1} has no lines`);
+    return run.map((line, l) => {
+      try {
+        return lineToTla(line, l === 0, model, shape, view);
+      } catch (err) {
+        if (err instanceof UnreadableLine) throw new UnreadableLine(`run ${r + 1}, line ${l + 1}: ${err.message}`);
+        throw err;
+      }
+    });
+  });
+}
+
+function* namesOfLength(length) {
+  const letters = "ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba";
+  for (const letter of letters) {
+    if (length === 1) yield letter;
+    else for (let n = 0; n < Math.min(36 ** (length - 1), 1000); n++) yield letter + n.toString(36).padStart(length - 1, "0");
+  }
+}
+
+/** Names as long as the ones they stand for: TLA+ reads the lists in a copied `Next` by column. */
+function twinNames(model, names) {
+  const taken = new Set(model.words);
+  const twins = new Map();
+  for (const name of names) {
+    const twin = namesOfLength(name.length).find((candidate) => !taken.has(candidate));
+    if (!twin) return { problem: `there is no free name as long as ${name}` };
+    taken.add(twin);
+    twins.set(name, twin);
+  }
+  return { twins };
+}
+
+/**
+ * Only a copied action moves `GR_i`, so a step that `Next` takes without one leaves `GR_i` unset, which TLC reports as an
+ * error. TLC evaluates an invariant once per distinct state, so `GR_Seen` prints one line for each state that fits the log.
+ */
+function traceModule({ model, shape, view, logs, twins }) {
+  const variables = `<<${model.variables.join(", ")}>>`;
+  const next = model.defs.get(shape.next);
+  const twinNext = twins.get(shape.next);
+  const copyOfNext = next.text.slice(0, next.bodyAt).replace(shape.next, twinNext)
+    + spliceNames(next.code.slice(next.bodyAt), next.text.slice(next.bodyAt), twins);
+  const copyOfAction = (name) => {
+    const params = model.defs.get(name).params.map((param) => OWN_PREFIX + param);
+    const call = params.length ? `(${params.join(", ")})` : "";
+    return `${twins.get(name)}${call} == GR_e.a = "${name}" /\\ GR_e.in = <<${params.join(", ")}>> /\\ GR_i' = GR_i + 1 /\\ ${name}${call}`;
+  };
+  return `---- MODULE ${TRACE_MODULE} ----
+EXTENDS Rules, Integers, TLC
+VARIABLES GR_tr, GR_i
+${logs.map((lines, n) => `GR_L${n + 1} == <<${lines.join(",\n  ")}>>`).join("\n")}
+GR_Logs == <<${logs.map((_, n) => `GR_L${n + 1}`).join(", ")}>>
+GR_Log == GR_Logs[GR_tr]
+GR_e == GR_Log[GR_i + 1]
+GR_View == [${view.map((name) => `${name} |-> ${name}`).join(", ")}]
+${[...shape.actions, ...shape.idle].map(copyOfAction).join("\n")}
+${copyOfNext}
+
+GR_Init == GR_tr \\in DOMAIN GR_Logs /\\ GR_i = 0 /\\ ${shape.init}
+GR_Stay == GR_View = GR_e.s /\\ GR_i' = GR_i + 1 /\\ UNCHANGED ${variables}
+GR_Next == /\\ GR_i + 1 \\in DOMAIN GR_Log
+           /\\ GR_tr' = GR_tr
+           /\\ IF GR_i = 0 THEN GR_Stay
+              ELSE IF GR_e.no THEN ~ENABLED ${twinNext} /\\ GR_Stay
+              ELSE ${twinNext} /\\ GR_View' = GR_e.s
+GR_Spec == GR_Init /\\ [][GR_Next]_<<GR_tr, GR_i, ${model.variables.join(", ")}>>
+GR_Seen == PrintT(<<"GR", GR_tr, GR_i>>)
+====
+`;
+}
+
+function spliceNames(code, text, twins) {
+  let out = "";
+  let at = 0;
+  for (const { 0: name, index } of code.matchAll(NAME)) {
+    if (!twins.has(name)) continue;
+    out += text.slice(at, index) + twins.get(name);
+    at = index + name.length;
+  }
+  return out + text.slice(at);
+}
+
+/** The pinned checker as `{jar, sha256, java}`, or `{reason}` when the jar is not the pinned one or there is no Java 11. */
+export function pinnedChecker() {
+  const cacheHome = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  const jar = path.resolve(process.env.TLA2TOOLS_JAR || path.join(cacheHome, "tlc", `tla2tools-${TLA2TOOLS_VERSION}.jar`));
+  if (!fs.statSync(jar, { throwIfNoEntry: false })?.isFile()) return { reason: `no jar at ${jar}` };
+  const pin = readPinnedJarSha();
+  const sha256 = fileSha256(jar);
+  if (sha256 !== pin) return { reason: `jar ${jar} has sha256 ${sha256}, not the tlc-check.sh pin ${pin}` };
+  const run = spawnSync("java", ["-version"], { encoding: "utf8" });
+  const version = /^.*version "(?:1\.)?(\d+).*$/m.exec(`${run.stdout ?? ""}${run.stderr ?? ""}`);
+  if (run.status !== 0 || !version) return { reason: "no java that runs" };
+  if (Number(version[1]) < MIN_JAVA) return { reason: `java is older than ${MIN_JAVA}: ${version[0].trim()}` };
+  return { jar, sha256, java: version[0].trim() };
+}
+
+function runChecker({ checker, dir, module, config, limitMs }) {
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-")));
+  try {
+    for (const name of fs.readdirSync(dir).filter((file) => file.endsWith(".tla"))) fs.copyFileSync(path.join(dir, name), path.join(work, name));
+    fs.writeFileSync(path.join(work, `${TRACE_MODULE}.tla`), module);
+    fs.writeFileSync(path.join(work, `${TRACE_MODULE}.cfg`), config);
+    const run = spawnSync("java", [`-Djava.io.tmpdir=${work}`, "-cp", checker.jar, "tlc2.TLC", "-metadir", path.join(work, "states"),
+      "-workers", "1", "-deadlock", "-config", `${TRACE_MODULE}.cfg`, TRACE_MODULE],
+    { cwd: work, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: limitMs, killSignal: "SIGKILL" });
+    const log = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+    if (run.error?.code === "ETIMEDOUT") return { reason: `the checker did not end within ${limitMs / 1000} s` };
+    if (run.error) return { reason: `the checker did not run: ${run.error.message}` };
+    const complete = run.status === 0 && /No error has been found/.test(log) && /, 0 states left on queue\./.test(log);
+    if (complete) return { log };
+    const lines = log.split("\n").map((line) => line.trim());
+    return { reason: lines.find((line) => /^Error:/.test(line)) ?? `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+function verdicts(log, runs) {
+  const fitting = runs.map((run) => new Array(run.length + 1).fill(0));
+  for (const [, run, line] of log.matchAll(/^<<"GR", (\d+), (\d+)>>$/gm)) fitting[run - 1][line] += 1;
+  const unstarted = fitting.findIndex((states) => states[0] === 0);
+  if (unstarted >= 0) return { reason: `no verdict: run ${unstarted + 1} was not started by the checker` };
+  for (const [r, states] of fitting.entries()) {
+    const line = states.findIndex((count, l) => l > 0 && count > 1);
+    if (line > 0) return { reason: `no verdict: run ${r + 1}, line ${line}: the model has ${states[line]} states that fit the log` };
+  }
+  return {
+    runs: fitting.map((states) => {
+      const refusedAt = states.indexOf(0);
+      return refusedAt < 0 ? { accepted: true } : { accepted: false, line: refusedAt };
+    }),
+  };
+}
+
+/**
+ * Asks the pinned TLC whether the model in `dir` can take every line of every run. A run is its list of lines
+ * `{action, inputs, state, refused}`, the first one `Init`; `view` names the variables and definitions compared with `state`.
+ * Returns `{runs, checker}` with `{accepted: true}` or `{accepted: false, line}` (counted from 1) per run, or `{reason}` when
+ * nothing was decided.
+ */
+export function judge(dir, runs, view, { limitMs = CHECK_LIMIT_MS } = {}) {
+  const cfg = fs.readFileSync(path.join(dir, "Normal.cfg"), "utf8");
+  const model = readModel(dir);
+  const shape = modelShape(model, cfg);
+  const problems = [...model.problems, ...shape.problems];
+  if (problems.length) return { reason: `the model cannot be compared: ${problems.join("; ")}` };
+  const wrongNames = viewProblems(model, view);
+  if (wrongNames.length) return { reason: wrongNames.join("; ") };
+  if (runs.length === 0) return { reason: "there are no runs to judge" };
+  let logs;
+  try {
+    logs = runsToTla(runs, model, shape, view);
+  } catch (err) {
+    if (err instanceof UnreadableLine) return { reason: `a line cannot be read: ${err.message}` };
+    throw err;
+  }
+  const { twins, problem } = twinNames(model, [shape.next, ...shape.actions, ...shape.idle]);
+  if (problem) return { reason: `the model cannot be compared: ${problem}` };
+  const checker = pinnedChecker();
+  if (checker.reason) return { reason: `no pinned checker: ${checker.reason}` };
+  const config = [`SPECIFICATION GR_Spec`, "INVARIANT GR_Seen", ...readConfig(cfg).constants.map((text) => `CONSTANTS${text}`)].join("\n");
+  const check = runChecker({ checker, dir, module: traceModule({ model, shape, view, logs, twins }), config: `${config}\n`, limitMs });
+  if (check.reason) return { reason: `no verdict: ${check.reason}`, checker };
+  return { ...verdicts(check.log, runs), checker };
+}
