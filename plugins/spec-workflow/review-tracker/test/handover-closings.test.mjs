@@ -326,3 +326,53 @@ test("P-3.3 in a workspace build the gate leaves a task open whose test nobody h
   assertKeptOpen(run, unjudged, "F-001", recorded);
   assert.deepEqual((await routeWave(run, [unjudged])).picked, [unjudged]);
 });
+
+test("P-3.3 a task the gate closes with a confirmed test leaves the run unverified until a merge has run the test", async () => {
+  const { run, tasks } = await buildWithFindings({ count: 2 });
+  const [withTest, withoutTest] = tasks;
+  await attachTest(run, withTest, "kept", { cites: "AC-1" });
+  await iterate(run, withTest);
+  await attest(run, withTest, "FIXED");
+  await iterate(run, withoutTest);
+  await attest(run, withoutTest, "NOT-FIXED");
+  await reset(run, withoutTest);
+  await iterate(run, "T-2");
+  await reset(run, "T-2");
+  answerInContainer(PASSES);
+  await D.merge(run);
+  await reviewGate(run, async ({ gate_run_id, cycle }) => {
+    await D.call("adjudicate", { run_id: gate_run_id, finding_id: "F-001", disposition: "ADOPTED", force: true, note: "landed", cycle_fixed: cycle });
+    const { evidence_id } = await proveInContainer(run, { run_id: gate_run_id }, "F-001", showsDefect("F-001"));
+    await D.call("attest", { run_id: gate_run_id, lane: "claude-blind", attestations: [{ finding_id: "F-001", stance: "NOT-FIXED", evidence: `still wrong: ${evidence_id}` }] });
+  });
+  assert.equal(taskOf(run, withTest).status, "returned");
+
+  await routeWave(run, ["T-2"]);
+  await finish(run, "T-2");
+  answerInContainer(PASSES);
+  await D.merge(run);
+  assert.deepEqual(stateOf(run).waves.at(-1).merge_assigned.repro_rows, []);
+  const recorded = await reviewGate(run, async ({ gate_run_id, cycle }) => {
+    for (const finding_id of FINDINGS.slice(0, 2)) {
+      await D.call("adjudicate", { run_id: gate_run_id, finding_id, disposition: "ADOPTED", force: true, note: "T-2 landed the fix", cycle_fixed: cycle });
+      await D.call("accept_fix", { run_id: gate_run_id, finding_id, operator_decision: "the fix is there" });
+    }
+  });
+  assert.deepEqual(recorded.auto_closed, tasks);
+  for (const task of tasks) assert.equal(taskOf(run, task).status, "done");
+
+  const status = () => D.call("impl_status", { run_id: run.run_id });
+  const [unrun, ...others] = (await status()).unverified;
+  assert.deepEqual(others, []);
+  assert.ok(unrun?.startsWith(`${withTest} `) && unrun.includes("R-1"), unrun);
+  await assert.rejects(D.call("close_impl_run", { run_id: run.run_id, outcome: "complete" }), new RegExp(`${withTest} was resolved after the wave \\d+ merge was assigned`));
+
+  assert.equal((await routeWave(run, [])).merge_only, true);
+  answerInContainer(PASSES);
+  await D.merge(run);
+  assert.deepEqual(stateOf(run).waves.at(-1).merge_assigned.repro_rows.map(({ task, id }) => `${task}/${id}`), [`${withTest}/R-1`]);
+  await reviewGate(run, async () => {});
+  assert.deepEqual((await status()).unverified, []);
+  const closed = await D.call("close_impl_run", { run_id: run.run_id, outcome: "complete" });
+  assert.equal(closed.outcome, "complete", JSON.stringify(closed));
+});
