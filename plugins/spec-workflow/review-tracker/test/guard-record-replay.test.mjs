@@ -1,4 +1,4 @@
-import { test, after } from "node:test";
+import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -68,8 +68,37 @@ function run(args, extraEnv = {}) {
       await sleep(10);
     }
   };
-  return { ended, reaches };
+  return { ended, reaches, kill: () => child.kill("SIGKILL") };
 }
+
+const fullDisk = path.join(env.root, "full-disk.mjs");
+fs.writeFileSync(fullDisk, `import fs from "node:fs";
+const { renameSync } = fs;
+fs.renameSync = (from, to) => {
+  if (/\\/results\\/[^/]+\\.json$/.test(String(to))) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  return renameSync(from, to);
+};
+`);
+
+/** Moves a result once the recorder has made its attempt and read the replays, when it reads the known-issues file for the last time. */
+const lateMove = path.join(env.root, "late-move.mjs");
+fs.writeFileSync(lateMove, `import fs from "node:fs";
+const { mkdirSync, readFileSync, renameSync } = fs;
+let hasAttempt = false;
+let hasMoved = false;
+fs.mkdirSync = (dir, ...rest) => {
+  if (/\\.guards\\.evidence\\/KI-1\\/[^/]+$/.test(String(dir))) hasAttempt = true;
+  return mkdirSync(dir, ...rest);
+};
+fs.readFileSync = (file, ...rest) => {
+  if (hasAttempt && !hasMoved && String(file).endsWith(".known-issues.md")) {
+    hasMoved = true;
+    renameSync(process.env.MOVE_FROM, process.env.MOVE_TO);
+  }
+  return readFileSync(file, ...rest);
+};
+`);
+const preload = (file) => ["--import", pathToFileURL(file).href];
 
 function snapshot(dir) {
   const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
@@ -91,6 +120,7 @@ function makeGuard() {
     driver: path.join(conformanceDir, "driver.mjs"),
     model: path.join(modelDir, "Budget.tla"),
     spend: path.join(repo.dir, "src/spend.mjs"),
+    take: path.join(repo.dir, "src/take.mjs"),
   };
   const entryDir = path.join(specsDir, "demo.guards.evidence", "KI-1");
   const namesIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
@@ -113,15 +143,19 @@ function makeGuard() {
     return { ...child, ended };
   };
 
+  const startReplay = (nodeArgs = [], extraEnv = {}) => run([...nodeArgs, REPLAY, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()], extraEnv);
+
   return {
     ...guard,
     files,
     edit,
     startRecording,
+    startReplay,
+    claims: () => namesIn(files.results).filter((name) => !name.endsWith(".json")),
     record: () => startRecording().ended,
     async replay() {
       const earlier = namesIn(files.results);
-      const { exit, stdout, stderr } = await run([REPLAY, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()]).ended;
+      const { exit, stdout, stderr } = await startReplay().ended;
       const [name] = namesIn(files.results).filter((one) => !earlier.includes(one));
       assert.ok(name, stderr);
       const file = path.join(files.results, name);
@@ -432,4 +466,145 @@ test("P-6.5 a disagreement written, or a folder made unreadable, while the check
   assert.equal(blocked.result.reason, (await guard.record()).result.reason);
   assert.match(blocked.result.reason, new RegExp(disagreed.id));
   assert.deepEqual(modelLines(guard.section()), [`${LINE}${disagreement(disagreed)}`]);
+});
+
+const TAKE = "export const take = (amount) => amount;\n";
+const TAKE_WRONG = "export const take = (amount) => (amount === 3 ? 2 : amount);\n";
+
+/** A guard with an agreement whose digests still match after the code went wrong in a file that Coverage.json does not name. */
+async function guardWithOutdatedAgreement(driverPrefix = "") {
+  const guard = makeGuard();
+  const { files, repo, modelDir } = guard;
+  const commitTake = (text, message) => {
+    fs.writeFileSync(files.take, text);
+    repo.git("add", "src");
+    repo.git("commit", "-qm", message, "--", "src");
+  };
+  guard.edit(files.spend, "account.left -= amount;", "account.left -= take(amount);");
+  fs.appendFileSync(files.spend, 'import { take } from "./take.mjs";\n');
+  commitTake(TAKE, "Take the amount in a file of its own");
+  const coverageFile = path.join(modelDir, "Coverage.json");
+  const coverage = JSON.parse(read(coverageFile));
+  coverage.repos.repo.synced = repo.head();
+  fs.writeFileSync(coverageFile, JSON.stringify(coverage));
+  fs.writeFileSync(files.driver, `${driverPrefix}${read(files.driver)}`);
+
+  const agreed = await guard.replay();
+  assert.equal(agreed.exit, 0, agreed.stderr);
+  assertPassed(await guard.record());
+  commitTake(TAKE_WRONG, "Take 2 for 3");
+  return { guard, repairCode: () => commitTake(TAKE, "Take the amount again") };
+}
+
+async function assertBlockedUntilRepaired(guard, repairCode) {
+  const claimed = guard.repo.head();
+  assert.equal(guard.claims().length, 1);
+  const blocked = await guard.record();
+  assertBlockedUnchecked(blocked, new RegExp(`^model not compared with the code: .*${claimed.slice(0, 12)}`));
+  assert.deepEqual(blocked.result.model_and_code, { state: "not compared", text: blocked.result.reason });
+  assert.deepEqual(modelLines(guard.section()), [`${LINE}${blocked.result.reason}`]);
+  assert.match(guard.status(), /^guard blocked /);
+
+  repairCode();
+  assertBlockedUnchecked(await guard.record(), /^model not compared with the code: /);
+  const agreed = await guard.replay();
+  assert.equal(agreed.exit, 0, agreed.stderr);
+  assertPassed(await guard.record());
+  assert.match(guard.status(), /^guarded /);
+}
+
+describe("replays that end without a stored result, and what an entry shows of its replays", { concurrency: 2 }, () => {
+  test("F-021 a disagreement that cannot be stored blocks the recording until a later replay agrees", async () => {
+    const { guard, repairCode } = await guardWithOutdatedAgreement();
+    const results = () => fs.readdirSync(guard.files.results).filter((name) => name.endsWith(".json"));
+    const before = results();
+    const unsaved = await guard.startReplay(preload(fullDisk)).ended;
+    assert.equal(unsaved.exit, 1, unsaved.stderr);
+    assert.match(unsaved.stderr, /the result could not be written: ENOSPC/);
+    assert.deepEqual(results(), before);
+    assert.match(guard.status(), /^guard blocked /);
+    await assertBlockedUntilRepaired(guard, repairCode);
+  });
+
+  test("F-021 a replay that is killed while its driver runs blocks the recording until a later replay agrees", async () => {
+    const hold = path.join(env.root, "hold-driver");
+    const holding = `import fs from "node:fs";
+  if (fs.existsSync(${JSON.stringify(hold)})) {
+    fs.writeFileSync(${JSON.stringify(path.join(hold, "started"))}, "");
+    while (fs.existsSync(${JSON.stringify(hold)})) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  `;
+    const { guard, repairCode } = await guardWithOutdatedAgreement(holding);
+    fs.mkdirSync(hold);
+    const leftBehind = path.join(env.root, "left-behind");
+    fs.mkdirSync(leftBehind);
+    const replay = guard.startReplay([], { TMPDIR: leftBehind });
+    try {
+      await replay.reaches(path.join(hold, "started"));
+      replay.kill();
+      await replay.ended;
+    } finally {
+      fs.rmSync(hold, { recursive: true });
+    }
+    await assertBlockedUntilRepaired(guard, repairCode);
+  });
+
+  test("an attempt that does not pass records what the replays say at its end, and keeps its outcome and its reason", async () => {
+    const { guard, disagreed } = await guardWithResultAside();
+    const aside = path.join(env.root, `${path.basename(guard.repo.dir)}-result.json`);
+    const recordMoving = (from, to) => guard.startRecording({ MOVE_FROM: from, MOVE_TO: to }, preload(lateMove)).ended;
+    const said = { state: "disagrees", text: disagreement(disagreed) };
+
+    guard.edit(guard.files.model, "CheckFunds => amount <= left", "CheckFunds => amount <= left + 1");
+    const failed = await recordMoving(aside, disagreed.file);
+    assert.deepEqual([failed.exit, failed.result.outcome], [1, "failed"], failed.stderr);
+    assert.doesNotMatch(failed.result.reason, /disagrees/);
+    assert.deepEqual(failed.result.model_and_code, said);
+    guard.edit(guard.files.model, "CheckFunds => amount <= left + 1", "CheckFunds => amount <= left");
+
+    const keeping = await recordMoving(disagreed.file, aside);
+    assertBlockedUnchecked(keeping, new RegExp(disagreed.id));
+    assert.deepEqual(keeping.result.model_and_code, said);
+
+    const brokenConfig = path.join(guard.modelDir, "Broken.cfg");
+    const broken = read(brokenConfig);
+    fs.rmSync(brokenConfig);
+    const blocked = await recordMoving(aside, disagreed.file);
+    assertBlockedUnchecked(blocked, /^Broken\.cfg not found/);
+    assert.deepEqual(blocked.result.model_and_code, said);
+    fs.writeFileSync(brokenConfig, broken);
+
+    fs.renameSync(disagreed.file, aside);
+    guard.edit(guard.files.spend, "return true;", "return Boolean(true);");
+    guard.commitCode("Change the covered code");
+    const stale = await recordMoving(aside, disagreed.file);
+    assert.deepEqual([stale.exit, stale.result.outcome], [4, "stale"], stale.stderr);
+    assert.match(stale.result.reason, /^covered code changed: /);
+    assert.deepEqual(stale.result.model_and_code, said);
+  });
+
+  test("a section that a replay took back shows what the latest attempt was made from, and its evidence", async () => {
+    const guard = makeGuard();
+    const passed = await guard.record();
+    assertPassed(passed);
+    const partsOf = (section) => {
+      const part = (name) => new RegExp(`^- ${name}:.*\\n(?:  - .*\\n)*`, "m").exec(section)[0];
+      return ["Property", "Rule", "Bounds", "Coverage", "Binding", "Evidence"].map(part);
+    };
+    const recorded = partsOf(guard.section());
+
+    guard.makeModelDisagree();
+    const disagreed = await guard.replay();
+    assertDisagrees(disagreed);
+    const section = guard.section();
+    assert.deepEqual(partsOf(section), recorded);
+    const [, evidence] = /^- Evidence: (.*)$/m.exec(section);
+    assert.equal(path.basename(evidence), passed.attempt);
+    assert.ok(fs.statSync(path.join(guard.specsDir, evidence)).isDirectory());
+    assert.match(section, /^- Current result: blocked$/m);
+    assert.match(section, new RegExp(`^- Reason: .*${disagreed.id}`, "m"));
+    assert.match(section, new RegExp(`^  - ${passed.attempt} pass stale$`, "m"));
+    assert.deepEqual(modelLines(section), [`${LINE}${disagreement(disagreed)}`]);
+    assert.deepEqual(fs.readdirSync(path.dirname(path.join(guard.specsDir, evidence))), [passed.attempt], "no attempt is recorded");
+  });
 });

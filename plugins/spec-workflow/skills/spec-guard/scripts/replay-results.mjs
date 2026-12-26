@@ -10,7 +10,7 @@ import { modelDirDigest } from "./conformance/traces.mjs";
 import { readCoverage } from "./guard-maintain.mjs";
 import { driverFilesOf } from "./replay-verdict.mjs";
 
-const RESULT_NAME = /^((\d{8}T\d{6}Z)-(\d{3,}))\.json(\.tmp)?$/;
+const REPLAY_NAME = /^((\d{8}T\d{6}Z)-(\d{3,}))(\.json|\.json\.tmp|-[0-9a-f]{12}\.claim)$/;
 const FULL_COMMIT = /^[0-9a-f]{40}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const VERDICTS = ["agrees", "disagrees", "not established"];
@@ -98,14 +98,26 @@ function compareIds(a, b) {
   return a.count < b.count ? -1 : Number(a.count > b.count);
 }
 
-/** The ids that the names of files in a results folder take, the earliest first. */
-const idsIn = (names) => names.map((name) => RESULT_NAME.exec(name)).filter(Boolean)
-  .map(([, id, time, count, unfinished]) => ({ id, time, count: BigInt(count), isFinished: unfinished === undefined })).sort(compareIds);
+/**
+ * What the names of files in a results folder stand for, the earliest first. A claim bears the id of the last result before it, or
+ * one with the count 000, which no result has.
+ */
+const idsIn = (names) => names.map((name) => REPLAY_NAME.exec(name)).filter(Boolean)
+  .map(([name, id, time, count, ending]) => ({ name, id, time, count: BigInt(count), isFinished: ending === ".json", isClaim: ending.endsWith(".claim") }))
+  .sort(compareIds);
 
-function idAfter(last) {
+const idOf = ({ time, count }) => `${time}-${String(count).padStart(3, "0")}`;
+
+/** The last id that is there, or one of now with the count 0 when the clock is past it. */
+function latestId(names) {
+  const last = idsIn(names).at(-1);
   const time = `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`;
-  const next = last === undefined || last.time < time ? { time, count: 1n } : { time: last.time, count: last.count + 1n };
-  return `${next.time}-${String(next.count).padStart(3, "0")}`;
+  return last === undefined || last.time < time ? { time, count: 0n } : last;
+}
+
+function idAfter(names) {
+  const { time, count } = latestId(names);
+  return idOf({ time, count: count + 1n });
 }
 
 /** Makes the new file from which the result `id` is renamed, or returns null when another replay has that id. */
@@ -132,7 +144,7 @@ export function addResult(folder, result) {
   let id;
   let temporary = null;
   while (temporary === null) {
-    id = idAfter(idsIn(fs.readdirSync(results)).at(-1));
+    id = idAfter(fs.readdirSync(results));
     temporary = claimId(results, id);
   }
   try {
@@ -144,6 +156,41 @@ export function addResult(folder, result) {
   }
   return id;
 }
+
+/** Renames the file of a claim so that it comes after every result that is there when it appears, and returns its new path. */
+function moveBehindResults(file, key) {
+  const results = path.dirname(file);
+  let place = file;
+  let latest;
+  do {
+    latest = latestId(fs.readdirSync(results));
+    const next = path.join(results, `${idOf(latest)}-${key}.claim`);
+    fs.renameSync(place, next);
+    place = next;
+  } while (compareIds(idsIn(fs.readdirSync(results)).at(-1), latest) > 0);
+  return place;
+}
+
+/**
+ * Says in the guard's results folder that a replay of `claim.commit` is under way, and returns the path of the claim. It counts in
+ * `modelAndCode` until the file is removed or a later replay agrees, so remove it only when the result is stored or no code was run.
+ */
+export function claimReplay(folder, claim) {
+  const results = path.join(folder, "results");
+  const key = crypto.randomBytes(6).toString("hex");
+  const temporary = path.join(results, `${key}.claim.tmp`);
+  fs.mkdirSync(results, { recursive: true });
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(claim, null, 2)}\n`, { flag: "wx" });
+    return moveBehindResults(temporary, key);
+  } catch (err) {
+    for (const name of fs.readdirSync(results)) if (name.includes(key)) fs.rmSync(path.join(results, name), { force: true });
+    throw err;
+  }
+}
+
+/** Puts a claim behind the results that were stored since it was made, so that none of them ends it. Returns its new path. */
+export const renewClaim = (file) => moveBehindResults(file, path.basename(file, ".claim").split("-").at(-1));
 
 /** The names in the results folder, none when there is no such folder. Throws when a folder on the way is there and cannot be listed. */
 function listResults(folder) {
@@ -162,6 +209,27 @@ function readResult(folder, id) {
   const result = readOr(null, () => JSON.parse(fs.readFileSync(path.join(folder, "results", `${id}.json`), "utf8")));
   const isReadable = isObject(result) && VERDICTS.includes(result.verdict) && (result.verdict !== "agrees" || isAgreement(result));
   return isReadable ? { ...result, id } : { id, verdict: "disagrees", isUnreadable: true };
+}
+
+/** A claim without a commit when it cannot be read, or null when it is gone. */
+function readClaim(folder, { name, ...id }) {
+  const file = path.join(folder, "results", name);
+  try {
+    const { commit, date } = JSON.parse(fs.readFileSync(file, "utf8"));
+    return { ...id, name, commit: isCommit(commit) ? commit : null, date };
+  } catch (err) {
+    const isGone = err.code === "ENOENT" && fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
+    return isGone ? null : { ...id, name, commit: null };
+  }
+}
+
+/** A claim that is gone since the folder was listed may have left a result that is not in the list, so the folder is listed again. */
+function readReplays(folder) {
+  for (;;) {
+    const ids = idsIn(listResults(folder));
+    const claims = ids.filter(({ isClaim }) => isClaim).map((one) => readClaim(folder, one));
+    if (!claims.includes(null)) return { claims, results: ids.filter(({ isFinished }) => isFinished).map((one) => ({ ...readResult(folder, one.id), ...one })) };
+  }
 }
 
 /** Whether git can tell that `commit` is not in the history of `later`: both are there and no history is cut off. */
@@ -184,6 +252,13 @@ function disagrees({ id, commit, facts, isUnreadable }) {
   const { run, line } = facts?.first_rejected ?? {};
   const place = isUnreadable ? ", which cannot be read" : run === undefined ? "" : `, run ${run}, line ${line}`;
   return answer("disagrees", `disagrees with the code (replay ${id}${place})`, { id, commit, runs: facts?.runs });
+}
+
+function notFinished({ name, commit, date }) {
+  const reason = commit === null
+    ? `the claim results/${name} of a replay cannot be read; run the replay again, then delete this file`
+    : `the replay of commit ${commit.slice(0, 12)} that started at ${date} has not finished or its result could not be saved; wait until it ends, or run the replay again until it agrees`;
+  return { ...notCompared(reason, { commit }), openClaim: name };
 }
 
 /** The digest that `modelDigest` gives for a folder of plain files. */
@@ -218,21 +293,26 @@ function readRecorderGuard({ specsDir, slug, id, digests }) {
  * A result that cannot be read, or a results folder that cannot be listed, counts as a disagreement. One ends only with a later
  * agreement that has every digest, on the same commit or on one that is not in its history. While that cannot be told, as for a
  * result that cannot be read, it goes on.
+ *
+ * After an open disagreement and before everything else counts the claim of a replay that has not finished or could not save its
+ * result. It ends as a disagreement does. While it is open the state is `not compared`, and `openClaim`, which is there in no other
+ * case, is the name of its file.
  */
 export function modelAndCode({ specsDir, slug, id, digests }) {
   if (slug === RECORDER_GUARD.slug && id === RECORDER_GUARD.id) return readRecorderGuard({ specsDir, slug, id, digests });
   const folder = conformanceFolder(specsDir, slug, id);
-  let names;
+  let replays;
   try {
-    names = listResults(folder);
+    replays = readReplays(folder);
   } catch (err) {
     return answer("disagrees", `disagrees with the code (the results of its replays cannot be listed: ${err.code ?? err.message})`);
   }
-  const results = idsIn(names).filter(({ isFinished }) => isFinished).map((one) => readResult(folder, one.id));
-  const isOpen = (result, n) => result.verdict === "disagrees"
-    && !results.slice(n + 1).some((later) => later.verdict === "agrees" && endsDisagreement(later, result, specsDir));
-  const open = results.findLast(isOpen);
+  const { results, claims } = replays;
+  const isOpen = (one) => !results.some((later) => compareIds(later, one) > 0 && later.verdict === "agrees" && endsDisagreement(later, one, specsDir));
+  const open = results.findLast((result) => result.verdict === "disagrees" && isOpen(result));
   if (open) return disagrees(open);
+  const claim = claims.findLast(isOpen);
+  if (claim) return notFinished(claim);
 
   const latest = results.at(-1);
   if (latest === undefined) return notCompared(null);

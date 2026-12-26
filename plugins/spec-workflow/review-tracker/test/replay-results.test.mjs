@@ -12,7 +12,7 @@ const env = setupTestEnv("rt-replay-results-");
 after(env.cleanup);
 
 const SCRIPTS = path.join(PLUGIN_ROOT, "skills/spec-guard/scripts");
-const { addResult, digestsOf, modelAndCode } = await import(path.join(SCRIPTS, "replay-results.mjs"));
+const { addResult, claimReplay, digestsOf, modelAndCode, renewClaim } = await import(path.join(SCRIPTS, "replay-results.mjs"));
 const { walkModel } = await import(path.join(SCRIPTS, "guard-record.mjs"));
 const { modelDirDigest } = await import(path.join(SCRIPTS, "conformance/traces.mjs"));
 
@@ -181,6 +181,94 @@ test("results are ordered by their ids, and a new one comes after all of them", 
   assert.equal(stateNow().state, "agrees");
   assert.equal(addResult(conformanceDir, disagrees()), "29990101T000000Z-1002");
   assert.equal(stateNow().state, "disagrees");
+});
+
+const claimOf = (commit = commit1) => claimReplay(conformanceDir, { commit, repo: repo.dir, date: "2026-12-26T12:00:00.000Z" });
+
+function assertClaimed({ state, text, openClaim }, file, said) {
+  assert.equal(state, "not compared", text);
+  assert.match(text, /^model not compared with the code: [^\n]*$/);
+  assert.ok(text.includes(said), text);
+  assert.equal(openClaim, path.basename(file));
+}
+
+test("F-021 a claim counts before an older agreement and after an open disagreement, until it is removed", () => {
+  store(agrees());
+  const claim = claimOf(commit2);
+  assert.doesNotMatch(path.basename(claim), /\.json/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(claim, "utf8")), { commit: commit2, repo: repo.dir, date: "2026-12-26T12:00:00.000Z" });
+  assertClaimed(stateNow(), claim, commit2.slice(0, 12));
+  fs.rmSync(claim);
+  assert.equal(stateNow().state, "agrees");
+  assert.equal("openClaim" in stateNow(), false);
+
+  const [replay] = store(disagrees());
+  claimOf();
+  assert.deepEqual([stateNow().state, stateNow().id, "openClaim" in stateNow()], ["disagrees", replay, false]);
+});
+
+test("F-021 a claim ends with a later agreement by the rule that ends a disagreement", () => {
+  const endings = [
+    [commit2, agrees({ commit: commit2 }), true],
+    [commit1, agrees({ commit: commit2 }), true],
+    [commit2, agrees({ commit: commit1 }), false],
+    [commit2, agrees({ commit: commit2, digests: { ...digestsNow(), edit: null } }), false],
+    [commit2, notEstablished({ commit: commit2 }), false],
+  ];
+  for (const [claimed, later, ends] of endings) {
+    store(agrees());
+    const claim = claimOf(claimed);
+    addResult(conformanceDir, later);
+    if (ends) assert.equal(stateNow().state, "agrees");
+    else assertClaimed(stateNow(), claim, claimed.slice(0, 12));
+  }
+});
+
+test("F-021 an agreement stored while the claimed replay ran does not end a claim that was renewed after it", () => {
+  store();
+  const claim = claimOf();
+  addResult(conformanceDir, agrees());
+  assert.equal(stateNow().state, "agrees");
+  const renewed = renewClaim(claim);
+  assertClaimed(stateNow(), renewed, commit1.slice(0, 12));
+  assert.equal(fs.existsSync(claim), false);
+  addResult(conformanceDir, agrees());
+  assert.equal(stateNow().state, "agrees");
+});
+
+test("F-021 a claim takes no id away from a result, also when the clock is behind", () => {
+  store();
+  fs.mkdirSync(resultsDir, { recursive: true });
+  fs.writeFileSync(path.join(resultsDir, "29990101T000000Z-007.json"), JSON.stringify(agrees()));
+  claimOf();
+  claimOf();
+  assert.equal(addResult(conformanceDir, agrees()), "29990101T000000Z-008");
+  assert.equal(stateNow().state, "agrees");
+});
+
+test("F-021 a claim that cannot be read stays open and is named", () => {
+  store(agrees());
+  const claim = claimOf();
+  for (const damaged of ["", "null", JSON.stringify({ commit: "HEAD" })]) {
+    fs.writeFileSync(claim, damaged);
+    addResult(conformanceDir, agrees());
+    assertClaimed(stateNow(), claim, path.basename(claim));
+  }
+});
+
+test("F-021 a disagreement that takes the place of its claim while the folder is read is seen", (t) => {
+  store(agrees());
+  const claim = claimOf();
+  const { readFileSync } = fs;
+  t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (file === claim && fs.existsSync(claim)) {
+      addResult(conformanceDir, disagrees());
+      fs.rmSync(claim);
+    }
+    return readFileSync(file, ...rest);
+  });
+  assert.equal(stateNow().state, "disagrees");
+  assert.equal(fs.existsSync(claim), false);
 });
 
 test("the recorder's own guard is read from its conformance.json", () => {
