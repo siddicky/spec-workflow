@@ -470,6 +470,10 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
   - F-046: no pin had two checks for one change (P-2.1, P-2.2).
   - F-047, F-048: a killed comparison (P-8.4), two test files for Verification.
   - F-043 to F-046 lie outside the changed text: the three cycles before had missed them.
+- **Review of those fixes (2026-12-26):** run `r-df581b00-7b18-42f8-bbe2-69d27ae1215d`, one more cycle at the user's request, the same two lanes, limited to the changed text by the prompts. claude-blind: SHIP; codex: FIX-FIRST with two missing cases in pins. Both lanes found the fixes above sound. Gate **HELD** at close on `054461ccb0122e836f97b2a4671fcc9412d96e34793e7a5f3ea6e0e54bed177f`, only because the last two fixes have had no blind review.
+  - F-049 (P-9.3: actions are removed under every configuration) and F-050 (P-2.1, P-2.2: a time limit before a catch, and a doubled second run that passes): attested FIXED by claude-blind.
+  - F-051 to F-053, small: the first bullet of `Spend`; a checker killed on the copy without a step. Fixed, not attested.
+  - Named by the attester and left: P-9.3 names `Broken.cfg` and not each `Broken.<rule>.cfg`; no pin says that a change caught after a time limit is not counted as a time limit. Steps 3 and 8 say both.
 - **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls; the trial needs one.
 - **Weakest part:** step 12. The trial leaves two changes to one Codex answer for KI-20. If that answer is not `HARMLESS`, the build stops there and the operator decides.
 - **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
