@@ -462,6 +462,14 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
 - **Edited after the gate, not reviewed:**
   - P-4.1 now asks that a rerun names its survivor, and that a clean rerun passes (F-037, MINOR, was PARTIAL).
   - On 2026-12-26, after Spec B landed: the research table and the cited lines; the Context and the assumptions with the new trial; step 3 says that it makes its own copy of `Next`; step 12 follows the landed models and drivers (`notesHeld` also asks that every earlier finding was answered and nothing was unsettled; the bullet on a second `assign_lane_attest` is gone, because the landed model has that step); step 9 also edits `twin-compat.test.mjs` and `twin-report.test.mjs`, whose builds would fail under the new default, and both joined the Verification list. No pin and no other step changed.
+- **Review of those edits (2026-12-26):** run `r-825a0860-25dc-4caf-a43b-efdb2e4ecc4e`, carried from the run above, one cycle, the same two lanes. The tracker could not verify the continuation, so the prompts limited both lanes to the changed text. Gate **HELD** at close on `41ec41ad8444625fee675c7793afd5e692be0ee227bf5f4faa6135ce5d34e8fc`, for one reason: the fixes of this cycle have had no blind review, and the cap was one cycle. Seven new findings, all fixed; the five must-fixes are attested FIXED by codex, F-047 and F-048 (MINOR) are not attested.
+  - F-042: step 12 did not know the tracker's third refusal message (step 12, P-11.2). Both lanes found it.
+  - F-043: the self-check could not pass on KI-20 without its only first action (step 3, P-9.3).
+  - F-044: the small guard has no end under `Broken.cfg` without its rule (step 2, `helpers/mutation-guard.mjs`).
+  - F-045: three tests that compare whole lines were in no step (step 6, Verification).
+  - F-046: no pin had two checks for one change (P-2.1, P-2.2).
+  - F-047, F-048: a killed comparison (P-8.4), two test files for Verification.
+  - F-043 to F-046 lie outside the changed text: the three cycles before had missed them.
 - **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls; the trial needs one.
 - **Weakest part:** step 12. The trial leaves two changes to one Codex answer for KI-20. If that answer is not `HARMLESS`, the build stops there and the operator decides.
 - **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
