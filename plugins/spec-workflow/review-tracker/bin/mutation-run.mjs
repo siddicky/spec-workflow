@@ -68,7 +68,20 @@ function claimOf(row, claims, confirmed) {
   return claim && { reason: claim.reason };
 }
 
-async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, env, runDir, checkTimeoutSec, onStep }) {
+function linkReceipts(fromDirs, toDir) {
+  try {
+    for (const from of fromDirs.filter((dir) => fs.existsSync(dir))) {
+      for (const name of fs.readdirSync(from)) {
+        const link = path.join(toDir, name);
+        if (!fs.lstatSync(link, { throwIfNoEntry: false })) fs.symlinkSync(path.relative(toDir, path.join(from, name)), link);
+      }
+    }
+  } catch (e) {
+    process.stderr.write(`the receipts of the runs on changed code could not be linked in ${toDir}: ${e.message}\n`);
+  }
+}
+
+async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, newQaDir, checkTimeoutSec, onStep }) {
   const originals = new Map();
   const originalOf = (file) => {
     if (!originals.has(file)) originals.set(file, Buffer.from(blobAt(lane, headSha, file), "latin1"));
@@ -84,7 +97,7 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
   const whyNoPassOf = (check, run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
   const runCheck = async (check, { logs, kind, timeoutSec, change }) => {
-    fs.mkdirSync(logs, { recursive: true });
+    const env = { ...extraEnv, SPEC_RALPH_QA_DIR: newQaDir(logs, kind) };
     await tree.ready();
     onStep(change ? "apply" : "control");
     if (change) {
@@ -189,7 +202,9 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
 
 /**
  * Runs the lane's tests on small changes of the lines `<base>..<headSha>` added or changed, in `<worktree>-mutation`, and removes
- * that worktree again. It never throws: when nothing could be judged the result says why.
+ * that worktree again. It never throws: when nothing could be judged the result says why. Each run of a check gets an empty
+ * SPEC_RALPH_QA_DIR of its own beside its log; `mutation-runs/qa` is the one of setup, and links to the receipts of all runs once
+ * the last run ended (of receipts with the same name, to the first).
  * @param {object} o
  * @param {string} o.repo the main checkout, which holds the secret files
  * @param {string} o.worktree the lane's worktree (never written)
@@ -220,18 +235,29 @@ export async function runMutations({ repo, worktree, base, headSha, checks, clai
   if (conflict) return none("the lane resolves a merge conflict");
   const lane = path.resolve(worktree);
   const runDir = path.join(path.resolve(outDir), "mutation-runs");
-  const qaDir = path.join(runDir, "qa");
-  const env = { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir };
+  const setupQaDir = path.join(runDir, "qa");
+  const checkQaDirs = [];
+  const newQaDir = (logs, kind) => {
+    const dir = path.join(logs, `${kind}-qa`);
+    fs.mkdirSync(dir, { recursive: true });
+    checkQaDirs.push(dir);
+    return dir;
+  };
   try {
     const tests = checksToRun(checks);
     if (!tests.length) return none("no acceptance check is a test with a report that names its tests");
     const candidates = candidateChanges({ worktree: lane, base, head: headSha, checks, setup, testGlobs });
     if (!candidates.length) return none("no line that the step added or changed can be changed");
     fs.rmSync(runDir, { recursive: true, force: true });
-    fs.mkdirSync(qaDir, { recursive: true });
-    const treeOptions = { repo, worktree: lane, suffix: "mutation", holds: "changed code", headSha, setup, secretFiles, pathEnv, extraEnv: env, setupTimeoutSec, runDir, onStep };
-    return await withThrowawayWorktree(treeOptions, (tree) =>
-      judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, env, runDir, checkTimeoutSec, onStep }));
+    fs.mkdirSync(setupQaDir, { recursive: true });
+    const treeOptions = { repo, worktree: lane, suffix: "mutation", holds: "changed code", headSha, setup, secretFiles, pathEnv,
+      extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: setupQaDir }, setupTimeoutSec, runDir, onStep };
+    try {
+      return await withThrowawayWorktree(treeOptions, (tree) =>
+        judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, newQaDir, checkTimeoutSec, onStep }));
+    } finally {
+      linkReceipts(checkQaDirs, setupQaDir);
+    }
   } catch (e) {
     return none(e.message);
   }
