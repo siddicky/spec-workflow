@@ -115,181 +115,561 @@ function regexEnd(text, open) {
   return at;
 }
 
-/** Where the template text that starts after `open` stops: at its closing backtick, at a `${`, or at the end. */
-function templateTextStop(text, open) {
-  let at = open + 1;
+/** Where the template text that starts at `from` stops: at its closing backtick, at a `${`, or at the end. */
+function templateTextStop(text, from) {
+  let at = from;
   while (at < text.length && text[at] !== "`" && !text.startsWith("${", at)) at += text[at] === "\\" ? 2 : 1;
   return Math.min(at, text.length);
 }
 
-const WORDS_BEFORE_AN_EXPRESSION = new Set(["return", "typeof", "case", "default", "do", "else", "in", "new", "delete", "void", "throw", "instanceof", "yield", "await", "extends"]);
-const WHOLE_STATEMENTS = new Set(["break", "continue", "debugger"]);
-const WORDS_BEFORE_A_STATEMENT = new Set(["do", "else", "default"]);
-const STATEMENT_PREFIXES = new Set(["export", "async", "declare", "abstract"]);
-const STATEMENT_HEADS = new Set(["if", "while", "for", "with"]);
-const DECLARATIONS = new Set(["const", "let", "var"]);
-const SCRIPT_TOKEN = new RegExp(String.raw`\d(?:${WORD_UNIT.source})*(?:\.(?!\.)(?:${WORD_UNIT.source})*)?|(?:${WORD_UNIT.source})+|\+\+|--|=>|\?\?|\?\.(?!\d)|\.{3}|[^]`, "y");
+const TYPE_TOKEN = /\s+|\/\/.*|\/\*[^]*?\*\/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[^]|[^`\\])*`|=>|-?\d[\w.]*|[\w$\u0080-\uffff]+|\.{3}|[<>()[\]{},.@#]|[|&](?![|&=])|[:;?=+-](?![=+-])/y;
+const TYPE_OPENING = { ">": "<", ")": "(", "]": "[", "}": "{" };
+const TYPE_PREFIXES = new Set(["abstract", "asserts", "const", "import", "infer", "keyof", "new", "out", "readonly", "typeof", "unique"]);
+const TYPE_INFIXES = new Set(["as", "extends", "in", "is"]);
+const TYPE_PART_END = /(?:[\w$\u0080-\uffff)\]}"'`]|(?<!=)>)$/;
+const TYPE_PART_START = /^(?:[\w$\u0080-\uffff({"'`]|-\d)/;
 
 /**
- * Reads the tokens of JavaScript or TypeScript to decide whether a `/` divides (it follows a value) or opens a regular
- * expression, and which `}` ends the `${...}` of a template.
+ * Where the `>` stands that closes the list of types opened by the `<` at `open`, or -1 when no such list can stand there.
+ * Only the parameters of a declaration have defaults; `hasDefaults` tells whether this list may hold some.
+ */
+function typeListEnd(text, open, { hasDefaults }) {
+  const brackets = [];
+  let before = "";
+  let isConditional = false;
+  let at = open;
+  while (at < text.length) {
+    const token = matchFrom(TYPE_TOKEN, text, at)?.[0];
+    if (token === undefined) return -1;
+    if (isSpace(token[0]) || token.startsWith("//") || token.startsWith("/*")) {
+      at += token.length;
+      continue;
+    }
+    const around = brackets.at(-1);
+    const follows = TYPE_PART_END.test(before) && !TYPE_PREFIXES.has(before) && !TYPE_INFIXES.has(before);
+    if (follows && around !== "{" && TYPE_PART_START.test(token) && !TYPE_INFIXES.has(token) && !(before === ">" && token === "(")) return -1;
+    if (token === "extends") isConditional = true;
+    if ("<([{".includes(token)) brackets.push(token);
+    else if (Object.hasOwn(TYPE_OPENING, token)) {
+      if (brackets.pop() !== TYPE_OPENING[token]) return -1;
+      if (brackets.length === 0) return at;
+    } else if (token === "=" && !hasDefaults && brackets.length === 1) return -1;
+    else if (around === "<" && (";+-".includes(token) || ("?:".includes(token) && !isConditional))) return -1;
+    before = token;
+    at += token.length;
+  }
+  return -1;
+}
+
+/** What may stand at a place of a script. Only after a VALUE does a `/` divide and a `<` compare. */
+const STATEMENT = "statement";
+const MEMBER = "member";
+const NAMED = "named member";
+const OPERAND = "operand";
+const ARROW_BODY = "arrow body";
+const VALUE = "value";
+
+const SCRIPT_WORD = `(?:${WORD_UNIT.source})`;
+const SCRIPT_TOKEN = new RegExp(String.raw`\d${SCRIPT_WORD}*(?:\.(?!\.)${SCRIPT_WORD}*)?|#?${SCRIPT_WORD}+|@\s*${SCRIPT_WORD}+(?:\.${SCRIPT_WORD}+)*|\+\+|--|=>|[=!]==?|<<=?|<=|&&|\|\||\?\?|\?\.(?!\d)|\.{3}|[^]`, "y");
+const BEFORE_AN_OPERAND = new Set(["return", "throw", "case", "typeof", "void", "delete", "new", "in", "instanceof", "extends", "const", "let", "var", "function"]);
+const VARIABLE_KEYWORDS = new Set(["const", "let", "var"]);
+const BEFORE_A_STATEMENT = new Set(["do", "else", "try", "finally", "debugger"]);
+const HEADS = new Set(["if", "while", "for", "with", "switch", "catch"]);
+const JUMPS = new Set(["break", "continue"]);
+const ENDED_BY_A_LINE_BREAK = new Set(["return", "yield", ...JUMPS]);
+const TYPE_WORDS_BEFORE_A_TYPE = new Set(["is", "keyof", "readonly"]);
+const CONTINUES_A_MODULE_DECLARATION = new Set(["from", "as", "with", "assert"]);
+const STARTS_A_LINE_AFTER_A_TYPE = new Set(["/", "*", "<", "(", "[", "`", "+", "-", "~"]);
+const SCRIPT_OPENING = { ")": "(", "]": "[", "}": "{" };
+
+const SAME_LINE_SPACE = String.raw`[^\S\n\r\u2028\u2029]`;
+const SAME_LINE_NAME = String.raw`${SAME_LINE_SPACE}+(?!(?:in|instanceof|of|as|satisfies)\b)(?=${SCRIPT_WORD}|["'])`;
+const beforeName = (words) => new RegExp(`(?:${words})${SAME_LINE_NAME}`, "y");
+const DECLARATION_PREFIX = new RegExp(`(?:${beforeName("declare|abstract").source}|const(?=\\s+enum\\s))`, "y");
+const BODY_DECLARATION = beforeName("interface|enum|namespace|module");
+const GLOBAL_DECLARATION = /global(?=\s*\{)/y;
+const TYPE_ALIAS = new RegExp(String.raw`type\s+${SCRIPT_WORD}+\s*[=<]`, "y");
+const EXPORT_LIST = /export\s*(?:type\s*)?[*{]/y;
+const IMPORT_EXPRESSION = /import\s*[(.]/y;
+const ASYNC_FUNCTION = new RegExp(String.raw`async${SAME_LINE_SPACE}+function(?![\w$])`, "y");
+const ASYNC_ARROW = new RegExp(String.raw`async${SAME_LINE_SPACE}*(?:[(<]|${SCRIPT_WORD})`, "y");
+const AWAIT_AS_NAME = /await\s*(?:[=;,)\]}.?:*%&|^>]|$|(?:in|instanceof|of)\b)/y;
+const OPTIONAL_MARK = /\?\s*[:,)\]=]/y;
+const AFTER_TYPE_ARGUMENTS = new RegExp(String.raw`${SAME_LINE_SPACE}*(?:[\n\r\u2028\u2029(\x60,;:)\]}|&?.*/%^]|!=|(?<!>)=|(?:as|satisfies|in|instanceof)\b|$)`, "y");
+
+const JSX_OPEN = new RegExp(String.raw`<\s*(${SCRIPT_WORD}(?:${SCRIPT_WORD}|[.:-])*|(?=>))`, "y");
+const JSX_CLOSE = new RegExp(String.raw`</\s*((?:${SCRIPT_WORD}|[.:-])*)\s*>`, "y");
+const JSX_ATTRIBUTE_TEXT = new RegExp(String.raw`(?:${SCRIPT_WORD}|[\s.:=-]|//.*|/\*[^]*?\*/|"[^"]*"|'[^']*')+`, "y");
+const TYPE_PARAMETER = /\s+extends\s+[^\s=>/]/y;
+
+/**
+ * Reads JavaScript or TypeScript once from the start and keeps on a stack what is open, so that at every place it knows
+ * what may stand there. `spans` holds the parts that are no code.
  */
 class ScriptReader {
+  spans = [];
   #text;
-  #frames = [{ open: "", conditionals: 0 }];
-  #last = { text: ";", end: 0 };
-  #beforeLast = { text: ";", end: 0 };
+  #hasTypes;
+  #frames = [];
+  #base = 0;
+  #state = STATEMENT;
+  #last = { text: "", end: 0 };
+  #notJsx = new Set();
+  #awaitIsName = false;
 
-  constructor(text) {
+  constructor(text, { hasTypes }) {
     this.#text = text;
+    this.#hasTypes = hasTypes;
+    this.#open({ start: STATEMENT, scope: { isTop: true } });
+    let at = text.startsWith("#!") ? this.#hide(0, scriptLineEnd(text, 0), COMMENT) : 0;
+    while (at < text.length) at = this.#read(at);
   }
 
-  get endsTemplateCode() {
-    return this.#frames.at(-1).open === "${";
+  get #frame() {
+    return this.#frames.at(-1);
   }
 
-  /** Whether a `/` at `at` may open a regular expression. After a `}` and a line break that depends on types and is not told apart. */
-  mayOpenRegex(at) {
-    return !this.#last.isValue || (this.#last.text === "}" && this.#breaksBefore(at));
+  #is(pattern, at) {
+    return matchFrom(pattern, this.#text, at) !== null;
   }
 
-  readValue(start, end) {
-    this.#push({ text: this.#text.slice(start, end), end, isValue: true });
-  }
-
-  readTemplateText(start, stop, end) {
-    if (this.#text[start] === "}") this.#frames.pop();
-    if (!this.#text.startsWith("${", stop)) return this.readValue(start, end);
-    this.#frames.push({ open: "${", conditionals: 0 });
-    this.#push({ text: "${", end });
-  }
-
-  /** Reads the token at `start` and returns where it ends. */
-  readToken(start) {
-    const text = matchFrom(SCRIPT_TOKEN, this.#text, start)[0];
-    const end = start + text.length;
-    if (isSpace(text)) return end;
-    const token = { text, end };
-    const onNewLine = this.#breaksBefore(start);
-    if (isWordUnit(text[0])) this.#readWord(token, onNewLine);
-    else this.#readPunctuator(token, onNewLine);
-    this.#push(token);
+  #hide(start, end, part) {
+    this.spans.push([start, end, part]);
     return end;
   }
 
-  #push(token) {
-    this.#beforeLast = this.#last;
-    this.#last = token;
+  /** Allows no change on the rest of a line that cannot be told apart. */
+  #doubt(at) {
+    this.#hide(at, scriptLineEnd(this.#text, at), STRING);
   }
 
-  #breaksBefore(at) {
-    return SCRIPT_LINE_BREAK.test(this.#text.slice(this.#last.end, at));
+  /**
+   * Opens a part that starts in the state `start` and leaves the state `after` behind it. `scope` is the function around it.
+   * The `bodies` of a part are those its declarations announced and whose `{` has not come yet.
+   */
+  #open({ open = "", start = OPERAND, after = VALUE, scope = this.#frame.scope, isType = false, ...rest }) {
+    this.#frames.push({ open, start, after, scope, outerScope: scope, isType, inType: isType, conditionals: 0, bodies: [], ...rest });
+    this.#state = start;
   }
 
-  #readWord(token, onNewLine) {
+  #close(open) {
+    const depth = this.#frames.findLastIndex((frame) => frame.open === open);
+    if (depth < Math.max(this.#base, 1)) return false;
+    this.#state = this.#frames[depth].after;
+    this.#frames.length = depth;
+    return true;
+  }
+
+  /** Reads the code of a `{` that text surrounds. Returns just past its `}`, or -1 when it stays open. */
+  #embeddedEnd(from, isType = false) {
+    const base = this.#base;
+    const depth = this.#frames.length;
+    this.#base = depth;
+    this.#open({ open: "{", isType });
+    let at = from;
+    while (at < this.#text.length && this.#frames.length > depth) at = this.#read(at);
+    this.#base = base;
+    return this.#frames.length > depth ? -1 : at;
+  }
+
+  #startNext() {
+    const frame = this.#frame;
+    Object.assign(frame, {
+      scope: frame.outerScope, inType: frame.isType, conditionals: 0, bodies: [],
+      isModuleDeclaration: false, isVariableList: false, isBare: false, isAlias: false, isCase: false,
+      isAsserted: false, isReturnType: false, mayHaveReturnType: false, isAsync: false, isGenerator: false,
+    });
+    this.#state = frame.start;
+  }
+
+  get #isInType() {
+    return this.#frame.inType || this.#frame.isAsserted === true;
+  }
+
+  get #holdsStatements() {
+    return this.#frame.start === STATEMENT || this.#frame.start === MEMBER;
+  }
+
+  /** Whether a line break before the next token ended the statement or member, given that the token may start one. */
+  #endsAtLineBreak(onNewLine) {
+    if (!onNewLine || !this.#holdsStatements) return false;
+    return this.#state === VALUE || (this.#last.isKeyword && ENDED_BY_A_LINE_BREAK.has(this.#last.text));
+  }
+
+  /** What is no expression ends at a line break even before a token that would go on with one: a type, an import, `let a`. */
+  #endsDeclaration(text, onNewLine) {
+    const { inType, isModuleDeclaration, isBare } = this.#frame;
+    return this.#endsAtLineBreak(onNewLine) && (inType || isModuleDeclaration || isBare) && STARTS_A_LINE_AFTER_A_TYPE.has(text);
+  }
+
+  #read(at) {
+    const text = this.#text;
+    const char = text[at];
+    if (text.startsWith("//", at)) return this.#hide(at, scriptLineEnd(text, at), COMMENT);
+    if (text.startsWith("/*", at)) return this.#hide(at, pastOrEnd(text, "*/", at + 2), COMMENT);
+    if (isSpace(char)) return at + 1;
+
+    const onNewLine = SCRIPT_LINE_BREAK.test(text.slice(this.#last.end, at));
+    const isStart = this.#state === this.#frame.start && this.#holdsStatements && !this.#last.isPrefix;
+    if ((isStart && char !== ":" && char !== ",") || this.#endsDeclaration(char, onNewLine)) this.#startNext();
+
+    if (char === "'" || char === '"') {
+      return this.#readLiteral(at, this.#hide(at, stringEnd(text, at, { overLines: false }), STRING), onNewLine);
+    }
+    if (char === "`") return this.#readLiteral(at, this.#templateEnd(at), false);
+    if (char === "/") return this.#readSlash(at);
+    if (at === this.#frame.closeAt) {
+      this.#hide(at, at + 1, STRING);
+      this.#close("<");
+      return this.#remember(at, at + 1);
+    }
+    if (char === "<" && !this.#is(/<[<=]/y, at)) return this.#readAngle(at);
+
+    const token = matchFrom(SCRIPT_TOKEN, text, at)[0];
+    const end = at + token.length;
+    if (isWordUnit(char) || (char === "#" && token.length > 1)) this.#readWord(token, at, onNewLine);
+    else {
+      this.#readPunctuator(token, at, onNewLine);
+      this.#remember(at, end, { isPrefix: char === "@" });
+    }
+    return end;
+  }
+
+  #remember(start, end, notes) {
+    this.#last = { text: this.#text.slice(start, end), end, ...notes };
+    return end;
+  }
+
+  #readLiteral(start, end, onNewLine) {
+    if (this.#endsAtLineBreak(onNewLine)) this.#startNext();
+    this.#state = this.#nameOr(VALUE);
+    return this.#remember(start, end);
+  }
+
+  #nameOr(state) {
+    return this.#state === MEMBER || this.#state === NAMED ? NAMED : state;
+  }
+
+  #templateEnd(open) {
+    const text = this.#text;
+    let from = open;
+    let stop = templateTextStop(text, open + 1);
+    while (text[stop] === "$") {
+      this.#hide(from, stop + 2, STRING);
+      const end = this.#embeddedEnd(stop + 2, this.#frame.inType);
+      if (end < 0) return text.length;
+      from = end - 1;
+      stop = templateTextStop(text, end);
+    }
+    return this.#hide(from, Math.min(text.length, stop + 1), STRING);
+  }
+
+  #readSlash(at) {
+    if (this.#state !== VALUE) {
+      const end = this.#state === MEMBER || this.#state === NAMED ? -1 : regexEnd(this.#text, at);
+      if (end >= 0) return this.#readLiteral(at, this.#hide(at, end, STRING), false);
+      this.#doubt(at);
+    }
+    this.#state = OPERAND;
+    return this.#remember(at, at + 1);
+  }
+
+  #readAngle(at) {
+    const frame = this.#frame;
+    const isMember = this.#state === MEMBER || this.#state === NAMED;
+    const isAfterValue = this.#state === VALUE;
+    if (!isAfterValue && !isMember && !frame.inType) {
+      const end = this.#elementOrBack(at);
+      if (end >= 0) {
+        this.#state = VALUE;
+        return this.#remember(at, end);
+      }
+    }
+    const isAsyncArrow = this.#last.isKeyword && this.#last.text === "async";
+    const isDeclared = !isAfterValue || frame.inType || frame.bodies.length > 0 || isAsyncArrow;
+    const close = this.#hasTypes ? typeListEnd(this.#text, at, { hasDefaults: isDeclared }) : -1;
+    const isList = close >= 0 && (isDeclared || frame.isAsserted || this.#is(AFTER_TYPE_ARGUMENTS, close + 1));
+    if (isList) {
+      this.#hide(at, at + 1, STRING);
+      this.#open({ open: "<", after: this.#state === MEMBER ? NAMED : this.#state, isType: true, closeAt: close });
+    } else {
+      if (!isAfterValue) this.#doubt(at);
+      this.#state = OPERAND;
+    }
+    return this.#remember(at, at + 1);
+  }
+
+  /** Just past the JSX element at `at`, or -1 with everything as it was when none closes. */
+  #elementOrBack(at) {
+    if (this.#notJsx.has(at)) return -1;
+    const before = { spans: this.spans.length, frames: this.#frames.length, base: this.#base, state: this.#state, last: this.#last };
+    const end = this.#elementEnd(at);
+    if (end >= 0) return end;
+    this.#notJsx.add(at);
+    this.spans.length = before.spans;
+    this.#frames.length = before.frames;
+    this.#base = before.base;
+    this.#state = before.state;
+    this.#last = before.last;
+    return -1;
+  }
+
+  #elementEnd(open) {
+    const text = this.#text;
+    const tag = matchFrom(JSX_OPEN, text, open);
+    if (!tag) return -1;
+    const name = tag[1];
+    let at = open + tag[0].length;
+    if (this.#is(TYPE_PARAMETER, at)) return -1;
+    if (this.#hasTypes && text[at] === "<") at = typeListEnd(text, at, { hasDefaults: false }) + 1;
+    if (at === 0) return -1;
+
+    let from = open;
+    let inTag = true;
+    while (at < text.length) {
+      const char = text[at];
+      if (char === "{") {
+        this.#hide(from, at + 1, STRING);
+        at = this.#embeddedEnd(at + 1);
+        from = at - 1;
+      } else if (inTag && text.startsWith("/>", at)) return this.#hide(from, at + 2, STRING);
+      else if (inTag && char === ">") {
+        if (!text.includes("</", at)) return -1;
+        inTag = false;
+        at++;
+      } else if (!inTag && text.startsWith("</", at)) {
+        const close = matchFrom(JSX_CLOSE, text, at);
+        return close?.[1] === name ? this.#hide(from, at + close[0].length, STRING) : -1;
+      } else if (char === "<") {
+        this.#hide(from, at, STRING);
+        at = this.#elementEnd(at);
+        from = at;
+      } else if (inTag) {
+        const attributes = matchFrom(JSX_ATTRIBUTE_TEXT, text, at);
+        at = attributes ? at + attributes[0].length : -1;
+      } else at++;
+      if (at < 0) return -1;
+    }
+    return -1;
+  }
+
+  #readWord(word, at, onNewLine) {
     const last = this.#last;
-    const { text } = token;
-    token.isMember = last.text === "." || last.text === "?.";
-    token.startsStatement = this.#startsStatement(onNewLine);
-    if (token.isMember) {
-      token.isValue = true;
+    const end = at + word.length;
+    if (last.text === "." || last.text === "?.") {
+      this.#state = VALUE;
+      return this.#remember(at, end);
+    }
+    if (this.#goesOn(word, onNewLine)) return this.#remember(at, end);
+    if (this.#endsAtLineBreak(onNewLine) && !(last.isKeyword && last.text === "class")) this.#startNext();
+
+    const frame = this.#frame;
+    if (this.#state === MEMBER || this.#state === NAMED) {
+      if (word === "async") frame.isAsync = true;
+      this.#state = NAMED;
+      return this.#remember(at, end);
+    }
+    if (last.isKeyword && JUMPS.has(last.text) && !onNewLine) {
+      this.#state = frame.start;
+      return this.#remember(at, end);
+    }
+    if (last.isKeyword && last.text === "for" && word === "await") return this.#remember(at, end, { isKeyword: true, head: "for" });
+    if (this.#state === STATEMENT && this.#readDeclaration(word, at)) return undefined;
+    return this.#readExpressionWord(word, at);
+  }
+
+  /** Reads a word that goes on with the value before it. */
+  #goesOn(word, onNewLine) {
+    if (this.#state !== VALUE) return false;
+    const { isModuleDeclaration, inType, bodies, head } = this.#frame;
+    const isOperator = word === "in" || word === "instanceof" || word === "extends"
+      || (word === "implements" && bodies.length > 0)
+      || ((word === "as" || word === "satisfies") && !onNewLine)
+      || (word === "of" && head === "for")
+      || (inType && !onNewLine && TYPE_WORDS_BEFORE_A_TYPE.has(word));
+    if (!isOperator && !(isModuleDeclaration && CONTINUES_A_MODULE_DECLARATION.has(word))) return false;
+    this.#frame.isAsserted = word === "as" || word === "satisfies";
+    this.#state = OPERAND;
+    return true;
+  }
+
+  /** Reads a word that starts a declaration, or that stands before one. */
+  #readDeclaration(word, at) {
+    const frame = this.#frame;
+    const end = at + word.length;
+    if (word === "export" ? this.#is(EXPORT_LIST, at) : word === "import" && !this.#is(IMPORT_EXPRESSION, at)) {
+      frame.isModuleDeclaration = true;
+      this.#state = OPERAND;
+    } else if (word === "export" || (word === "default" && this.#last.text === "export") || this.#is(DECLARATION_PREFIX, at)) {
+      this.#remember(at, end, { isPrefix: true });
+      return true;
+    } else if (this.#is(TYPE_ALIAS, at)) {
+      frame.isAlias = true;
+      frame.inType = true;
+      this.#state = OPERAND;
+    } else if (this.#is(BODY_DECLARATION, at)) {
+      const start = word === "interface" || word === "enum" ? MEMBER : STATEMENT;
+      frame.bodies.push({ start, after: frame.start, isType: word === "interface" });
+      this.#state = OPERAND;
+    } else if (this.#is(GLOBAL_DECLARATION, at)) {
+      frame.bodies.push({ start: STATEMENT, after: frame.start });
+      this.#state = VALUE;
+    } else return false;
+    this.#remember(at, end);
+    return true;
+  }
+
+  #readExpressionWord(word, at) {
+    const frame = this.#frame;
+    const end = at + word.length;
+    const startsStatement = this.#state === STATEMENT;
+    const after = startsStatement ? frame.start : VALUE;
+    let isKeyword = true;
+    if (word === "async" && (this.#is(ASYNC_FUNCTION, at) || this.#is(ASYNC_ARROW, at))) {
+      frame.isAsync = true;
+      if (this.#is(ASYNC_FUNCTION, at)) return this.#remember(at, end, { isPrefix: true });
+      this.#state = VALUE;
+    } else if (word === "class") {
+      frame.bodies.push({ start: MEMBER, after, isClass: true });
+      this.#state = VALUE;
+    } else if (HEADS.has(word)) {
+      this.#state = STATEMENT;
+      return this.#remember(at, end, { isKeyword, head: word });
+    } else if (BEFORE_A_STATEMENT.has(word)) this.#state = STATEMENT;
+    else if ((word === "void" && frame.inType) || (word === "const" && this.#last.text === "as")) this.#state = VALUE;
+    else if (BEFORE_AN_OPERAND.has(word) || JUMPS.has(word) || (word === "yield" && frame.scope.isGenerator) || this.#isAwait(word, at)) {
+      if (word === "case") frame.isCase = true;
+      if (VARIABLE_KEYWORDS.has(word)) frame.isVariableList = frame.isBare = true;
+      if (word === "function") {
+        frame.bodies.push({ start: STATEMENT, after, scope: { isAsync: frame.isAsync } });
+        frame.isAsync = false;
+      }
+      this.#state = OPERAND;
+    } else {
+      isKeyword = false;
+      this.#state = VALUE;
+    }
+    return this.#remember(at, end, { isKeyword, startsStatement });
+  }
+
+  /** `await` waits in an async function and at the top of a module, unless the text names something so there. */
+  #isAwait(word, at) {
+    const { scope } = this.#frame;
+    if (word !== "await" || scope.isAsync) return word === "await";
+    if (scope.isTop && this.#is(AWAIT_AS_NAME, at)) this.#awaitIsName = true;
+    return scope.isTop === true && !this.#awaitIsName;
+  }
+
+  #readPunctuator(token, at, onNewLine) {
+    const frame = this.#frame;
+    const isMember = this.#state === MEMBER || this.#state === NAMED;
+    if (token === "{") this.#openBrace(onNewLine);
+    else if (token === "(") this.#openParenthesis(isMember);
+    else if (token === "[") this.#open({ open: token, after: this.#nameOr(VALUE), isType: this.#isInType });
+    else if (Object.hasOwn(SCRIPT_OPENING, token)) {
+      if (!this.#close(SCRIPT_OPENING[token])) this.#doubt(at);
+    } else if (token === ";") this.#endPart(frame.start);
+    else if (token === ",") this.#endPart(frame.start === MEMBER ? MEMBER : OPERAND);
+    else if (token === ":") this.#readColon(isMember);
+    else if (token === "=>") this.#readArrow();
+    else if (token === "?") {
+      if (isMember || this.#is(OPTIONAL_MARK, at)) return;
+      frame.conditionals++;
+      frame.isAsserted = false;
+      this.#state = OPERAND;
+    } else if (token === "++" || token === "--" || token === "!") {
+      if (isMember) return;
+      if (this.#endsAtLineBreak(onNewLine)) this.#startNext();
+      if (this.#state !== VALUE) this.#state = OPERAND;
+    } else if (token[0] === "@") {
+      if (this.#endsAtLineBreak(onNewLine)) this.#startNext();
+    } else if (token === "*" && (isMember || (this.#last.isKeyword && this.#last.text === "function"))) {
+      if (isMember) this.#state = NAMED;
+      if (isMember) frame.isGenerator = true;
+      else frame.bodies.at(-1).scope.isGenerator = true;
+    } else if (isMember && (token === "+" || token === "-")) this.#state = NAMED;
+    else {
+      if (!"&|.".includes(token)) frame.isAsserted = false;
+      if (token === "=") {
+        frame.inType = frame.isType || frame.isAlias === true;
+        frame.isBare = false;
+      }
+      this.#state = OPERAND;
+    }
+  }
+
+  #endPart(state) {
+    const { isModuleDeclaration, isVariableList, bodies } = this.#frame;
+    this.#startNext();
+    if (state === OPERAND) Object.assign(this.#frame, { isModuleDeclaration, isVariableList, isBare: isVariableList, bodies });
+    this.#state = state;
+  }
+
+  #openBrace(onNewLine) {
+    const frame = this.#frame;
+    const block = { open: "{", start: STATEMENT, after: frame.start };
+    const isDefaultExport = this.#last.isPrefix && this.#last.text === "default";
+    if (this.#state === ARROW_BODY) {
+      const { scope } = frame;
+      frame.scope = frame.outerScope;
+      this.#open({ ...block, scope });
+    } else if (this.#endsAtLineBreak(onNewLine) && frame.bodies.length === 0) {
+      this.#startNext();
+      this.#open(block);
+    } else if (this.#state === VALUE && frame.bodies.length > 0) {
+      frame.inType = frame.isType;
+      this.#open({ open: "{", ...frame.bodies.pop() });
+    } else if (this.#state === STATEMENT && !isDefaultExport) this.#open(block);
+    else if (this.#state === NAMED) this.#open({ ...block, scope: {} });
+    else this.#open({ open: "{", start: MEMBER, isType: this.#isInType });
+  }
+
+  #openParenthesis(isMember) {
+    const frame = this.#frame;
+    const { head, isPrefix, text } = this.#last;
+    if (isPrefix && text[0] === "@") this.#open({ open: "(", after: this.#state });
+    else if (head) this.#open({ open: "(", after: STATEMENT, head });
+    else {
+      if (isMember) {
+        const scope = { isAsync: frame.isAsync && text !== "async", isGenerator: frame.isGenerator };
+        frame.bodies.push({ start: STATEMENT, after: MEMBER, scope });
+      }
+      this.#open({ open: "(", isType: this.#isInType });
+    }
+  }
+
+  /** In `a ? (b): C => d : e` the first `:` starts a return type, which only the second one shows. */
+  #readColon(isMember) {
+    const frame = this.#frame;
+    const mayStartReturnType = frame.conditionals > 0 && this.#last.text === ")";
+    if (frame.conditionals > 0) frame.conditionals--;
+    else if (frame.mayHaveReturnType) frame.mayHaveReturnType = false;
+    else if (frame.start === STATEMENT && (frame.isCase || this.#last.startsStatement)) {
+      this.#startNext();
+      return;
+    } else if (!isMember || frame.isClass) {
+      frame.inType = true;
+      frame.isReturnType = this.#last.text === ")";
+    }
+    if (mayStartReturnType) frame.mayHaveReturnType = true;
+    this.#state = OPERAND;
+  }
+
+  #readArrow() {
+    const frame = this.#frame;
+    if (frame.inType && (!frame.isReturnType || frame.bodies.length > 0 || frame.isType)) {
+      this.#state = OPERAND;
       return;
     }
-    const isLabel = !onNewLine && last.endsStatement && last.text !== "debugger";
-    token.endsStatement = isLabel || WHOLE_STATEMENTS.has(text);
-    token.isValue = !token.endsStatement && !WORDS_BEFORE_AN_EXPRESSION.has(text) && !(text === "of" && this.#isBetweenNameAndList());
-    if (text === "function" || text === "class") this.#frames.at(-1).awaitedBody = { isValue: !token.startsStatement };
-  }
-
-  #isBetweenNameAndList() {
-    const last = this.#last;
-    return this.#frames.at(-1).head === "for" && (last.isValue || last.text === "}") && !DECLARATIONS.has(last.text);
-  }
-
-  #startsStatement(onNewLine) {
-    const { text, isValue, isMember, endsStatement, isLabelColon, startsStatement } = this.#last;
-    if (endsStatement || (isValue && onNewLine)) return true;
-    if (isValue) return !isMember && STATEMENT_PREFIXES.has(text) && startsStatement;
-    if (text === "{") return !this.#frames.at(-1).isObject;
-    return text === ";" || text === "}" || text === ")" || isLabelColon || WORDS_BEFORE_A_STATEMENT.has(text);
-  }
-
-  #readPunctuator(token, onNewLine) {
-    const { text } = token;
-    const last = this.#last;
-    const frame = this.#frames.at(-1);
-    if (text === "(") this.#frames.push({ open: text, conditionals: 0, head: this.#statementHead() });
-    else if (text === "[") this.#frames.push({ open: text, conditionals: 0 });
-    else if (text === "{") this.#frames.push(this.#braces(onNewLine));
-    else if (text === ")") token.isValue = !this.#leave().head;
-    else if (text === "]") {
-      this.#leave();
-      token.isValue = true;
-    } else if (text === "}") token.isValue = this.#leave().isValue === true;
-    else if (text === "++" || text === "--" || text === "!") token.isValue = last.isValue === true && !onNewLine;
-    else if (text === "?") frame.conditionals++;
-    else if (text === ":") {
-      const isConditional = frame.conditionals > 0;
-      if (isConditional) frame.conditionals--;
-      token.isLabelColon = !isConditional && !frame.isObject;
-    } else if (text === ";") frame.awaitedBody = undefined;
-  }
-
-  #leave() {
-    return this.#frames.length > 1 ? this.#frames.pop() : {};
-  }
-
-  #statementHead() {
-    const { text, isMember } = this.#last;
-    if (isMember) return "";
-    if (text === "await" && this.#beforeLast.text === "for") return "for";
-    return STATEMENT_HEADS.has(text) ? text : "";
-  }
-
-  #braces(onNewLine) {
-    const frame = this.#frames.at(-1);
-    const { text, isValue } = this.#last;
-    const braces = { open: "{", conditionals: 0 };
-    if (frame.awaitedBody && (isValue || text === ">")) {
-      braces.isValue = frame.awaitedBody.isValue;
-      frame.awaitedBody = undefined;
-    } else {
-      braces.isObject = this.#opensObject(onNewLine) || (frame.awaitedBody !== undefined && text === ":");
-      braces.isValue = braces.isObject;
-    }
-    return braces;
-  }
-
-  #opensObject(onNewLine) {
-    const { text, isValue, endsStatement, isLabelColon } = this.#last;
-    if (isValue || endsStatement || isLabelColon) return false;
-    if ((text === "return" || text === "yield") && onNewLine) return false;
-    return ![";", "{", "}", ")", "=>", "do", "else"].includes(text);
+    frame.inType = false;
+    frame.scope = { isAsync: frame.isAsync };
+    frame.isAsync = false;
+    this.#state = ARROW_BODY;
   }
 }
 
-function hideInScript(text, hide) {
-  const reader = new ScriptReader(text);
-  let at = text.startsWith("#!") ? hide(0, scriptLineEnd(text, 0), COMMENT) : 0;
-  while (at < text.length) {
-    const char = text[at];
-    if (text.startsWith("//", at)) at = hide(at, scriptLineEnd(text, at), COMMENT);
-    else if (text.startsWith("/*", at)) at = hide(at, pastOrEnd(text, "*/", at + 2), COMMENT);
-    else if (char === "'" || char === '"') {
-      const end = stringEnd(text, at, { overLines: false });
-      reader.readValue(at, end);
-      at = hide(at, end, STRING);
-    } else if (char === "/" && reader.mayOpenRegex(at) && regexEnd(text, at) >= 0) {
-      const end = regexEnd(text, at);
-      reader.readValue(at, end);
-      at = hide(at, end, STRING);
-    } else if (char === "`" || (char === "}" && reader.endsTemplateCode)) {
-      const stop = templateTextStop(text, at);
-      const end = Math.min(text.length, stop + (text[stop] === "$" ? 2 : 1));
-      reader.readTemplateText(at, stop, end);
-      at = hide(at, end, STRING);
-    } else at = reader.readToken(at);
-  }
+function hideInScript(text, hide, language) {
+  for (const span of new ScriptReader(text, { hasTypes: language === "typescript" }).spans) hide(...span);
 }
 
 function hideInPython(text, hide) {
@@ -394,7 +774,7 @@ function hiddenParts(text, language) {
   READERS[language](text, (start, end, part) => {
     hidden.fill(part, start, end);
     return end;
-  });
+  }, language);
   return hidden;
 }
 

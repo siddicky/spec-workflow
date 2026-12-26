@@ -171,6 +171,67 @@ test("P-1.3 with lines only the changes of those lines come back, with the ids o
   assert.deepEqual(mutationsOf(SAMPLE, "javascript", { lines: new Set() }), []);
 });
 
+const VALUE_ENDS = {
+  javascript: [
+    "x = {}", "x = { f() {} }", "x = function () {}", "x = async function () {}", "x = class { a() {} }", "x = `${{ a }}`", "a: b", "x = c ? {} : {}",
+    "import('a')", "import.meta", "'use strict'", "x = a.return", "x = { if: a }.if", "async(a)", "x = <p>a</p>", "x = y => ({})", "export default {}",
+  ],
+  typescript: ["x = a as { b: C }", "x = a as const", "x = a!", "x = f<A>(b)", "x = function (): { b: C } {}", "let a: { b: C } = {}", "x = a ? (b): C => {} : d"],
+};
+const VALUE_NEVER_ENDS = {
+  javascript: [
+    "function f() {}", "async function f() {}", "class A {}", "export default class {}", "x = () => {}", "{ a }", "a: {}", "if (a) {} else {}", "do {} while (a)",
+    "switch (a) { case b: c }", "try {} catch {}", "let a", "let a = b, c", "import a from 'b' with { type: 'json' }", "export { a }", "export * from 'b'", "import a\nfrom 'b'",
+    "debugger", "a: for (;;) { continue a }", "x = { a: 1 };",
+  ],
+  typescript: [
+    "type A = { b: C }", "type A<T> = B<T>", "interface A { b: C }", "enum A { B }", "declare const a: B", "declare function f(): { a: B }", "let a: { b: C }",
+    "function f(): () => void {}", "x = (a: B): { c: D } => {}", "let a = (): B => {}, c", "namespace A {}", "abstract class A<T> extends B<T> {}", "import type { A } from 'b'",
+  ],
+};
+
+for (const [language, texts] of Object.entries(VALUE_ENDS)) {
+  for (const text of texts) {
+    test(`P-1.2 ${language}: a / on the line after ${JSON.stringify(text)} divides`, () => {
+      assert.deepEqual(changedLines(`${text}\n/ 2 / y`, language).slice(-2), ["/ 3 / y", "/ 1 / y"]);
+    });
+  }
+}
+for (const [language, texts] of Object.entries(VALUE_NEVER_ENDS)) {
+  for (const text of texts) {
+    test(`P-1.2 ${language}: a / on the line after ${JSON.stringify(text)} opens a regular expression`, () => {
+      const source = `${text}\n/ < 7/.test(y) && z`;
+      const line = source.split("\n").length;
+      assert.deepEqual(mutationsOf(source, language, { lines: [line] }).map(({ after }) => after), ["/ < 7/.test(y) || z"]);
+    });
+  }
+}
+
+const SCRIPT_PLACES = [
+  ["javascript", "await is a word before an operand in an async function", "async function f() { await / < 7/.exec(a) }", []],
+  ["javascript", "await is a name in the function inside one", "async () => { function f(await) { return await / 2 / a } }", ["3", "1"].map((n) => `async () => { function f(await) { return await / ${n} / a } }`)],
+  ["javascript", "the text and the attributes of JSX", "x = <p a='7 < 2' b-c>7 > {a < b} it's <b.c/> 7</p>", ["x = <p a='7 < 2' b-c>7 > {a <= b} it's <b.c/> 7</p>"]],
+  ["javascript", "JSX inside the code of JSX", "x = <>7{a && <p b={c < d}>7 /* </p>}7</>", ["x = <>7{a || <p b={c < d}>7 /* </p>}7</>", "x = <>7{a && <p b={c <= d}>7 /* </p>}7</>"]],
+  ["javascript", "the code after JSX", "x = <p>'</p> < 7", ["x = <p>'</p> <= 7", "x = <p>'</p> < 8", "x = <p>'</p> < 6"]],
+  ["typescript", "the brackets of type parameters", "x = < T extends A >(a: T) => a < b", ["x = < T extends A >(a: T) => a <= b"]],
+  ["typescript", "the brackets of a type assertion", "x = < A >b < c", ["x = < A >b <= c"]],
+  ["typescript", "the brackets of type arguments", "let a: Map<A, B> = b < c", ["let a: Map<A, B> = b <= c"]],
+  ["typescript", "two comparisons that look like type arguments", "f(a < b, c > d)", ["f(a <= b, c > d)", "f(a < b, c >= d)"]],
+  ["javascript", "a line that cannot be told apart", "x = / < 7\ny < z", ["y <= z"]],
+];
+
+for (const [language, place, text, expected] of SCRIPT_PLACES) {
+  test(`P-1.2 ${language}: ${place}`, () => {
+    assert.deepEqual(changedLines(text, language), expected);
+  });
+}
+
+test("P-1.2 javascript: yield is a word before an operand in a generator, and a name in the function inside one", () => {
+  const changed = (text) => mutationsOf(text, "javascript", { lines: [2] }).map(({ after }) => after);
+  assert.deepEqual(changed("x = { *f() {\nyield / < 7/ } }"), []);
+  assert.deepEqual(changed("function* f() { function g(yield) {\nreturn yield / 2 / a } }"), ["return yield / 3 / a } }", "return yield / 1 / a } }"]);
+});
+
 test("P-1.4 the first bullet stays, the second is swapped and dropped, and an action that changes nothing is left alone", () => {
   const text = lines("Init == /\\ a = 0", "        /\\ b = 0", "Done == a = 1 /\\ UNCHANGED vars", "");
   assert.deepEqual(made(text, "tla"), [
