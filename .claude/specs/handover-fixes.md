@@ -45,7 +45,7 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
 | D2 | The hand-over is refused. The test is not run at the next merge, and it is not only named. | 2 | Small and strict |
 | D3 | Rule 2 returns the step instead of closing it; the gate leaves the step open. | 2 | The same rule for the closings nobody asked for |
 | D4 | The review rule's check has to fail once per step, before the first try, and not before every try. | 2 | Otherwise the rule works only when one try is enough |
-| D5 | A failing test counts as a test that ran, for pytest, PHPUnit and Jest. | 2 | A reviewer's single failing test decides nothing in those repos today |
+| D5 | A failing test counts as a test that ran, for pytest and PHPUnit. Jest was part of it until 2026-12-26 and credits nothing now (AC-5). | 2 | A reviewer's single failing test decides nothing in those repos today |
 | D6 | "Never acceptable" is that of Specs A to C. A refusal that was not needed may ship. | 2 | |
 | D7 | The tracker fix lands before Spec C's build. The three guards are recorded after it. | operator, 2026-12-26 | Results and recordings are then made once |
 | D9 | Three sentences follow the code: AC-1.E2 and AC-2.E3 name `monotonic_gate` beside the container tests, AC-1.E2 also names an interrupted lane, and AC-3.E3 no longer speaks of tests from the same review, because rule 2 never accepts a review with a code block. Changed after the approval, confirmed by the user with the plan on 2026-12-26. | plan review, 2026-12-26 | Without `monotonic_gate` a PARTIAL with only notes closes a step whatever its tests say; the old AC-3.E3 described a case that cannot happen |
@@ -115,15 +115,15 @@ ensures:
   E4: "a rerun of the lane's checks keeps the rule: a check that exits 0 without the agreed line fails"
 ```
 
-AC-5. **A failing test counts as a test that ran.** Fails today for all three runners.
+AC-5. **A failing test counts as a test that ran.** Fails today for both runners. Jest is left out (changed on 2026-12-26, during the build): its output does not prove that the body of the reviewer's test ran, so where the tracker judges reviewers' tests in the container, one that runs with Jest is never confirmed and never counted as passed. A workspace build judges them on the host, and Jest is credited there as before.
 ```contract
 ac: AC-5
 requires:
-  R1: "a reviewer's test runs with pytest, PHPUnit or Jest and is the only test of its run"
+  R1: "a reviewer's test runs with pytest or PHPUnit and is the only test of its run"
 ensures:
   E1: "a failure is confirmed, and after the fix the same test is counted as passed"
-  E2: "a run that collected no test, skipped all, or stopped before a test ran is still not confirmed"
-  E3: "output that is counted today keeps its count"
+  E2: "a run that collected no test, skipped all, or stopped before a test ran is still not confirmed, except that a failing setUp counts when pytest or PHPUnit reports it as a failed test"
+  E3: "in a check that a plan names, output that is counted today keeps its count"
 ```
 
 AC-6. **The guard of KI-14 sees the refusal.** Fails today: the driver leaves the call out because the tracker accepts it.
@@ -154,7 +154,7 @@ ensures:
 ## Non-goals
 - Running a handed-over test at the merge.
 - KI-20's driver with a review rule: its value stays unused there.
-- Runners other than pytest, PHPUnit and Jest.
+- Runners other than pytest and PHPUnit. A reviewer's test that runs with Jest stays unresolved when it is judged in the container (AC-5).
 - Repairing builds that already lost a test. None is known.
 - Recording the three guards: the operator does it after the merge.
 
