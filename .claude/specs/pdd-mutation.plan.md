@@ -1,5 +1,5 @@
 # Plan: Small wrong changes that something must catch
-> Status: DRAFT
+> Status: APPROVED by user on 2026-12-26 (override: gate HELD, F-049 and F-050 fixed and attested but not reviewed blind)
 
 Spec: `.claude/specs/pdd-mutation.md` (APPROVED by user on 2026-12-24).
 
@@ -475,6 +475,7 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
   - F-051 to F-053, small: the first bullet of `Spend`; a checker killed on the copy without a step. Fixed, not attested.
   - Named by the attester and left: P-9.3 names `Broken.cfg` and not each `Broken.<rule>.cfg`; no pin says that a change caught after a time limit is not counted as a time limit. Steps 3 and 8 say both.
 - **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls; the trial needs one.
+- **Approved by the user on 2026-12-26** over the HELD gate of `r-df581b00-7b18-42f8-bbe2-69d27ae1215d` ("Approve"). The build waits for the hand-over fix (`handover-fixes`), a recheck of the cited lines and its own Go.
 - **Weakest part:** step 12. The trial leaves two changes to one Codex answer for KI-20. If that answer is not `HARMLESS`, the build stops there and the operator decides.
 - **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
 - **Known issues:** 3 open (KI-2 is dropped, KI-4 was added in the recheck), in `.claude/specs/pdd-mutation.known-issues.md`.
