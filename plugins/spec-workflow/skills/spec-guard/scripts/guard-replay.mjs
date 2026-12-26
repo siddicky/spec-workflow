@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/**
+ * Compares a guard's model with the real code of a commit and stores the result in the guard's conformance folder,
+ * `<specs dir>/<slug>.conformance/<KI>/`. It runs the repo's own code.
+ *
+ *   node guard-replay.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>]
+ *
+ * Without --repo the repo is the one that holds <specs dir>. The last line and the exit code say the same:
+ *   0  agrees
+ *   1  disagrees: <reason>
+ *   2  not established: <reason>, also when the replay itself failed
+ *   3  refused: <reason>, on stderr: the driver was not started and nothing was written
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { readCoverage } from "./guard-maintain.mjs";
+import { findRow, resolveCommit, walkModel } from "./guard-record.mjs";
+import { REPO_VARIABLES, addResult, conformanceFolder, differingParts, digestsOf, modelDigest } from "./replay-results.mjs";
+import { pinnedChecker } from "./replay-trace.mjs";
+import { decide, driverFilesOf } from "./replay-verdict.mjs";
+
+const USAGE = "usage: guard-replay.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>]";
+const EXIT_CODES = { agrees: 0, disagrees: 1, "not established": 2 };
+const EXIT_REFUSED = 3;
+const VIEW_KEYS = ["schema_version", "driver", "timeout_sec", "runs", "control_runs", "view"];
+
+class Refusal extends Error {}
+const refuse = (why) => { throw new Refusal(why); };
+
+const oneLine = (text) => String(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
+const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
+const notEstablished = (reason) => ({ verdict: "not established", reason });
+
+/** The recorder's functions throw a refusal of their own, which is one of this command too. */
+function orRefuse(work) {
+  try {
+    return work();
+  } catch (err) {
+    return refuse(err.message);
+  }
+}
+
+function parseArguments(argv) {
+  const positional = argv.slice(0, 4);
+  const options = {};
+  for (let at = 4; at < argv.length; at += 2) {
+    const [name, value] = argv.slice(at, at + 2);
+    if (!["--commit", "--repo"].includes(name) || !value || Object.hasOwn(options, name)) refuse(USAGE);
+    options[name] = value;
+  }
+  if (positional.length < 4 || positional.some((word) => !word || word.startsWith("--"))) refuse(USAGE);
+  const [specsDir, slug, id, modelDir] = positional;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
+  if (!/^KI-\d+$/.test(id)) refuse(`not a known-issue id: ${id}`);
+  const commit = options["--commit"] ?? "";
+  if (!/^[0-9a-f]{40}$/i.test(commit)) refuse(`the commit is not 40 hex digits: ${commit || "there is no --commit"}`);
+  return { specsDir: path.resolve(specsDir), slug, id, modelDir: path.resolve(modelDir), commit, repo: options["--repo"] };
+}
+
+function repoRoot(place) {
+  const run = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: place, encoding: "utf8" });
+  return run.status === 0 ? run.stdout.replace(/\n$/, "") : refuse(`${place} is not in a git repo`);
+}
+
+function checkCoverage(modelDir) {
+  const { coverage, absent, reason } = readCoverage(modelDir);
+  if (absent) refuse(`there is no Coverage.json in ${modelDir}`);
+  if (reason) refuse(reason);
+  if (Object.keys(coverage.repos).length !== 1) refuse("Coverage.json names more than one repo");
+}
+
+function readRequest(argv) {
+  const { specsDir, slug, id, modelDir, commit: given, repo: place } = parseArguments(argv);
+  const folder = conformanceFolder(specsDir, slug, id);
+  for (const name of ["replay.json", "edit.json"]) if (!isFile(path.join(folder, name))) refuse(`there is no ${name} in ${folder}`);
+  orRefuse(() => findRow(fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n"), id));
+  checkCoverage(modelDir);
+  const repo = repoRoot(place === undefined ? specsDir : path.resolve(place));
+  const commit = orRefuse(() => resolveCommit(repo, given, given, repo));
+  const { reason } = pinnedChecker();
+  if (reason) refuse(`no pinned checker: ${reason}`);
+  return { folder, modelDir, repo, commit };
+}
+
+const namesFile = (word, file) => word === file || word.endsWith(`/${file}`) || word.endsWith(`=${file}`);
+
+function readConfig(folder) {
+  const config = orRefuse(() => JSON.parse(fs.readFileSync(path.join(folder, "replay.json"), "utf8")));
+  if (config === null || typeof config !== "object" || Array.isArray(config)) refuse("replay.json is not an object");
+  const missing = VIEW_KEYS.filter((key) => !Object.hasOwn(config, key));
+  const unknown = Object.keys(config).filter((key) => !VIEW_KEYS.includes(key));
+  if (missing.length) refuse(`replay.json has no ${missing.join(", ")}`);
+  if (unknown.length) refuse(`replay.json has the unknown key ${unknown.join(", ")}`);
+  if (config.schema_version !== 1) refuse("the schema_version of replay.json is not 1");
+  const words = Array.isArray(config.driver) ? config.driver.map(String) : [];
+  const { names } = driverFilesOf(folder);
+  if (!words.some((word) => names.some((name) => namesFile(word, name)))) refuse(`there is no driver: the command of replay.json names no file in ${folder}`);
+  return config;
+}
+
+function takeDigests({ folder, modelDir, repo, commit }) {
+  const { entries, special } = walkModel(modelDir);
+  const isWhole = special.length === 0 && entries.every((entry) => entry.sha256 !== null);
+  return digestsOf({ model: isWhole ? modelDigest(entries) : null, modelDir, folder, repo, commit });
+}
+
+/** An agreement needs every digest, and nothing counts that was made while something changed. */
+function settle({ verdict, reason }, before, after) {
+  const missing = differingParts(before, before);
+  const changed = differingParts(before, after).filter((part) => !missing.includes(part));
+  if (changed.length) return notEstablished(`${changed.join(", ")} changed during the replay`);
+  if (verdict === "agrees" && missing.length) return notEstablished(`${missing.join(", ")} cannot be read`);
+  return { verdict, reason: reason === null ? null : oneLine(reason) };
+}
+
+async function replay(argv) {
+  const request = readRequest(argv);
+  const { folder, repo, commit } = request;
+  const digests = takeDigests(request);
+  const config = readConfig(folder);
+  const { facts, ...decided } = await decide({ ...request, config });
+  const outcome = settle(decided, digests, takeDigests(request));
+  try {
+    const id = addResult(folder, { ...outcome, date: new Date().toISOString(), repo, commit, facts, digests });
+    console.log(`replay ${id}: ${path.join(folder, "results", `${id}.json`)}`);
+    return outcome;
+  } catch (err) {
+    const why = `the result could not be written: ${oneLine(err.message)}`;
+    console.error(`guard-replay: ${why}`);
+    return outcome.verdict === "agrees" ? notEstablished(why) : outcome;
+  }
+}
+
+function finish({ verdict, reason }) {
+  console.log(reason === null ? verdict : `${verdict}: ${reason}`);
+  return EXIT_CODES[verdict];
+}
+
+const failed = (err) => finish(notEstablished(`the replay failed: ${oneLine(err?.message ?? err)}`));
+
+async function main(argv) {
+  for (const name of REPO_VARIABLES) delete process.env[name];
+  try {
+    return finish(await replay(argv));
+  } catch (err) {
+    if (!(err instanceof Refusal)) return failed(err);
+    console.error(`refused: ${oneLine(err.message)}`);
+    return EXIT_REFUSED;
+  }
+}
+
+process.on("uncaughtException", (err) => process.exit(failed(err)));
+process.exitCode = await main(process.argv.slice(2));
