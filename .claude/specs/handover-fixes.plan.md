@@ -47,7 +47,7 @@ Design choices:
 
 ## Steps
 
-"An open test" is an entry of `task.repros` with the status `verified` or `proposed` that no merge will run: it has no `passed`, or the lane that `passed` names is given back or interrupted, or is done but neither merged nor replaced. One exception: a done lane that this very call marks `superseded`, because the merge runs its tests. The closed task's own interrupted lane, which the call marks `returned`, is not one of these.
+"An open test" is an entry of `task.repros` with the status `verified` or `proposed` that no merge will run: it has no `passed`, or the lane that `passed` names has not merged and is not `superseded` once the call is made. So a done lane that the call itself marks `superseded` settles its tests, because the merge runs them. The closed task's own lane at work, which the call marks `returned`, does not.
 
 ### Step 1. A failing test counts as a test that ran
 Depends on: none
@@ -183,7 +183,7 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
   Wrong answer: the message says only that the call is not possible.
 - P-1.5 [AC-1.I1] After each refusal the bytes of the state file are the same as before the call.
   Wrong answer: the test is moved first and the call then fails.
-- P-2.1 [AC-2.E1] A task without a test goes to a done task and to one whose lane is held. So does one whose only test was rejected or retired, and one whose test passed on a lane that has merged or is retired by this call: the next merge has a row for that last test.
+- P-2.1 [AC-2.E1] A task without a test goes to a done task and to one whose lane is held. So does one whose only test was rejected or retired, and one whose test passed on a lane that has merged, or on a done lane that this call marks `superseded`: the next merge has a row for that last test.
   Wrong answer: any entry in `repros` refuses the call.
 - P-2.2 [AC-2.E2] A confirmed test goes to a task that is pending, to one that is returned, and to one whose lane is `checking`. That task's next try fails while the test fails, and passes once it passes. In a workspace build a test that nobody has judged yet goes to the same three. The receiver's next try judges it: it is then `verified`, that try fails while the test fails, and a later one passes once it passes.
   Wrong answer: the test is dropped and the call accepted.
