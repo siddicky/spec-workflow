@@ -59,7 +59,8 @@ Builds on: `plugins/spec-workflow/review-tracker/bin/check-delta.mjs` (checkResu
   - PHPUnit: the number behind `Failures:` in a line that starts with `Tests: <n>, Assertions: <n>`;
   - Jest: `Tests: 1 failed, 1 total`, also with skipped or todo tests between.
 - An error is not a failure. pytest's `1 error in 0.02s` and PHPUnit's `Errors: 1` without a `Failures:` give no count.
-- `classifyRun` and `reportedTestFailure` are not changed. The result of a check that a plan names stays failed when its exit code is not 0.
+- `reportedTestFailure` does not know PHPUnit's closing line today: it looks for `Failed: 1` and not for `Failures: 1`. It learns a positive `Failures:` in a line that starts with `Tests: <n>, Assertions: <n>`. Without it the count alone would leave the test undecided, and with exit 0 it would even count as passed.
+- `classifyRun` is not changed. The result of a check that a plan names stays failed when its exit code is not 0; with exit 0 and a reported failure it is failed too, now also for PHPUnit.
 
 Acceptance condition: the only test of a run is confirmed when it fails, and a run without a test is not.
 Falsifying example: `1 error in 0.02s`, a file that does not load, counted as a test that failed.
@@ -70,7 +71,8 @@ Files: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-w
 Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (FLAGS :46-70, agreedBaselineFailed :1502, the checks-only mode :1597, the baseline :1657-1669, the passing line :1807, the result :1830), `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_iteration: the rule :8076-8087, its file :8186-8187, the argument :8319; attemptEvidence :8513-8523; rerun_lane_checks :11805-11812)
 
 - `lane-iter.mjs` lists `review-rule-file` among its arguments.
-- The file that `assign_lane_iteration` writes gets `failed_before: true` when a recorded try of the same task has a `result.json`, still with the sha256 its history names, that has no `error` and whose `review_baseline` belongs to the same command. Both are needed: the runner stores `review_baseline` before it compares the output, so a try that stopped because the check did not fail as agreed has one too, together with an `error`. The rule itself cannot have changed between two tries (`:8085`).
+- The file that `assign_lane_iteration` writes gets `failed_before: true` when a recorded try of the same task has a `result.json`, still with the sha256 its history names, that has no `error` and whose `review_baseline` names the rule's command. The runner stores `review_baseline` before it compares the output, so a try that stopped because the check did not fail as agreed has one too, together with an `error`; such a try is never recorded (`:7829`), and the tracker looks at `error` all the same. The rule itself cannot have changed between two tries (`:8085`). On the same lane a changed `result.json` of the last try refuses the assignment as today (`:8150-8163`); on a new lane of the task it only means that the failing line is asked for again.
+- The runner writes the command into `review_baseline`, which holds only the run's facts today.
 - With `failed_before` the runner does not run the check before the executor. Everything after it stays: the check has to exit 0 and print the agreed passing line.
 - Without it nothing changes: the first try ends with an error before the executor starts when the check does not fail with the agreed line. So does the first try after a rule was agreed for a task that had tries without one.
 - `rerun_lane_checks` keeps the argument, as its list of dropped ones already does.
@@ -89,11 +91,11 @@ This step delivers two criteria, because both are sides of one refusal. Each has
 - `resolve_task` with `landed_by` or `superseded_by` is refused, before anything is written, when the tasks it closes hold an open test and the receiving task
   - is done;
   - or has a held lane;
-  - or, unless the build has container tests and `monotonic_gate`, has a lane that is running or attesting.
+  - or has a lane that is running, interrupted or attesting, unless the build has container tests and `monotonic_gate`, as every single-repo build of spec-ralph has. Both are needed: without `monotonic_gate` a PARTIAL with only notes closes a task without looking at its earlier tests (`:9277-9281`). An interrupted lane counts because a result that is there after all can still be recorded (`:8438`).
 - "The tasks it closes" are the task and those that `closeTask` closes with it. As for the twins, the hand-over is made on a copy of the run to find them.
-- The message names each open test with its task, its file and what it shows, says why the receiver would not run it, and names what is allowed now. For a done receiver: work on the task itself, hand it to an open task, or close it with `on_base` or `waived`, which leaves the test on it by name. For a held lane: `answer_plan_hold` first. For a lane at work: record it, or `reset_lane`, and then `resolve_task`.
+- The message names each open test with its task, its file and what it shows, says why the receiver would not run it, and names what is allowed now. For a done receiver: work on the task itself, hand it to an open task, or close it with `on_base` or `waived`, which leaves the test on it by name. For a held lane: `answer_plan_hold` first. For a lane at work: record it, or `reset_lane`, and then `resolve_task`. For an interrupted one: `record_lane_iteration` when its result is there, else `assign_lane_iteration` and record that try, and then `resolve_task`.
 - The tool's description says this in one sentence.
-- Not refused: a receiver that is pending or returned, or whose lane is between two tries or interrupted; with container tests and `monotonic_gate`, one whose lane is running or attesting, because the tracker checks every confirmed test on the head before it closes the task.
+- Not refused: a receiver that is pending or returned, or whose lane is between two tries; with container tests and `monotonic_gate`, one whose lane is running, interrupted or attesting, because the tracker checks every confirmed test on the head before it closes the task.
 
 Acceptance condition: after a hand-over every open test is still run before its new task can close.
 Falsifying example: a test that passed on a lane which was given back, taken as settled.
@@ -103,7 +105,7 @@ Depends on: step 3
 Files: `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/handover-closings.test.mjs`
 Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (priorVerifiedPass :7238-7244, the gate's closing :10845-10861, closeHeldByRule :12340-12353, holdRuleFor and answerHoldByPolicy :12369-12403)
 
-- Before `answerHoldByPolicy` picks a rule, each confirmed test of the task without a pass on the lane's head joins `hold.unsafe`, as an unconfirmed twin does. Left out are the tests that this very attestation stored: the reviewer has rated those. A pass on the head means the credit that `priorVerifiedPass` asks for in a build with container tests, and `passed.head_sha` equal to the lane's head in one without.
+- Before `answerHoldByPolicy` picks a rule, each test of the task that is confirmed or waits for its first judgment and has no pass on the lane's head joins `hold.unsafe`, as an unconfirmed twin does. There is no exception for a test that this very review attached: its code block already makes the review unreadable for rule 2 (`autoPlanReading`, `:478-495`), and that stays. A pass on the head means the credit that `priorVerifiedPass` asks for in a build with container tests, and a `passed` that names this lane and its head in one without.
 - `holdRuleFor` then gives rule 3 by itself. The known issue it files has the text in `unsafe`: `R-2 (from T-2/R-1) was not run on this head`.
 - At a wave gate a finding's task that holds an open test is not closed. It stays as it is, `pending` or `returned`, gets a note that names the finding, the gate's cycle and the test, and can be routed like any other. The finding is settled by the gate as before.
 - Rule 2 is unchanged for every other hold, and so are rules 1, 3 and 4 and the operator's own answers.
@@ -134,14 +136,14 @@ Files:
 - `plugins/spec-workflow/skills/spec-guard/SKILL.md`, `plugins/spec-workflow/skills/spec-guard/property-checks.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`
 - `docs/development.md`, `plugins/spec-workflow/README.md`, `.claude/specs/pdd-trace-replay.known-issues.md`
 - `.claude-plugin/marketplace.json`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `plugins/spec-workflow/.codex-plugin/plugin.json`, `plugins/spec-workflow/.antigravity-plugin/plugin.json`, `plugins/spec-workflow/plugin.json`
-- `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/server/package.json`, `plugins/spec-workflow/review-tracker/server/package-lock.json`
+- `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`
 - `plugins/spec-workflow/review-tracker/test/handover-instructions.test.mjs`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
 Builds on: `plugins/spec-workflow/skills/spec-guard/SKILL.md` ("Known defect beside KI-14" :188-194), `plugins/spec-workflow/skills/spec-guard/property-checks.md` (the same :194-200), `plugins/spec-workflow/skills/spec-ralph/SKILL.md` (the table of hand-overs :205-206, resolve_task :351), `plugins/spec-workflow/README.md` (:30, :440), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (SERVER_VERSION :112), `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs` (P-7.3 :105)
 
-- The paragraph "Known defect beside KI-14" goes from both guard files. The README's section for 0.46.0 keeps its entry and says in which release it was fixed.
-- `spec-ralph/SKILL.md` says at the table of hand-overs: a task that holds an open test cannot go to a done task or to one whose lane is held; in a workspace build also not to one whose lane is running or under review; and what to do instead. It says that a review rule's check has to fail once, before the first try.
+- The paragraph "Known defect beside KI-14" goes from both guard files. The README's section for 0.46.0 keeps its entry `Known defect, not fixed here`, which now begins `Known defect, fixed in <the new version>`, and its last sentence (`Do not close a task that way until it is fixed`) goes.
+- `spec-ralph/SKILL.md` says at the table of hand-overs: a task that holds an open test cannot go to a done task or to one whose lane is held; in a workspace build also not to one whose lane is running, interrupted or under review; and what to do instead. It says that a review rule's check has to fail once, before the first try.
 - KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay` get the status `fixed by handover-fixes on <date>`.
-- The plugin and the tracker get their next patch version in every place that names one, and the README a section at the top of its releases. In `review-tracker.mjs` only the text of `SERVER_VERSION` changes. Test P-7.3 of `plan-citation-docs.test.mjs` expects the new version. `docs/development.md` gets a row per new test file.
+- The plugin and the tracker get their next patch version in every place that names one (the five manifests, the marketplace entry, `SERVER_VERSION`, the README's headings; `server/package.json` is a private package that has stood at 1.8.0 for many releases, is not the tracker's version and stays), and the README a section at the top of its releases. In `review-tracker.mjs` only the text of `SERVER_VERSION` changes. Test P-7.3 of `plan-citation-docs.test.mjs` expects the new version. `docs/development.md` gets a row per new test file.
 
 Acceptance condition: no text calls the lost test an open defect, and every version agrees.
 Falsifying example: the skill still says that `landed_by` hands over everything a task holds.
@@ -171,13 +173,13 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
 | AC-7 | 6 | [behavioral_test] [new] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-instructions.test.mjs` |
 
 ## Pins
-- P-1.1 [AC-1.E1] In a real build with container tests, T-2 holds a confirmed test that never passed. `resolve_task` T-2 in favour of T-1 is refused when T-1 is done, with `landed_by` and with `superseded_by`, and when T-1's lane is held.
+- P-1.1 [AC-1.E1] In a real build with container tests, T-2 holds a confirmed test that never passed. `resolve_task` T-2 in favour of T-1 is refused when T-1 is done, with `landed_by` and with `superseded_by`, and when T-1's lane is held. In a workspace build the same three calls are refused for a test that nobody has judged yet (`proposed`).
   Wrong answer: only `landed_by` is refused.
 - P-1.2 [AC-1.E1] The same call is refused when T-2's test passed on T-2's second try and that lane was then given back with `reset_lane`, and when T-1 is done.
   Wrong answer: a test with any `passed` counts as settled.
-- P-1.3 [AC-1.E2] In a workspace build, T-2's test is handed over while T-1's lane is running, and while it is attesting: both are refused, for a test that waits for its first judgment and for a confirmed one. After `record_lane_attest` sent T-1's lane back to work, the same call is accepted.
+- P-1.3 [AC-1.E2] In a workspace build, T-2's test is handed over while T-1's lane is running, and while it is attesting: both are refused, for a test that waits for its first judgment and for a confirmed one. After `record_lane_attest` sent T-1's lane back to work, the same call is accepted. In the workspace build it is refused too while T-1's lane is interrupted and its finished `result.json` is still there to be recorded. In a build with container tests but without `monotonic_gate` the call is refused while T-1's lane is attesting.
   Wrong answer: only an attesting lane is looked at.
-- P-1.4 [AC-1.E3] The message names T-2's test by its id and file, and for a done receiver `on_base`, `waived` and an open task, for a held lane `answer_plan_hold`, for a lane at work `reset_lane`.
+- P-1.4 [AC-1.E3] When T-2 holds two open tests and one that is settled, the message names the two by their ids and files and not the third, and for a done receiver `on_base`, `waived` and an open task, for a held lane `answer_plan_hold`, for a lane at work `reset_lane`.
   Wrong answer: the message says only that the call is not possible.
 - P-1.5 [AC-1.I1] After each refusal the bytes of the state file are the same as before the call.
   Wrong answer: the test is moved first and the call then fails.
@@ -191,21 +193,21 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
   Wrong answer: every kind of `resolve_task` is refused.
 - P-3.1 [AC-3.E1] With `hold_policy: auto_policy` and one try, T-1 takes T-2's confirmed test over while it is attesting, and its reviewer answers `PLAN: DEVIATES FAILS-CLOSED` with PARTIAL. The hold is answered by rule 3, T-1 is `returned`, and the plan-hold known issue names the test.
   Wrong answer: rule 2 closes the task and files the test as a note.
-- P-3.2 [AC-3.E3] The same answer with a confirmed test that this very review attached, and with one that has a pass on the head, is accepted by rule 2, and T-1 is done.
+- P-3.2 [AC-3.E3] The same answer, without a code block, is accepted by rule 2 and T-1 is done when T-1 has no test, and when its confirmed test has a pass on the head. With a test that this very review attached it is rule 3, as today.
   Wrong answer: any confirmed test makes it rule 3.
-- P-3.3 [AC-3.E2] A finding's task holds a confirmed test that never passed when the gate records its finding as fixed. After `record_wave_gate` the task is not done, its last note names the finding and the test, and `route_wave` picks it. The same task without a test is closed as before.
+- P-3.3 [AC-3.E2] A finding's task holds a confirmed test that never passed when the gate records its finding as fixed. After `record_wave_gate` the task is not done, its last note names the finding and the test, and `route_wave` picks it. The same holds for a test that passed on a lane which was then given back, and, in a workspace build, for one that nobody has judged yet. The same task without a test is closed as before, and so is one whose only test was rejected.
   Wrong answer: the task is closed and its test is on no merge's list.
-- P-3.4 [AC-3.E1] In a workspace build rule 2 looks at `passed.head_sha`: a test that passed on the lane's head is accepted, one that passed on an earlier head gives rule 3.
+- P-3.4 [AC-3.E1] In a workspace build rule 2 looks at `passed`: a test that passed in this lane on its head is accepted. One whose pass names an earlier head, or the same head in another lane, gives rule 3. No call of the tracker leads to these two states any more, so the test writes them into the state file.
   Wrong answer: without container tests nothing is looked at.
 - P-4.1 [AC-4.E1] In a real build with a script as executor, a task with a review rule goes from the first try to `attesting`, `done` and a merge that passes. A try whose check exits 0 without the agreed passing line fails, with `agreed passing observation absent`.
   Wrong answer: the rule's file is ignored, so any exit code 0 passes.
 - P-4.2 [AC-4.E2] A first try whose check passes before the executor, and one whose check fails with another line, end with an error, and the executor's own trace file does not exist.
   Wrong answer: the check before the executor is skipped on every try.
-- P-4.3 [AC-4.E3] After a first try that passed and a PARTIAL verdict, the second try runs, its result has no error, and the task can be done. After a first try that did not pass, the second one runs too. In a task that had a try before the rule was agreed, the first try with the rule still needs the failing line. So does one whose earlier `result.json` was changed, and one whose only earlier try stopped because the check did not fail as agreed.
+- P-4.3 [AC-4.E3] After a first try that passed and a PARTIAL verdict, the second try runs, its result has no error, and the task can be done. After a first try that did not pass, the second one runs too. In a task that had a try before the rule was agreed, the first try with the rule still needs the failing line. On a new lane of the task the second try also runs, and it needs the failing line again when the first lane's `result.json` was changed. After a first try that stopped because the check did not fail as agreed, and `reset_lane`, the next one needs the failing line. The first try's stored result has the command in `review_baseline`.
   Wrong answer: any earlier try of the task counts as the agreed failure.
 - P-4.4 [AC-4.E4] After a try whose checks were spoiled by the infrastructure, the rerun of a check that exits 0 without the agreed line is recorded as failed.
   Wrong answer: the rerun drops the rule.
-- P-5.1 [AC-5.E1] `classifyRun` gives `confirmed` for a single failing test in the closing lines of pytest (plain and with the row of `=`), PHPUnit and Jest, and `passed` for the same runner's passing output with exit 0 in the phase after a fix.
+- P-5.1 [AC-5.E1] `classifyRun` gives `confirmed` for a single failing test in the closing lines of pytest (plain and with the row of `=`), PHPUnit and Jest, and `passed` for the same runner's passing output with exit 0 in the phase after a fix. The failing output of each with exit 0 is never `passed`: `classifyRun` gives `unresolved`, and `checkResult` a check that is not accepted.
   Wrong answer: the count is read from passed tests only.
 - P-5.2 [AC-5.E2] It gives `unresolved` for pytest's `no tests ran`, `1 skipped`, `1 error` and `1 deselected`, for PHPUnit's `No tests executed!` and `Tests: 1, Assertions: 0, Errors: 1.`, for Jest's `Tests: 1 skipped, 1 total` and `No tests found`, each with a non-zero exit, and for `1 failed in 0.02s` with exit 0.
   Wrong answer: every line with a number and the word "tests" counts.
@@ -215,7 +217,7 @@ Falsifying example: the skill still says that `landed_by` hands over everything 
   no twin: the step's files are data under `.claude/` and a test, and a twin may edit neither
 - P-6.2 [AC-6.E2, AC-6.I1] The coverage lists of the three guards match the code of the tree, and each names the function that decides about a hand-over, or excludes it with a reason. `Rules.tla` and every `.cfg` of the three folders have the sha256 they have in `f028aa08`, written in the test. Each `Property.md` has the same sentence and the same `Rules:` line; its other lines may change only when the operator records the guard. The three replays agree (Verification).
   no twin: the step's files are data under `.claude/` and a test, and a twin may edit neither
-- P-7.1 [AC-7.E1] The visible text of the two guard files has no "Known defect beside KI-14". That of `spec-ralph/SKILL.md` names the done task, the held lane and the workspace build, and one way out for each. It says that the agreed check has to fail once, before the first try.
+- P-7.1 [AC-7.E1] The visible text of the two guard files has no "Known defect beside KI-14". That of `spec-ralph/SKILL.md` names the done task, the held lane and the workspace build, and one way out for each. It says that the agreed check has to fail once, before the first try. The README's entry on the defect names the new version as the one that fixed it, and no longer tells the reader to avoid the call.
   Wrong answer: only one of the two guard files is changed.
 - P-7.2 [AC-7.E2] The rows of KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay` say `fixed by handover-fixes`, and no other row does. P-7.3 of `plan-citation-docs.test.mjs` passes with the new version.
   no twin: the rows are data under `.claude/`

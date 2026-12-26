@@ -48,6 +48,7 @@ This is the follow-up fix for KI-4, KI-5, KI-6 and KI-35 of `pdd-trace-replay`.
 | D5 | A failing test counts as a test that ran, for pytest, PHPUnit and Jest. | 2 | A reviewer's single failing test decides nothing in those repos today |
 | D6 | "Never acceptable" is that of Specs A to C. A refusal that was not needed may ship. | 2 | |
 | D7 | The tracker fix lands before Spec C's build. The three guards are recorded after it. | operator, 2026-12-26 | Results and recordings are then made once |
+| D9 | Three sentences follow the code: AC-1.E2 and AC-2.E3 name `monotonic_gate` beside the container tests, AC-1.E2 also names an interrupted lane, and AC-3.E3 no longer speaks of tests from the same review, because rule 2 never accepts a review with a code block. **Changed after the approval; the user confirms it with the plan.** | plan review, 2026-12-26 | Without `monotonic_gate` a PARTIAL with only notes closes a step whatever its tests say; the old AC-3.E3 described a case that cannot happen |
 | D8 | A test counts as open also when it has passed only on a lane that was given back. **Added after the approval; the user confirms it with the plan.** | planning, 2026-12-26 | The merge does not run such a test either, so the hand-over loses it in the same way |
 
 ## Alternatives considered
@@ -73,7 +74,7 @@ requires:
   R1: "a step holds an open test and is closed with landed_by or superseded_by in favour of another step"
 ensures:
   E1: "the call is refused when the other step is done, or its lane is held for a plan decision"
-  E2: "in a build whose tests are not judged in the container, the call is refused also while the other step's lane is running or under review"
+  E2: "in a build whose tests are not judged in the container, or that has no monotonic_gate, the call is refused also while the other step's lane is running, interrupted or under review"
   E3: "the refusal names each open test and at least one call that is allowed now"
 invariants:
   I1: "a refused call leaves the state file byte for byte as it was"
@@ -87,7 +88,7 @@ requires:
 ensures:
   E1: "a step without an open test is handed over to a done step or to a held one as today"
   E2: "an open test moves to a step that is pending, returned or between two tries, and the next try of that step has to make it pass"
-  E3: "in a build with container tests, an open test moves to a step under review, and a FIXED verdict on a head where the test has no pass does not close that step"
+  E3: "in a build with container tests and monotonic_gate, an open test moves to a step under review, and a FIXED verdict on a head where the test has no pass does not close that step"
   E4: "on_base and waived still close a step with an open test and name the test as not handed over"
 ```
 
@@ -99,7 +100,7 @@ requires:
 ensures:
   E1: "on the last try, hold_policy auto_policy returns the step (rule 3) and its known issue names the test"
   E2: "a wave gate that has seen the finding fixed leaves the finding's step open when it holds an open test, and says so on the step"
-  E3: "rule 2 still accepts a deviation rated FAILS-CLOSED when the only open tests come from that same review"
+  E3: "rule 2 still accepts a deviation rated FAILS-CLOSED when no test of the step is without a pass on the lane's head"
 ```
 
 AC-4. **A step with an agreed review rule runs from the first try to the merge.** Fails today: the first try ends with an error.
