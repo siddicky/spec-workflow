@@ -20,6 +20,7 @@ const FIRST_ATTEMPT = "20261225T100000Z-001";
 const TITLE = "### Checked within bounded models";
 const LABEL = "Label: Checked within bounds";
 const UNKNOWN_COMMIT = "d".repeat(40);
+const NOT_COMPARED = "; the model was not compared with the code at this commit";
 
 const PINNED = { mode: "local", jar_sha256: PINNED_JAR_SHA256, pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" };
 const CUSTOM = { mode: "custom", jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
@@ -114,7 +115,10 @@ function makeBuild({ workspace = null } = {}) {
       assert.notEqual(start, -1);
       const end = lines.findIndex((line, i) => i > start && /^#{2,3} /.test(line));
       assert.deepEqual([lines[start + 1], lines[start + 2], lines[end - 1]], [LABEL, "", ""]);
-      return lines.slice(start + 3, end - 1);
+      return lines.slice(start + 3, end - 1).map((line) => {
+        assert.ok(line.endsWith(NOT_COMPARED), line);
+        return line.slice(0, -NOT_COMPARED.length);
+      });
     },
     entryFor(attempt) {
       fs.rmSync(evidenceDir, { recursive: true, force: true });
@@ -361,7 +365,7 @@ test("P-14.3 everything outside the section is byte for byte the same", () => {
   const following = Buffer.concat([Buffer.from(tail.slice(tail.indexOf("### "))), invalidUtf8, Buffer.from("  no newline at the end")]);
   fs.writeFileSync(build.reportFile, Buffer.concat([before, Buffer.from("\nnone\n\n"), following]));
   build.write();
-  const section = Buffer.from(`${LABEL}\n\n${checkedAt(build.run.final_head)}\n\n`);
+  const section = Buffer.from(`${LABEL}\n\n${checkedAt(build.run.final_head)}${NOT_COMPARED}\n\n`);
   assert.deepEqual(fs.readFileSync(build.reportFile), Buffer.concat([before, section, following]));
 });
 
@@ -516,7 +520,7 @@ test("P-14.3 a heading inside a fenced code block neither counts as a section no
   build.attempt();
   const [head, tail] = reportText().split(`${TITLE}\n`);
   const following = tail.slice(tail.indexOf("### "));
-  const section = `${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}\n\n`;
+  const section = `${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}${NOT_COMPARED}\n\n`;
   const fences = [
     ["```md", "```"],
     ["~~~", "~~~~  "],
@@ -538,5 +542,5 @@ test("P-14.3 a fence that is never closed hides no heading, so nothing after the
   const following = tail.slice(tail.indexOf("### "));
   fs.writeFileSync(build.reportFile, `${head}${TITLE}\n\n\`\`\`\nnone\n\n${following}`);
   build.write();
-  assert.equal(build.report(), `${head}${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}\n\n${following}`);
+  assert.equal(build.report(), `${head}${TITLE}\n${LABEL}\n\n${checkedAt(build.run.final_head)}${NOT_COMPARED}\n\n${following}`);
 });
