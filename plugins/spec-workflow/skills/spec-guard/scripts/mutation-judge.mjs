@@ -25,7 +25,8 @@ const PATH_FOLLOWS = /^Error: The behavior up to this point is:$/;
 const POSITIONS_FOLLOW = /^Error: The error occurred when TLC was evaluating the nested$/;
 const NO_ERROR = /^Model checking completed\. No error has been found\./m;
 const FINISHED = /^Finished in \d/m;
-const STATES = /^\d[\d,]* states generated, (\d[\d,]*) distinct states found, (\d[\d,]*) states left on queue\.\s*$/gm;
+const INITIAL_STATES = /^Finished computing initial states: (\d[\d,]*) (?:distinct )?states? generated/m;
+const STATES = /^(\d[\d,]*) states generated, (\d[\d,]*) distinct states found, (\d[\d,]*) states left on queue\.\s*$/gm;
 
 /** The two exceptions by which TLC and its parser report what is wrong with a model, as they print them. */
 const EXCEPTION_OF_THE_MODEL = /^(?:The exception was a java\.lang\.RuntimeException|tla2sany\.semantic\.AbortException)$/;
@@ -89,8 +90,9 @@ function reportIn(output) {
  * How a run of the checker ended, by the table of `classify` in `tlc-check.sh`: what it printed and its exit code have to agree.
  * A sign that the checker itself failed, anywhere in the output, outweighs every ending that it printed, and also `stopped`,
  * the ending of a run that did not come to its own end.
- * `kind` is `violated` (with `rule`), `deadlock`, `clean` (with `distinct`, the number of states), `model error` (the checker
- * cannot read or evaluate the model) or `failed`. The kinds without a `rule` or a number have a `reason`.
+ * `kind` is `violated` (with `rule`), `deadlock`, `clean` (with `distinct`, the number of states, and `steps`, how often a step
+ * was taken, or null when the output does not tell), `model error` (the checker cannot read or evaluate the model) or `failed`.
+ * The kinds without a `rule` or a number have a `reason`.
  */
 export function endingOf(output, status, stopped = null) {
   const failed = (reason) => ({ kind: "failed", reason });
@@ -109,11 +111,12 @@ export function endingOf(output, status, stopped = null) {
 
   if (!completed) return disagree("no ending that is known");
   if (status !== EXIT.clean) return disagree("no error");
-  const [, distinct, left] = [...output.matchAll(STATES)].at(-1) ?? [];
+  const [, generated, distinct, left] = [...output.matchAll(STATES)].at(-1) ?? [];
   if (left === undefined) return failed("the checker did not report the states left on its queue");
   if (numberIn(left) !== 0) return failed(`the checker stopped with ${left} states left on its queue`);
   if (numberIn(distinct) === 0) return failed("the checker explored 0 states");
-  return { kind: "clean", distinct: numberIn(distinct) };
+  const initial = INITIAL_STATES.exec(output)?.[1];
+  return { kind: "clean", distinct: numberIn(distinct), steps: initial === undefined ? null : numberIn(generated) - numberIn(initial) };
 }
 
 function withoutComments(config) {
@@ -132,8 +135,8 @@ function withoutComments(config) {
   return kept;
 }
 
-/** The rules that a configuration names, and its text without them. */
-function rulesOf(config) {
+/** The rules that a configuration names, and its text without them and without comments. */
+export function rulesOf(config) {
   const rules = [];
   const rest = withoutComments(config).replace(RULE_LIST, (part, names) => {
     if (names === undefined) return part;
@@ -167,8 +170,12 @@ function stopOf({ error, signal }, limitSec) {
   return signal ? { kind: "failed", reason: `the checker was killed (${signal})` } : null;
 }
 
-function runChecker({ checker, dir, scratch, module, config, files, limitSec }) {
-  if (checker.reason) return { kind: "failed", reason: `the checker could not start: ${checker.reason}` };
+/**
+ * Starts the checker on a copy of the model in `dir` with the `files` added, in folders of its own under `scratch`, which are
+ * gone afterwards. Returns what `read` makes of the ending and of the folder that the checker ran in, null when it did not run.
+ */
+export function runChecker({ checker, dir, scratch, module, config, files, limitSec, options = [], read = (ending) => ending }) {
+  if (checker.reason) return read({ kind: "failed", reason: `the checker could not start: ${checker.reason}` }, null);
   const place = fs.mkdtempSync(path.join(scratch, "run-"));
   const [work, tmp] = ["model", "tmp"].map((name) => path.join(place, name));
   try {
@@ -176,9 +183,9 @@ function runChecker({ checker, dir, scratch, module, config, files, limitSec }) 
     fs.mkdirSync(tmp);
     for (const [name, content] of Object.entries(files)) writeNewFile(path.join(work, name), content);
     const run = spawnSync("java", ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${tmp}`, "-cp", checker.jar, "tlc2.TLC", "-workers", "1",
-      "-metadir", path.join(place, "states"), "-config", config, module],
+      "-metadir", path.join(place, "states"), ...options, "-config", config, module],
     { cwd: work, encoding: "utf8", maxBuffer: MAX_CHECKER_OUTPUT_BYTES, stdio: ["ignore", "pipe", "pipe"], timeout: limitSec * 1000, killSignal: "SIGKILL" });
-    return endingOf(`${run.stdout ?? ""}\n${run.stderr ?? ""}`, run.status, stopOf(run, limitSec));
+    return read(endingOf(`${run.stdout ?? ""}\n${run.stderr ?? ""}`, run.status, stopOf(run, limitSec)), work);
   } finally {
     fs.rmSync(place, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -252,19 +259,32 @@ function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
   };
 }
 
-function withChecks({ modelDir: given, change, ...options }, use) {
-  const modelDir = fs.realpathSync(given);
-  refuseIrregularEntries(modelDir);
-  if (change) refuseFileOutside(modelDir, change.file);
+/**
+ * Gives `use` a copy of each model, `{modelDir, change}`, with its change made in it, and a scratch folder; both are gone
+ * afterwards. Throws before anything is written when a folder holds an entry that is neither a regular file nor a folder, or
+ * when the file of a change does not lie in it.
+ */
+export function withCopies(models, use) {
+  const given = models.map(({ modelDir, change }) => ({ modelDir: fs.realpathSync(modelDir), change }));
+  for (const { modelDir, change } of given) {
+    refuseIrregularEntries(modelDir);
+    if (change) refuseFileOutside(modelDir, change.file);
+  }
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-mutate-")));
   try {
-    const dir = path.join(scratch, "model");
-    writeModel({ modelDir, change, dir });
-    return use(checksOf({ ...options, dir, scratch }));
+    const dirs = given.map((model, n) => {
+      const dir = path.join(scratch, `model-${n + 1}`);
+      writeModel({ ...model, dir });
+      return dir;
+    });
+    return use(dirs, scratch);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
   }
 }
+
+const withChecks = ({ modelDir, change, ...options }, use) =>
+  withCopies([{ modelDir, change }], ([dir], scratch) => use(checksOf({ ...options, dir, scratch })));
 
 /**
  * Judges the model in `modelDir` with one `change`, an entry of `mutationsOf` with the name of its `file`. `runs` and `view` are
