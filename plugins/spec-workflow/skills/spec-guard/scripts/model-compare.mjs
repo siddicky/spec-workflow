@@ -28,29 +28,35 @@ const NAME = /(?<![\\\w]|(?<!\.)\.)\w*[A-Za-z]\w*/g;
 const OUTSIDE_ASCII = /[^\0-\x7F]/;
 const BEHAVIOUR = /"[^"\n]*"|\b(?:SPECIFICATION|INIT|NEXT|CHECK_DEADLOCK)\s+\w+/g;
 
-const GRAPH_HEAD = new Set(["strict digraph DiskGraph {", "nodesep=0.35;", "subgraph cluster_graph {", 'color="white";']);
-const GRAPH_RANK = /^\{rank = same; (?:-?\d+;)+\}$/;
+const GRAPH_HEAD = ["strict digraph DiskGraph {", "nodesep=0.35;", "subgraph cluster_graph {", 'color="white";'];
+const GRAPH_RANK = { before: "{rank = same; ", after: ";}" };
 const GRAPH_END = "}";
 const GRAPH_ENDS = 2;
 const GRAPH_STEP = /^(-?\d+) -> (-?\d+) \[label="",color="black",fontcolor="black"\];$/;
-const GRAPH_STATE = /^(-?\d+) \[label="([^"\\]*(?:\\.[^"\\]*)*)"(?:(,style = filled)\]|\];)$/;
+const GRAPH_STATE = /^(-?\d+) \[label="([^"\\]*(?:\\["\\n][^"\\]*)*)"(?:(,style = filled)\]|\];)$/;
+const PART = { starts: 0, steps: 1, ranks: 2, end: 3 };
 const ASSIGNMENT = /^\/\\ (\w+) = /gm;
-const VALUE_TOKEN = /\s*("[^"\\]*(?:\\.[^"\\]*)*"|<<|>>|\|->|:>|@@|\.\.|-?\d+(?!\w)|[A-Za-z_]\w*|[{}[\](),])/y;
-const NUMBER = /^-?\d+$/;
-const PLAIN_VALUE = /^["\w-]/;
+const VALUE_TOKEN = /[ \n]*("[ !#-[\]-~]*(?:\\["\\fnrt][ !#-[\]-~]*)*"|<<|>>|\|->|:>|@@|\.\.|-?\d+(?!\w)|[A-Za-z_]\w*|[{}[\](),])/y;
+const BLANK = /^[ \n]*$/;
+const FIELD = /^[A-Za-z_]\w*$/;
+const ACTION = /^"(\w+)"$/;
+const TRUTH_VALUES = ["TRUE", "FALSE"];
 
-class UnreadableGraph extends Error {}
+const isInteger = (token) => String(Number(token) | 0) === token;
 
-/** One text for every way in which TLC writes an equal value: it orders sets and records by when it first met their strings. */
-function canonical(text) {
+/**
+ * What `read` makes of a value that the checker wrote, which has to be read to its end. `words` are the names that can stand
+ * for a value: TRUE, FALSE and the model values.
+ */
+function readText(text, words, read) {
   let at = 0;
   let token;
-  const refuse = () => { throw new UnreadableGraph(`the checker wrote a value that cannot be read: ${text}`); };
+  const refuse = () => { throw new Error(`the checker wrote a value that cannot be read: ${text}`); };
   const advance = () => {
     VALUE_TOKEN.lastIndex = at;
     token = VALUE_TOKEN.exec(text)?.[1];
     if (token !== undefined) at = VALUE_TOKEN.lastIndex;
-    else if (text.slice(at).trim()) refuse();
+    else if (!BLANK.test(text.slice(at))) refuse();
   };
   const take = (expected) => {
     if (token !== expected) refuse();
@@ -65,51 +71,91 @@ function canonical(text) {
     advance();
     return items;
   };
-  const pairOf = (arrow) => () => {
-    const key = readValue();
-    take(arrow);
-    return `${key} ${arrow} ${readValue()}`;
+  const pairsUntil = (end, separator, readKey, arrow) => {
+    const pairs = listUntil(end, separator.trim(), () => {
+      const key = readKey();
+      take(arrow);
+      return [key, readValue()];
+    });
+    if (pairs.length === 0 || new Set(pairs.map(([key]) => key)).size < pairs.length) refuse();
+    return pairs.map((pair) => pair.join(` ${arrow} `)).sort().join(separator);
+  };
+  const readField = () => {
+    const field = token;
+    if (!FIELD.test(field ?? "")) refuse();
+    advance();
+    return field;
   };
   const setOf = (items) => `{${[...new Set(items)].sort().join(", ")}}`;
   const intervalFrom = (first) => {
     const last = token;
-    if (!NUMBER.test(first) || !NUMBER.test(last ?? "")) refuse();
+    if (!isInteger(first) || !isInteger(last) || Number(last) < Number(first)) refuse();
     advance();
-    const size = Math.max(0, last - first + 1);
+    const size = last - first + 1;
     return size > LONGEST_LISTED_INTERVAL ? `${first}..${last}` : setOf(Array.from({ length: size }, (_, n) => String(Number(first) + n)));
   };
+  const readTuple = () => {
+    take("<<");
+    return listUntil(">>", ",", readValue);
+  };
   const readValue = () => {
+    if (token === "<<") return `<<${readTuple().join(", ")}>>`;
     const first = token ?? refuse();
     advance();
-    if (first === "<<") return `<<${listUntil(">>", ",", readValue).join(", ")}>>`;
     if (first === "{") return setOf(listUntil("}", ",", readValue));
-    if (first === "[") return `[${listUntil("]", ",", pairOf("|->")).sort().join(", ")}]`;
-    if (first === "(") return `(${listUntil(")", "@@", pairOf(":>")).sort().join(" @@ ")})`;
-    if (!PLAIN_VALUE.test(first)) refuse();
+    if (first === "[") return `[${pairsUntil("]", ", ", readField, "|->")}]`;
+    if (first === "(") return `(${pairsUntil(")", " @@ ", readValue, ":>")})`;
+    if (!first.startsWith('"') && !isInteger(first) && !words.has(first)) refuse();
     if (token !== "..") return first;
     advance();
     return intervalFrom(first);
   };
   advance();
-  const value = readValue();
-  return token === undefined ? value : refuse();
+  const result = read({ take, readTuple, readValue, refuse });
+  return token === undefined ? result : refuse();
 }
+
+/** One text for every way in which TLC writes an equal value: it orders sets and records by when it first met their strings. */
+const canonical = (text, words) => readText(text, words, ({ readValue }) => readValue());
+
+const stepIn = (text, words) => readText(text, words, ({ take, readTuple, readValue, refuse }) => {
+  take("<<");
+  const [, action] = ACTION.exec(readValue()) ?? refuse();
+  take(",");
+  const inputs = readTuple();
+  take(">>");
+  return { action, inputs };
+});
 
 /** The number of each visible step, the same one for both models, and the step of each number. */
 class Steps {
+  #words;
   #numbers = new Map();
   #steps = [];
   #values = new Map();
+  #taken = new Map();
 
-  /** The step into a state whose values are `written`: its name and inputs first, then one value for each of `columns`. */
-  numberOf(written, columns) {
-    const values = written.map((text) => this.#values.get(text) ?? this.#values.set(text, canonical(text)).get(text));
-    const key = values.join("\n");
+  constructor(words) {
+    this.#words = words;
+  }
+
+  valueOf(text) {
+    if (!this.#values.has(text)) this.#values.set(text, canonical(text, this.#words));
+    return this.#values.get(text);
+  }
+
+  takenIn(text) {
+    if (!this.#taken.has(text)) this.#taken.set(text, stepIn(text, this.#words));
+    return this.#taken.get(text);
+  }
+
+  /** The step `action` with its `inputs` into a state that has the `values`, one for each of `columns`. */
+  numberOf({ action, inputs }, values, columns) {
+    const taken = inputs.length ? `${action}(${inputs.join(", ")})` : action;
+    const key = [taken, ...values].join("\n");
     if (!this.#numbers.has(key)) {
-      const [, action, inputs] = /^<<"(\w+)", <<(.*)>>>>$/s.exec(values[0]) ?? [];
-      if (!action) throw new UnreadableGraph(`the checker wrote a step without a name: ${values[0]}`);
       this.#numbers.set(key, this.#steps.length);
-      this.#steps.push({ action, inputs, state: columns.map(({ name }, n) => `${name} = ${values[n + 1]}`).join(", ") });
+      this.#steps.push({ action, text: `${taken}: ${columns.map(({ name }, n) => `${name} = ${values[n]}`).join(", ")}` });
     }
     return this.#numbers.get(key);
   }
@@ -119,8 +165,7 @@ class Steps {
   }
 
   textOf(number) {
-    const { action, inputs, state } = this.#steps[number];
-    return `${action}${inputs ? `(${inputs})` : ""}: ${state}`;
+    return this.#steps[number].text;
   }
 }
 
@@ -142,25 +187,53 @@ function* linesOf(file) {
   }
 }
 
-/** The values that a state's label gives to `wanted`. The label has to give one to each of `variables` and to nothing else. */
-function valuesIn(label, variables, wanted) {
+/** The text of each value in a state's label, which has to give one to each of `variables` and to nothing else. */
+function valuesIn(label, variables) {
   const text = label.replace(/\\(.)/g, (_, char) => (char === "n" ? "\n" : char));
   const found = [...text.matchAll(ASSIGNMENT)];
   const values = new Map(found.map((match, n) => [match[1], text.slice(match.index + match[0].length, found[n + 1]?.index)]));
   const complete = found[0]?.index === 0 && found.length === variables.length && variables.every((name) => values.has(name));
-  if (!complete) throw new UnreadableGraph(`the checker wrote a state with other variables than the model has: ${label}`);
-  return wanted.map((name) => values.get(name));
+  if (!complete) throw new Error(`the checker wrote a state with other variables than the model has: ${label}`);
+  return values;
+}
+
+function idsOfRank(line) {
+  const { before, after } = GRAPH_RANK;
+  return line.startsWith(before) && line.endsWith(after) ? line.slice(before.length, -after.length).split(";") : null;
+}
+
+/**
+ * Follows the graph level by level, as the checker found it, and throws when that contradicts the `depth` it reports or the
+ * `ranks` it wrote: the starts, and then for each level the states from which a step was taken.
+ */
+function checkLevels({ starts, next }, ranks, depth) {
+  const reached = new Set(starts);
+  let levels = 0;
+  for (let level = starts; level.length > 0; levels++) {
+    const expected = levels === 0 ? starts : level.filter((state) => next[state].length > 0);
+    const rank = ranks[levels] ?? [];
+    const ranked = new Set(rank);
+    if (rank.length !== expected.length || !expected.every((state) => ranked.has(state))) {
+      throw new Error(`the checker wrote other states in rank ${levels + 1} than its steps lead to`);
+    }
+    const found = new Set(level.flatMap((state) => next[state]).filter((state) => !reached.has(state)));
+    for (const state of found) reached.add(state);
+    level = [...found];
+  }
+  if (reached.size !== next.length) throw new Error(`the checker wrote ${next.length - reached.size} states that no step leads to`);
+  if (ranks.length > levels) throw new Error(`the checker wrote ${ranks.length} ranks for ${levels} levels of states`);
+  if (levels !== depth) throw new Error(`the checker wrote ${levels} levels of states and reports ${depth ?? "no number"}`);
 }
 
 /**
  * The graph that the checker wrote: per state the number of the step that led to it (`seen`) and the states after it (`next`),
- * and the `starts`. Throws when a line is not one the checker writes, or when states or steps are missing.
+ * and the `starts`. `inputs` has the number of inputs of each action that can be taken. Throws unless every line and every value
+ * is one that the checker writes, in its place, and what the checker reports agrees with what it wrote.
  */
-function readGraph({ file, ending, variables, columns, steps }) {
-  if (!fs.existsSync(file)) throw new UnreadableGraph("the checker wrote no states");
+function readGraph({ file, ending, variables, inputs, columns, steps }) {
+  if (!fs.existsSync(file)) throw new Error("the checker wrote no states");
   const graph = { steps, seen: [], next: [], starts: [], taken: 0 };
   const numbers = new Map();
-  const wanted = [STEP, ...columns.map(({ variable }) => variable)];
   const numberOf = (id) => {
     if (!numbers.has(id)) {
       numbers.set(id, graph.next.length);
@@ -168,28 +241,60 @@ function readGraph({ file, ending, variables, columns, steps }) {
     }
     return numbers.get(id);
   };
+  const addState = (line, [, id, label, start]) => {
+    const number = numberOf(id);
+    if (graph.seen[number] !== undefined) throw new Error(`the checker wrote a state twice: ${line}`);
+    const values = valuesIn(label, variables);
+    const written = values.get(STEP);
+    values.delete(STEP);
+    const taken = steps.takenIn(written);
+    const known = start ? taken.action === START && taken.inputs.length === 0 : inputs.get(taken.action) === taken.inputs.length;
+    if (!known) throw new Error(`the checker wrote a step that the model does not have: ${written}`);
+    for (const [name, text] of values) values.set(name, steps.valueOf(text));
+    graph.seen[number] = steps.numberOf(taken, columns.map(({ variable }) => values.get(variable)), columns);
+    if (start) graph.starts.push(number);
+  };
+
+  const ranks = [];
+  let heads = 0;
   let states = 0;
   let ends = 0;
+  let part = PART.starts;
+  const enter = (next, line) => {
+    if (next < part) throw new Error(`the checker wrote a line that is not in its place: ${line}`);
+    part = next;
+  };
   for (const line of linesOf(file)) {
+    if (heads < GRAPH_HEAD.length) {
+      if (line !== GRAPH_HEAD[heads]) throw new Error(`the checker wrote a head line that cannot be read: ${line}`);
+      heads += 1;
+      continue;
+    }
     const step = GRAPH_STEP.exec(line);
     const state = step ? null : GRAPH_STATE.exec(line);
-    if (line === GRAPH_END) ends += 1;
-    else if (ends > 0) throw new UnreadableGraph(`the checker wrote a line after the end: ${line}`);
-    else if (step) {
+    const rank = step || state ? null : idsOfRank(line);
+    if (step) {
+      enter(PART.steps, line);
       graph.next[numberOf(step[1])].push(numberOf(step[2]));
       graph.taken += 1;
     } else if (state) {
-      const number = numberOf(state[1]);
-      if (graph.seen[number] !== undefined) throw new UnreadableGraph(`the checker wrote a state twice: ${line}`);
-      graph.seen[number] = steps.numberOf(valuesIn(state[2], variables, wanted), columns);
+      enter(state[3] ? PART.starts : PART.steps, line);
+      addState(line, state);
       states += 1;
-      if (state[3]) graph.starts.push(number);
-    } else if (!GRAPH_HEAD.has(line) && !GRAPH_RANK.test(line)) throw new UnreadableGraph(`the checker wrote a line that cannot be read: ${line}`);
+    } else if (rank) {
+      enter(PART.ranks, line);
+      ranks.push(rank);
+    } else if (line === GRAPH_END) {
+      enter(PART.end, line);
+      ends += 1;
+    } else throw new Error(`the checker wrote a line that cannot be read: ${line}`);
   }
-  if (ends !== GRAPH_ENDS) throw new UnreadableGraph("the end of what the checker wrote is missing");
-  if (states !== ending.distinct || states !== numbers.size) throw new UnreadableGraph(`the checker wrote ${states} states and reports ${ending.distinct}`);
-  if (graph.taken !== ending.steps) throw new UnreadableGraph(`the checker wrote ${graph.taken} steps and reports ${ending.steps ?? "no number"}`);
-  if (graph.starts.length === 0) throw new UnreadableGraph("the checker wrote no starting state");
+  if (ends !== GRAPH_ENDS) throw new Error("the end of what the checker wrote is missing");
+  if (states !== ending.distinct || states !== numbers.size) throw new Error(`the checker wrote ${states} states and reports ${ending.distinct}`);
+  for (const [what, written, reported] of [["steps", graph.taken, ending.steps], ["starting states", graph.starts.length, ending.starts]]) {
+    if (written !== reported) throw new Error(`the checker wrote ${written} ${what} and reports ${reported ?? "no number"}`);
+  }
+  checkLevels(graph, ranks.map((ids) => ids.map((id) => numbers.get(id))), ending.depth);
   return graph;
 }
 
@@ -232,13 +337,16 @@ export function followTogether(first, second, { limitSec = DEFAULT_LIMIT_SEC } =
   };
   const after = (graph, states) => states.flatMap((state) => graph.next[state]);
 
+  const isLate = () => performance.now() > until;
+  const late = { answer: "no answer", reason: `the comparison did not end within ${limitSec} s` };
+
   let difference = differenceIn(first.starts, second.starts, null);
   for (let n = 0; n < pairs.length && !difference; n++) {
-    if (performance.now() > until) return { answer: "no answer", reason: `the comparison did not end within ${limitSec} s` };
+    if (isLate()) return late;
     const { states: [ofFirst, ofSecond] } = pairs[n];
     difference = differenceIn(after(first, ofFirst), after(second, ofSecond), pairs[n]);
   }
-  return difference ?? { answer: "same" };
+  return difference ?? (isLate() ? late : { answer: "same" });
 }
 
 /** The names that `names` lead to through the definitions of the model, themselves included. */
@@ -368,6 +476,7 @@ ${OWN_PREFIX}Init == ${starts.join(" /\\ ")}
   return {
     files: { [`${MODULE}.tla`]: module, [`${MODULE}.cfg`]: `${constants}\nINIT ${OWN_PREFIX}Init\nNEXT ${twins.get(next)}\n` },
     variables: [...model.variables, STEP, ...definitions.map(({ variable }) => variable)],
+    inputs: new Map([...actions, ...idle].filter((action) => action !== without).map((action) => [action, model.defs.get(action).params.length])),
   };
 }
 
@@ -384,14 +493,17 @@ function graphOf(guard, name, { checker, scratch, columns, steps, limitSec, with
     read(ending, work) {
       if (ending.kind !== "clean") return { reason: ending.reason ?? `${ending.rule} is violated`, checkerFailed: ending.kind === "failed" };
       try {
-        return { graph: readGraph({ file: path.join(work, GRAPH_FILE), ending, variables: labelled.variables, columns, steps }) };
+        return { graph: readGraph({ ...labelled, file: path.join(work, GRAPH_FILE), ending, columns, steps }) };
       } catch (err) {
-        if (!(err instanceof UnreadableGraph)) throw err;
         return { reason: err.message, checkerFailed: true };
       }
     },
   });
 }
+
+/** The visible steps of `guards` under `config`, in which the names of its model values can be read. */
+const stepsUnder = (config, guards) =>
+  new Steps(new Set([...TRUTH_VALUES, ...guards.flatMap(({ configurations }) => rulesOf(configurations.get(config)).rest.match(WORD) ?? [])]));
 
 const NO_STEP = { reason: "the model has no step", checkerFailed: false };
 const graphWithSteps = (...given) => {
@@ -422,7 +534,7 @@ export function compareModels({ original, changed, view, limitSec }) {
     const checker = pinnedChecker();
     const columns = columnsOf(guards, view);
     for (const config of guards[0].configurations.keys()) {
-      const options = { checker, scratch, columns, steps: new Steps(), limitSec: limitOf(limitSec, config) };
+      const options = { checker, scratch, columns, steps: stepsUnder(config, guards), limitSec: limitOf(limitSec, config) };
       const graphs = [];
       for (const [n, guard] of guards.entries()) {
         const { graph, reason, checkerFailed } = graphWithSteps(guard, config, options);
@@ -460,7 +572,7 @@ export function selfCheck(original, { view, limitSec, onRun, compare = followTog
     const checker = pinnedChecker();
     const columns = columnsOf([guard], view);
     return [...guard.configurations.keys()].every((config) => {
-      const options = { checker, scratch, columns, steps: new Steps(), limitSec: limitOf(limitSec, config) };
+      const options = { checker, scratch, columns, steps: stepsUnder(config, [guard]), limitSec: limitOf(limitSec, config) };
       const expect = (expected, graph, other, without) => {
         const { answer, reason } = compare(graph, other, { limitSec: options.limitSec, config, without });
         return answer === expected ? { ending: "expected" } : { ending: answer, detail: reason ?? `the comparison says ${answer}, not ${expected}` };

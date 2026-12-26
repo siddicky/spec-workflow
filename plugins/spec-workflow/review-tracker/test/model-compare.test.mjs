@@ -211,6 +211,26 @@ test("equal values are the same however the checker writes them, and other value
   assert.equal(comparedValues(['"1"'], ["1"]), "different");
 });
 
+test("a model whose start is written twice, with values of every form the checker writes, is the same as itself", () => {
+  const forms = modelOf({
+    "Rules.tla": `---- MODULE Rules ----
+EXTENDS Integers, TLC
+CONSTANTS one, two
+VARIABLES at, form
+Init == at = 0 /\\ (form = 0 \\/ form = 0 \\/ form = one)
+Move == /\\ at = 0
+        /\\ at' = 1
+        /\\ form' = <<{two, one}, TRUE, -3, 1..3, 1..0, "q\\"\\\\\\t", [ab |-> {}, c_1 |-> one], (2 :> "" @@ 3 :> <<>>), [n \\in {} |-> 1], [n \\in {"a b"} |-> n]>>
+Next == Move
+Spec == Init /\\ [][Next]_<<at, form>>
+Witness == at = 1
+====
+`,
+    "Normal.cfg": "SPECIFICATION Spec\nCONSTANTS\n  one = one\n  two = two\n",
+  });
+  assert.deepEqual(compareModels({ original: forms, changed: forms, view: ["at", "form"] }), { answer: "same" });
+});
+
 const reasonOf = (answer) => {
   assert.equal(answer.answer, "no answer", JSON.stringify(answer));
   return answer.reason;
@@ -226,6 +246,15 @@ test("a comparison that does not end in time gives no answer", () => {
   const graph = { steps: { textOf: String }, seen: [0], next: [[0]], starts: [0] };
   assert.equal(followTogether(graph, graph).answer, "same");
   assert.match(reasonOf(followTogether(graph, graph, { limitSec: -1 })), /did not end within/);
+});
+
+test("a comparison that passes its limit with the last states gives no answer", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const next = [[0]];
+  Object.defineProperty(next, 0, { get: () => { now = 101; return [0]; } });
+  const graph = { steps: { textOf: String }, seen: [0], next, starts: [0] };
+  assert.match(reasonOf(followTogether(graph, graph, { limitSec: 0.1 })), /did not end within 0\.1 s/);
 });
 
 const GRAPH = "GC_graph.dot";
@@ -250,6 +279,84 @@ test("P-9.2 a checker that fails or writes an incomplete file gives no answer fo
     assert.match(reasonOf(answer), reason, what);
     assert.equal(answer.checkerFailed, true, what);
   }
+});
+
+const RECORDED = {
+  "Rules.tla": `---- MODULE Rules ----
+EXTENDS Integers
+VARIABLES at, spare
+Init == at \\in {0, 1} /\\ spare = 0
+Move(by) == at < 4 /\\ at' = at + by /\\ UNCHANGED spare
+Done == at > 4 /\\ UNCHANGED <<at, spare>>
+Next == (\\E by \\in {2} : Move(by)) \\/ Done
+Spec == Init /\\ [][Next]_<<at, spare>>
+Witness == at = 4
+====
+`,
+  "Normal.cfg": "SPECIFICATION Spec\n",
+};
+const replaced = (from, to) => (text) => text.replace(from, to);
+const hidden = (value) => replaced("spare = 0", `spare = ${value}`);
+const lineMoved = (from, to) => (text) => {
+  const lines = text.split("\n");
+  const [line] = lines.splice(lines.findIndex((one) => from.test(one)), 1);
+  lines.splice(lines.findIndex((one) => to.test(one)), 0, line);
+  return lines.join("\n");
+};
+const RANK = /^\{rank = same; .*\n/m;
+const DAMAGES = {
+  "a head line is missing": [
+    replaced("strict digraph DiskGraph {\n", ""), replaced("nodesep=0.35;\n", ""), replaced("subgraph cluster_graph {\n", ""), replaced('color="white";\n', ""),
+  ],
+  "a head line is another one or there twice": [replaced("strict digraph", "digraph"), replaced("nodesep=0.35;\n", "nodesep=0.35;\nnodesep=0.35;\n")],
+  "a start is not marked": [replaced(",style = filled]", "];")],
+  "a state that is no start is marked as one": [replaced(/"\];$/m, '",style = filled]')],
+  "a rank is missing, there twice or incomplete": [
+    replaced(RANK, ""), replaced(RANK, (rank) => rank + rank), replaced(/same; -?\d+;/, "same; "), replaced(/same; (-?\d+;)/, "same; $1$1"),
+    replaced(/same; -?\d+;/, "same; 7;"), replaced(/;\}$/m, "}"),
+  ],
+  "a line is not in its place": [lineMoved(/style = filled/, /rank = same/), lineMoved(/ -> /, /style = filled/), lineMoved(/rank = same/, / -> /), lineMoved(/rank = same/, /^\}$/)],
+  "a step leads to another state": [(text) => {
+    const targets = [...text.matchAll(/ -> (-?\d+)/g)].map(([, id]) => id);
+    return text.replace(` -> ${targets[0]}`, ` -> ${targets.at(-1)}`);
+  }],
+  "a state has a step that the model does not have": [
+    replaced('\\"Move\\", <<2>>', '\\"Fly\\", <<2>>'), replaced('\\"Move\\", <<2>>', '\\"Move\\", <<>>'), replaced('\\"Move\\", <<2>>', '\\"Init\\", <<>>'),
+    replaced('\\"Init\\", <<>>', '\\"Move\\", <<2>>'), replaced('<<\\"Move\\", <<2>>>>', '\\"Move\\"'),
+  ],
+  "a label has an escape that the checker does not write": [replaced("at = 0", "at = \\0"), replaced("at = 0", "at = \\t0"), hidden('\\"\\\\q\\"')],
+  "a hidden variable has a value that the checker does not write": [
+    "", "<expression>", "0 0", "00", "-0", "4294967296", "unknown", "3..1", "1..", "<<0", "<<0,>>", "{0 1}", "[a |-> 0, a |-> 1]", "[]", "[0 |-> 1]", "()",
+    "(0 :> 1 @@ 0 :> 2)", '\\"open', "\u00e4", '\\"\u00e4\\"', "0\t",
+  ].map(hidden),
+};
+
+test("P-9.2 one damaged line or value in a file that has the reported numbers gives no answer", () => {
+  const model = modelOf(RECORDED);
+  const [graph, output] = ["graph", "output"].map((name) => path.join(env.root, `recorded-${name}`));
+  const ask = () => compareModels({ original: model, changed: model, view: ["at"] });
+  const recording = `'${realJava}' "$@" > '${output}'\ncode=$?\ncat '${output}'\ncp ${GRAPH} '${graph}'\nexit $code`;
+  assert.deepEqual(withChecker(recording, ask), { answer: "same" });
+
+  const written = { graph: fs.readFileSync(graph, "utf8"), output: fs.readFileSync(output, "utf8") };
+  withChecker(`cp '${graph}' ${GRAPH}\ncat '${output}'\nexit 0`, () => {
+    assert.deepEqual(ask(), { answer: "same" });
+    const damaged = (what, file, text) => {
+      assert.notEqual(text, written[path.basename(file).replace("recorded-", "")], what);
+      fs.writeFileSync(file, text);
+      const answer = ask();
+      reasonOf(answer);
+      assert.equal(answer.checkerFailed, true, what);
+    };
+    for (const [what, damages] of Object.entries(DAMAGES)) {
+      for (const [n, damage] of damages.entries()) damaged(`${what} (${n + 1})`, graph, damage(written.graph));
+    }
+    fs.writeFileSync(graph, written.graph);
+    for (const report of [/^Finished computing initial states: 2/m, /^The depth of the complete state graph search is \d+/m]) {
+      damaged(`${report} is another number`, output, written.output.replace(report, (line) => line.replace(/\d+$/, "9")));
+      damaged(`${report} is missing`, output, written.output.replace(report, "-"));
+    }
+  });
 });
 
 test("P-9.2 a model without a step gives no answer, also when it is compared with itself", () => {

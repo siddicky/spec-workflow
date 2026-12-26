@@ -25,7 +25,8 @@ const PATH_FOLLOWS = /^Error: The behavior up to this point is:$/;
 const POSITIONS_FOLLOW = /^Error: The error occurred when TLC was evaluating the nested$/;
 const NO_ERROR = /^Model checking completed\. No error has been found\./m;
 const FINISHED = /^Finished in \d/m;
-const INITIAL_STATES = /^Finished computing initial states: (\d[\d,]*) (?:distinct )?states? generated/m;
+const INITIAL_STATES = /^Finished computing initial states: (\d[\d,]*) (?:distinct states? generated|states? generated, with (\d[\d,]*) of them distinct) at /m;
+const DEPTH = /^The depth of the complete state graph search is (\d[\d,]*)\.\s*$/m;
 const STATES = /^(\d[\d,]*) states generated, (\d[\d,]*) distinct states found, (\d[\d,]*) states left on queue\.\s*$/gm;
 
 /** The two exceptions by which TLC and its parser report what is wrong with a model, as they print them. */
@@ -90,8 +91,10 @@ function reportIn(output) {
  * How a run of the checker ended, by the table of `classify` in `tlc-check.sh`: what it printed and its exit code have to agree.
  * A sign that the checker itself failed, anywhere in the output, outweighs every ending that it printed, and also `stopped`,
  * the ending of a run that did not come to its own end.
- * `kind` is `violated` (with `rule`), `deadlock`, `clean` (with `distinct`, the number of states, and `steps`, how often a step
- * was taken, or null when the output does not tell), `model error` (the checker cannot read or evaluate the model) or `failed`.
+ * `kind` is `violated` (with `rule`), `deadlock`, `clean`, `model error` (the checker cannot read or evaluate the model) or
+ * `failed`. `clean` comes with `distinct`, the number of states, `starts`, the number of starting states, `steps`, how often a
+ * step was taken, and `depth`, how many levels of states there are, the starts being the first; each of the last three is null
+ * when the output does not tell.
  * The kinds without a `rule` or a number have a `reason`.
  */
 export function endingOf(output, status, stopped = null) {
@@ -115,8 +118,15 @@ export function endingOf(output, status, stopped = null) {
   if (left === undefined) return failed("the checker did not report the states left on its queue");
   if (numberIn(left) !== 0) return failed(`the checker stopped with ${left} states left on its queue`);
   if (numberIn(distinct) === 0) return failed("the checker explored 0 states");
-  const initial = INITIAL_STATES.exec(output)?.[1];
-  return { kind: "clean", distinct: numberIn(distinct), steps: initial === undefined ? null : numberIn(generated) - numberIn(initial) };
+  const [, initial, starts = initial] = INITIAL_STATES.exec(output) ?? [];
+  const depth = DEPTH.exec(output)?.[1];
+  return {
+    kind: "clean",
+    distinct: numberIn(distinct),
+    starts: starts === undefined ? null : numberIn(starts),
+    steps: initial === undefined ? null : numberIn(generated) - numberIn(initial),
+    depth: depth === undefined ? null : numberIn(depth),
+  };
 }
 
 function withoutComments(config) {
