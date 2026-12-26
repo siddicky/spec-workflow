@@ -1,0 +1,292 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createMutationGuard } from "./helpers/mutation-guard.mjs";
+import { setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
+import { mutationsOf } from "../server/mutation-rules.mjs";
+
+const env = setupTestEnv("rt-mutation-judge-");
+after(env.cleanup);
+
+const { endingOf, judgeChange, judgeOriginal } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/mutation-judge.mjs"));
+
+const guard = createMutationGuard(path.join(env.root, "repo"));
+const { modelDir, view } = guard;
+const realJava = process.env.PATH.split(path.delimiter).map((dir) => path.join(dir, "java")).find((file) => fs.existsSync(file));
+
+const account = (left, refills) => ({ left, refills, Level: left <= 1 ? "low" : "ok" });
+const start = { action: "Init", inputs: {}, state: account(4, 0) };
+const spend = (amount, left, refills = 0) => ({ action: "Spend", inputs: { amount }, state: account(left, refills) });
+const refill = (refills) => ({ action: "Refill", inputs: {}, state: account(4, refills) });
+const spentRuns = [[start], [start, spend(3, 1)]];
+const refilledRuns = [[start], [start, spend(2, 2), refill(1)]];
+
+/** The change of the rules that turns the line `before` into `after`. */
+function ruleChange(file, before, after, dir = modelDir) {
+  const changes = mutationsOf(fs.readFileSync(path.join(dir, file), "utf8"), "tla");
+  const change = changes.find((one) => one.before.trim() === before && one.after.trim() === after);
+  assert.ok(change, `the rules make "${after}" of "${before}"`);
+  return { file, ...change };
+}
+
+function ownChange(file, original, replacement) {
+  const from = fs.readFileSync(path.join(modelDir, file), "utf8").indexOf(original);
+  assert.ok(from >= 0, `${file} has "${original}"`);
+  return { file, id: "own", start: from, end: from + original.length, original, replacement };
+}
+
+const judged = (change, runs, options) => judgeChange({ modelDir, change, runs, view, ...options });
+
+const LEVEL = ruleChange("Budget.tla", 'Level == IF left <= 1 THEN "low" ELSE "ok"', 'Level == IF left < 1 THEN "low" ELSE "ok"');
+const NO_CHECK = ruleChange("Budget.tla", "/\\ CheckFunds => amount <= left", "");
+const NO_COUNT = ruleChange("Budget.tla", "/\\ refills' = refills + 1", "/\\ refills' = refills + 0");
+const ALWAYS_CHECKS = ruleChange("Budget.tla", "/\\ CheckFunds => amount <= left", "\\/ CheckFunds => amount <= left");
+const ENDLESS = ruleChange("Budget.tla", "/\\ refills < MaxRefills", "");
+
+let copies = 0;
+function modelWith(files) {
+  const dir = path.join(env.root, `model-${++copies}`);
+  fs.cpSync(modelDir, dir, { recursive: true });
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+  return dir;
+}
+
+/** Runs `use` with a `java` that does `lines` for each start of the checker whose arguments fit `pattern`, and is the real one else. */
+function withChecker(pattern, lines, use) {
+  const bin = fs.mkdtempSync(path.join(env.root, "bin-"));
+  fs.writeFileSync(path.join(bin, "java"), `#!/bin/sh
+case "$*" in
+  -version) ;;
+  ${pattern})
+${lines}
+    ;;
+esac
+exec '${realJava}' "$@"
+`, { mode: 0o755 });
+  const searchPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${searchPath}`;
+  try {
+    return use();
+  } finally {
+    process.env.PATH = searchPath;
+  }
+}
+
+test("P-8.1 a change is caught by the logs, the rule, the witness or the broken configuration, and says by which", () => {
+  assert.deepEqual(judged(LEVEL, spentRuns), { outcome: "caught", by: "logs", detail: "run 2, line 2" });
+  assert.deepEqual(judged(NO_CHECK, spentRuns), { outcome: "caught", by: "rule", detail: "NeverOverdrawn is violated" });
+  const unreached = judged(NO_COUNT, spentRuns);
+  assert.deepEqual([unreached.outcome, unreached.by], ["caught", "witness"]);
+  const unbroken = judged(ALWAYS_CHECKS, spentRuns);
+  assert.deepEqual([unbroken.outcome, unbroken.by], ["caught", "Broken.cfg"]);
+});
+
+test("P-8.1 the change that only the logs notice is undecided without logs", () => {
+  const { outcome, by } = judged(LEVEL, []);
+  assert.deepEqual([outcome, by], ["undecided", null]);
+});
+
+const RULES = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8");
+const configured = (checkFunds, maxRefills) => `(* INVARIANT Gone (* nested *) Gone *)
+SPECIFICATION Spec \\* INVARIANT Gone
+CONSTANTS
+  Limit = 4
+  MaxRefills = ${maxRefills}
+  CheckFunds = ${checkFunds}
+INVARIANTS
+  NeverOverdrawn
+  FewRefills
+`;
+const TWO_RULES = {
+  "Rules.tla": RULES.replace("Witness ==", "FewRefills == refills <= 3\n\nWitness =="),
+  "Normal.cfg": configured("TRUE", 3),
+  "Broken.cfg": configured("FALSE", 3),
+  "Broken.NeverOverdrawn.cfg": configured("FALSE", 3),
+  "Broken.FewRefills.cfg": configured("TRUE", 4),
+};
+
+test("P-8.1 a change after which only the second rule's configuration no longer breaks is caught by its name", () => {
+  const dir = modelWith(TWO_RULES);
+  assert.equal(judgeOriginal({ modelDir: dir, runs: spentRuns, view }), true);
+  const change = ruleChange("Rules.tla", "FewRefills == refills <= 3", "FewRefills == refills <= 4", dir);
+  const { outcome, by } = judgeChange({ modelDir: dir, change, runs: spentRuns, view });
+  assert.deepEqual([outcome, by], ["caught", "Broken.FewRefills.cfg"]);
+});
+
+test("a broken configuration that violates another rule than its own leaves the change open", () => {
+  const dir = modelWith({ ...TWO_RULES, "Broken.FewRefills.cfg": configured("FALSE", 3) });
+  const answer = judgeChange({ modelDir: dir, change: LEVEL, runs: [], view });
+  assert.deepEqual([answer.outcome, answer.by], ["open", "Broken.FewRefills.cfg"]);
+  assert.match(answer.detail, /NeverOverdrawn is violated, not FewRefills/);
+  assert.equal(judgeOriginal({ modelDir: dir, runs: spentRuns, view }), false);
+});
+
+test("P-8.2 a change that the checker cannot read or evaluate is not judged, also when the logs would reject it", () => {
+  const rejected = [[start, spend(1, 1)]];
+  assert.equal(judged(LEVEL, rejected).by, "logs");
+  const cases = [
+    [ownChange("Budget.tla", "refills = 0", "refills = = 0"), /^Encountered .* at line 13\b/],
+    [ruleChange("Budget.tla", "\\/ Refill", "/\\ Refill"), /^Precedence conflict .* line 28\b/],
+    [ownChange("Rules.tla", "~Overdrawn", "~Overspent"), /^line 4, col 20 .*: Unknown operator: `Overspent'/],
+    [ruleChange("Budget.tla", "Spec == Init /\\ [][Next]_vars", "Spec == Init \\/ [][Next]_vars"), /did not specify the initial state predicate/],
+    [ownChange("Rules.tla", "~Overdrawn", "~left"), /~/],
+    [ruleChange("Budget.tla", "/\\ UNCHANGED refills", ""), /^Successor state is not completely specified by action Spend\b/],
+    [ownChange("Budget.tla", "left' = left - amount", 'left\' = left - "a"'), /^Attempted to apply the operator/],
+    [ownChange("Budget.tla", "left' = left - amount", "left' = left \\div 0"), /\\div is 0/],
+  ];
+  for (const [change, line] of cases) {
+    const answer = judged(change, rejected);
+    assert.deepEqual([answer.outcome, answer.by], ["not judged", "rule"], `${change.replacement}: ${answer.detail}`);
+    assert.match(answer.detail, line);
+  }
+});
+
+test("P-8.2 a change that makes the model endless is timed out, unless the logs reject it", () => {
+  const limitSec = { rule: 3 };
+  assert.deepEqual(judged(ENDLESS, refilledRuns, { limitSec }), { outcome: "timed out", by: "rule", detail: "the checker did not end within 3 s" });
+  const threeRefills = [1, 2, 3].flatMap((n) => [spend(1, 3, n - 1), refill(n)]);
+  const refusedRefill = { action: "Refill", inputs: {}, state: account(3, 3), refused: true };
+  const runs = [...refilledRuns, [start, ...threeRefills, spend(1, 3, 3), refusedRefill]];
+  assert.deepEqual(judged(ENDLESS, runs, { limitSec }), { outcome: "caught", by: "logs", detail: "run 3, line 9" });
+});
+
+const FAILURES = [
+  ["exits 1 with no error of the model", "echo 'Error: Could not create the Java Virtual Machine.'; exit 1", /exit 1\b/],
+  ["exits 12 without a rule", "echo 'Finished in 00s at (2026-12-26 10:00:00)'; exit 12", /exit 12\b/],
+  ["is killed", "kill -9 $$", /killed \(SIGKILL\)/],
+  ["runs out of memory", `echo 'Error: TLC threw an unexpected exception.'
+echo 'The exception was a java.lang.OutOfMemoryError'
+echo ': Java heap space'
+echo '0. Line 17, column 18 to line 17, column 39 in Budget'
+echo 'Finished in 00s at (2026-12-26 10:00:00)'
+exit 75`, /exit 75\b/],
+];
+
+test("P-8.2 a checker that fails leaves the change open, whichever way it fails", () => {
+  for (const [what, lines, reason] of FAILURES) {
+    const answer = withChecker("*tlc2.TLC*", lines, () => judged(NO_CHECK, spentRuns));
+    assert.deepEqual([answer.outcome, answer.by], ["open", "checker"], what);
+    assert.match(answer.detail, reason, what);
+  }
+});
+
+test("a checker that fails only at the witness or at a broken configuration is no catch there", () => {
+  for (const config of ["Witness.cfg", "Broken.cfg"]) {
+    const answer = withChecker(`*"-config ${config}"*`, FAILURES[1][1], () => judged(LEVEL, []));
+    assert.deepEqual([answer.outcome, answer.by], ["open", "checker"], config);
+  }
+});
+
+test("a rejected log still catches a change whose rules the checker failed to check", () => {
+  const answer = withChecker('*"-config Normal.cfg"*', FAILURES[2][1], () => judged(LEVEL, spentRuns));
+  assert.deepEqual(answer, { outcome: "caught", by: "logs", detail: "run 2, line 2" });
+});
+
+test("a checker that cannot start leaves the change open and the original without its known results", () => {
+  const jar = process.env.TLA2TOOLS_JAR;
+  process.env.TLA2TOOLS_JAR = path.join(env.root, "missing.jar");
+  try {
+    const answer = judged(NO_CHECK, spentRuns);
+    assert.deepEqual([answer.outcome, answer.by], ["open", "checker"]);
+    assert.match(answer.detail, /could not start: no jar at /);
+    assert.equal(judgeOriginal({ modelDir, runs: spentRuns, view }), false);
+  } finally {
+    process.env.TLA2TOOLS_JAR = jar;
+  }
+});
+
+test("P-8.2 a deadlock under the normal configuration alone is no catch", () => {
+  const stuck = ownChange("Budget.tla", "Done == left = 0 /\\ refills = MaxRefills", "Done == left = 0 /\\ refills = MaxRefills + 1");
+  const answer = judged(stuck, refilledRuns);
+  assert.deepEqual([answer.outcome, answer.by], ["undecided", null]);
+  assert.match(answer.detail, /^rule: a deadlock was reached/);
+});
+
+test("a deadlock before the witness is reached leaves the change open", () => {
+  const stuck = ruleChange("Budget.tla", "\\/ Done", "/\\ Done");
+  const answer = judged(stuck, []);
+  assert.deepEqual([answer.outcome, answer.by], ["open", "witness"]);
+  assert.match(answer.detail, /deadlock/);
+});
+
+test("the original gives its known results, and not when one of them is another", () => {
+  const checks = [];
+  assert.equal(judgeOriginal({ modelDir, runs: guard.drive(20), view, onRun: ({ run, seconds }) => checks.push([run, seconds > 0]) }), true);
+  assert.deepEqual(checks, [["rule", true], ["logs", true], ["witness", true], ["Broken.cfg", true]]);
+
+  const lastCheck = (dir, runs) => {
+    let last;
+    assert.equal(judgeOriginal({ modelDir: dir, runs, view, onRun: ({ run }) => { last = run; } }), false);
+    return last;
+  };
+  const changedModel = ({ file, start: from, end, replacement }) => {
+    const text = fs.readFileSync(path.join(modelDir, file), "utf8");
+    return modelWith({ [file]: text.slice(0, from) + replacement + text.slice(end) });
+  };
+  assert.equal(lastCheck(changedModel(NO_CHECK), spentRuns), "rule");
+  assert.equal(lastCheck(modelDir, [[start, spend(1, 1)]]), "logs");
+  assert.equal(lastCheck(changedModel(NO_COUNT), spentRuns), "witness");
+  assert.equal(lastCheck(changedModel(ALWAYS_CHECKS), spentRuns), "Broken.cfg");
+});
+
+test("each start of the checker has its own folders, and the guard's folder stays as it is", () => {
+  const starts = path.join(env.root, "starts");
+  const temporary = path.join(env.root, "temporary");
+  fs.mkdirSync(temporary);
+  const contents = () => Object.fromEntries(fs.readdirSync(modelDir).map((name) => [name, fs.readFileSync(path.join(modelDir, name), "utf8")]));
+  const before = contents();
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = temporary;
+  try {
+    withChecker("*tlc2.TLC*", `echo "$(pwd -P) $*" >> '${starts}'`, () => judged(LEVEL, [[start]]));
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  const lines = fs.readFileSync(starts, "utf8").trim().split("\n");
+  assert.equal(lines.length, 4);
+  for (const folder of [/^(\S+)/, /-Djava\.io\.tmpdir=(\S+)/, /-metadir (\S+)/]) {
+    const used = lines.map((line) => folder.exec(line)[1]);
+    assert.equal(new Set(used).size, 4, String(folder));
+    for (const place of used) assert.ok(place.startsWith(fs.realpathSync(temporary)), place);
+  }
+  assert.deepEqual(contents(), before);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+});
+
+test("a change that does not fit the model is not judged as another one", () => {
+  assert.throws(() => judged({ ...LEVEL, original: "=" }, []), /does not fit Budget\.tla/);
+});
+
+test("what the checker printed and its exit code have to agree", () => {
+  const end = "Finished in 00s at (2026-12-26 10:00:00)\n";
+  const stats = (distinct, left) => `9 states generated, ${distinct} distinct states found, ${left} states left on queue.\n`;
+  const clean = "Model checking completed. No error has been found.\n";
+  const violated = "Error: Invariant Rule is violated.\nError: The behavior up to this point is:\n";
+  const deadlock = "Error: Deadlock reached.\nError: The behavior up to this point is:\n";
+  const kinds = [
+    [violated + stats(4, 2) + end, 12, "violated"],
+    [`Error: Invariant Rule is violated by the initial state:\n${end}`, 12, "violated"],
+    [violated + end, 0, "failed"],
+    [violated + end, 1, "failed"],
+    [violated, 12, "failed"],
+    [deadlock + end, 11, "deadlock"],
+    [deadlock + end, 12, "failed"],
+    [clean + stats("1,204", 0) + end, 0, "clean"],
+    [clean + stats(4, 0) + end, 12, "failed"],
+    [clean + stats(4, 3) + end, 0, "failed"],
+    [clean + stats(0, 0) + end, 0, "failed"],
+    [clean + end, 0, "failed"],
+    [clean + stats(4, 0), 0, "failed"],
+    [violated + clean + stats(4, 0) + end, 0, "failed"],
+    [`Error: Java ran out of memory.\n${end}`, 255, "failed"],
+    [`Error: Disk I/O error accessing the file for states.\nState 2: <Step line 5, col 9 to line 5, col 30 of module Rules>\n${end}`, 255, "failed"],
+    [`java.io.FileNotFoundException: /gone/Integers.tla\nError: Parsing or semantic analysis failed.\n${end}`, 150, "failed"],
+    [`Error: Evaluating invariant Rule failed.\n${end}`, 76, "model error"],
+    [`Error: Evaluating invariant Rule failed.\n${end}`, 1, "failed"],
+    ["", 0, "failed"],
+  ];
+  for (const [output, status, kind] of kinds) assert.equal(endingOf(output, status).kind, kind, `exit ${status}: ${output}`);
+  assert.equal(endingOf(violated + end, 12).rule, "Rule");
+});
