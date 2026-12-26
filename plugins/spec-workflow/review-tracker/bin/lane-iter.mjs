@@ -66,6 +66,9 @@ const FLAGS = [
   // the wrong answers the lane's checks must reject ({"dir", "twins": [{pin, ac, wrong_answer, cmd, files}]}), run by twin-run.mjs
   // on the committed head once every check passed; their rows are result.json's "twins"
   "twins-file",
+  // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
+  // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
+  "review-rule-file",
 ];
 
 export class InfraError extends Error {}
@@ -1659,12 +1662,14 @@ async function laneIter(flags, outDir, partial) {
   if (reviewRule && !conflict) {
     const check = checks.find((entry) => entry.cmd === reviewRule.command);
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
-    const log = path.join(outDir, "agreed-baseline.log");
-    const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
-    const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
-    partial.review_baseline = row;
-    if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
-      throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
+    if (reviewRule.failed_before !== true) {
+      const log = path.join(outDir, "agreed-baseline.log");
+      const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
+      partial.review_baseline = { cmd: check.cmd, ...row };
+      if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
+        throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
+      }
     }
   }
   // Baseline: the lane's checks on the code as it was before the executor touched it. A check that
