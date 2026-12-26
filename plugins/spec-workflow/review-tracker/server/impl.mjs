@@ -4876,14 +4876,68 @@ export function registerImplTools(tools, H) {
 
   // An attestation covers the twins judged on the head under review. This names the pins whose twins a hand-over would add to a
   // task under attestation without such a row; the hand-over is done on a copy of the run, so nothing is written.
-  function twinsUnjudgedAfterHandOver(s, { task, by, lane, ...how }) {
+  function twinsUnjudgedAfterHandOver(s, handOver) {
+    const { by } = handOver;
     const attesting = by && s.lanes.find((l) => l.task_id === by.id && l.status === "attesting");
     if (s.twins !== true || !attesting) return null;
-    const after = structuredClone(s);
-    closeTask(after, taskOf(after, task.id), { ...how, by: taskOf(after, by.id), lane: lane ? laneOf(after, lane.id) : null });
+    const { after } = handOverOnCopy(s, handOver);
     const covered = [...TW.owedTwins(s, by), ...(attesting.history.findLast((row) => row.head_sha === attesting.last_head_sha)?.twins ?? [])];
     const pins = TW.owedTwins(after, taskOf(after, by.id)).map(({ pin }) => pin).filter((pin) => !covered.some((twin) => twin.pin === pin));
     return pins.length ? { lane: attesting, pins } : null;
+  }
+
+  function handOverOnCopy(s, { task, by, lane, ...how }) {
+    const after = structuredClone(s);
+    const closed = closeTask(after, taskOf(after, task.id), { ...how, by: taskOf(after, by.id), lane: lane ? laneOf(after, lane.id) : null });
+    return { after, closing: closed.group.map(({ id }) => taskOf(s, id)), retiring: new Set(closed.retired) };
+  }
+
+  const laneBehindMergeTest = (s, rep, landing) => {
+    if (rep.status !== "verified" || !rep.passed) return null;
+    const lane = s.lanes.find((l) => l.id === rep.passed.lane);
+    return lane && (landing.has(lane.id) || lane.merged === true || lane.status === "superseded") ? lane : null;
+  };
+
+  const openTests = (s, tasks, retiring = new Set()) => tasks.flatMap((task) =>
+    (task.repros ?? []).filter((rep) => ["verified", "proposed"].includes(rep.status) && !laneBehindMergeTest(s, rep, retiring)).map((rep) => ({ task, rep })));
+
+  function whyTestsWouldNotRun(s, task, by) {
+    if (by.status === "done")
+      return {
+        why: `${by.id} is done, and a merge runs only a test that passed on a lane that lands`,
+        instead: `work on ${task.id} itself (route_wave or assign_lane_iteration), hand it to an open task (superseded_by), or close it with on_base or waived, which leaves each test by name on the task that holds it`,
+      };
+    const lane = s.lanes.find((l) => l.task_id === by.id && ["held", "running", "interrupted", "attesting"].includes(l.status));
+    if (!lane) return null;
+    if (lane.status === "held")
+      return {
+        why: `lane ${lane.id} of ${by.id} is held for an operator decision, which can close ${by.id} on what was decided before the hand-over`,
+        instead: `answer_plan_hold ${lane.id} first, then resolve_task`,
+      };
+    if (s.repro_container?.on && s.monotonic_gate === true) return null;
+    if (lane.status === "attesting")
+      return {
+        why: `lane ${lane.id} of ${by.id} is under review, and the verdict can close ${by.id} on a head the test did not run on`,
+        instead: `record_lane_attest ${lane.id} first, or reset_lane ${lane.id}, then resolve_task`,
+      };
+    const why = `lane ${lane.id} of ${by.id} is ${lane.status}, and its iteration ${lane.current_iter} was launched without the test`;
+    if (lane.status === "running")
+      return { why, instead: `wait for the iteration and record_lane_iteration ${lane.id}, then resolve_task once the lane is not under review` };
+    return {
+      why,
+      instead: resultExists(lane) && !resultUnusable(s, lane)
+        ? `its result is there: record_lane_iteration ${lane.id} first, then resolve_task once the lane is not under review`
+        : `assign_lane_iteration ${by.id} and record that iteration first, then resolve_task once the lane is not under review`,
+    };
+  }
+
+  function testsLostByHandOver(s, handOver) {
+    const { task, by } = handOver;
+    const refusal = by && whyTestsWouldNotRun(s, task, by);
+    if (!refusal) return null;
+    const { closing, retiring } = handOverOnCopy(s, handOver);
+    const tests = openTests(s, closing, retiring);
+    return tests.length ? { ...refusal, tests } : null;
   }
 
   // A tracker written before the hand-over model keeps a closed task's obligations on the closed task and expects
@@ -7493,9 +7547,8 @@ export function registerImplTools(tools, H) {
     for (const t of s.tasks) {
       if (t.status !== "done") continue;
       for (const rep of t.repros ?? []) {
-        if (rep.status !== "verified" || !rep.passed) continue;
-        const lane = s.lanes.find((l) => l.id === rep.passed.lane);
-        if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
+        const lane = laneBehindMergeTest(s, rep, mergingIds);
+        if (!lane) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
         const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
         if (have.length) {
@@ -12756,7 +12809,7 @@ export function registerImplTools(tools, H) {
 
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -12804,6 +12857,9 @@ export function registerImplTools(tools, H) {
       const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
       if (unjudged)
         throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`);
+      const lost = testsLostByHandOver(s, { task, by, lane, kind, reason });
+      if (lost)
+        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${lost.tests.map(({ task: holder, rep }) => `${holder.id}/${rep.id} (${rep.file}: ${rep.behaviour})`).join("; ")} would be lost: ${lost.why}. Instead: ${lost.instead}`);
       // every obligation the task holds changes hands here, or the call is refused with nothing written
       const done = closeTask(s, task, { kind, by, reason, lane, wave: s.wave });
       note(task, s.wave, `resolved ${kind}${by ? ` ${by.id}` : ""}: ${reason}`);
