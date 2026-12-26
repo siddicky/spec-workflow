@@ -22,6 +22,12 @@ const recorderSha = crypto.createHash("sha256").update(fs.readFileSync(path.join
 
 test("P-12.1 the committed report is bound to the recorder that ships", () => {
   assert.equal(report.recorder.sha256, recorderSha);
+  assert.deepEqual(
+    MUTANT_IDS.map((id) => report.mutants[id].traces_run),
+    [322, 322, 322, 322, 322, 322],
+  );
+  assert.equal(report.control.traces_run, 304);
+  assert.equal(report.rate, "5/6");
   assert.equal(
     markdown.split("\n")[0],
     `conformance tested: 322 traces, 1332/1332 transitions, 0 discrepancies at ${recorderSha.slice(0, 12)}`,
@@ -33,10 +39,37 @@ test("P-12.1 the committed report is bound to the recorder that ships", () => {
   }
 });
 
-test("P-12.2 run.mjs --part base --verify accepts the committed report", () => {
+test("P-12.1 run.mjs --part base --verify accepts the committed report", () => {
   const childEnv = cleanChildEnv();
   delete childEnv.NODE_OPTIONS;
   const run = spawnSync(process.execPath, [RUN, "--part", "base", "--verify"], { env: childEnv, encoding: "utf8" });
   assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
   assert.equal(run.stdout.trim(), "conformance verify base: ok");
+});
+
+const RELATIVE = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'`]\.\.?\//;
+
+test("P-12.2 no mutant that buildMutant writes has a relative import left", () => {
+  for (const id of MUTANT_IDS) {
+    const built = buildMutant(id, path.join(env.root, "imports", id));
+    assert.doesNotMatch(fs.readFileSync(built.path, "utf8"), RELATIVE, id);
+  }
+});
+
+test("P-12.2 buildMutant refuses a recorder with one more relative import and names it", () => {
+  const recorder = fs.readFileSync(path.join(SCRIPTS, "guard-record.mjs"), "utf8");
+  const extras = {
+    "./extra-static.mjs": 'import { extra } from "./extra-static.mjs";',
+    "./extra-bare.mjs": 'import "./extra-bare.mjs";',
+    "../extra-dynamic.mjs": 'const extra = await import("../extra-dynamic.mjs");',
+  };
+  for (const [specifier, line] of Object.entries(extras)) {
+    const source = path.join(env.root, `recorder-${path.basename(specifier)}`);
+    fs.writeFileSync(source, recorder.replace('import path from "node:path";', `import path from "node:path";\n${line}`));
+    assert.throws(
+      () => buildMutant("M1", path.join(env.root, "extra"), { source }),
+      (err) => err.message.includes(specifier),
+      specifier,
+    );
+  }
 });

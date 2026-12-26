@@ -20,7 +20,9 @@ const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const RELATIVE_IMPORTS = [
   { specifier: "../../../review-tracker/server/workspace.mjs", target: path.resolve(HERE, "../../../../review-tracker/server/workspace.mjs") },
   { specifier: "./guard-maintain.mjs", target: path.resolve(HERE, "../guard-maintain.mjs") },
+  { specifier: "./replay-results.mjs", target: path.resolve(HERE, "../replay-results.mjs") },
 ];
+const RELATIVE_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*)(["'`])(\.\.?\/.*?)\1/;
 
 const DEMOTION = "    if (next !== was) {";
 const WRITE_AHEAD_PUBLICATION = "    publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [...history, pending], guardsText, guardsFault: false, kiLines });";
@@ -78,6 +80,8 @@ function rewriteImports(id, text) {
     if (count !== 1) throw new Error(`mutant ${id}: import ${quoted} matched ${count} times`);
     out = out.replace(quoted, JSON.stringify(pathToFileURL(target).href));
   }
+  const left = RELATIVE_SPECIFIER.exec(out);
+  if (left) throw new Error(`mutant ${id}: relative import "${left[2]}" is not in RELATIVE_IMPORTS`);
   return out;
 }
 
@@ -89,9 +93,10 @@ function refuseRepoPath(id, file) {
 }
 
 /**
- * Writes mutant `id` of the recorder (`source`, default the repo's guard-record.mjs) to `<outDir>/guard-record.mjs`, with its two
+ * Writes mutant `id` of the recorder (`source`, default the repo's guard-record.mjs) to `<outDir>/guard-record.mjs`, with its
  * relative imports rewritten to absolute file:// URLs of the repo files. Throws when an anchor does not match exactly one line,
- * when the patched text equals the source, or when the file would land inside the repo.
+ * when a listed import is not there exactly once or an unlisted relative import is left, when the patched text equals the
+ * source, or when the file would land inside the repo.
  * Returns {path, sha256, sourceSha256}: sha256 of the written file, and of the patched text with the original import specifiers.
  */
 export function buildMutant(id, outDir, { source = RECORDER_SOURCE } = {}) {
