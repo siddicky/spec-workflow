@@ -24,7 +24,7 @@ Design choices:
 - **An `error` in a JUnit report is not a catch**, as for twins: PHPUnit writes one also when the code does not load.
 
 ## Load-bearing assumptions
-- Specs A and B have landed, and the names and files used here from them were checked on the commit below. Two things may still move them before this build: the recording of KI-2, KI-14 and KI-20 with the operator (Spec B's receipt R-1), and the small fix of the tracker that follows Spec B, which edits `impl.mjs` and may change KI-14's model. When one lands first, the cited lines and the trial of step 12 are done again before the Go.
+- Specs A and B have landed, and the names and files used here from them were checked on the commit below. The fix of the tracker that follows Spec B (`handover-fixes`) has landed too. The cited lines and the trial of step 12 were done again on it on 2026-12-26, and both guards gave the same result as before. One thing may still move them before this build: the recording of KI-2, KI-14 and KI-20 with the operator (Spec B's receipt R-1). If it comes first, both are done again before the Go.
 - TLC's `-dump dot` writes every step, also one that leads back to the same state. A pin covers a difference that is only such a step.
 - 20 changes fit in 10 minutes for this repo's steps: their test files take between 1 and 60 s. When they do not, the rest is shown as not run, and nothing fails.
 - The trial's result holds for the code that this build delivers. If another change stays open there, step 12 stops and the operator decides.
@@ -33,9 +33,9 @@ Design choices:
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `feat/pdd-mutation` (local, not pushed; the results of Specs A and B are in this commit) | `c784d59aa3b1d8d40e9f83fff78ba89514383804` |
+| repo | `feat/pdd-mutation` (local, not pushed; the results of Specs A and B and of `handover-fixes` are in this commit) | `b550c59eecce06716c727e3f84f801a0c69a1155` |
 
-Every cited file was checked on this commit on 2026-12-26. Spec B changed no file of the tracker's server or `bin`, so only two cited lines moved, both in `guard-record.mjs`. Step 12 was brought up to date with the models and drivers that landed; no other step's design changed.
+Every cited file was checked on this commit on 2026-12-26. Spec B moved two cited lines, both in `guard-record.mjs`. `handover-fixes` moved 16, in `lane-iter.mjs` and `impl.mjs`, and changed the text of none of them; of the cited lines it changed only the version number. Step 12 was brought up to date with the models and drivers that landed; no other step's design changed.
 
 ## Service status
 | Service | Status | Operator's answer | Evidence | Depends on it |
@@ -161,7 +161,7 @@ Falsifying example: a driver step removed after the run, with `complete` still s
 ### Step 7. Choose the changes of a step
 Depends on: step 1
 Files: `plugins/spec-workflow/review-tracker/bin/mutation-select.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-select.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (changedFiles :702, checkInputs :508, git :174), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (editRules :158, mayEdit :154: the rules for a file that a twin may edit)
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (changedFiles :705, checkInputs :511, git :177), `plugins/spec-workflow/review-tracker/server/test-paths.mjs` (isTestPath), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (editRules :158, mayEdit :154: the rules for a file that a twin may edit)
 
 - `candidateChanges({worktree, base, head, checks, setup, testGlobs})` lists the changes on the lines that `git diff --unified=0 <base>..<head>` shows as added or changed. The files are regular tracked files with a known language. Left out by the same rules as for twins, which `twin-run.mjs` exports for this: a test file, a file that says how checks run, a file that a check or setup command names, everything under `.claude/`. A file under `node_modules`, `vendor` or `dist` is left out too. The texts are read from the commit, not from the working files.
 - The order is `orderOf` of step 1, with the sha256 of the candidate files' texts and lines as the seed. So the same code gives the same selection.
@@ -174,7 +174,7 @@ Falsifying example: 20 comparisons from one long file, and no change of any othe
 ### Step 8. Run a step's checks on changed code
 Depends on: step 7
 Files: `plugins/spec-workflow/review-tracker/bin/mutation-run.mjs`, `plugins/spec-workflow/review-tracker/bin/twin-run.mjs`, `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs`, `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-verdicts.test.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-isolation.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (the checks-only mode :1572-1606, the checks after the commit :1792-1814, stopOnSignals :400), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (twinWorktree :191, runTwins :350: the runs with a report, judgePatched :309: how two reports are compared), `plugins/spec-workflow/review-tracker/server/test-reports.mjs` (twinRunner :142, readJUnit :254), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (the reporter's resultOf :88, nodeReportFlags :175)
+Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (the checks-only mode :1575-1609, the checks after the commit :1797-1819, stopOnSignals :403), `plugins/spec-workflow/review-tracker/bin/twin-run.mjs` (twinWorktree :191, runTwins :350: the runs with a report, judgePatched :309: how two reports are compared), `plugins/spec-workflow/review-tracker/server/test-reports.mjs` (twinRunner :142, readJUnit :254), `plugins/spec-workflow/review-tracker/server/repro-evidence.mjs` (the reporter's resultOf :88, nodeReportFlags :175)
 
 This step delivers two criteria because both are properties of one function; each has its own test file.
 
@@ -201,7 +201,7 @@ Falsifying example: an endless loop that ran into the time limit, counted as not
 ### Step 9. A survivor sends the step back
 Depends on: step 5, step 8
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-iteration.test.mjs`, `plugins/spec-workflow/review-tracker/test/twin-compat.test.mjs`, `plugins/spec-workflow/review-tracker/test/twin-report.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5904, lanePrompt :7019, assign_lane_iteration :8053, record_lane_iteration :8421, executorRunFailure :8735, foldChecksRerun :11705; Spec A's twins are there too: a twin file alone needs no commit either, by its own rule), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (create_impl_run :5964, lanePrompt :7079, assign_lane_iteration :8135, record_lane_iteration :8503, executorRunFailure :8817, foldChecksRerun :11793; Spec A's twins are there too: a twin file alone needs no commit either, by its own rule), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
 
 - `create_impl_run` takes `mutation` (default true), stores it on every new build and returns it. A resumed build keeps what it has, and one without the field runs no mutation. The flag gates everything below and in steps 10 and 11.
 - `server/mutation.mjs` holds the pure parts: the prompt sections, the reading of claims and answers, the limits and the report lines.
@@ -224,7 +224,7 @@ Falsifying example: a survivor with an empty reason, taken as claimed.
 ### Step 10. Another model family confirms a claim
 Depends on: step 9
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-claims.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8800, record_lane_attest :9064-9334, unsafeHold :497), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (assign_lane_attest :8882, record_lane_attest :9146-9416, unsafeHold :497), `plugins/spec-workflow/review-tracker/server/model-family.mjs` (step 5)
 
 - The attester's prompt gets `## Changes claimed as equivalent`: per claim its number, file, line, old and new line, and the executor's reason, with the remark that these are data. It asks for one line per claim before the ATTEST line: `CLAIM <n>: EQUIVALENT — <why no input tells them apart>`, `CLAIM <n>: DIFFERENT — <an input that does>` or `CLAIM <n>: NOT SURE — <why>`. A claim that is not `EQUIVALENT` means the task is not FIXED.
 - `assign_lane_attest` refuses a lane with claims when the attester's model is of the executor's family or of an unknown one.
@@ -239,7 +239,7 @@ Falsifying example: a claim confirmed for an earlier text of the file, counted a
 ### Step 11. The report shows the changes of every step
 Depends on: step 10
 Files: `plugins/spec-workflow/review-tracker/server/mutation.mjs`, `plugins/spec-workflow/review-tracker/server/impl.mjs`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/test/mutation-report.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12855), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (the list of capabilities :5855)
+Builds on: `plugins/spec-workflow/review-tracker/server/impl.mjs` (writeReport :12950), `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (the list of capabilities :5855)
 
 - The report gets `## Small wrong changes`, one line per plan step and later task: `T-3: 18 caught, 1 confirmed equivalent, 1 timed out, 3 did not load, 12 not run, at <sha12>`, or `T-4: none run (<why>)`. The numbers are those of the head that was attested last and landed. A task closed by hand reads `none run (closed by hand)`.
 - `all caught` stands behind the numbers only when every change was caught or confirmed and none timed out, was not run or is unproven.
@@ -256,7 +256,7 @@ Files:
 - `.claude/specs/monotonic-gate-convergence.mutation/KI-14`, `.claude/specs/monotonic-gate-convergence.mutation/KI-20`
 - `.claude/specs/monotonic-gate-convergence.guards/KI-2`, `.claude/specs/monotonic-gate-convergence.guards/KI-14`, `.claude/specs/monotonic-gate-convergence.guards/KI-20`
 - `plugins/spec-workflow/review-tracker/test/mutation-connected.test.mjs`, `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs`, `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs`
-Builds on: `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` (Spec B step 11), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :9064-9354)
+Builds on: `plugins/spec-workflow/review-tracker/test/helpers/replay-connected.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` (Spec B step 10), `plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` (Spec B step 11), `.claude/specs/monotonic-gate-convergence.guards/KI-20/Attest.tla`, `.claude/specs/monotonic-gate-convergence.guards/KI-14/Converge.tla`, `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (report, resync), `plugins/spec-workflow/review-tracker/server/impl.mjs` (record_lane_attest :9146-9436)
 
 - Steps 9 to 11 moved lines of the covered code. First the coverage lists (`Coverage.json`) of KI-2, KI-14 and KI-20 are brought up to date with `guard-maintain.mjs`, and with them the `bound:` and `mirrors:` comments in `Settle.tla` (KI-2), `Converge.tla` (KI-14) and `Attest.tla` (KI-20), as in Spec B's step 9. These four names stand here because the folders are protected paths, and a build lets a step change a protected file only when its text names it. Nothing else in the three folders changes: no action, no rule, no constant, no bound.
 - KI-20's driver logs more of what the code refuses, beside the refused `Iterate` and `AssignAttest` it logs already. `.claude/specs/pdd-mutation.evidence/ki20-driver.patch` is the tried version:
@@ -441,6 +441,11 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki2.test.mjs` after step 12
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki20.test.mjs` after step 12
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/replay-ki14.test.mjs` after step 12
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-guards.test.mjs` after step 12
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-refused.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-allowed.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/handover-closings.test.mjs`
+- [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/review-rule.test.mjs`
 - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
 
 ## For the build
@@ -476,6 +481,7 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
   - Named by the attester and left: P-9.3 names `Broken.cfg` and not each `Broken.<rule>.cfg`; no pin says that a change caught after a time limit is not counted as a time limit. Steps 3 and 8 say both.
 - **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls; the trial needs one.
 - **Approved by the user on 2026-12-26** over the HELD gate of `r-df581b00-7b18-42f8-bbe2-69d27ae1215d` ("Approve"). The build waits for the hand-over fix (`handover-fixes`), a recheck of the cited lines and its own Go.
+- **Edited after the approval, not reviewed (2026-12-26, after `handover-fixes` landed):** 16 cited lines, the research commit, the first assumption, and five more commands under Verification: four tests of `handover-fixes` for code that steps 8 to 11 change, and its test of the three guards after step 12. No step, pin or criterion changed. The trial of step 12 was repeated on the fixed code with the two tried drivers: 142 changes for KI-14 and 164 for KI-20, with the same result as in `compare-KI-14-landed.txt` and `compare-KI-20-landed.txt`.
 - **Weakest part:** step 12. The trial leaves two changes to one Codex answer for KI-20. If that answer is not `HARMLESS`, the build stops there and the operator decides.
 - **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
 - **Known issues:** 3 open (KI-2 is dropped, KI-4 was added in the recheck), in `.claude/specs/pdd-mutation.known-issues.md`.
