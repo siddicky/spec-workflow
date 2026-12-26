@@ -48,7 +48,7 @@ function readState(text) {
   });
   return {
     lane,
-    notes: task.repro_notes?.length ?? 0,
+    blockNotes: (task.repro_notes ?? []).filter(({ converged }) => !converged).length,
     findings,
     view: {
       iter: iterations.length,
@@ -74,7 +74,7 @@ function readReview(call, stateFile) {
   const after = readState(call.after(stateFile));
   const answer = readAnswer(call.before(before.lane.attest.output_file));
   const answersEveryFinding = before.findings.every((finding) => answer.answeredFixed.includes(finding));
-  return { ...answer, before, after, answersEveryFinding, isFiled: after.notes - before.notes === 1 };
+  return { ...answer, before, after, answersEveryFinding, isFiled: after.blockNotes - before.blockNotes === 1 };
 }
 
 function readAttestation(call, stateFile) {
@@ -82,7 +82,7 @@ function readAttestation(call, stateFile) {
   const isFirstMiss = before.view.flagged && a === "NONE" && before.view.misses === 0;
   assert.equal(isFiled, hasReproduction && !isFirstMiss, "the reproduction block of a recorded answer is filed as a note");
   if (isFirstMiss) return { action: "FirstMiss", inputs: { v } };
-  return { action: "Record", inputs: { v, a, converges: hasReproduction && answersEveryFinding } };
+  return { action: "Record", inputs: { v, a, converges: answersEveryFinding && (hasReproduction || before.findings.length > 0) } };
 }
 
 const stateFileOf = (calls) => calls.find(({ tool }) => tool === "create_impl_run").answer.state_file;
@@ -171,6 +171,30 @@ test("P-8.1 a PARTIAL with a filed note closes the task only when it answers the
   assert.ok(silent.length > 0, "no review leaves the earlier findings out");
   for (const { after } of answering) assert.equal(after.view.taskStatus, "done");
   for (const { after } of silent) assert.equal(after.view.taskStatus, "open");
+});
+
+test("P-8.1 a later PARTIAL without a block closes the task only when it answers the earlier findings with FIXED and the flag with OK", () => {
+  const expected = [
+    { a: "OK", answersEveryFinding: true, converges: true, taskStatus: "done", lastUnanswered: false },
+    { a: "OK", answersEveryFinding: false, converges: false, taskStatus: "open", lastUnanswered: false },
+    { a: "NONE", answersEveryFinding: true, converges: true, taskStatus: "open", lastUnanswered: true },
+    { a: "PROBLEM", answersEveryFinding: true, converges: true, taskStatus: "open", lastUnanswered: false },
+  ];
+  const { runs, callsOfRun } = replayed.recordings[0];
+  const lastReviews = runs.map((lines, n) => {
+    const calls = callsOfRun(n + 1);
+    const call = calls.findLast(({ tool, error }) => tool === "record_lane_attest" && !error);
+    const line = lines.findLast(({ action, refused }) => ["FirstMiss", "Record"].includes(action) && !refused);
+    return { ...readReview(call, stateFileOf(calls)), line };
+  }).filter(({ v, hasReproduction, before }) => v === "PARTIAL" && !hasReproduction && before.view.flagged && before.findings.length > 0);
+  for (const { a, answersEveryFinding, converges, taskStatus, lastUnanswered } of expected) {
+    const found = lastReviews.filter((review) => review.a === a && review.answersEveryFinding === answersEveryFinding);
+    assert.ok(found.length > 0, `no run ends with the flag answered ${a} and the earlier findings ${answersEveryFinding ? "answered" : "left out"}`);
+    for (const { line } of found) {
+      assert.deepEqual([line.action, line.inputs], ["Record", { v: "PARTIAL", a, converges }]);
+      assert.deepEqual([line.state.taskStatus, line.state.lastUnanswered], [taskStatus, lastUnanswered]);
+    }
+  }
 });
 
 test("P-8.5 every line the driver logs is a call of the tracker with that outcome and those values", () => {

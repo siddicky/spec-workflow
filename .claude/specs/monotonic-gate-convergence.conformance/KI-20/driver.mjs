@@ -36,6 +36,7 @@ throw new Error("remark");
 
 const PLAIN = { note: false, priorFixed: false };
 const NOTE = { note: true, priorFixed: false };
+const PRIOR_FIXED = { note: false, priorFixed: true };
 const NOTE_AND_PRIOR_FIXED = { note: true, priorFixed: true };
 const FIRST_REVIEW = [PLAIN, NOTE];
 const LATER_REVIEW = [NOTE, NOTE_AND_PRIOR_FIXED];
@@ -52,6 +53,13 @@ const reassigned = VERDICTS.flatMap((v) => [
   [reply(v, "NONE"), assignedTwice(reply(v, "NONE")), reply(v, "NONE")],
 ]);
 
+const withoutBlock = [
+  [reply("PARTIAL", "OK", PRIOR_FIXED)],
+  [reply("PARTIAL", "OK")],
+  [reply("PARTIAL", "NONE"), reply("PARTIAL", "NONE", PRIOR_FIXED)],
+  [reply("PARTIAL", "PROBLEM", PRIOR_FIXED)],
+];
+
 const weaken = { executor: WEAKENED_TEST };
 const keep = { executor: WHOLE_TEST };
 const STARTS = {
@@ -66,7 +74,7 @@ const SCENARIOS = [
   ["unflagged", unflagged(FIRST_REVIEW)],
   ["flaggedTwice", [...answered(LATER_REVIEW), ...afterMiss("FIXED", LATER_REVIEW)]],
   ["restoredAfterMiss", unflagged(LATER_REVIEW)],
-  ["flaggedAfterMiss", answered(LATER_REVIEW)],
+  ["flaggedAfterMiss", [...answered(LATER_REVIEW), ...withoutBlock]],
 ].flatMap(([start, continuations]) => continuations.map((replies) => ({ start, replies })));
 
 async function openTracker() {
@@ -153,7 +161,7 @@ function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }
     ];
     helpers.write(assigned.output_file, `${answer.join("\n")}\n`);
     const isFirstMiss = before.flagged && a === "NONE" && before.misses === 0;
-    const converges = note && findings.every((finding) => answeredFixed.includes(finding));
+    const converges = findings.every((finding) => answeredFixed.includes(finding)) && (note || findings.length > 0);
     const [action, inputs] = isFirstMiss ? ["FirstMiss", { v }] : ["Record", { v, a, converges }];
     const recorded = await step(action, inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
     if (recorded && action === "Record") findings = [...findings, `${FIRST_LANE}#${iterations}`];
