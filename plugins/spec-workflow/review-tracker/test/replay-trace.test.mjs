@@ -164,6 +164,74 @@ test("a model that this reader cannot follow is a problem that names the place",
   assert.match(problemsOf(`${STEP}Next == Step(1)\n${SPEC}`, `${CFG}CONSTRAINT Rule\n`), /CONSTRAINT/);
 });
 
+const MORE_STEPS = `${STEP}Block == x' = x + 1\nDone == x = 9 /\\ UNCHANGED x\nMost == x' + 1\n`;
+const nextProblems = (next) => problemsOf(`${MORE_STEPS}Next == ${next}\n${SPEC}`);
+
+test("a Next that uses a step name for anything but the one whole step of an alternative is a problem", () => {
+  const refusedShapes = [
+    ["a veto", String.raw`(Step(1) \/ Step(2)) /\ (x = 7 \/ ~Block)`, /Next uses Block inside/],
+    ["a veto next to one step", String.raw`Step(1) /\ ~Block`, /Next uses Block inside/],
+    ["a requirement", String.raw`Step(1) /\ (x > 0 \/ Block)`, /Next uses Block inside/],
+    ["an idle step as a requirement", String.raw`Step(1) /\ (x > 0 \/ Done)`, /Next uses Done inside/],
+    ["one under IF", String.raw`IF x = 0 THEN Step(1) ELSE Block`, /Next uses Step inside.*Next uses Block inside/],
+    ["one after ELSE", String.raw`x = 0 /\ IF x = 0 THEN TRUE ELSE x = 1 /\ Block`, /Next uses Block inside/],
+    ["one under CASE", String.raw`CASE x = 0 -> Step(1) [] OTHER -> Block`, /Next uses Step inside.*Next uses Block inside/],
+    ["one under LET", String.raw`LET one == 1 IN Step(one)`, /Next uses Step inside/],
+    ["one under \\A", String.raw`\A n \in 1..2 : Step(n)`, /Next uses Step inside/],
+    ["one before =>", String.raw`Step(1) /\ x > 0 => x = 2`, /Next uses Step inside/],
+    ["one after =>", String.raw`x > 0 => x = 2 /\ Step(1)`, /Next uses Step inside/],
+    ["one under <=>", String.raw`Step(1) <=> Block`, /Next uses Step inside.*Next uses Block inside/],
+    ["one under =", String.raw`Step(1) = TRUE`, /Next uses Step inside/],
+    ["one in an argument", String.raw`Step(IF Block THEN 1 ELSE 2)`, /Next uses Block inside/],
+    ["one in what \\E binds", String.raw`\E n \in {k \in 1..2 : Block} : Step(n)`, /Next uses Block inside/],
+    ["one at the end of a range", String.raw`\E n \in 1..Most : Step(n)`, /Next uses Most inside/],
+    ["two steps in one alternative", String.raw`Step(1) /\ Block`, /Next joins Step and Block/],
+    ["an alternative without a step", String.raw`Step(1) \/ x > 0`, /Next has an alternative that is no step: x > 0/],
+    ["a primed tuple", String.raw`Step(1) /\ <<x>>' = <<1>>`, /Next itself changes <<x>>/],
+    ["a primed expression in parentheses", String.raw`Step(1) /\ (x + 1)' = 2`, /Next itself changes 1\)/],
+    ["/\\ and \\/ side by side", String.raw`Step(1) \/ Block /\ x > 0`, /Next cannot be read/],
+    ["a list that ends before a condition", "\\/ Step(1)\n        \\/ Block\n     /\\ x > 0", /Next cannot be read/],
+    ["a list whose bullets do not line up", "\\/ Step(1)\n       \\/ Block", /Next cannot be read/],
+    ["a tab", "\\/ Step(1)\n\t\\/ Block", /Next cannot be read/],
+  ];
+  for (const [what, next, problem] of refusedShapes) assert.match(nextProblems(next), problem, what);
+});
+
+test("a Next whose alternatives each take one whole step is accepted", () => {
+  const acceptedShapes = [
+    ["a bulleted list", "\\/ Step(1)\n        \\/ Block\n        \\/ Done"],
+    ["\\lor", String.raw`Step(1) \lor Block`],
+    ["parentheses", String.raw`(Step(1) \/ (Block)) \/ Done`],
+    ["\\E with two alternatives in its body", String.raw`\/ \E n, m \in 1..2, k \in {1} : Step(n + m) \/ Step(k)`],
+    ["\\E with a list in its body", "\\/ \\E n \\in 1..2 :\n             \\/ Step(n)\n             \\/ Block\n        \\/ Done"],
+    ["a condition without a step name", String.raw`(Step(1) /\ x < 3) \/ (x > 1 /\ Block)`],
+    ["conditions with operators of their own", "\\/ /\\ x > 0 => x = 2\n           /\\ Step(1)\n           /\\ \\/ x = 1\n              \\/ ~(x = 2)\n        \\/ Block"],
+  ];
+  for (const [what, next] of acceptedShapes) assert.equal(nextProblems(next), "", what);
+});
+
+test("the real models have a Next that can be compared", () => {
+  const guards = path.resolve(PLUGIN_ROOT, "../../.claude/specs/monotonic-gate-convergence.guards");
+  for (const [id, actions] of [
+    ["KI-2", ["NewFinding", "ReReport", "Link", "WaveGate", "NextCycle"]],
+    ["KI-14", ["Iterate", "Record"]],
+    ["KI-20", ["Iterate", "AssignAttest", "FirstMiss", "Record"]],
+  ]) {
+    const model = readModel(path.join(guards, id));
+    const shape = modelShape(model, fs.readFileSync(path.join(guards, id, "Normal.cfg"), "utf8"));
+    assert.deepEqual([...model.problems, ...shape.problems], [], id);
+    assert.deepEqual([shape.actions, shape.idle], [actions, ["Done"]], id);
+  }
+});
+
+test("a condition beside a step decides whether the model can take it", () => {
+  const dir = modelWith({ "Rules.tla": rules(`${STEP}Next == \\E n \\in 1..2 : Step(n) /\\ x + n < 3\n${SPEC}`), "Normal.cfg": CFG });
+  const first = [line("Init", {}, { x: 0 }), line("Step", { n: 2 }, { x: 2 })];
+  const taken = [...first, line("Step", { n: 1 }, { x: 3 })];
+  const refused = [...first, line("Step", { n: 1 }, { x: 2 }, true)];
+  assert.deepEqual(verdictsOf(dir, [first, taken, refused], ["x"]), [accepted, rejectedAt(3), accepted]);
+});
+
 test("INIT and NEXT are read as SPECIFICATION is, and comments nest in the configuration", () => {
   const dir = modelWith({
     "Rules.tla": rules(`CONSTANTS Most

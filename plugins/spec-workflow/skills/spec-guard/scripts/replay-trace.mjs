@@ -11,7 +11,7 @@ const OWN_PREFIX = "GR_";
 const TRACE_MODULE = `${OWN_PREFIX}Trace`;
 
 const WORD = /\w*[A-Za-z]\w*/g;
-const NAME = /(?<![\\.\w])\w*[A-Za-z]\w*/g;
+const NAME = /(?<![\\\w]|(?<!\.)\.)\w*[A-Za-z]\w*/g;
 const HEAD = /(?<!\w)(\w*[A-Za-z]\w*)\s*(?:\(([^()]*(?:\([^()]*\)[^()]*)*)\)|\[[^[\]]*(?:\[[^[\]]*\][^[\]]*)*\])?\s*$/;
 const BEFORE_HEAD = /(?:^|-{4}|[\w)\]}"']|>>)\s*$/;
 const OPERATOR_WORD = /\\[a-z]+\s*$/;
@@ -20,6 +20,15 @@ const MODULE_END = /^[ \t]*={4,}/m;
 const UNIT = "^(?:(?:LOCAL\\s+)?(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE)\\b|-{4,})";
 const STRUCTURE = new RegExp(`${UNIT}|\\bLET\\b|\\bIN\\b|(?<!=)==(?!=)`, "gm");
 const VARIABLE_LIST = /\bVARIABLES?\s+(\w+(?:\s*,\s*\w+)*)/g;
+
+const TOKEN = /"[^"\n]*"|\\\\|<=>|-\+->|::=|<<|>>|=>|~>|::|:=|:>|<:|\/\\|\\\/|\\[A-Za-z]+|\w+|\S/g;
+const CLOSED_BY = new Map([["(", ")"], ["[", "]"], ["{", "}"], ["<<", ">>"]]);
+const CLOSERS = new Set(CLOSED_BY.values());
+const JUNCTIONS = new Map([["\\/", "or"], ["\\lor", "or"], ["/\\", "and"], ["\\land", "and"]]);
+const BULLETS = new Set(["\\/", "/\\"]);
+const LOOSER_THAN_JUNCTIONS = new Set(["=>", "<=>", "\\equiv", "~>", "-+->"]);
+const OPEN_ENDED = new Set(["\\E", "\\A", "\\EE", "\\AA", "IF", "CASE", "LET", "CHOOSE", "LAMBDA", "::"]);
+const OPERAND_END = /^(?!(?:SUBSET|UNION|DOMAIN|ENABLED|UNCHANGED)$)(?:\w+|".*"|[)\]}']|>>)$/;
 
 const CONFIG_KEYWORD = new RegExp(`\\b(?:${[
   "SPECIFICATION", "INIT", "NEXT", "INVARIANTS?", "PROPERTY", "PROPERTIES", "CONSTANTS?", "CONSTRAINTS?", "ACTION_CONSTRAINTS?",
@@ -207,12 +216,12 @@ export function modelShape(model, cfg) {
 
   const def = model.defs.get(next);
   const body = def.code.slice(def.bodyAt);
-  for (const [, name] of body.matchAll(/([\w)\]]+)\s*'/g)) shape.problems.push(`${next} itself changes ${name}, in a step with no name`);
+  for (const [, name] of body.matchAll(/([^\s']*)\s*'/g)) shape.problems.push(`${next} itself changes ${name}, in a step with no name`);
   if (/\bUNCHANGED\b/.test(body)) shape.problems.push(`${next} itself says UNCHANGED, in a step with no name`);
   if (/\bENABLED\b/.test(body)) shape.problems.push(`${next} itself uses ENABLED`);
   const bound = boundNames(body);
   for (const name of namesOf(body)) {
-    if (bound.has(name)) continue;
+    if (bound.has(name) && !model.defs.has(name)) continue;
     const reached = [...reachedFrom(model, name)];
     const action = reached.find((other) => isPrimed(model, other));
     if (!action && !reached.some((other) => saysUnchanged(model, other))) continue;
@@ -221,7 +230,7 @@ export function modelShape(model, cfg) {
     else if (isPrimed(model, name)) shape.actions.push(name);
     else shape.problems.push(`${next} reaches ${action} only through ${name}`);
   }
-  shape.problems.push(...joinedSteps(shape, body));
+  shape.problems.push(...misplacedSteps(shape, def));
   return shape;
 }
 
@@ -230,12 +239,106 @@ function boundNames(body) {
   return new Set(binders.flatMap((binder) => [...binder.matchAll(/((?:\w+\s*,\s*)*\w+)\s*\\in\b/g)].flatMap((m) => m[1].split(",").map((name) => name.trim()))));
 }
 
-function joinedSteps({ next, actions, idle }, body) {
-  const steps = [...body.matchAll(NAME)].filter(([name]) => actions.includes(name) || idle.includes(name));
-  return steps.slice(1).flatMap((step, n) => {
-    const between = body.slice(steps[n].index + steps[n][0].length, step.index);
-    return /\\\/|\\lor\b|\bELSE\b|\[\]/.test(between) ? [] : [`${next} joins ${steps[n][0]} and ${step[0]} in one step`];
+class UnclearNext extends Error {}
+
+function tokensOf({ code, bodyAt }) {
+  if (code.includes("\t", bodyAt)) throw new UnclearNext("it has a tab, so its columns are not certain");
+  const open = [];
+  const tokens = [...code.matchAll(TOKEN)].filter(({ index }) => index >= bodyAt).map(({ 0: text, index }) => {
+    if (text === open.at(-1)) open.pop();
+    else if (CLOSERS.has(text)) throw new UnclearNext(`${text} closes nothing`);
+    const token = { text, at: index, column: index - code.lastIndexOf("\n", index), depth: open.length };
+    if (CLOSED_BY.has(text)) open.push(CLOSED_BY.get(text));
+    return token;
   });
+  if (open.length) throw new UnclearNext(`${open.at(-1)} is missing`);
+  return tokens;
+}
+
+/** The items of a bulleted list. TLA+ ends such a list at the first token that is not to the right of its bullets. */
+function listItems(span) {
+  const [bullet] = span;
+  if (!BULLETS.has(bullet.text)) throw new UnclearNext(`${bullet.text} has nothing on its left`);
+  const items = [];
+  for (const token of span) {
+    if (token.column > bullet.column) items.at(-1).push(token);
+    else if (token.column === bullet.column && token.text === bullet.text && token.depth === bullet.depth) items.push([]);
+    else throw new UnclearNext(`${token.text} is not to the right of the ${bullet.text} list it follows`);
+  }
+  return items;
+}
+
+/** The operands of the loosest `and` or `or` of an expression; without a `kind`, something else is the loosest. */
+function junctionOf(span) {
+  const [first] = span;
+  if (JUNCTIONS.has(first.text)) return { kind: JUNCTIONS.get(first.text), parts: listItems(span) };
+  const parts = [[]];
+  let kind;
+  for (const [n, token] of span.entries()) {
+    const outer = token.depth === first.depth;
+    if (outer && LOOSER_THAN_JUNCTIONS.has(token.text)) return { parts: [span] };
+    const startsList = outer && JUNCTIONS.has(token.text) && !OPERAND_END.test(span[n - 1].text);
+    if (startsList) listItems(span.slice(n));
+    if (startsList || (outer && OPEN_ENDED.has(token.text))) {
+      parts.at(-1).push(...span.slice(n));
+      break;
+    }
+    if (outer && JUNCTIONS.has(token.text)) {
+      if (kind && kind !== JUNCTIONS.get(token.text)) throw new UnclearNext("it mixes /\\ and \\/ without parentheses");
+      kind = JUNCTIONS.get(token.text);
+      parts.push([]);
+    } else parts.at(-1).push(token);
+  }
+  return { kind, parts };
+}
+
+const inParentheses = (span) => span.length > 2 && span[0].text === "(" && span.at(-1).text === ")"
+  && span.slice(1, -1).every((token) => token.depth > span[0].depth);
+
+function alternativesOf(span) {
+  if (span.length === 0) throw new UnclearNext("an operand is missing");
+  const [first] = span;
+  if (first.text === "\\E") {
+    const colon = span.findIndex((token) => token.depth === first.depth && token.text === ":");
+    const nested = span.slice(1, Math.max(colon, 1)).some((token) => token.depth === first.depth && OPEN_ENDED.has(token.text));
+    if (colon < 0 || nested) throw new UnclearNext("the end of what a \\E binds is not certain");
+    return alternativesOf(span.slice(colon + 1));
+  }
+  const { kind, parts } = junctionOf(span);
+  if (kind === "or") return parts.flatMap(alternativesOf);
+  return inParentheses(span) ? alternativesOf(span.slice(1, -1)) : [span];
+}
+
+function conjunctsOf(span) {
+  if (span.length === 0) throw new UnclearNext("an operand is missing");
+  const { kind, parts } = junctionOf(span);
+  return kind === "and" ? parts.flatMap(conjunctsOf) : [span];
+}
+
+/**
+ * The step names of `Next` that do not stand for the one whole step of an alternative. The trace check adds "and the log
+ * names this action" to each name, which keeps the meaning of `Next` only in that place.
+ */
+function misplacedSteps({ next, actions, idle }, def) {
+  const steps = new Set([...actions, ...idle]);
+  const isCall = (span) => steps.has(span[0].text) && (span.length === 1 || inParentheses(span.slice(1)));
+  const problems = [];
+  const whole = new Set();
+  try {
+    for (const alternative of alternativesOf(tokensOf(def))) {
+      const calls = conjunctsOf(alternative).filter(isCall).map(([name]) => name);
+      for (const { at } of calls) whole.add(at);
+      if (calls.length > 1) problems.push(`${next} joins ${calls.map(({ text }) => text).join(" and ")} in one step`);
+      if (calls.length === 0) problems.push(`${next} has an alternative that is no step: ${alternative.map(({ text }) => text).join(" ")}`);
+    }
+  } catch (err) {
+    if (!(err instanceof UnclearNext)) throw err;
+    return [`${next} cannot be read as a choice of steps: ${err.message}`];
+  }
+  for (const { 0: name, index } of def.code.matchAll(NAME)) {
+    if (index >= def.bodyAt && steps.has(name) && !whole.has(index)) problems.push(`${next} uses ${name} inside another expression, not as a whole step`);
+  }
+  return problems;
 }
 
 /** The variables that the invariants of the configuration read, directly or through any definition. */
