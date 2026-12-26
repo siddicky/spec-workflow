@@ -69,7 +69,7 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
   }
   return false;
 }
-const TEST_LINES_OUTPUT = `import path from "node:path";
+const testLinesOutput = (timeoutsFail) => `import path from "node:path";
 ${isLoadFailure}
 function isLoadError(thrown) {
   const errors = new Set([thrown]);
@@ -89,7 +89,7 @@ function resultOf({ type, data }) {
   if (data.skip !== undefined || data.todo !== undefined) return "skipped";
   if (type === "test:pass") return "passed";
   const error = data.details?.error;
-  return error?.failureType === "testCodeFailure" && !isLoadError(error.cause) ? "failed" : "error";
+${timeoutsFail ? `  if (error?.failureType === "testTimeoutFailure") return "failed";\n` : ""}  return error?.failureType === "testCodeFailure" && !isLoadError(error.cause) ? "failed" : "error";
 }
 const mayBeRunner = runner || args.some((arg) => /^--(?:experimental-)?(?:default-)?config-file(?:=|$)/.test(arg));
 const realPath = (file) => { try { return fs.realpathSync(file); } catch { return file; } };
@@ -171,8 +171,9 @@ export function reporterBlock(own, inherited, cmd) {
 // a path into a file URL and `join` joins paths, both for the system the command runs on. `inherited` is the NODE_OPTIONS the
 // command will inherit (undefined when unset). -> { report, files: [{ path, source }], own, flags }; `flags` is the whole
 // value to append to `inherited`, `own` only the preload and this report's reporter pair. With `testLines` the report is one
-// JSON line per test instead of TAP, and a closing line (read it with readTestLines).
-export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = false } = {}) {
+// JSON line per test instead of TAP, and a closing line (read it with readTestLines). With `timeoutsFail` too, a test that Node
+// ended at the test's own time limit is written as `failed` instead of `error`; one cancelled with its parent stays an `error`.
+export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = false, timeoutsFail = false } = {}) {
   const report = join(dir, testLines ? "tests.jsonl" : "report.tap");
   const reporter = join(dir, "reporter.mjs");
   const preload = join(dir, "preload.mjs");
@@ -180,7 +181,7 @@ export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = fa
   const own = [`--import ${q(url(preload))}`, `--test-reporter=${q(url(reporter))}`, `--test-reporter-destination=${q(report)}`];
   const flags = reporterBlock(own, reporterFlags(inherited), reporterFlags(cmd));
   return { report, own, flags: flags.join(" "), files: [
-    { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner"), testLines ? TEST_LINES_OUTPUT : TAP_OUTPUT) },
+    { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner"), testLines ? testLinesOutput(timeoutsFail) : TAP_OUTPUT) },
     { path: preload, source: NODE_PRELOAD_SOURCE },
   ] };
 }

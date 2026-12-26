@@ -66,6 +66,9 @@ const FLAGS = [
   // the wrong answers the lane's checks must reject ({"dir", "twins": [{pin, ac, wrong_answer, cmd, files}]}), run by twin-run.mjs
   // on the committed head once every check passed; their rows are result.json's "twins"
   "twins-file",
+  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed"}), run by
+  // mutation-run.mjs on the committed head once every check passed and every twin was rejected; result.json's "mutation"
+  "mutation-file",
   // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
   // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
   "review-rule-file",
@@ -354,12 +357,12 @@ const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
-// With `keepIn` (a path that does not exist yet) the report is written there and kept; `testLines` is nodeReportFlags's option.
-export function nodeReportEnv(env, cmd, { keepIn = null, testLines = false } = {}) {
+// With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
+export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}) {
   if (keepIn) fs.mkdirSync(keepIn);
   const dir = keepIn ?? fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
   const original = env.NODE_OPTIONS;
-  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original, { testLines });
+  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original, reportOptions);
   for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
   const collect = () => {
@@ -379,7 +382,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     extraEnv = { ...extraEnv, SR_REPO: repo[1] };
   }
   if (nodeReport) {
-    // a reproduction or a twin: also ask Node for its machine-readable report, returned as `report` (null when there is none)
+    // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
       const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
@@ -1207,6 +1210,14 @@ function readTwinsFile(file) {
   return { dir: path.resolve(j.dir), twins: j.twins };
 }
 
+function readMutationFile(file) {
+  if (!file) return null;
+  const j = readJson(path.resolve(file), "mutation file");
+  if (typeof j?.base !== "string" || !j.base || !["string", "undefined"].includes(typeof j.claims_file) || !Array.isArray(j.confirmed ?? []))
+    throw new InfraError(`mutation file ${file}: want {"base", "claims_file", "confirmed": []}`);
+  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [] };
+}
+
 function readSetup(file) {
   if (!file) return [];
   const cmds = readJson(path.resolve(file), "setup file");
@@ -1537,6 +1548,7 @@ async function laneIter(flags, outDir, partial) {
   const setup = readSetup(flags["setup-file"]);
   const secretFiles = readSecretFiles(flags["secret-files-file"]);
   const twinPlan = readTwinsFile(flags["twins-file"]);
+  const mutationPlan = readMutationFile(flags["mutation-file"]);
   if (!override && !fs.existsSync(executor)) throw new InfraError(`executor ${executor} does not exist`);
   let prompt;
   try {
@@ -1565,11 +1577,25 @@ async function laneIter(flags, outDir, partial) {
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
-  const twinRows = async (allPassed, revision, extraEnv) => {
+  const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
     const { runTwins } = await import("./twin-run.mjs");
-    return { twins: await runTwins({ repo, worktree: wt, headSha: revision, ...twinPlan, checks, setup, secretFiles, pathEnv, extraEnv, testGlobs,
-      outDir, checkTimeoutSec: checkTimeout, setupTimeoutSec: setupTimeout }) };
+    return { twins: await runTwins({ ...runOptions, ...twinPlan }) };
+  };
+  const mutationResult = async (allNoticed, runOptions) => {
+    if (!mutationPlan || !allNoticed) return {};
+    const { readClaims, runMutations } = await import("./mutation-run.mjs");
+    const { claimsFile, ...plan } = mutationPlan;
+    const { claims, problem } = readClaims(claimsFile);
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch) });
+    return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
+  };
+  const wrongCodeRows = async (allPassed, revision, extraEnv) => {
+    const runOptions = { repo, worktree: wt, headSha: revision, checks, setup, secretFiles, pathEnv, extraEnv, testGlobs,
+      outDir, checkTimeoutSec: checkTimeout, setupTimeoutSec: setupTimeout };
+    const twins = await twinRows(allPassed, runOptions);
+    const allRejected = (twins.twins ?? []).every(({ outcome }) => outcome === "rejected");
+    return { ...twins, ...await mutationResult(allPassed && allRejected, runOptions) };
   };
 
   if (flags["checks-only"]) {
@@ -1605,7 +1631,7 @@ async function laneIter(flags, outDir, partial) {
       rows.push(row);
     }
     const all_passed = rows.every(checkPassed);
-    return { iter, checks_only: true, head_sha: base_sha, setup: setupRows, checks: rows, all_passed, ...await twinRows(all_passed, base_sha, headCheckEnv) };
+    return { iter, checks_only: true, head_sha: base_sha, setup: setupRows, checks: rows, all_passed, ...await wrongCodeRows(all_passed, base_sha, headCheckEnv) };
   }
 
   // a conflict lane whose tree still holds markers, or whose setup is still owed, runs its setup after the executor
@@ -1840,7 +1866,7 @@ async function laneIter(flags, outDir, partial) {
     ...(counterexamples.length && { counterexample_failures: counterexampleFailures }),
     checks: results,
     all_passed,
-    ...await twinRows(all_passed, head_sha, headCheckEnv),
+    ...await wrongCodeRows(all_passed, head_sha, headCheckEnv),
     ...facts,
     qa_dir: qaDir ?? null,
   };

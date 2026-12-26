@@ -16,7 +16,7 @@ const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
 export class Refused extends Error {}
 class Unchecked extends Error {}
-class NoWorktree extends Error {}
+export class NoWorktree extends Error {}
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const shellQuote = (word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
@@ -188,8 +188,8 @@ function removeTree(target) {
   fs.rmdirSync(target);
 }
 
-function twinWorktree({ repo, worktree, headSha, setup, secretFiles, pathEnv, extraEnv, setupTimeoutSec, runDir, onStep }) {
-  const dir = `${worktree}-twin`;
+function throwawayWorktree({ repo, worktree, suffix, holds, headSha, setup, secretFiles, pathEnv, extraEnv, setupTimeoutSec, runDir, onStep }) {
+  const dir = `${worktree}-${suffix}`;
   const at = (rel) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(rel, "latin1")]);
   let made = 0;
   let clean = null;
@@ -246,7 +246,7 @@ function twinWorktree({ repo, worktree, headSha, setup, secretFiles, pathEnv, ex
       resetTracked(link);
       clean = { link, tracked, left: untracked(tracked) };
     } catch (e) {
-      throw new NoWorktree(`the worktree for the wrong answers could not be made: ${e.message}`);
+      throw new NoWorktree(`the worktree for the ${holds} could not be made: ${e.message}`);
     }
   };
 
@@ -271,6 +271,29 @@ function twinWorktree({ repo, worktree, headSha, setup, secretFiles, pathEnv, ex
   return { dir, ready, remove, forget: () => { clean = null; } };
 }
 
+/**
+ * Calls `use(tree)` with the worktree `<worktree>-<suffix>` at `headSha` and removes it again, also when the process exits.
+ * `tree.ready()` makes it, or brings it back to the state after setup; it throws a NoWorktree when it cannot be made.
+ * After `tree.forget()` the next `ready` makes it anew. `holds` names in a message what the worktree is for.
+ */
+export async function withThrowawayWorktree(options, use) {
+  const tree = throwawayWorktree(options);
+  const remove = () => {
+    try {
+      tree.remove();
+    } catch (e) {
+      process.stderr.write(`${options.suffix} worktree ${tree.dir} could not be removed: ${e.message}\n`);
+    }
+  };
+  process.once("exit", remove);
+  try {
+    return await use(tree);
+  } finally {
+    remove();
+    process.removeListener("exit", remove);
+  }
+}
+
 function utf8Text(bytes) {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -279,7 +302,8 @@ function utf8Text(bytes) {
   }
 }
 
-function runProblem(run) {
+/** Why a run of `runWithReport` says nothing about its tests, or null. */
+export function runProblem(run) {
   if (run.timed_out) return "it timed out";
   if (run.exit === 126 || run.exit === 127) return `it could not start (exit ${run.exit})`;
   if (run.exit > 128) return `it was killed or ended abnormally (exit ${run.exit})`;
@@ -306,25 +330,69 @@ const countsAsPassed = (control, patched) => Boolean(control) && control.passed 
   && !patched.fileFailures && !control.unclear && !patched.unclear;
 const countsAsFailed = (control, patched) => Boolean(control) && control.failed >= patched.failed && !control.unclear && !patched.unclear;
 
-function judgePatched(control, patched) {
+/**
+ * What the reports of a check's run without (`control`) and with (`patched`) wrong code say. `rejected` comes with `newlyFailed`, the
+ * tests that passed without it and fail with it; the other outcomes come with a reason, in which `wrongCode` names the wrong code.
+ * @returns {{outcome: "rejected"|"accepted"|"unchecked", reason?: string, newlyFailed?: [string, object][]}}
+ */
+export function judgePatched(control, patched, wrongCode = "the wrong answer") {
   const before = tally(control.tests);
   const failed = [...tally(patched.tests)].filter(([, counts]) => counts.failed > 0);
   if (patched.exit === 0) {
-    if (ranATest(patched.tests)) return { outcome: "accepted", reason: "the check passes with the wrong answer" };
-    return { outcome: "unchecked", reason: `the check exits 0 with the wrong answer, but ${whyNoTest(patched.tests)}` };
+    if (ranATest(patched.tests)) return { outcome: "accepted", reason: `the check passes with ${wrongCode}` };
+    return { outcome: "unchecked", reason: `the check exits 0 with ${wrongCode}, but ${whyNoTest(patched.tests)}` };
   }
   const newlyFailed = failed.filter(([name, counts]) => countsAsPassed(before.get(name), counts));
   if (newlyFailed.length) return { outcome: "rejected", newlyFailed };
   if (failed.length && failed.every(([name, counts]) => countsAsFailed(before.get(name), counts)))
-    return { outcome: "accepted", reason: "every test that fails with the wrong answer also fails without it" };
+    return { outcome: "accepted", reason: `every test that fails with ${wrongCode} also fails without it` };
   const [unplaced] = failed.find(([, counts]) => counts.unknownEntries) ?? [];
   const why = unplaced ? `the report does not say which test file ran the failed test: ${unplaced}`
     : failed.some(([, counts]) => counts.unidentified) ? "its report does not say which test failed"
     : failed.length ? `the failed test is new, skipped or unclear in the control run: ${failed[0][0]}`
-    : patched.tests.some(({ result }) => result === "error") ? "no assertion failed, a test ended in an error: the wrong answer must make an assertion fail"
-    : patched.fileFailures ? "a test file did not load and no test failed: the wrong answer must make an assertion fail"
+    : patched.tests.some(({ result }) => result === "error") ? `no assertion failed, a test ended in an error: ${wrongCode} must make an assertion fail`
+    : patched.fileFailures ? `a test file did not load and no test failed: ${wrongCode} must make an assertion fail`
     : "its report names no failed test";
-  return { outcome: "unchecked", reason: `the check exits ${patched.exit} with the wrong answer, but ${why}` };
+  return { outcome: "unchecked", reason: `the check exits ${patched.exit} with ${wrongCode}, but ${why}` };
+}
+
+/** Those of the `newlyFailed` tests of a `judgePatched` that `again`, a later run without the wrong code, reports as passed. */
+export function passedAgain(newlyFailed, again) {
+  const counts = tally(again.tests);
+  return newlyFailed.filter(([name, failed]) => countsAsPassed(counts.get(name), failed));
+}
+
+export const logOf = (logs, kind) => path.join(logs, `${kind}.log`);
+
+/**
+ * Runs `check` in `cwd` with a report that names its tests: `tests`, or null when no report can be read. The log is
+ * `logOf(logs, kind)`, and the report lies beside it. `timeoutsFail` is the option of `nodeReportFlags`.
+ */
+export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv, timeoutSec, timeoutsFail = false }) {
+  const runner = twinRunner(check.cmd);
+  const report = path.join(logs, `${kind}.xml`);
+  const cmd = runner.kind === "junit" ? [check.cmd.trimEnd(), ...runner.flags(report).map(shellQuote)].join(" ") : check.cmd;
+  const nodeReport = runner.kind === "node" && { keepIn: path.join(logs, `${kind}-node-report`), testLines: true, timeoutsFail };
+  const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd, log: logOf(logs, kind), pathEnv, extraEnv, timeoutSec, nodeReport });
+  await haltIfStopping();
+  const realDir = path.join(fs.realpathSync(path.dirname(cwd)), path.basename(cwd));
+  const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${cwd}/`, ""), ...test }));
+  if (runner.kind === "node") {
+    const parsed = readTestLines(lines);
+    return { ...run, tests: fromRoot(parsed?.tests), fileFailures: parsed?.file_failures ?? 0 };
+  }
+  return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
+}
+
+/** Why a run of `runWithReport` is no pass of `check` in which a test ran, or null. */
+export function whyNotPassed(check, run, { cwd, headSha, testGlobs }) {
+  const problem = runProblem(run);
+  if (problem) return problem;
+  const result = applyDelta(check, checkResult(check, run, { revision: headSha, cwd, oracle_start: run.oracle_start, oracle_end: run.oracle_end }));
+  if (!checkPassed(result)) return result.acceptance_reason ?? `it exits ${run.exit}`;
+  const missing = newCheckMissingTests(cwd, check, result, testGlobs);
+  if (missing.length) return `test files are missing: ${missing.join(", ")}`;
+  return ranATest(run.tests) ? null : whyNoTest(run.tests);
 }
 
 /**
@@ -373,51 +441,21 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
 
   const qaDir = path.join(runDir, "qa");
   const env = { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir };
-  const tree = twinWorktree({ repo, worktree: lane, headSha, setup, secretFiles, pathEnv, extraEnv: env, setupTimeoutSec, runDir, onStep });
-  const removeTwinWorktree = () => {
-    try {
-      tree.remove();
-    } catch (e) {
-      process.stderr.write(`twin worktree ${tree.dir} could not be removed: ${e.message}\n`);
-    }
-  };
-
-  const realDir = path.join(fs.realpathSync(path.dirname(tree.dir)), path.basename(tree.dir));
-  const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${tree.dir}/`, ""), ...test }));
-
-  const runTwin = async (twin, row) => {
+  const runTwin = async (tree, twin, row) => {
     const check = checks.find((c) => c.cmd === twin.cmd && c.ac === twin.ac) ?? checks.find((c) => c.cmd === twin.cmd)
       ?? { ac: twin.ac, cmd: twin.cmd, check_kind: "behavioral_test" };
-    const runner = twinRunner(twin.cmd);
     const logs = path.join(runDir, twin.pin);
     fs.mkdirSync(logs, { recursive: true });
-    const runTheCheck = async (kind, logField) => {
-      const log = (row[logField] = path.join(logs, `${kind}.log`));
-      const report = path.join(logs, `${kind}.xml`);
-      const cmd = runner.kind === "junit" ? [twin.cmd.trimEnd(), ...runner.flags(report).map(shellQuote)].join(" ") : twin.cmd;
-      const nodeReport = runner.kind === "node" && { keepIn: path.join(logs, `${kind}-node-report`), testLines: true };
-      const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd: tree.dir, log, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec, nodeReport });
-      await haltIfStopping();
-      if (runner.kind === "node") {
-        const parsed = readTestLines(lines);
-        return { ...run, tests: fromRoot(parsed?.tests), fileFailures: parsed?.file_failures ?? 0 };
-      }
-      return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
+    const runTheCheck = (kind, logField) => {
+      row[logField] = logOf(logs, kind);
+      return runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec });
     };
-    const whyNotPassed = (run) => {
-      const problem = runProblem(run);
-      if (problem) return problem;
-      const result = applyDelta(check, checkResult(check, run, { revision: headSha, cwd: tree.dir, oracle_start: run.oracle_start, oracle_end: run.oracle_end }));
-      if (!checkPassed(result)) return result.acceptance_reason ?? `it exits ${run.exit}`;
-      const missing = newCheckMissingTests(tree.dir, check, result, testGlobs);
-      if (missing.length) return `test files are missing: ${missing.join(", ")}`;
-      return ranATest(run.tests) ? null : whyNoTest(run.tests);
-    };
+    const problemOf = (run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
     await tree.ready();
     onStep("control");
     const control = await runTheCheck("control", "control_log");
-    const controlProblem = whyNotPassed(control);
+    const controlProblem = problemOf(control);
     if (controlProblem) throw new Unchecked(`the check does not pass without the wrong answer: control run: ${controlProblem}`);
 
     await tree.ready();
@@ -433,9 +471,8 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
 
     await tree.ready();
     const confirm = await runTheCheck("confirm", "confirm_log");
-    const confirmProblem = whyNotPassed(confirm);
-    const again = confirmProblem ? null : tally(confirm.tests);
-    const confirmed = again ? newlyFailed.filter(([name, counts]) => countsAsPassed(again.get(name), counts)) : [];
+    const confirmProblem = problemOf(confirm);
+    const confirmed = confirmProblem ? [] : passedAgain(newlyFailed, confirm);
     if (!confirmed.length)
       throw new Unchecked(`the check does not pass again without the wrong answer: ${confirmProblem ?? "the failed test is not reported as passed"}`);
     const names = confirmed.map(([name]) => name);
@@ -443,26 +480,25 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
     return Object.assign(row, { ...verdict, reason: `${tests} without the wrong answer and fails with it: ${names[0]}`, failed_tests: names.slice(0, MAX_FAILED_TESTS) });
   };
 
-  process.once("exit", removeTwinWorktree);
+  const treeOptions = { repo, worktree: lane, suffix: "twin", holds: "wrong answers", headSha, setup, secretFiles, pathEnv, extraEnv: env, setupTimeoutSec, runDir, onStep };
   try {
-    fs.rmSync(runDir, { recursive: true, force: true });
-    fs.mkdirSync(qaDir, { recursive: true });
-    for (const [i, twin] of twins.entries()) {
-      const row = rows[i];
-      if (row.outcome) continue;
-      try {
-        await runTwin(twin, row);
-      } catch (e) {
-        settle(row, e instanceof Refused ? new Unchecked(e.message) : e);
-        if (e instanceof NoWorktree) throw e;
-        if (!(e instanceof Unchecked)) tree.forget();
+    await withThrowawayWorktree(treeOptions, async (tree) => {
+      fs.rmSync(runDir, { recursive: true, force: true });
+      fs.mkdirSync(qaDir, { recursive: true });
+      for (const [i, twin] of twins.entries()) {
+        const row = rows[i];
+        if (row.outcome) continue;
+        try {
+          await runTwin(tree, twin, row);
+        } catch (e) {
+          settle(row, e instanceof Refused ? new Unchecked(e.message) : e);
+          if (e instanceof NoWorktree) throw e;
+          if (!(e instanceof Unchecked)) tree.forget();
+        }
       }
-    }
+    });
   } catch (e) {
     for (const row of rows) if (!row.outcome) settle(row, e);
-  } finally {
-    removeTwinWorktree();
-    process.removeListener("exit", removeTwinWorktree);
   }
   return rows;
 }
