@@ -106,7 +106,9 @@ function makeGuard({ covered }) {
       repo.git("add", "src/a.mjs");
       repo.git("commit", "-qm", "Change the covered code");
     },
-    propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [["AtMostOneCharge", sha256(RULE)]]),
+    propertyToken: () => tokenOver(sha256(fs.readFileSync(path.join(modelDir, "Property.md"))), [
+      ["AtMostOneCharge", sha256(fs.readFileSync(path.join(modelDir, "Rules.tla")))],
+    ]),
     record({ token, finds = "nothing" } = {}) {
       fs.rmSync(checkerLog, { force: true });
       const before = attempts();
@@ -196,7 +198,7 @@ for (const covered of [true, false]) {
     const { approved_at, ...approval } = approved.result.bounds_approval;
     assert.deepEqual(approval, { token, constants: { MaxAttempts: "1", UseKey: "TRUE" } });
     assert.match(approved_at, /^\d{4}-\d{2}-\d{2}$/);
-    assert.equal(approved.result.property_approval?.token, covered ? guard.propertyToken() : undefined);
+    assert.equal(approved.result.property_approval.token, guard.propertyToken());
 
     const reversal = boundsToken(guard, { MaxAttempts: "2", UseKey: "TRUE" });
     guard.setConstants("MaxAttempts = 2");
@@ -310,7 +312,15 @@ test("P-11.2 the token also approves a property changed at the same time, under 
   const beforePropertyChange = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
   guard.changePropertyText();
   const token = boundsToken(guard, { MaxAttempts: "1", UseKey: "TRUE" });
-  assertBoundsBlocked(guard.record(), "MaxAttempts 2 -> 1", token);
+  const blocked = guard.record();
+  assert.equal(blocked.exit, 2, blocked.output);
+  assert.equal(blocked.started, false, "the checker must not be started");
+  assert.equal(blocked.result.outcome, "blocked");
+  assert.equal(
+    blocked.result.reason,
+    `property changed; not approved: the description; bounds changed; not approved: MaxAttempts 2 -> 1 (approve with --approve-property ${token})`,
+  );
+  assert.equal("bounds_approval" in blocked.result, false);
   assert.equal(guard.record({ token: beforePropertyChange }).exit, 3);
 
   const approved = guard.record({ token });
@@ -327,7 +337,7 @@ test("P-11.2 a property changed alone keeps its own reason and token", () => {
   guard.changePropertyText();
   const blocked = guard.record();
   assert.equal(blocked.started, false);
-  assert.equal(blocked.result.reason, `property changed; not approved (approve with --approve-property ${guard.propertyToken()})`);
+  assert.equal(blocked.result.reason, `property changed; not approved: the description (approve with --approve-property ${guard.propertyToken()})`);
   const approved = guard.record({ token: guard.propertyToken() });
   assertRecorded(approved, "pass");
   assert.equal("bounds_approval" in approved.result, false);

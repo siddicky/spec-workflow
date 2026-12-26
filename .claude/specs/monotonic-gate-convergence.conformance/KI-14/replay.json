@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "driver": ["node", "driver.mjs"],
+  "timeout_sec": 600,
+  "runs": 120,
+  "control_runs": 20,
+  "view": ["iter", "laneStatus", "taskStatus", "verified", "unsettled", "credit", "earlierFinding"]
+}
