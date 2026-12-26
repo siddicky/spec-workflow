@@ -5,13 +5,17 @@
 //   Reads every <slug>.guards.evidence/<KI>/ in the folder. Each attempt that a pinned checker decided (`pass` or `failed`, never
 //   custom mode) is compared with the decided attempt before it. A pair is left out only when its records show that nothing changed
 //   (the same description, the same set of rules and the same sha256 of Rules.tla) or that the later attempt has an approval of its
-//   own rules and description together. A pair prints one line at most:
+//   own rules and description together that settles it. An approval settles only what its hashes cover: where the two attempts have
+//   another sha256 of Rules.tla, every full hash of the later one must be that of its Rules.tla. One over the rules' own lines says
+//   nothing about the definitions those rules read. An approval also settles a pair in which neither attempt has a full hash; the
+//   recorder never writes an approval without full hashes. A pair prints one line at most:
 //     <slug> <KI>: <attempt> -> <attempt>: changed <the description, rule names, or the text of Rules.tla>
 //       a rule that only one of them has is named too; the text of Rules.tla is named when the two files differ, no rule is named, and
 //       the description changed or every full hash is that file's
 //     <slug> <KI> <attempt>: cannot be compared: <why>
-//       its hashes do not show which rule a changed Rules.tla changed, or they differ from those of the attempt before it for the same
-//       Rules.tla (listed also with an approval: one of the two records is wrong)
+//       its hashes do not show which rule a changed Rules.tla changed, its approval covers only the rules' own lines and Rules.tla
+//       changed, or its hashes differ from those of the attempt before it for the same Rules.tla (listed also with an approval: one
+//       of the two records is wrong)
 //   Other lines:
 //     <slug> <KI> <attempt>: cannot be compared: <why>
 //       the attempt cannot be read or guard-record.mjs could not have written its record (the table above recordProblem); the attempts
@@ -44,6 +48,7 @@ const COVERS_FIELD = "full_definition_covers";
 const RULES_TEXT = "the text of Rules.tla";
 const SHORT_HASHES_UNDECIDED = "Rules.tla changed and the older hashes end at a blank line";
 const FULL_HASHES_UNDECIDED = "Rules.tla changed and the recorded hashes do not cover every definition a rule reads";
+const OWN_LINES_ONLY = "Rules.tla changed and the approval covers only the rules' own lines";
 const APPROVES_OTHERS = "its approval is of other rules or another description";
 
 const isText = (value) => typeof value === "string" && value.trim() !== "";
@@ -207,6 +212,8 @@ const hasWholeApproval = ({ property_approval: approval }) =>
   approval !== undefined && APPROVAL_PARTS.every((part) => approval[part] !== undefined);
 const isApproved = (record) => hasWholeApproval(record) && record.property_approval.token === ownToken(record);
 const approvesOthers = (record) => hasWholeApproval(record) && !isApproved(record);
+const hasFullHash = (record) => recordedRules(record).some((rule) => rule[FULL_HASH] !== undefined);
+const fullHashesCoverFile = (record) => recordedRules(record).every((rule) => rule[FULL_HASH] === rulesFileHash(record));
 
 function fullHashScope(rule, rulesFile) {
   if (rule[FULL_HASH] === undefined) return "none";
@@ -234,7 +241,10 @@ function comparePair(earlier, later) {
   if (isSameFile && differing.length && (isApprovedChange || isOnlyContradicted)) {
     return { changed: [], problem: `Rules.tla is the same file as in ${earlier.attempt} and the hashes of ${differing.join(", ")} differ` };
   }
-  if (isApprovedChange) return { changed: [], problem: null };
+  if (isApprovedChange) {
+    const isSettled = isSameFile || fullHashesCoverFile(later) || ![earlier, later].some(hasFullHash);
+    return { changed: [], problem: isSettled ? null : OWN_LINES_ONLY };
+  }
   if (isSameFile || changedRules.length) return { changed: [...description, ...changedRules], problem: null };
 
   const scopes = [...was.values(), ...now.values()].map((rule) => rule.scope);
