@@ -20,6 +20,7 @@ repo.git("commit", "-qm", "Add a file no item covers and a test");
 
 const DRIVER = fs.readFileSync(path.join(guard.conformanceDir, "driver.mjs"), "utf8");
 const EDIT = fs.readFileSync(path.join(guard.conformanceDir, "edit.json"), "utf8");
+const NEUTRAL_EDIT = JSON.stringify({ edits: [{ file: "src/spend.mjs", before: "account.left -= amount;", after: "account.left = account.left - amount;" }] });
 const CONFIG = JSON.parse(fs.readFileSync(path.join(guard.conformanceDir, "replay.json"), "utf8"));
 const NOT_RUN = { changed_logs: "not run", guard_removed: "not run" };
 const ALL_REJECTED = { left: "rejected", refills: "rejected", Level: "rejected" };
@@ -48,6 +49,49 @@ const repeating = (different) => replaced(DRIVER, [SCENARIO, `Math.floor(((run -
 const REFILL_STEP = '  { action: "Refill", inputs: {}, take: (account) => refill(account) },\n';
 const FIRST_LINE = '  print({ run, action: "Init", inputs: {}, state: state() });\n';
 const REFUSED_REFILL = '  print({ run, action: "Refill", inputs: {}, state: state(), refused: !refill(account) });\n';
+
+const MODEL_FILES = Object.fromEntries(fs.readdirSync(guard.modelDir).map((name) => [name, fs.readFileSync(path.join(guard.modelDir, name), "utf8")]));
+
+const modelWithMood = ({ first, spend, refill = spend }) => folderWith({
+  ...MODEL_FILES,
+  "Budget.tla": replaced(MODEL_FILES["Budget.tla"],
+    ["VARIABLES left, refills", "VARIABLES left, refills, mood"],
+    ["vars == <<left, refills>>", "vars == <<left, refills, mood>>"],
+    ["Overdrawn == left < 0", "Overdrawn == left < 0\nAngry == mood\nCalm == ~mood"],
+    ["Init == left = Limit /\\ refills = 0", `Init == left = Limit /\\ refills = 0 /\\ mood = ${first}`],
+    ["/\\ UNCHANGED refills", `/\\ UNCHANGED refills /\\ ${spend}`],
+    ["/\\ refills' = refills + 1", `/\\ refills' = refills + 1 /\\ ${refill}`]),
+});
+
+const driverWithMood = ({ refusals = 0, afterRefill = "!mood" } = {}) => `${DRIVER.slice(0, DRIVER.indexOf("const STEPS ="))}
+const runs = Number(process.argv[process.argv.indexOf("--runs") + 1]);
+for (let run = 1; run <= runs; run++) {
+  const account = open();
+  let mood = false;
+  const print = (line) => console.log(JSON.stringify({ run, ...line }));
+  const log = (action, inputs, taken) => print({ action, inputs, state: { ...account, Level: level(account), mood, Angry: mood, Calm: !mood }, refused: !taken });
+  const spendAmount = (amount) => {
+    const taken = spend(account, amount);
+    if (taken) mood = !mood;
+    log("Spend", { amount }, taken);
+  };
+  const refillAccount = () => {
+    const taken = refill(account);
+    if (taken) mood = ${afterRefill};
+    log("Refill", {}, taken);
+  };
+  log("Init", {}, true);
+  for (let n = 0; n < ${refusals}; n++) refillAccount();
+  spendAmount(3);
+  spendAmount(2);
+  for (const group of [2, 1, 0]) {
+    refillAccount();
+    for (const n of [0, 1]) spendAmount(1 + Math.floor((run - 1) / 3 ** (2 * group + n)) % 3);
+  }
+  if (account.left === 0) log("Done", {}, true);
+  print({ end: true });
+}
+`;
 
 function assertNotEstablished({ verdict, reason }, pattern) {
   assert.equal(verdict, "not established", String(reason));
@@ -159,17 +203,7 @@ test("P-3.1 every name of the view needs a changed log that is rejected", async 
   assert.equal(agreeing.facts.checker.jar, process.env.TLA2TOOLS_JAR);
   assert.match(agreeing.facts.checker.java, /version/);
 
-  const files = Object.fromEntries(fs.readdirSync(guard.modelDir).map((name) => [name, fs.readFileSync(path.join(guard.modelDir, name), "utf8")]));
-  const anyMood = ` /\\ mood' \\in {"calm", "angry"}`;
-  const modelDir = folderWith({
-    ...files,
-    "Budget.tla": replaced(files["Budget.tla"],
-      ["VARIABLES left, refills", "VARIABLES left, refills, mood"],
-      ["vars == <<left, refills>>", "vars == <<left, refills, mood>>"],
-      ["Init == left = Limit /\\ refills = 0", 'Init == left = Limit /\\ refills = 0 /\\ mood = "calm"'],
-      ["/\\ UNCHANGED refills", `/\\ UNCHANGED refills${anyMood}`],
-      ["/\\ refills' = refills + 1", `/\\ refills' = refills + 1${anyMood}`]),
-  });
+  const modelDir = modelWithMood({ first: '"calm"', spend: `mood' \\in {"calm", "angry"}` });
   const driver = replaced(DRIVER,
     ["  const account = open();\n", "  const account = open();\n  let steps = 0;\n"],
     ["Level: level(account) });", 'Level: level(account), mood: steps < 3 ? "calm" : "angry" });'],
@@ -181,12 +215,50 @@ test("P-3.1 every name of the view needs a changed log that is rejected", async 
   assert.deepEqual(free.facts.controls, { changed_logs: { ...ALL_REJECTED, mood: "accepted" }, guard_removed: "not run" });
 });
 
-test("the changed value stands on the first line between two equal ones, else on the first line of all", () => {
-  const runOf = (...values) => values.map((x) => ({ action: "Step", inputs: {}, state: { x, y: 0 } }));
-  const changedIn = (runs) => changedLogs(runs, "x").map((run) => run.map((line) => line.state.x));
-  assert.deepEqual(changedIn([runOf(1, 2, 2), runOf(5, 6, 6, 6, 6)]), [[5, 6, 1, 6, 6]]);
-  assert.deepEqual(changedIn([runOf(1, 2, 3), runOf(4, 5)]), [[2, 2, 3]]);
-  assert.deepEqual(changedIn([runOf("none", 3, 3, 3)]), [["none", 3, 4, 3]]);
+test("P-3.1 a boolean that every action leaves free is named, though the first line, refused steps and an idle step fix it", async () => {
+  const modelDir = modelWithMood({ first: "FALSE", spend: "mood' \\in BOOLEAN" });
+  for (const refusals of [0, 2]) {
+    const result = await decideWith({ modelDir, driver: driverWithMood({ refusals }), view: [...CONFIG.view, "mood"] });
+    assertNotEstablished(result, /\bmood\b/);
+    assert.doesNotMatch(result.reason, /\b(?:left|refills|Level)\b/);
+    assert.deepEqual(result.facts.controls, { changed_logs: { ...ALL_REJECTED, mood: "accepted" }, guard_removed: "not run" });
+  }
+});
+
+test("P-3.1 a free variable is named also when the view has definitions that read it", async () => {
+  const modelDir = modelWithMood({ first: "FALSE", spend: "mood' \\in BOOLEAN" });
+  const beside = await decideWith({ modelDir, driver: driverWithMood(), view: [...CONFIG.view, "mood", "Angry"] });
+  assertNotEstablished(beside, /\bmood\b/);
+  assert.equal(beside.facts.controls.changed_logs.mood, "accepted");
+
+  const instead = await decideWith({ modelDir, driver: driverWithMood(), view: [...CONFIG.view, "Angry", "Calm"] });
+  assertNotEstablished(instead, /\bAngry, Calm\b/);
+  assert.deepEqual(instead.facts.controls.changed_logs, { ...ALL_REJECTED, Angry: "accepted", Calm: "accepted" });
+});
+
+test("a name that one action fixes and another leaves free is rejected", async () => {
+  const modelDir = modelWithMood({ first: "FALSE", spend: "mood' \\in BOOLEAN", refill: "mood' = FALSE" });
+  const { verdict, reason, facts } = await decideWith({ modelDir, driver: driverWithMood({ afterRefill: "false" }), view: [...CONFIG.view, "mood"] });
+  assert.equal(verdict, "agrees", reason);
+  assert.deepEqual(facts.controls.changed_logs, { ...ALL_REJECTED, mood: "rejected" });
+});
+
+test("a changed log ends with a taken line of its action, the first that kept the value, else the first of all", () => {
+  const line = (action, x, more) => ({ action, inputs: {}, state: { x, y: 0 }, ...more });
+  const refused = { refused: true };
+  const runOf = (...values) => values.map((x, n) => line(n === 0 ? "Init" : "Step", x));
+  const changedIn = (runs, actions = ["Step"]) => changedLogs(runs, "x", actions).map((run) => run.map(({ state }) => state.x));
+  assert.deepEqual(changedIn([runOf(1, 2, 3), runOf(5, 6, 6, 6, 6)]), [[5, 6, 1]]);
+  assert.deepEqual(changedIn([runOf(1, 2, 3), runOf(4, 5)]), [[1, 1]]);
+  assert.deepEqual(changedIn([runOf("none", 3, 3, 3)]), [["none", 3, 4]]);
+
+  const twoActions = [
+    [line("Init", 1), line("Put", 1, refused), line("Put", 2), line("Take", 3), line("Put", 3, refused), line("Take", 3), line("Take", 4)],
+    [line("Init", 1), line("Drop", 1, refused)],
+  ];
+  assert.deepEqual(changedIn(twoActions, ["Put", "Take", "Drop"]), [[1, 1, 1], [1, 1, 2, 3, 3, 1]]);
+  assert.deepEqual(changedLogs(twoActions, "x", ["Put"]), [[...twoActions[0].slice(0, 2), line("Put", 1)]]);
+
   const only = (value) => changedIn([runOf(value, value, value)])[0][1];
   assert.equal(only(false), true);
   assert.equal(only(true), false);
@@ -195,17 +267,38 @@ test("the changed value stands on the first line between two equal ones, else on
   assert.deepEqual(only([[], 1, 2]), [[], 2, 2]);
   assert.deepEqual(only({ a: { $set: [] }, b: { $set: [1, 5] } }), { a: { $set: [] }, b: { $set: [2, 5] } });
   assert.throws(() => only([]), /\bx\b/);
-
-  const refusedFirst = runOf(1, 1, 1, 1, 1);
-  refusedFirst[1].refused = true;
-  assert.deepEqual(changedIn([refusedFirst]), [[1, 2, 1, 1, 1], [1, 1, 2, 1, 1]]);
 });
 
 test("P-3.2 an edit that changes no behaviour does not show that the replay can fail", async () => {
-  const edit = JSON.stringify({ edits: [{ file: "src/spend.mjs", before: "account.left -= amount;", after: "account.left = account.left - amount;" }] });
-  const result = await decideWith({ edit });
+  const result = await decideWith({ edit: NEUTRAL_EDIT });
   assertNotEstablished(result, /no run without the guard was rejected/);
   assert.deepEqual(result.facts.controls, { changed_logs: ALL_REJECTED, guard_removed: { outcome: "accepted", runs: 20, rejected: 0 } });
+});
+
+test("P-3.2 a rejected run that the control also makes on the unedited code is a disagreement, whatever the edit does", async () => {
+  const strict = createReplayGuard(path.join(env.root, "strict-repo"));
+  const codeFile = path.join(strict.repo.dir, "src/spend.mjs");
+  const guardLine = "  if (amount > account.left)";
+  fs.writeFileSync(codeFile, replaced(fs.readFileSync(codeFile, "utf8"), [guardLine, `  if (account.refills >= 3) return false;\n${guardLine}`]));
+  strict.repo.git("commit", "-qam", "Refuse spending after the third refill");
+  const driver = replaced(DRIVER,
+    ["  for (let n = 0; n < STEPS_PER_RUN; n++) {", "  const chosen = runs === 20 && run === 1 ? [1, 3, 1, 3, 1, 3, 1] : null;\n  for (let n = 0; n < (chosen?.length ?? STEPS_PER_RUN); n++) {"],
+    [`STEPS[${SCENARIO} % STEPS.length]`, `STEPS[chosen?.[n] ?? ${SCENARIO} % STEPS.length]`]);
+  const { verdict, reason, facts } = await decide({
+    modelDir: strict.modelDir, folder: folderWith({ "driver.mjs": driver, "edit.json": NEUTRAL_EDIT }), config: CONFIG, repo: strict.repo.dir, commit: strict.repo.head(),
+  });
+  assert.equal(verdict, "disagrees", String(reason));
+  assert.match(reason, /^run 1, line 8: the model can take Spend with \{"amount":1\}, which the code refused\b.*\bone of the 20 runs made on the unedited code for the control$/);
+  assert.deepEqual(facts.first_rejected, { run: 1, line: 8 });
+  assert.equal(facts.runs, 120);
+  assert.deepEqual(facts.controls, { changed_logs: ALL_REJECTED, guard_removed: "not run" });
+});
+
+test("a driver that does not complete the control's runs on the unedited code is no control that passed", async () => {
+  const loop = "for (let run = 1; run <= runs; run++) {\n";
+  const result = await decideWith({ driver: replaced(DRIVER, [loop, `if (runs === 20) process.exit(3);\n${loop}`]) });
+  assertNotEstablished(result, /unedited code.*exit 3\b/);
+  assert.deepEqual(result.facts.controls, { changed_logs: ALL_REJECTED, guard_removed: "not run" });
 });
 
 test("P-3.3 an edit that is refused, or after which the driver crashes, is no control that passed", async () => {
