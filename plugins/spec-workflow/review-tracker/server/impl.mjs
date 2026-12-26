@@ -8050,6 +8050,18 @@ export function registerImplTools(tools, H) {
     return own?.executor_high ? { vendor: lane.executor, ...own.executor_high } : null;
   };
 
+  const agreedCheckFailedBefore = (s, task) =>
+    s.lanes.filter((lane) => lane.task_id === task.id).flatMap((lane) => lane.history ?? []).some((entry) => {
+      if (!entry.result_path || !entry.result_sha256) return false;
+      let result;
+      try {
+        result = readJson(entry.result_path, "recorded iteration result");
+      } catch {
+        return false;
+      }
+      return sha256(JSON.stringify(result)) === entry.result_sha256 && !result.error && result.review_baseline?.cmd === task.review_rule.command;
+    });
+
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
@@ -8184,7 +8196,7 @@ export function registerImplTools(tools, H) {
       const laneApproved = approvedEditsAt(task, waveBase(s, wave, laneRepo(s, lane)));
       fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks).map((c) => withOracle(s, c, laneApproved)), null, 2) + "\n");
       const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
-      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
+      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify({ ...task.review_rule, ...(agreedCheckFailedBefore(s, task) ? { failed_before: true } : {}) }));
       const promptFile = path.join(outDir, "prompt.md");
       const assignedAt = H.nowIso();
       if (params.operator_note !== undefined) {
