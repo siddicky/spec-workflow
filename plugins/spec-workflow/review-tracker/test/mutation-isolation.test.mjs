@@ -195,7 +195,7 @@ test("P-6.3 the lane's checks and twins are the same with and without the change
   for (const field of ["checks", "twins", "all_passed"]) assert.deepEqual(withChanges[field], without[field]);
   assert.deepEqual(laneFiles(), filesWithout);
   assert.deepEqual(fs.readdirSync(path.join(lane.root, "qa")), ["receipt-false-false.txt"]);
-  assert.deepEqual(fs.readdirSync(path.join(lane.outDir, "mutation-runs", "qa")).sort(), ["receipt-false-false.txt", "receipt-false-true.txt", "receipt-true-false.txt"]);
+  assert.deepEqual([...new Set(fs.readdirSync(path.join(lane.outDir, "mutation-runs"), { recursive: true }).map((file) => path.basename(file)).filter((name) => /^receipt-.*\.txt$/.test(name)))].sort(), ["receipt-false-false.txt", "receipt-false-true.txt", "receipt-true-false.txt"]);
 
   const accepted = rerun({ twins: twinned("a <= b") });
   assert.equal(accepted.twins[0].outcome, "accepted");
