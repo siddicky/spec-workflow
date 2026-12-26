@@ -7,19 +7,26 @@
 //     <slug> <KI>: <attempt> -> <attempt>: changed <the description, rule names>
 //       the later attempt has no approval of its own rules and description together; a rule that only one of them has is named too
 //     <slug> <KI> <attempt>: cannot be compared: <why>
-//       the attempt cannot be read, has no hash in common with the one before it, or has equal hashes that do not show that its
-//       rules are the same; the attempts around one that cannot be read are compared with each other
+//       the attempt cannot be read or its record is not of the shape guard-record.mjs writes (the attempts around it are compared
+//       with each other), or it lacks a hash to compare with the one before it, or their equal hashes do not show equal rules
 //     <slug>[ <KI>]: cannot be compared: <why>
 //       the folder cannot be listed
-//   The full hashes are compared when both attempts have them for every rule, else the ones that end at a rule's first blank line.
+//   A pair is compared by the full hashes when both attempts have them for every rule, else by the ones that end at a rule's first
+//   blank line. Two full hashes of one rule that differ are a change, unless they cover different scopes of the same Rules.tla.
 //   Exit 0: nothing to list. Exit 1: the list was printed. Exit 2: usage error or internal error.
 import fs from "node:fs";
 import path from "node:path";
-import { approvalToken, orderAttempts, readAttempts, recordedRules } from "./guard-record.mjs";
+import { approvalToken, orderAttempts, recordedRules } from "./guard-record.mjs";
 
 const USAGE = "usage: guard-changes.mjs <specs dir>";
 const EVIDENCE_SUFFIX = ".guards.evidence";
 const ENTRY_RE = /^KI-\d+$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const RESULT_FILE = "result.json";
+const NOT_A_RECORD = `${RESULT_FILE} is not an attempt record`;
+const RECORDING_FILES = [RESULT_FILE, "runner.json", "runner.stdout", "runner.stderr", "tlc"];
+const RESULT_OUTCOMES = ["pass", "failed"];
+const OUTCOMES = [...RESULT_OUTCOMES, "blocked", "stale"];
 const FULL_HASH = "full_definition_sha256";
 const SHORT_HASH = "definition_sha256";
 const HASH_FIELDS = [FULL_HASH, SHORT_HASH];
@@ -29,6 +36,7 @@ const HASHES_NOT_COVERING = "the recorded hashes do not cover every definition a
 
 const isText = (value) => typeof value === "string" && value.trim() !== "";
 const isAbsent = (value) => value === undefined || value === null;
+const isSha256 = (value) => typeof value === "string" && SHA256_RE.test(value);
 const inline = (text) => String(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
 const errorText = (err) => err.code ?? err.message;
 const byName = (a, b) => a.localeCompare(b, "en", { numeric: true });
@@ -41,86 +49,113 @@ function listFolder(dir) {
   }
 }
 
-function holdsResult(dir) {
+function isPresent(file) {
   try {
-    fs.lstatSync(path.join(dir, "result.json"));
+    fs.lstatSync(file);
     return true;
   } catch (err) {
     return !["ENOENT", "ENOTDIR"].includes(err.code);
   }
 }
 
-function ruleProblem(rule) {
-  if (!isText(rule.name)) return "a rule has no name";
-  if (HASH_FIELDS.some((field) => !isAbsent(rule[field]) && !isText(rule[field]))) return `a hash of rule ${rule.name} is not text`;
-  if (HASH_FIELDS.every((field) => isAbsent(rule[field]))) return `rule ${rule.name} has no hash`;
-  if (!isAbsent(rule[COVERS_FIELD]) && !["rule", "file"].includes(rule[COVERS_FIELD])) {
-    return `${COVERS_FIELD} of rule ${rule.name} is neither rule nor file`;
-  }
-  return null;
+const holdsRecording = (dir) => RECORDING_FILES.some((name) => isPresent(path.join(dir, name)));
+
+const rulesFileHash = ({ model }) => model?.find((file) => file.path === "Rules.tla").sha256 ?? null;
+
+function checkerProblem(checker) {
+  if (typeof checker?.pinned !== "boolean") return "it does not say whether its checker was pinned";
+  return isAbsent(checker.mode) || typeof checker.mode === "string" ? null : "the mode of its checker is not text";
 }
 
-function propertyProblem(attempt) {
-  const rules = recordedRules(attempt);
-  if (!isText(attempt.property?.sha256)) return "it has no sha256 of the description";
-  if (rules.length === 0) return "it has no rules";
-  const problem = rules.map(ruleProblem).find(Boolean);
+function modelProblem(model) {
+  if (isAbsent(model)) return null;
+  if (!Array.isArray(model)) return "its model is not a list of files";
+  if (!model.every((file) => isText(file?.path))) return "a file of its model has no path";
+  const unhashed = model.find((file) => !isSha256(file.sha256));
+  if (unhashed) return `the hash of ${unhashed.path} is not a sha256`;
+  return model.filter((file) => file.path === "Rules.tla").length === 1 ? null : "its model does not name Rules.tla once";
+}
+
+function ruleProblem(rule, rulesFile) {
+  if (!isText(rule.name)) return "a rule has no name";
+  const hashes = HASH_FIELDS.map((field) => rule[field]).filter((hash) => hash !== undefined);
+  if (hashes.length === 0) return `rule ${rule.name} has no hash`;
+  if (!hashes.every(isText)) return `a hash of rule ${rule.name} is not text`;
+  if (!hashes.every(isSha256)) return `a hash of rule ${rule.name} is not a sha256`;
+  const covers = rule[COVERS_FIELD];
+  if (covers === undefined) return null;
+  if (!["rule", "file"].includes(covers)) return `${COVERS_FIELD} of rule ${rule.name} is neither rule nor file`;
+  if (rule[FULL_HASH] === undefined) return `rule ${rule.name} has ${COVERS_FIELD} but no full hash`;
+  return covers === "file" && rule[FULL_HASH] !== rulesFile ? `the full hash of rule ${rule.name} is not the one of its Rules.tla` : null;
+}
+
+function propertyProblem(record) {
+  if (!isSha256(record.property?.sha256)) return "it has no sha256 of the description";
+  const rules = recordedRules(record);
+  if (!Array.isArray(record.property.rules) || (rules.length === 0 && RESULT_OUTCOMES.includes(record.outcome))) return "it has no rules";
+  const rulesFile = rulesFileHash(record);
+  const problem = rules.map((rule) => ruleProblem(rule, rulesFile)).find(Boolean);
   if (problem) return problem;
   const names = rules.map((rule) => rule.name);
   const repeated = names.find((name, i) => names.indexOf(name) !== i);
   return repeated === undefined ? null : `it has rule ${repeated} twice`;
 }
 
-function unreadableReason({ attempt, missing }, faults) {
-  if (missing) return "result.json is missing";
-  const fault = faults.find((f) => f.attempt === attempt);
-  return fault ? `result.json cannot be read: ${errorText(fault.err)}` : "result.json is not an attempt record";
+function recordProblem(record) {
+  if (!OUTCOMES.includes(record?.outcome)) return NOT_A_RECORD;
+  if (!RESULT_OUTCOMES.includes(record.outcome) && isAbsent(record.property)) return null;
+  return checkerProblem(record.checker) ?? modelProblem(record.model) ?? propertyProblem(record);
 }
 
-function classify(attempt, faults) {
-  if (attempt.unreadable) return { problem: unreadableReason(attempt, faults) };
-  if (!["pass", "failed"].includes(attempt.outcome)) return { decided: false };
-  const { pinned, mode } = attempt.checker ?? {};
-  if (mode === "custom" || pinned === false) return { decided: false };
-  if (pinned !== true) return { problem: "it does not say whether its checker was pinned" };
-  const problem = propertyProblem(attempt);
-  return problem ? { problem } : { decided: true };
+function readAttempt(entryDir, attempt) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(entryDir, attempt, RESULT_FILE), "utf8");
+  } catch (err) {
+    return { problem: err.code === "ENOENT" ? `${RESULT_FILE} is missing` : `${RESULT_FILE} cannot be read: ${errorText(err)}` };
+  }
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return { problem: NOT_A_RECORD };
+  }
+  const problem = recordProblem(record);
+  return problem ? { problem } : { record: { ...record, attempt } };
 }
 
-const hasForEveryRule = (attempt, field) => recordedRules(attempt).every((rule) => !isAbsent(rule[field]));
+const isDecided = ({ outcome, checker }) => RESULT_OUTCOMES.includes(outcome) && checker.pinned && checker.mode !== "custom";
 
-function isApproved(attempt) {
-  const field = HASH_FIELDS.find((f) => hasForEveryRule(attempt, f));
+const hasForEveryRule = (record, field) => recordedRules(record).every((rule) => rule[field] !== undefined);
+
+function isApproved(record) {
+  const field = HASH_FIELDS.find((f) => hasForEveryRule(record, f));
   if (!field) return false;
-  const pairs = recordedRules(attempt).map((rule) => [rule.name, rule[field]]);
-  return attempt.property_approval?.token === approvalToken(attempt.property.sha256, pairs);
-}
-
-function rulesFileHash({ model }) {
-  const entries = Array.isArray(model) ? model.filter((entry) => entry?.path === "Rules.tla") : [];
-  return entries.length === 1 && isText(entries[0].sha256) ? entries[0].sha256 : null;
+  const pairs = recordedRules(record).map((rule) => [rule.name, rule[field]]);
+  return record.property_approval?.token === approvalToken(record.property.sha256, pairs);
 }
 
 function comparePair(earlier, later) {
   const was = new Map(recordedRules(earlier).map((rule) => [rule.name, rule]));
   const now = new Map(recordedRules(later).map((rule) => [rule.name, rule]));
   const names = [...new Set([...was.keys(), ...now.keys()])];
-  const bothHave = (name, field) => !isAbsent(was.get(name)[field]) && !isAbsent(now.get(name)[field]);
-  const isEqual = (name, field) => bothHave(name, field) && was.get(name)[field] === now.get(name)[field];
+  const isShared = (name) => was.has(name) && now.has(name);
+  const bothHave = (name, field) => was.get(name)[field] !== undefined && now.get(name)[field] !== undefined;
+  const differs = (name, field) => bothHave(name, field) && was.get(name)[field] !== now.get(name)[field];
 
-  const byFullHashes = [earlier, later].every((attempt) => hasForEveryRule(attempt, FULL_HASH));
-  const fields = byFullHashes ? [FULL_HASH, SHORT_HASH] : [SHORT_HASH, FULL_HASH];
-  const [fileBefore, fileAfter] = [rulesFileHash(earlier), rulesFileHash(later)];
+  const pairHas = (field) => [earlier, later].every((record) => hasForEveryRule(record, field));
+  const chosen = pairHas(FULL_HASH) ? FULL_HASH : SHORT_HASH;
+  const [fileBefore, fileAfter] = [earlier, later].map(rulesFileHash);
   const filesNamed = fileBefore !== null && fileAfter !== null;
   const sameFile = filesNamed && fileBefore === fileAfter;
 
-  const shared = names.filter((name) => was.has(name) && now.has(name));
-  const withoutCommonHash = shared.filter((name) => !fields.some((field) => bothHave(name, field)));
+  const withoutChosen = names.filter((name) => isShared(name) && !bothHave(name, chosen));
   const isChanged = (name) => {
-    if (!shared.includes(name)) return true;
-    const field = fields.find((f) => bothHave(name, f));
-    const onlyCutDiffers = sameFile && isEqual(name, SHORT_HASH);
-    return field !== undefined && !isEqual(name, field) && !onlyCutDiffers;
+    if (!isShared(name)) return true;
+    if (withoutChosen.includes(name)) return false;
+    const sameScope = was.get(name)[COVERS_FIELD] === now.get(name)[COVERS_FIELD];
+    if (differs(name, FULL_HASH) && sameScope) return true;
+    return differs(name, chosen) && !(chosen === FULL_HASH && sameFile);
   };
   const changed = [
     ...(earlier.property.sha256 === later.property.sha256 ? [] : ["the description"]),
@@ -128,10 +163,14 @@ function comparePair(earlier, later) {
   ];
 
   const undecided = () => {
-    if (withoutCommonHash.length) return `no hash in common with ${earlier.attempt} for ${withoutCommonHash.join(", ")}`;
+    const withoutAny = withoutChosen.filter((name) => !bothHave(name, FULL_HASH));
+    if (withoutAny.length) return `no hash in common with ${earlier.attempt} for ${withoutAny.join(", ")}`;
+    if (withoutChosen.length) {
+      return `not every rule has a full hash here and in ${earlier.attempt}, and the older one is missing for ${withoutChosen.join(", ")}`;
+    }
     if (changed.length || sameFile || isApproved(later)) return null;
-    if (!byFullHashes) return SHORT_HASHES_UNDECIDED;
-    if ([earlier, later].every((attempt) => hasForEveryRule(attempt, COVERS_FIELD))) return null;
+    if (chosen === SHORT_HASH) return SHORT_HASHES_UNDECIDED;
+    if (pairHas(COVERS_FIELD)) return null;
     return `${filesNamed ? "Rules.tla changed" : "the sha256 of Rules.tla is not in both records"} and ${HASHES_NOT_COVERING}`;
   };
   return { changed: isApproved(later) ? [] : changed, problem: undecided() };
@@ -144,17 +183,17 @@ function entryFindings(entryDir, slug, id) {
 
   const attemptIds = orderAttempts(names);
   const findings = names
-    .filter((name) => !attemptIds.includes(name) && holdsResult(path.join(entryDir, name)))
+    .filter((name) => !attemptIds.includes(name) && holdsRecording(path.join(entryDir, name)))
     .map((name) => `${slug} ${id} ${name}: cannot be compared: the folder name is not an attempt id`);
-  const faults = [];
   let earlier = null;
-  for (const attempt of readAttempts(entryDir, slug, id, faults)) {
-    const state = classify(attempt, faults);
-    const pair = state.decided && earlier ? comparePair(earlier, attempt) : { changed: [], problem: null };
-    if (pair.changed.length) findings.push(`${slug} ${id}: ${earlier.attempt} -> ${attempt.attempt}: changed ${pair.changed.join(", ")}`);
-    const why = state.problem ?? pair.problem;
-    if (why) findings.push(`${slug} ${id} ${attempt.attempt}: cannot be compared: ${why}`);
-    if (state.decided) earlier = attempt;
+  for (const attempt of attemptIds) {
+    const { record, problem: unreadable } = readAttempt(entryDir, attempt);
+    if (record && !isDecided(record)) continue;
+    const pair = record && earlier ? comparePair(earlier, record) : { changed: [], problem: null };
+    if (pair.changed.length) findings.push(`${slug} ${id}: ${earlier.attempt} -> ${attempt}: changed ${pair.changed.join(", ")}`);
+    const why = unreadable ?? pair.problem;
+    if (why) findings.push(`${slug} ${id} ${attempt}: cannot be compared: ${why}`);
+    earlier = record ?? earlier;
   }
   return findings;
 }

@@ -52,6 +52,13 @@ function attempt({
   };
 }
 
+function coveringTheFile(rulesFile) {
+  const result = attempt({ rulesFile });
+  Object.assign(result.property.rules[0], { full_definition_sha256: sha256(rulesFile), full_definition_covers: "file" });
+  return result;
+}
+
+const withMoreRules = (result, more) => ({ ...result, property: { ...result.property, rules: [...result.property.rules, ...more] } });
 const withRules = (rules) => ({ ...attempt(), property: { sha256: sha256(DESCRIPTION), rules } });
 
 let folders = 0;
@@ -70,8 +77,9 @@ function makeSpecs(guards) {
   return specsDir;
 }
 
-function run(...args) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [GUARD_CHANGES, ...args], {
+const run = (...args) => runNode([GUARD_CHANGES, ...args]);
+function runNode(args) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, {
     encoding: "utf8",
     env: cleanChildEnv({ HOME: env.home }),
   });
@@ -146,11 +154,26 @@ describe("pairs with changed rules", () => {
   });
 
   test("P-11.1 a full hash of another cut is no change when Rules.tla is the same file", () => {
-    const later = attempt();
-    later.property.rules[0].full_definition_sha256 = sha256("the whole file");
-    later.property.rules[0].full_definition_covers = "file";
-    assertPair(attempt({ hashes: "full" }), later, []);
+    assertPair(attempt({ hashes: "full", rulesFile: "one" }), coveringTheFile("one"), []);
+    assertPair(attempt({ rulesFile: "one" }), coveringTheFile("one"), []);
   });
+
+  test("P-11.1 a full hash of another cut is a change when Rules.tla is another file", () => {
+    assertPair(attempt({ hashes: "full", rulesFile: "one" }), coveringTheFile("two"), [changed("Limit")]);
+    assertPair(attempt({ rulesFile: "one" }), coveringTheFile("two"), [changed("Limit")]);
+    assertPair(coveringTheFile("one"), attempt({ rulesFile: "two" }), [changed("Limit")]);
+  });
+
+  for (const hashes of ["full", "covering"]) {
+    test(`P-11.1 full hashes of the same cut that differ are a change, whatever the shorter hashes and Rules.tla say (${hashes})`, () => {
+      const longer = { Limit: `${RULE_A.Limit}\n\n  \\/ charges <= 2` };
+      const before = attempt({ hashes, rulesFile: "one" });
+      const after = attempt({ hashes, rules: longer, rulesFile: "one" });
+      assertPair(before, after, [changed("Limit")]);
+      const older = attempt({ hashes: "short", rules: { Safe: "Safe == TRUE" } }).property.rules;
+      assertPair(withMoreRules(before, older), withMoreRules(after, older), [changed("Limit")]);
+    });
+  }
 
   test("P-11.1 a rule name with a line break stays on one line", () => {
     assertPair(attempt(), attempt({ rules: { ...RULE_A, "Two\nlines": "x" } }), [changed("Two lines")]);
@@ -195,6 +218,56 @@ describe("attempts that cannot be compared", () => {
       withRules([{ ...ruleEntry, full_definition_covers: "some" }]),
       "full_definition_covers of rule Limit is neither rule nor file",
     ],
+    "a rule hash that is not a sha256": [
+      withRules([{ ...ruleEntry, definition_sha256: "not-a-sha256" }]), "a hash of rule Limit is not a sha256",
+    ],
+    "a full rule hash that is not a sha256": [
+      withRules([{ ...ruleEntry, full_definition_sha256: sha256("x").slice(1) }]), "a hash of rule Limit is not a sha256",
+    ],
+    "a rule hash that is null": [withRules([{ ...ruleEntry, definition_sha256: null }]), "a hash of rule Limit is not text"],
+    "a cover without a full hash": [
+      withRules([{ name: "Limit", definition_sha256: sha256("x"), full_definition_covers: "rule" }]),
+      "rule Limit has full_definition_covers but no full hash",
+    ],
+    "a full hash of a file that is not its Rules.tla": [
+      withRules([{ ...ruleEntry, full_definition_covers: "file" }]), "the full hash of rule Limit is not the one of its Rules.tla",
+    ],
+    "a full hash of a file and no model": [
+      { ...coveringTheFile("one"), model: null }, "the full hash of rule Limit is not the one of its Rules.tla",
+    ],
+    "a description hash that is not a sha256": [
+      { ...attempt(), property: { sha256: "not-a-sha256", rules: [ruleEntry] } }, "it has no sha256 of the description",
+    ],
+    "a file hash that is not a sha256": [
+      { ...attempt(), model: [{ path: "Rules.tla", sha256: "not-a-sha256" }] }, "the hash of Rules.tla is not a sha256",
+    ],
+    "a hash of another model file that is null": [
+      { ...attempt(), model: [...attempt().model, { path: "Broken.cfg", sha256: null }] }, "the hash of Broken.cfg is not a sha256",
+    ],
+    "a model that is not a list": [{ ...attempt(), model: {} }, "its model is not a list of files"],
+    "a model file that is null": [{ ...attempt(), model: [null] }, "a file of its model has no path"],
+    "a model without Rules.tla": [{ ...attempt(), model: [] }, "its model does not name Rules.tla once"],
+    "a model with Rules.tla twice": [
+      { ...attempt(), model: [...attempt().model, ...attempt().model] }, "its model does not name Rules.tla once",
+    ],
+    "a checker mode that is not text": [
+      attempt({ rules: RULE_B, approves: OWN, checker: { pinned: true, mode: { name: "local" } } }), "the mode of its checker is not text",
+    ],
+    "a pinned that is not a boolean": [
+      attempt({ checker: { pinned: "yes", mode: "local" } }), "it does not say whether its checker was pinned",
+    ],
+    "the outcome blocked and rules that are not a list": [{ ...withRules({}), outcome: "blocked" }, "it has no rules"],
+    "the outcome stale and rules that are not a list": [{ ...withRules({}), outcome: "stale" }, "it has no rules"],
+    "the outcome blocked and a property that is text": [
+      { ...attempt({ outcome: "blocked" }), property: "Limit" }, "it has no sha256 of the description",
+    ],
+    "the outcome stale and a file hash that is not a sha256": [
+      { ...attempt({ outcome: "stale" }), model: [{ path: "Rules.tla", sha256: "x" }] }, "the hash of Rules.tla is not a sha256",
+    ],
+    "a custom checker and a rule hash that is not a sha256": [
+      { ...withRules([{ name: "Limit", definition_sha256: "x" }]), checker: { pinned: true, mode: "custom" } },
+      "a hash of rule Limit is not a sha256",
+    ],
     "no checker": [{ ...attempt(), checker: null }, "it does not say whether its checker was pinned"],
   };
   for (const [what, [result, why]] of Object.entries(UNREADABLE)) {
@@ -204,6 +277,20 @@ describe("attempts that cannot be compared", () => {
       assertListed(around(attempt()), [notCompared(why)]);
     });
   }
+
+  test("P-11.2 blocked attempts of the shapes a recording leaves before the checker ran are not listed", () => {
+    const neverRan = { pinned: false, mode: null };
+    const unreadModel = [{ path: "Rules.tla", sha256: null, unreadable: "EACCES" }];
+    assertListed(makeSpecs({
+      "demo KI-1": {
+        [FIRST]: attempt(),
+        [SECOND]: { ...attempt({ outcome: "blocked", checker: neverRan }), model: unreadModel, property: null },
+        [THIRD]: attempt({ outcome: "blocked", checker: neverRan, rules: RULE_B }),
+        [FOURTH]: attempt({ outcome: "blocked", checker: neverRan, rules: {} }),
+        [FIFTH]: attempt(),
+      },
+    }), []);
+  });
 
   test("P-11.2 a result.json that cannot be read is listed with the error", () => {
     const specsDir = makeSpecs({ "demo KI-1": { [FIRST]: attempt(), [SECOND]: null } });
@@ -220,6 +307,44 @@ describe("attempts that cannot be compared", () => {
       notCompared("the folder name is not an attempt id", "second-try"),
     ]);
   });
+
+  for (const left of ["runner.json", "runner.stdout", "runner.stderr", "tlc"]) {
+    test(`P-11.2 a folder without a result that holds ${left} is listed when its name is not an attempt id`, () => {
+      const specsDir = makeSpecs({ "demo KI-1": { [FIRST]: attempt(), "second-try": null, notes: null } });
+      const entryDir = path.join(specsDir, "demo.guards.evidence", "KI-1");
+      fs.writeFileSync(path.join(entryDir, "notes", "notes.txt"), "");
+      if (left === "tlc") fs.mkdirSync(path.join(entryDir, "second-try", left));
+      else fs.writeFileSync(path.join(entryDir, "second-try", left), "{}");
+      assertListed(specsDir, [notCompared("the folder name is not an attempt id", "second-try")]);
+    });
+  }
+
+  const INTERRUPTED = {
+    "gone before it is listed": ["ENOENT", 0, ["demo KI-1: cannot be compared: the folder cannot be listed: ENOENT"]],
+    "closed before it is listed": ["EACCES", 0, ["demo KI-1: cannot be compared: the folder cannot be listed: EACCES"]],
+    "gone after it is listed": ["ENOENT", 1, [FIRST, SECOND].map((name) => notCompared("result.json is missing", name))],
+    "closed after it is listed": ["EACCES", 1, [FIRST, SECOND].map((name) => notCompared("result.json cannot be read: EACCES", name))],
+  };
+  for (const [when, [code, listings, lines]] of Object.entries(INTERRUPTED)) {
+    test(`P-11.2 a guard whose folder is ${when} is listed and the next guard is compared`, () => {
+      const pair = { [FIRST]: attempt(), [SECOND]: attempt({ rules: RULE_B }) };
+      const specsDir = makeSpecs({ "demo KI-1": pair, "demo KI-2": pair });
+      const entryDir = path.join(specsDir, "demo.guards.evidence", "KI-1");
+      const preload = `
+        import fs from "node:fs";
+        const { readdirSync, readFileSync } = fs;
+        const fail = () => { throw Object.assign(new Error("${code}"), { code: "${code}" }); };
+        let listings = ${listings};
+        fs.readdirSync = (dir, ...args) => (dir === ${JSON.stringify(entryDir)} && listings-- <= 0 ? fail() : readdirSync(dir, ...args));
+        fs.readFileSync = (file, ...args) =>
+          (String(file).startsWith(${JSON.stringify(entryDir + path.sep)}) ? fail() : readFileSync(file, ...args));
+      `;
+      const args = ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, GUARD_CHANGES, specsDir];
+      assert.deepEqual(runNode(args), {
+        status: 1, stderr: "", lines: [...lines, `demo KI-2: ${FIRST} -> ${SECOND}: changed Limit`],
+      });
+    });
+  }
 
   test("P-11.2 folders that cannot be listed are listed, and other files are passed over", () => {
     const specsDir = makeSpecs({ "demo KI-1": { [FIRST]: attempt() } });
@@ -243,6 +368,17 @@ describe("attempts that cannot be compared", () => {
       changed("the description"),
       noHashInCommon,
     ]);
+  });
+
+  test("P-11.2 a pair without a full hash for every rule is not compared by the full hash of one of them", () => {
+    const safe = attempt({ hashes: "short", rules: { Safe: "Safe == TRUE" } }).property.rules;
+    const otherSafe = attempt({ hashes: "short", rules: { Safe: "Safe == FALSE" } }).property.rules;
+    const before = withMoreRules(attempt({ hashes: "onlyFull" }), safe);
+    const after = attempt({ hashes: "onlyFull", rules: RULE_B });
+    const missing = notCompared(`not every rule has a full hash here and in ${FIRST}, and the older one is missing for Limit`);
+    assertPair(before, before, [missing]);
+    assertPair(before, withMoreRules(after, safe), [missing]);
+    assertPair(before, withMoreRules(after, otherSafe), [changed("Safe"), missing]);
   });
 
   for (const [earlier, later] of [["short", "short"], ["short", "covering"], ["covering", "short"]]) {
