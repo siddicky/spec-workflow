@@ -1,0 +1,24 @@
+visible repeatMiss lastUnanswered taskStatus iter laneStatus flagged misses reviewRule
+base {"N":"holds","logs":"accepted"} Broken.cfg: 366 states 736 edges, self true; Normal.cfg: 362 states 736 edges, self true
+one action removed: 5 of 5 are different
+changes 164 tlc runs 365 seconds 48
+   3 caught: logs (Normal eval error)
+  56 caught: logs
+   2 caught: own check, violated
+   6 equivalent
+  48 not judged: eval error
+  47 not judged: unreadable
+   2 open: differs, hides
+  caught: logs (Normal eval error) | logs rejected | Attest.tla:logic@57:16 | /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered
+  caught: logs (Normal eval error) | logs rejected | Attest.tla:logic@72:16 | /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered
+  caught: logs (Normal eval error) | logs rejected | Attest.tla:logic@95:5 | /\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>
+  equivalent | logs accepted | Attest.tla:rel@40:19 | /\ iter < MaxIter
+  equivalent | logs accepted | Attest.tla:bool@30:22 | /\ assigned = FALSE
+  equivalent | logs accepted | Attest.tla:bool@32:27 | /\ needsReattest = FALSE
+  equivalent | logs accepted | Attest.tla:bool@90:20 | /\ assigned' = FALSE
+  equivalent | logs accepted | Attest.tla:drop@40:11 | /\ iter < MaxIter
+  equivalent | logs accepted | Attest.tla:drop@68:16 | /\ v \in Verdicts
+  open: differs, hides | logs accepted | Attest.tla:rel@81:76 | (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ reviewRule)
+      Broken.cfg <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|2|\"attesting\"|TRUE|1|TRUE  ->  <<\"Record\", <<\"FIXED\", \"NONE\", FALSE>>>> ~ TRUE|TRUE|\"done\"|2|\"done\"|TRUE|1|TRUE
+  open: differs, hides | logs accepted | Attest.tla:logic@81:92 | (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ reviewRule)
+      Broken.cfg <<\"AssignAttest\", <<>>>> ~ FALSE|FALSE|\"open\"|2|\"attesting\"|TRUE|1|TRUE  ->  <<\"Record\", <<\"FIXED\", \"NONE\", FALSE>>>> ~ TRUE|TRUE|\"done\"|2|\"done\"|TRUE|1|TRUE
