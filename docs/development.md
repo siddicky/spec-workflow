@@ -162,6 +162,18 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `twin-junit-wellformed.test.mjs` | `readJUnit` refuses text that is not well-formed |
 | `twin-node22-entry-attribution.test.mjs` | Which test file ran a test in a Node 22 report |
 | `twin-wrapped-junit-routing.test.mjs` | `twinRunner` for package-runner commands and for commands that run no test |
+| `failed-test-counts.test.mjs` | `classifyRun` and `checkResult` on the closing lines of pytest, PHPUnit, Jest and the other runners: a single failing test, runs without a test, mixed runs, Jest never credited |
+| `reviewer-jest-bound-fixture.test.mjs` | A Jest hook that throws before the test's body is not a failing test |
+| `reviewer-jest-oracle-suite.test.mjs` | Jest output about another file with the same name credits no test |
+| `reviewer-jest-relative-root.test.mjs` | The same when Jest runs from a package folder and prints relative paths |
+| `reviewer-no-body-credit.test.mjs` | pytest, PHPUnit and Jest output with an earlier run or a hook failure credits no test |
+| `review-rule.test.mjs` | A build with an agreed review rule: the failing line before the first try, the passing line after every try, new lanes, reruns |
+| `handover-refused.test.mjs` | `resolve_task` refuses a hand-over that would lose an open test: which receivers, the message, nothing written |
+| `handover-allowed.test.mjs` | The hand-overs that stay allowed, and that the receiver's next try or the next merge runs the test |
+| `handover-twin-refusal.test.mjs` | One refusal names the open tests and the must-fail twin that is owed |
+| `handover-closings.test.mjs` | Rule 2 of `auto_policy` and the wave gate close no task that holds an open test; `complete` waits for a merge that ran a confirmed one |
+| `handover-guards.test.mjs` | The guards KI-2, KI-14 and KI-20 after the refusal: KI-14's driver logs it, the coverage lists match the code, the rules are unchanged |
+| `handover-instructions.test.mjs` | The guard texts, the spec-ralph skill and the release notes on hand-overs, the known-issues rows, version agreement |
 
 For the Orca companion plugin:
 

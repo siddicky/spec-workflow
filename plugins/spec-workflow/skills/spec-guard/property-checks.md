@@ -191,14 +191,6 @@ Never change a model to accept a run that breaks the rule: that run is a defect 
 
 A guard without a driver has no `replay.json` in `<slug>.conformance/<KI id>/`, and its section says `model not compared with the code`. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver and are the examples to read. KI-69 of `guard-integrity` has a harness of its own.
 
-**Known defect beside KI-14.** The tracker has a defect that the guard of KI-14 does not cover, and it gets a fix of its own. A reviewer's confirmed failing test can end up on a task that closes without running it. No merge runs the test then, and in the first two ways `open_risks` does not name it. It happens in three ways:
-
-- A task that holds such a test is closed with `landed_by` or `superseded_by` in favour of a task that is already done.
-- It is closed with `superseded_by` in favour of a task whose lane is held because its diff departs from the plan, and the deviation is then accepted.
-- It is closed with `superseded_by` in favour of a task whose lane waits for its review on the last try, the reviewer finds a departure from the plan that fails closed, and `hold_policy: auto_policy` accepts it. Here `open_risks` does name the test, as a note.
-
-Until that is fixed, do not close a task in any of these ways.
-
 ## Bounds and assumptions
 
 Bounds live in `Normal.cfg` (`MaxAttempts = 2`) and are told to the operator in product words: up to two attempts per purchase, responses may be late or lost. Once the pinned checker has decided an attempt, a recording with other constants, another `Rules.tla` or another description is `blocked` until the operator approves the change (SKILL.md, "Never pass by checking less"). State what the model assumes too (the provider honours a key it has seen). Keep the model small: the example below has 13 states. TLC needs Java. The runner uses a local `java` when there is one, otherwise a pinned container through Docker or OrbStack.
