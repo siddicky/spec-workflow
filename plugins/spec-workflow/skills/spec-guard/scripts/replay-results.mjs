@@ -156,7 +156,7 @@ function listResults(folder) {
 }
 
 const isAgreement = ({ verdict, reason, commit, facts }) =>
-  verdict === "agrees" && reason === null && isCommit(commit) && Number.isInteger(facts?.runs) && facts.first_rejected === null;
+  verdict === "agrees" && reason === null && isCommit(commit) && Number.isInteger(facts?.runs) && facts.runs > 0 && facts.first_rejected === null;
 
 function readResult(folder, id) {
   const result = readOr(null, () => JSON.parse(fs.readFileSync(path.join(folder, "results", `${id}.json`), "utf8")));
@@ -171,7 +171,7 @@ function isKnownNotToPrecede(repo, commit, later) {
 }
 
 function endsDisagreement(agreement, disagreement, specsDir) {
-  if (!isCommit(disagreement.commit)) return false;
+  if (!isCommit(disagreement.commit) || differingParts(agreement.digests, agreement.digests).length > 0) return false;
   return agreement.commit === disagreement.commit
     || [specsDir, agreement.repo].some((repo) => isKnownNotToPrecede(repo, agreement.commit, disagreement.commit));
 }
@@ -216,8 +216,8 @@ function readRecorderGuard({ specsDir, slug, id, digests }) {
  * and the rest is of the replay it rests on, or null.
  *
  * A result that cannot be read, or a results folder that cannot be listed, counts as a disagreement. One ends only with a later
- * agreement on the same commit or on one that is not in its history. While that cannot be told, as for a result that cannot be
- * read, it goes on.
+ * agreement that has every digest, on the same commit or on one that is not in its history. While that cannot be told, as for a
+ * result that cannot be read, it goes on.
  */
 export function modelAndCode({ specsDir, slug, id, digests }) {
   if (slug === RECORDER_GUARD.slug && id === RECORDER_GUARD.id) return readRecorderGuard({ specsDir, slug, id, digests });

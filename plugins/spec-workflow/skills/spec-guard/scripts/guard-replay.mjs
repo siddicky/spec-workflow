@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readCoverage } from "./guard-maintain.mjs";
 import { findRow, resolveCommit, walkModel } from "./guard-record.mjs";
 import { REPO_VARIABLES, addResult, conformanceFolder, differingParts, digestsOf, modelDigest } from "./replay-results.mjs";
@@ -83,7 +84,31 @@ function readRequest(argv) {
   return { folder, modelDir, repo, commit };
 }
 
-const namesFile = (word, file) => word === file || word.endsWith(`/${file}`) || word.endsWith(`=${file}`);
+function realPathOf(file) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return null;
+  }
+}
+
+function pathIn(text) {
+  try {
+    return fileURLToPath(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Whether a word of the command leads from the driver's folder to one of its files, read as `runDriver` reads the word. */
+function leadsToDriver(word, { folder, names }) {
+  const source = fs.realpathSync(folder);
+  const files = new Set(names.map((name) => realPathOf(path.join(source, name))).filter((file) => file !== null));
+  const value = word.slice(word.indexOf("=") + 1);
+  return (word.startsWith("-") ? [value] : [word, value]).map(pathIn)
+    .flatMap((file) => [path.resolve(source, file), path.isAbsolute(file) ? file : `${source}/${file}`])
+    .some((file) => files.has(realPathOf(file)));
+}
 
 function readConfig(folder) {
   const config = orRefuse(() => JSON.parse(fs.readFileSync(path.join(folder, "replay.json"), "utf8")));
@@ -94,8 +119,8 @@ function readConfig(folder) {
   if (unknown.length) refuse(`replay.json has the unknown key ${unknown.join(", ")}`);
   if (config.schema_version !== 1) refuse("the schema_version of replay.json is not 1");
   const words = Array.isArray(config.driver) ? config.driver.map(String) : [];
-  const { names } = driverFilesOf(folder);
-  if (!words.some((word) => names.some((name) => namesFile(word, name)))) refuse(`there is no driver: the command of replay.json names no file in ${folder}`);
+  const driverFiles = driverFilesOf(folder);
+  if (!words.some((word) => leadsToDriver(word, driverFiles))) refuse(`there is no driver: the command of replay.json names no file in ${folder}`);
   return config;
 }
 

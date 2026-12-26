@@ -110,6 +110,21 @@ test("P-5.4 a disagreement lasts until a later replay agrees on the same commit 
   assert.deepEqual([state, text], ["not compared", "model not compared with the code: only 99 of 120 runs are different, and 100 are needed"]);
 });
 
+test("an agreement without a run is no agreement", () => {
+  const withoutRuns = agrees({ facts: { runs: 0, first_rejected: null } });
+  assert.equal(stateAfter(withoutRuns).state, "disagrees");
+  assert.equal(stateAfter(disagrees(), withoutRuns).state, "disagrees");
+});
+
+test("a disagreement does not end with an agreement that lacks a digest or has one of another form", () => {
+  const whole = digestsNow();
+  for (const part of [{ model: undefined }, { driver: null }, { edit: "none" }, { code: {} }, { code: { ...whole.code, "src/spend.mjs": null } }]) {
+    const partial = agrees({ commit: commit2, digests: { ...whole, ...part } });
+    assert.equal(stateAfter(disagrees({ commit: commit2 }), partial, agrees({ commit: commit1 })).state, "disagrees", JSON.stringify(part));
+  }
+  assert.equal(stateAfter(disagrees({ commit: commit2 }), agrees({ commit: commit2 }), agrees({ commit: commit1 })).state, "agrees");
+});
+
 test("a disagreement does not end when the history cannot be asked", () => {
   const unknown = "1".repeat(40);
   assert.equal(stateAfter(disagrees({ commit: unknown }), agrees()).state, "disagrees");

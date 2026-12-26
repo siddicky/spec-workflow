@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { createReplayGuard } from "./helpers/replay-guard.mjs";
 import { cleanChildEnv, setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
 
@@ -57,6 +58,7 @@ const DEFECT = replaced(SPEND, "account.left -= amount;", "account.left -= amoun
 const THIRD = replaced(SPEND, "return true;", "return false;");
 
 const commitA = repo.head();
+const runsAtA = guard.drive(120);
 fs.writeFileSync(inRepo("src/spend.mjs"), DEFECT);
 repo.git("commit", "-qam", "Handle the amount 3 differently");
 const commitB = repo.head();
@@ -71,6 +73,11 @@ const digestsWith = (spend) => ({
   edit: sha256(read(inFolder("edit.json"))),
   code: { "src/refill.mjs": sha256(REFILL), "src/spend.mjs": sha256(spend) },
 });
+
+function actionCounts(runs) {
+  const count = (action, isRefused) => runs.flat().filter((line) => line.action === action && Boolean(line.refused) === isRefused).length;
+  return Object.fromEntries(["Refill", "Spend"].map((name) => [name, { taken: count(name, false), refused: count(name, true) }]));
+}
 
 const agreeing = { ...replay(commitA), result: latestResult(), files: snapshot(resultsDir) };
 const disagreeing = { ...replay(commitB), result: latestResult(), files: snapshot(resultsDir) };
@@ -93,31 +100,31 @@ test("P-1.4 the result of an agreeing replay says what was run and what it was m
   assert.deepEqual([verdict, reason, commit, facts.runs], ["agrees", null, commitA, 120]);
   assert.equal(agreeing.result.repo, fs.realpathSync(repo.dir));
   assert.ok(Math.abs(Date.now() - Date.parse(date)) < 10 * 60 * 1000, date);
-  assert.deepEqual(Object.keys(facts.actions).sort(), ["Refill", "Spend"]);
-  for (const { taken, refused } of Object.values(facts.actions)) assert.ok(taken > 0 && refused > 0);
+  assert.deepEqual(facts.actions, actionCounts(runsAtA));
   assert.deepEqual(facts.controls.changed_logs, { left: "rejected", refills: "rejected", Level: "rejected" });
   assert.equal(facts.controls.guard_removed.outcome, "rejected");
   assert.deepEqual(digests, digestsWith(SPEND));
 });
 
 test("P-1.7 the result of a replay that did not agree is stored in full", () => {
-  const count = (action, isRefused) => runsAtB.flat().filter((line) => line.action === action && Boolean(line.refused) === isRefused).length;
   const { verdict, reason, commit, facts, digests } = disagreeing.result;
   assert.equal(`${verdict}: ${reason}`, disagreeing.lastLine);
   assert.deepEqual([verdict, commit, facts.runs, facts.different_runs], ["disagrees", commitB, 120, 120]);
-  assert.deepEqual(facts.actions, Object.fromEntries(["Refill", "Spend"].map((name) => [name, { taken: count(name, false), refused: count(name, true) }])));
+  assert.deepEqual(facts.actions, actionCounts(runsAtB));
   assert.deepEqual(facts.first_rejected, { run: 2, line: 2 });
   assert.deepEqual(facts.controls, { changed_logs: "not run", guard_removed: "not run" });
   assert.deepEqual(digests, digestsWith(DEFECT));
 
   const driver = replaced(DRIVER, "Math.floor(run / STEPS.length ** n)", "Math.floor(((run - 1) % 99) / STEPS.length ** n)");
   withFile(inFolder("driver.mjs"), driver, () => {
+    let fewRuns;
+    withFile(inRepo("src/spend.mjs"), SPEND, () => { fewRuns = guard.drive(120); });
     const { exit, lastLine } = replay(commitA);
     const few = latestResult();
     assert.deepEqual([exit, lastLine], [2, `not established: ${few.reason}`]);
     assert.match(few.reason, /\b99\b/);
     assert.deepEqual([few.verdict, few.commit, few.facts.runs, few.facts.different_runs], ["not established", commitA, 120, 99]);
-    assert.deepEqual(Object.keys(few.facts.actions).sort(), ["Refill", "Spend"]);
+    assert.deepEqual(few.facts.actions, actionCounts(fewRuns));
     assert.equal(few.facts.first_rejected, null);
     assert.deepEqual(few.facts.controls, { changed_logs: "not run", guard_removed: "not run" });
     assert.deepEqual(few.digests, digestsWith(SPEND));
@@ -162,6 +169,39 @@ test("P-1.3 without a whole view, a driver or an edit nothing is run or written"
   ];
   withFile(inFolder("driver.mjs"), MARKING_DRIVER, () => {
     for (const [name, content, pattern] of causes) withFile(inFolder(name), content, () => assertRefused(() => replay(commitA), pattern));
+  });
+});
+
+test("P-1.3 a driver that is not at the path of the command is missing, also when the commit has a file there", () => {
+  const withDriver = (...driver) => JSON.stringify({ ...VIEW, driver });
+  const missing = [
+    ["node", "tooling/driver.mjs"],
+    ["node", "--import=tooling/driver.mjs"],
+    ["node", path.join(env.root, "driver.mjs")],
+    ["node", pathToFileURL(path.join(env.root, "driver.mjs")).href],
+  ];
+  withFile(inFolder("driver.mjs"), MARKING_DRIVER, () => {
+    for (const driver of missing) withFile(inFolder("replay.json"), withDriver(...driver), () => assertRefused(() => replay(commitA), /no driver/));
+  });
+
+  fs.mkdirSync(inRepo("tooling"));
+  fs.writeFileSync(inRepo("tooling/driver.mjs"), MARKING_DRIVER);
+  repo.git("add", "tooling/driver.mjs");
+  repo.git("commit", "-qm", "Add a file at the path of the driver", "--", "tooling/driver.mjs");
+  withFile(inFolder("replay.json"), withDriver("node", "tooling/driver.mjs"), () => assertRefused(() => replay(repo.head()), /no driver/));
+});
+
+test("the command may name the driver by a relative path, an absolute one or a URL, also after an equals sign", () => {
+  const file = inFolder("driver.mjs");
+  const url = pathToFileURL(file).href;
+  const commands = [["./driver.mjs"], [file], ["--import", url, "-"], ["--import=./driver.mjs", "-"], [`--import=${url}`, "-"]];
+  withFile(file, "process.exit(7);\n", () => {
+    for (const words of commands) {
+      withFile(inFolder("replay.json"), JSON.stringify({ ...VIEW, driver: ["node", ...words] }), () => {
+        const { exit, lastLine } = replay(commitA);
+        assert.deepEqual([exit, lastLine], [2, "not established: the driver ended with exit 7"], words.join(" "));
+      });
+    }
   });
 });
 
