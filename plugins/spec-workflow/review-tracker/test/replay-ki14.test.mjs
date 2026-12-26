@@ -104,6 +104,7 @@ function readSteps(calls) {
       },
       resolve_task: () => {
         assert.deepEqual([args.task_id, args.resolution, args.by_task], [OTHER_TASK, "superseded_by", TASK]);
+        if (error) assert.ok(error.message.startsWith(`${OTHER_TASK} cannot be superseded_by ${TASK} now: ${OTHER_TASK}/R-1 `), error.message);
         return { action: "TakeOver", inputs: {} };
       },
     }[tool];
