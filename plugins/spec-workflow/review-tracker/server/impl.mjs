@@ -4898,8 +4898,9 @@ export function registerImplTools(tools, H) {
     return lane && (landing.has(lane.id) || lane.merged === true || lane.status === "superseded") ? lane : null;
   };
 
+  const isActiveRepro = (rep) => ["verified", "proposed"].includes(rep.status);
   const openTests = (s, tasks, retiring = new Set()) => tasks.flatMap((task) =>
-    (task.repros ?? []).filter((rep) => ["verified", "proposed"].includes(rep.status) && !laneBehindMergeTest(s, rep, retiring)).map((rep) => ({ task, rep })));
+    (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !laneBehindMergeTest(s, rep, retiring)).map((rep) => ({ task, rep })));
 
   function whyTestsWouldNotRun(s, task, by) {
     if (by.status === "done")
@@ -5985,7 +5986,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem and no reproduction without a pass on the lane's head -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         light_gate_max_lines: {
@@ -7289,13 +7290,24 @@ export function registerImplTools(tools, H) {
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
   const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
     (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
+  const creditOnHead = (s, lane, task) => {
+    const target = implRuntimeTarget(s, lane.id);
+    const headIter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
+    return (rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter));
+  };
   const priorVerifiedPass = (s, lane, task, fresh) => {
     try {
-      const target = implRuntimeTarget(s, lane.id);
-      const headIter = lane.history.findLast((entry) => entry.head_sha === lane.last_head_sha && Number.isInteger(entry.iter))?.iter;
-      return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every((rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter)));
+      return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every(creditOnHead(s, lane, task));
     } catch { return false; }
   };
+  const passedOnHead = (s, lane, task, rep) => {
+    if (rep.status !== "verified") return false;
+    if (!s.repro_container?.on) return rep.passed?.lane === lane.id && rep.passed.head_sha === lane.last_head_sha;
+    try {
+      return creditOnHead(s, lane, task)(rep);
+    } catch { return false; }
+  };
+  const testsNotRunOnHead = (s, lane, task) => (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !passedOnHead(s, lane, task, rep));
   const carriedConvergeable = (task, fresh) =>
     (task.repros ?? []).filter((rep) => !fresh.has(rep) && !["verified", "rejected", "retired"].includes(rep.status))
       .every((rep) => rep.status === "unresolved" && isConvergeableUnconfirmed(rep));
@@ -10775,7 +10787,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. One that holds a test no merge will run is not closed: it stays pending or returned with a note, for route_wave to pick. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -10912,11 +10924,17 @@ export function registerImplTools(tools, H) {
       for (const t of s.tasks.filter((x) => x.source === "gate-finding" && (x.status === "pending" || x.status === "returned"))) {
         const fs_ = taskFindings(t).map((id) => gs.findings.find((f) => f.id === id));
         if (!fs_.length || fs_.some((f) => !f || f.disposition !== "ADOPTED" || !gateLiveFixed(f, snapshot, gs.cycle))) continue;
+        const fixed = `${fs_.map((f) => f.id).join(", ")} attested FIXED on ${String(snapshot).slice(0, 10)} (gate cycle ${gs.cycle})`;
+        const unrun = openTests(s, [t]);
+        if (unrun.length) {
+          note(t, wave.n, `not closed by the gate: ${fixed}, but no merge will run ${unrun.map(({ rep }) => `${rep.id} (${rep.file}: ${rep.behaviour})`).join(", ")}; ${t.id} stays ${t.status}`);
+          continue;
+        }
         const named = fs_.flatMap((f) => [...String(f.disposition_note ?? "").matchAll(/\bT-\d+\b/g)].map((m) => m[0])).find((id) => id !== t.id && s.tasks.some((x) => x.id === id));
         closeTask(s, t, {
           kind: "landed_by",
           by: named ? s.tasks.find((x) => x.id === named) : null,
-          reason: `${fs_.map((f) => f.id).join(", ")} attested FIXED on ${String(snapshot).slice(0, 10)} (gate cycle ${gs.cycle})`,
+          reason: fixed,
           wave: wave.n,
           gate: { cycle: gs.cycle, snapshot },
         });
@@ -11702,7 +11720,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK, a reproduction with no pass on the lane's head) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -12421,7 +12439,7 @@ export function registerImplTools(tools, H) {
   //   1. iterations left on the lane -> back_to_plan;
   //   2. last iteration, the attester rated the deviation and its defects FAILS-CLOSED, and nothing the tracker measured
   //      contradicts it -> accept_deviation, filed as a known issue;
-  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem) -> return_task, filed as a
+  //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem, a test that did not run on the head) -> return_task, filed as a
   //      known issue. What cannot be judged is rule 3, never a stop.
   // hold_policy always_back: rule 1, and on the last iteration rule 4: return_task, filed as a known issue. Never rule 2.
   const HOLD_RULES = {
@@ -12442,7 +12460,10 @@ export function registerImplTools(tools, H) {
   }
   function answerHoldByPolicy(s, lane, task) {
     const hold = lane.plan_hold;
-    const doubts = twinsUnconfirmed(s, lane, task).map(TW.twinDoubt).filter((doubt) => !hold.unsafe?.includes(doubt));
+    const doubts = [
+      ...twinsUnconfirmed(s, lane, task).map(TW.twinDoubt),
+      ...testsNotRunOnHead(s, lane, task).map((rep) => `${rep.id}${rep.moved_from ? ` (from ${rep.moved_from})` : ""} was not run on this head`),
+    ].filter((doubt) => !hold.unsafe?.includes(doubt));
     if (doubts.length) hold.unsafe = [...(hold.unsafe ?? []), ...doubts];
     const rule = holdRuleFor(s, lane);
     const { answer, name } = HOLD_RULES[rule];
