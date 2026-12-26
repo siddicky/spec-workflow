@@ -360,6 +360,7 @@ const CLOSING_LINE = new RegExp([
   String.raw`No (?:tests|failed test) found[^\n]*`,
 ].map((line) => `^${line}[ \\t]*$`).join("|"), "gm");
 const JSON_OBJECT = /(?:^\{|\{(?=\s*"num))(?:[^\n]*\}[ \t]*$|[ \t]*\n[\s\S]*?^\}[ \t]*$)/gm;
+const NAMES_JEST = /(?:^|[\s/:;&|("'])jest(?:\.js)?(?=$|[\s@;&|)"'])/;
 const JEST_BLOCK = /^ {2}● (?=\S)/m;
 const JEST_BLOCK_OF_NO_TEST = /^(?:Console|Test suite failed to run|Cannot log after tests are done[^\n]*)[ \t]*\n/;
 const STACK_FRAME = /^\s+at \S.*(?:\)|:\d+)\s*$/;
@@ -369,24 +370,48 @@ const NON_CODE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s
 const HOOK_OR_TEST_CALL = /(?<![\w$.])(beforeAll|beforeEach|before|afterEach|afterAll|test|it)((?:\s*\.\s*\w+)*)\s*(?=\()/g;
 const RUNNING_MODIFIERS = /^(?:\s*\.\s*(?:only|each|concurrent))*$/;
 
-const FUNCTION_LITERAL = /^\s*(?:async\b\s*)?(?:function\b|[\w$]+\s*=>|\([^()]*\)(?:\s*:[^=()]*)?\s*=>)/;
+const FUNCTION_HEAD = /^\s*(?:async\b\s*)?(?:function\b\s*\*?\s*[\w$]*\s*|[\w$]+\s*(?==>))?/;
+const BLOCK_AHEAD = /^(?:\s*:[^=(){}]*)?\s*(?=\{)/;
+const ARROW = /^(?:\s*:[^=(){}]*)?\s*=>\s*/;
 
-// Where the test's body stands: the second argument of the call's last argument list, as `test.each(table)(name, body)` has
-// two lists. Null when that argument is not a function written there: a call in its place can register a hook.
-function bodySpan(code, open) {
-  let depth = 0, commas = [];
+function closingBracket(code, open) {
+  let depth = 0;
   for (let i = open; i < code.length; i++) {
-    if ("([{".includes(code[i])) { if (depth++ === 0) commas = []; }
-    else if (code[i] === "," && depth === 1) commas.push(i);
-    else if (")]}".includes(code[i]) && --depth === 0) {
-      const nextList = /\s*\(/y;
-      nextList.lastIndex = i + 1;
-      if (nextList.test(code)) continue;
-      const [start, end = i] = commas;
-      return start !== undefined && FUNCTION_LITERAL.test(code.slice(start + 1, end)) ? { start, end } : null;
-    }
+    if ("([{".includes(code[i])) depth++;
+    else if (")]}".includes(code[i]) && --depth === 0) return i;
   }
-  return null;
+  return -1;
+}
+
+// The second argument of the call's last argument list: `test.each(table)(name, body)` has two lists.
+function secondArgument(code, open) {
+  const close = closingBracket(code, open);
+  if (close < 0) return null;
+  const nextList = code.slice(close + 1).match(/^\s*\(/);
+  if (nextList) return secondArgument(code, close + nextList[0].length);
+  const commas = [];
+  for (let i = open + 1; i < close; i++) {
+    if ("([{".includes(code[i])) i = closingBracket(code, i);
+    else if (code[i] === ",") commas.push(i);
+  }
+  return commas.length ? { start: commas[0] + 1, end: commas[1] ?? close } : null;
+}
+
+// Where the test's body stands. Null unless a function written there is the whole second argument: any code around it runs
+// while the test is registered and can register a hook.
+function bodySpan(code, open) {
+  const argument = secondArgument(code, open);
+  if (!argument) return null;
+  const { start, end } = argument;
+  const [head] = code.slice(start, end).match(FUNCTION_HEAD);
+  let at = start + head.length;
+  if (code[at] === "(") at = closingBracket(code, at) + 1;
+  const beforeBody = code.slice(at, end).match(/\bfunction\b/.test(head) ? BLOCK_AHEAD : ARROW);
+  if (!beforeBody) return null;
+  at += beforeBody[0].length;
+  if (code[at] !== "{") return { start: at, end };
+  const close = closingBracket(code, at);
+  return code.slice(close + 1, end).trim() === "" ? { start: at, end: close } : null;
 }
 
 function inTestBody(source, line, column) {
@@ -397,7 +422,7 @@ function inTestBody(source, line, column) {
   const call = [...code.matchAll(HOOK_OR_TEST_CALL)].findLast((match) => match.index < position);
   if (!call || !["test", "it"].includes(call[1]) || !RUNNING_MODIFIERS.test(call[2])) return false;
   const body = bodySpan(code, call.index + call[0].length);
-  return body !== null && position > body.start && position < body.end;
+  return body !== null && position >= body.start && position < body.end;
 }
 
 // A failure can hold several stacks (an error and its cause, or one that its message quotes): each must lead to a test's body.
@@ -434,42 +459,55 @@ function jestReportCounts(report, file, source) {
   const results = Array.isArray(report.testResults) ? report.testResults : [];
   const ownNames = results.map((result) => result?.name).filter((name) => typeof name === "string" && file && name.endsWith(`/${file}`));
   const failures = results.flatMap((result) => result?.assertionResults ?? [])
-    .flatMap((test) => test?.status === "failed" ? (test.failureMessages ?? []).map((message) => [test, String(message)]) : []);
+    .flatMap((test) => test?.status === "failed" ? (test.failureMessages ?? []).map((message) => [test.fullName ?? test.title, String(message)]) : []);
   const reported = Number(report.numFailedTests) || 0;
   return jestCounts({ passed: Number(report.numPassedTests) || 0, reported, red: reported > 0 || report.success === false,
     failures, paths: [file, ...(ownNames.length === 1 ? ownNames : [])].filter(Boolean), source });
 }
 
-// Vitest writes the same report under Jest's names, but never this count.
-const isVitestReport = (report, cmd) => !Object.hasOwn(report, "numRuntimeErrorTestSuites") && /(?:^|[\s/;&|(])vitest(?=\s|$)/.test(cmd);
-
+// Vitest writes the same report under Jest's names, but never `numRuntimeErrorTestSuites`. A report that cannot be read is
+// given as an empty one, a run without a test.
 function jestReports(text, cmd) {
-  if (!text.includes('"numTotalTests"')) return [];
-  return [...text.matchAll(JSON_OBJECT)].flatMap(({ 0: json, index }) => {
+  const reportsIn = (part) => part.match(/"numTotalTests"\s*:/g)?.length ?? 0;
+  let unread = reportsIn(text);
+  if (!unread || !(NAMES_JEST.test(cmd) || text.includes('"numRuntimeErrorTestSuites"'))) return [];
+  const reports = [...text.matchAll(JSON_OBJECT)].flatMap(([json]) => {
     try {
       const report = JSON.parse(json);
-      return Number.isInteger(report.numTotalTests) && !isVitestReport(report, cmd) ? [{ index, end: index + json.length, report }] : [];
+      if (!Number.isInteger(report.numTotalTests)) return [];
+      unread -= reportsIn(json);
+      return [report];
     } catch { return []; }
   });
+  return unread > 0 ? [...reports, {}] : reports;
 }
 
-// What the last pytest, PHPUnit or Jest run of an output says, from its closing line or Jest's JSON report alone: the tests
-// that passed, the ones whose body failed, and whether it reports any failure or error. Null when there is no such run.
-function lastRunCounts(output, cmd, file, source) {
-  const text = normalizedOutput(output);
-  const closings = [...text.matchAll(CLOSING_LINE)].map(({ 0: line, index }) => ({ index, end: index + line.length, line }));
-  const runs = [...closings, ...jestReports(text, String(cmd ?? ""))].sort((a, b) => a.index - b.index);
-  const last = runs.at(-1);
-  if (!last) return null;
-  const { line, report } = last;
-  if (report) return jestReportCounts(report, file, source);
+// `before` is the output between the previous closing line and this one: Jest prints a run's failures there.
+function closingLineCounts(line, before, file, source) {
   if (/^Tests: \d+, Assertions: /.test(line)) return phpunitCounts(line);
   if (line.startsWith("OK (")) return { passed: Number(line.match(/\d+/)[0]), failed: 0, red: false };
   const passed = labelledCount(line, "passed"), reported = labelledCount(line, "failed");
   if (!line.startsWith("Tests:")) return { passed, failed: reported, red: reported + labelledCount(line, "errors?") > 0 };
-  const failures = text.slice(runs.at(-2)?.end ?? 0, last.index).split(JEST_BLOCK).slice(1)
-    .filter((block) => !JEST_BLOCK_OF_NO_TEST.test(block)).map((block) => [block.split("\n")[0], block]);
+  const failures = before.split(JEST_BLOCK).slice(1)
+    .filter((block) => !JEST_BLOCK_OF_NO_TEST.test(block)).map((block) => [block.split("\n")[0].trim(), block]);
   return jestCounts({ passed, reported, red: reported > 0, failures, paths: file ? [file] : [], source });
+}
+
+// What a pytest, PHPUnit or Jest output says of its run: the tests that passed, the ones whose body failed, and whether it
+// reports any failure or error. Each closing line and each of Jest's JSON reports is judged alone, and all must say the
+// same; else no test is counted. Null when the output holds none of them.
+function reportedCounts(output, cmd, file, source) {
+  const text = normalizedOutput(output);
+  const closings = [...text.matchAll(CLOSING_LINE)];
+  const runs = [
+    ...closings.map(({ 0: line, index }, i) => {
+      const previous = closings[i - 1];
+      return closingLineCounts(line, text.slice(previous ? previous.index + previous[0].length : 0, index), file, source);
+    }),
+    ...jestReports(text, String(cmd ?? "")).map((report) => jestReportCounts(report, file, source)),
+  ];
+  if (!runs.length) return null;
+  return runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : { passed: 0, failed: 0, red: true };
 }
 
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it
@@ -479,7 +517,7 @@ function lastRunCounts(output, cmd, file, source) {
 // `stderr` is the run's stderr alone (`text` stays the combined output): with `monotonicGate`, any stderr line other than a
 // Node process warning or Node's own reporter refusal makes the kind "infra". Without `stderr`, error lines in `text` do.
 // `file` and `source` are the path and the text of the reviewer's test: a failure that Jest reports counts only with both.
-// A pytest, PHPUnit or Jest run is judged by its own last closing line alone; checkResult counts the other runners.
+// A pytest, PHPUnit or Jest output is counted by reportedCounts alone; checkResult counts the other runners.
 export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false, file, source }) {
   text = String(text ?? "");
   // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
@@ -490,7 +528,7 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, 
     executed = entries?.executed ?? 0;
     failed = (entries?.bodies ?? 0) > 0;
   } else {
-    const run = lastRunCounts(text, cmd, file, source);
+    const run = reportedCounts(text, cmd, file, source);
     executed = run ? run.passed + run.failed
       : checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text }).executed_count;
     failed = run && exit !== 0 ? run.failed > 0 : Boolean(run?.red) || reportedTestFailure(text);
