@@ -5,6 +5,9 @@ EXTENDS Naturals
 CONSTANTS MaxIter, NotesCredit
 
 \* One task worked by one lane on a flagged run with container reproductions.
+\* Beyond Bounds and Not modeled of Property.md, this model covers a confirmed reproduction taken over from
+\* another task while this one is open, more than one reproduction as one combined credit, and a reproduction
+\* whose own container run ended in an error. Property.md follows at the next recording.
 \* iter: iterations the lane recorded (each a new head). laneStatus, taskStatus: as named.
 \* verified: the task holds a reproduction the container confirmed in an earlier attestation, of this
 \* task or of a task it took over.
