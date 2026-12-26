@@ -68,20 +68,23 @@ NewFinding(f, k) ==
   \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4272 "cycle_added: cycleAdded,"
   \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:268 "push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true, ...kinds(m) });"
 
-\* ledger_add as a duplicate: an independent re-report on a live root, in the current cycle.
+\* ledger_add as a duplicate of f: an independent re-report on the live root of f, in the current
+\* cycle, before or after its wave gate.
 ReReport(f, k) ==
-  /\ ~gated /\ findings[f].ex /\ findings[f].into = 0 /\ seq < MaxSeq
-  /\ reports' = reports \cup {[seq |-> seq + 1, on |-> f, kind |-> "re-report", cyc |-> cycle, cls |-> k]}
+  /\ findings[f].ex /\ seq < MaxSeq
+  /\ reports' = reports \cup {[seq |-> seq + 1, on |-> Root(f), kind |-> "re-report", cyc |-> cycle, cls |-> k]}
   /\ seq' = seq + 1
   /\ UNCHANGED <<findings, cycle, gated, intoSettled, settledOut>>
+  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4226 "const orig = liveFinding(state, params.duplicate_of);"
   \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4236 "G.recordReport(state, orig, {"
   \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:270 "if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false, ...kinds(r) });"
 
-\* link_duplicate f into the live root of g: f must be unmerged and have no duplicates of its own.
+\* link_duplicate f into the live root of g, before or after the cycle's wave gate: f must be unmerged
+\* and have no duplicates of its own.
 Link(f, g) ==
   LET o == Root(g)
       laterProd(x, st) == findings[x].cls = "production" /\ st.has /\ findings[x].cyc > st.c
-  IN /\ ~gated /\ findings[f].ex /\ findings[g].ex
+  IN /\ findings[f].ex /\ findings[g].ex
      /\ o # f /\ findings[f].into = 0
      /\ ~\E x \in Findings : findings[x].ex /\ findings[x].into = f
      /\ findings' = [findings EXCEPT ![f].into = o]
@@ -92,9 +95,8 @@ Link(f, g) ==
      \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:183 "f.merged_into = into.id;"
 
 \* record_wave_gate settles every capped defect that no settlement covers: on its root, with the
-\* keys of all its reports.
+\* keys of all its reports. The gate of a cycle can be recorded again.
 WaveGate ==
-  /\ ~gated
   /\ gated' = TRUE
   /\ findings' = [f \in Findings |->
        IF f \in Roots /\ Reps(f) # {} /\ Capped(f) /\ ~SettledCap(f)
