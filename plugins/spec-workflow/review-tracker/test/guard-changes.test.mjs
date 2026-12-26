@@ -13,6 +13,7 @@ const GUARD_CHANGES = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", 
 const [FIRST, SECOND, THIRD, FOURTH, FIFTH] = [1, 2, 3, 4, 5].map((day) => `2026120${day}T000000Z-001`);
 const OLDER_HASHES = "Rules.tla changed and the older hashes end at a blank line";
 const NOT_COVERED = "Rules.tla changed and the recorded hashes do not cover every definition a rule reads";
+const OWN_LINES_ONLY = "Rules.tla changed and the approval covers only the rules' own lines";
 
 const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
 const tokenOver = (description, rules) => sha256(JSON.stringify({
@@ -68,6 +69,10 @@ function coveringTheFile(rulesFile, options = {}) {
   return result;
 }
 
+const approvedOverTheFile = (rulesFile, { rules = RULE_A, ...options } = {}) => coveringTheFile(rulesFile, {
+  rules, approves: { rules: Object.fromEntries(Object.keys(rules).map((name) => [name, rulesFile])) }, ...options,
+});
+
 const withoutCovers = (result) => {
   for (const rule of result.property.rules) delete rule.full_definition_covers;
   return result;
@@ -115,7 +120,7 @@ describe("pairs with changed rules", () => {
   test("P-11.1 only the pair with a changed rule and no approval is listed, across two slugs", () => {
     assertListed(makeSpecs({
       "alpha KI-1": { [FIRST]: attempt(), [SECOND]: attempt() },
-      "alpha KI-2": { [FIRST]: attempt(), [SECOND]: attempt({ rules: RULE_B, approves: OWN }) },
+      "alpha KI-2": { [FIRST]: attempt(), [SECOND]: approvedOverTheFile("two", { rules: RULE_B }) },
       "alpha KI-10": { [FIRST]: attempt({ outcome: "failed" }), [SECOND]: attempt({ rules: RULE_B }) },
       "beta KI-3": { [FIRST]: attempt(), [SECOND]: attempt({ rules: RULE_B, outcome: "failed" }) },
     }), [
@@ -132,7 +137,7 @@ describe("pairs with changed rules", () => {
           [SECOND]: attempt({ rules: RULE_B, outcome: "blocked", approves: OWN }),
           [THIRD]: attempt({ rules: RULE_B, outcome: "stale", approves: OWN }),
           [FOURTH]: attempt({ rules: RULE_B, checker: { pinned: true, mode: "custom" }, approves: OWN }),
-          [FIFTH]: attempt({ rules: RULE_B, approves: approved ? OWN : null }),
+          [FIFTH]: approved ? approvedOverTheFile("two", { rules: RULE_B }) : attempt({ rules: RULE_B }),
         },
       });
       assertListed(specsDir, approved ? [] : [changed("Limit", FIRST, FIFTH)]);
@@ -582,7 +587,9 @@ describe("attempts that cannot be compared", () => {
       const before = attempt({ hashes: earlier, rulesFile: "one" });
       assertPair(before, attempt({ hashes: later, rulesFile: "two" }), [notCompared(OLDER_HASHES)]);
       assertPair(before, attempt({ hashes: later, rulesFile: "one" }), []);
-      assertPair(before, attempt({ hashes: later, rulesFile: "two", approves: OWN }), []);
+      const isShortPair = earlier === "short" && later === "short";
+      assertPair(before, attempt({ hashes: later, rulesFile: "two", approves: OWN }), isShortPair ? [] : [notCompared(OWN_LINES_ONLY)]);
+      assertPair(before, approvedOverTheFile("two"), []);
       assertPair(before, attempt({ hashes: later, rulesFile: "two", approves: { rules: RULE_B } }), [notCompared(OLDER_HASHES)]);
     });
   }
@@ -597,13 +604,15 @@ describe("attempts that cannot be compared", () => {
       const before = attempt({ hashes: earlier, rulesFile: "one" });
       assertPair(before, attempt({ hashes: later, rulesFile: "two" }), [notCompared(NOT_COVERED)]);
       assertPair(before, attempt({ hashes: later, rulesFile: "one" }), []);
-      assertPair(before, attempt({ hashes: later, rulesFile: "two", approves: OWN }), []);
+      assertPair(before, attempt({ hashes: later, rulesFile: "two", approves: OWN }), [notCompared(OWN_LINES_ONLY)]);
+      const overTheFile = approvedOverTheFile("two");
+      assertPair(before, later === "full" ? withoutCovers(overTheFile) : overTheFile, []);
     });
   }
 
   test("P-11.2 equal full hashes of the rules' own lines do not decide when Rules.tla changed", () => {
     assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two" }), [notCompared(NOT_COVERED)]);
-    assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two", approves: OWN }), []);
+    assertPair(attempt({ rulesFile: "one" }), approvedOverTheFile("two"), []);
   });
 
   test("P-11.2 an older attempt followed by one with full hashes over Rules.tla is listed unless the file or an approval decides", () => {
@@ -613,6 +622,24 @@ describe("attempts that cannot be compared", () => {
     assertPair(older, coveringTheFile("two", { approves: { rules: { Limit: "two" } } }), []);
     assertPair(older, coveringTheFile("one"), []);
   });
+});
+
+describe("an approval over the rules' own lines", () => {
+  for (const hashes of ["full", "covering"]) {
+    const before = () => attempt({ hashes, rulesFile: "one" });
+    const approved = (options) => attempt({ hashes, approves: OWN, ...options });
+
+    test(`P-11.2 it does not settle a pair whose Rules.tla changed, whatever it approves (${hashes})`, () => {
+      for (const change of [{}, { rules: RULE_B }, { description: OTHER_DESCRIPTION }]) {
+        assertPair(before(), approved({ rulesFile: "two", ...change }), [notCompared(OWN_LINES_ONLY)]);
+      }
+    });
+
+    test(`P-11.2 it settles a pair with the same Rules.tla (${hashes})`, () => {
+      assertPair(before(), approved({ rulesFile: "one" }), []);
+      assertPair(before(), approved({ rulesFile: "one", description: OTHER_DESCRIPTION }), []);
+    });
+  }
 });
 
 const GUARD_RECORD = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-record.mjs");

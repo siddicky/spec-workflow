@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { test } from "node:test";
+import { PLUGIN_ROOT } from "./helpers/env.mjs";
 
-const cli = "plugins/spec-workflow/skills/spec-guard/scripts/guard-changes.mjs";
+const cli = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-changes.mjs");
 const root = "/__guard_changes_fixture__";
 const entry = root + "/demo.guards.evidence/KI-1";
 const [first, middle, last] = [1, 2, 3].map((day) => "2026120" + day + "T000000Z-001");

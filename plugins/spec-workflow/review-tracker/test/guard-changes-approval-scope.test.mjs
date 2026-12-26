@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { test } from "node:test";
+import { PLUGIN_ROOT } from "./helpers/env.mjs";
 
-const cli = "plugins/spec-workflow/skills/spec-guard/scripts/guard-changes.mjs";
+const cli = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-changes.mjs");
 const root = "/__guard_changes_attestation_fixture__";
 const evidence = root + "/demo.guards.evidence";
 const entry = evidence + "/KI-1";
