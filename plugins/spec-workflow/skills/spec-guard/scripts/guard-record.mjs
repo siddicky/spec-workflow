@@ -233,16 +233,22 @@ function ruleDefinition(tlaLines, name) {
 // the full definition of a rule in Rules.tla (F-045): the `<name> ==` line and every following line up to, not including, the next
 // line that starts a new top-level unit at column 0 (a definition, a function definition `F[x \in S] ==` too, a module delimiter,
 // or EXTENDS/CONSTANT(S)/VARIABLE(S)/ASSUME/THEOREM/LOCAL/INSTANCE/RECURSIVE). Internal blank lines and column-0 comment lines are
-// kept; trailing blank and comment lines are dropped. null when absent. ruleDefinition (above) is unchanged and keeps its uses.
+// kept; trailing blank and comment lines are dropped. ruleDefinition (above) is unchanged and keeps its uses.
 // Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
 // line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
+// As the pinned TLA+ parser (SANY) reads a module: a lone carriage return ends a line, text above the module header is prose, a LET
+// binding may start at column 0 (so no unit starts while a LET is open), and a record field may be named IN. When the rule's own
+// line is not found this way the whole module stands for it: the full definition may hold more than the rule, never less.
 const TOP_LEVEL = [
   /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
   /^-{4,}/,
   /^={4,}/,
   /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
 ];
-// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments }
+const MODULE_HEADER = /-{4,}[ \t]*MODULE\b/;
+const LET_OR_IN = /(?<!\w)LET(?!\w)|(?<!\w|\.\s*)IN(?!\w|\s*(?:\|->|:))/g;
+// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments and with
+// every string literal emptied }
 function tlaLineCode(tlaLines) {
   let depth = 0;
   return tlaLines.map((line) => {
@@ -260,7 +266,7 @@ function tlaLineCode(tlaLines) {
       if (line[i] === '"') {
         let j = i + 1;
         while (j < line.length && line[j] !== '"') j += line[j] === "\\" ? 2 : 1;
-        code += line.slice(i, j + 1);
+        code += '""';
         i = j + 1;
         continue;
       }
@@ -270,12 +276,37 @@ function tlaLineCode(tlaLines) {
     return { inComment, code };
   });
 }
-function ruleFullDefinition(tlaLines, name) {
+// for each line, how many LETs are open where it starts
+function openLetsAt(codeLines) {
+  const words = [...codeLines.join("\n").matchAll(LET_OR_IN)];
+  let open = 0;
+  let lineStart = 0;
+  let next = 0;
+  return codeLines.map((line) => {
+    for (; next < words.length && words[next].index < lineStart; next++) open += words[next][0] === "LET" ? 1 : -1;
+    lineStart += line.length + 1;
+    return open;
+  });
+}
+// for each line of a text that starts with a module header, how many modules it is nested in; 0 from the end of the first module on
+function moduleDepthAt(codeLines) {
+  let depth = 0;
+  return codeLines.map((line, i) => {
+    if (MODULE_HEADER.test(line) && (i === 0 || depth > 0)) depth++;
+    else if (/^\s*={4,}/.test(line) && depth > 0) depth--;
+    return depth;
+  });
+}
+function ruleFullDefinition(tlaText, name) {
   const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
+  const textLines = tlaText.split(/\r\n?|\n/);
+  const tlaLines = textLines.slice(Math.max(0, textLines.findIndex((l) => MODULE_HEADER.test(l))));
   const code = tlaLineCode(tlaLines);
-  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
-  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
-  if (at < 0) return null;
+  const openLets = openLetsAt(code.map((c) => c.code));
+  const moduleDepth = moduleDepthAt(code.map((c) => c.code));
+  const startsUnit = (i, test) => !code[i].inComment && openLets[i] === 0 && test(tlaLines[i]) && test(code[i].code);
+  const at = tlaLines.findIndex((l, i) => moduleDepth[i] === 1 && startsUnit(i, (t) => re.test(t)));
+  if (at < 0) return tlaLines;
   let end = at + 1;
   while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
   while (end > at + 1 && code[end - 1].code.trim() === "") end--;
@@ -1037,13 +1068,14 @@ function checkModelContent(modelDir, snap) {
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tla = snap.text("Rules.tla").split(/\r?\n/);
+  const tlaText = snap.text("Rules.tla");
+  const tla = tlaText.split(/\r?\n/);
   const rules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
-    const fullDefinition = (ruleFullDefinition(tla, name) ?? body).join("\n");
+    const fullDefinition = ruleFullDefinition(tlaText, name).join("\n");
     rules.push({ name, definition, definition_sha256: sha256(definition), full_definition_sha256: sha256(fullDefinition) });
   }
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };

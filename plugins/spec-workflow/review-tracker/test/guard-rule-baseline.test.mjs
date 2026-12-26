@@ -15,6 +15,12 @@ const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b2
 const RULE = "AtMostOneCharge == charges <= 1";
 const WEAK_RULE = "AtMostOneCharge == charges <= 2";
 const RULE_WEAKENED_AFTER_BLANK_LINE = `${RULE}\n\n  \\/ charges <= 2`;
+const ruleWithColumnZeroLet = (limit) => `AtMostOneCharge == LET\nLimit == ${limit}\n                   IN charges <= Limit`;
+const ruleWithFieldNamedIn = (limit) => `AtMostOneCharge == LET\nNamed == [IN |-> 0].IN\nLimit == ${limit}\n  IN charges <= Limit + Named`;
+const ruleWithDefinitionInString = (limit) => `AtMostOneCharge ==\nNamed(")==") /\\ charges <= ${limit}`;
+const ruleAfterCarriageReturn = (limit) =>
+  `AtMostOneCharge ==\n  (charges <= 0\n\\* another allowed charge\r    \\/ charges <= ${limit})`;
+const ruleAfterNamesake = (before) => (limit) => `${before}\nAtMostOneCharge == charges <= ${limit}`;
 const ZERO_TOKEN = "0".repeat(64);
 const RULES_FILE_CHANGED = "the text of Rules.tla changed since an attempt recorded without full hashes";
 
@@ -188,6 +194,15 @@ const CHANGES = {
   }],
 };
 
+const LAYOUTS = {
+  "in a LET binding at column 0": ruleWithColumnZeroLet,
+  "in a LET binding at column 0 after a record field named IN": ruleWithFieldNamedIn,
+  "after a string that holds a definition sign": ruleWithDefinitionInString,
+  "after a line comment that ends in a lone carriage return": ruleAfterCarriageReturn,
+  "after a LET binding of the same name": ruleAfterNamesake("Other == LET\nAtMostOneCharge == 0\n  IN AtMostOneCharge"),
+  "after a nested module with a rule of the same name": ruleAfterNamesake("---- MODULE Inner ----\nAtMostOneCharge == TRUE\n===="),
+};
+
 describe("the baseline of the rules", { concurrency: 4 }, () => {
   for (const covered of [true, false]) {
     const kind = covered ? "with Coverage.json" : "without Coverage.json";
@@ -205,6 +220,30 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
         else assertBlocked(wrong, reason);
       });
     }
+
+    for (const [place, ruleWithLimit] of Object.entries(LAYOUTS)) {
+      test(`P-10.1 after a failed first attempt a rule weakened ${place} is blocked (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        guard.setRule(ruleWithLimit(1));
+        assertDecided(await guard.record({ finds: "violation" }), "failed");
+        guard.setRule(ruleWithLimit(2));
+        const blocked = await guard.record();
+        const [token] = blocked.result.reason.match(/[0-9a-f]{64}/) ?? [];
+        assertBlocked(blocked, propertyChanged("AtMostOneCharge", token));
+        const approved = await guard.record({ token });
+        assertDecided(approved);
+        assert.equal(approved.result.property_approval.token, token);
+      });
+    }
+
+    test(`P-10.1 a copy of the rule above the module header does not hide a weakened rule (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      const header = "------------------------------ MODULE Rules";
+      guard.edit("Rules.tla", header, `AtMostOneCharge == charges <= 0\n${header}`);
+      assertDecided(await guard.record({ finds: "violation" }), "failed");
+      guard.setRule(WEAK_RULE);
+      assertRuleBlocked(await guard.record(), guard);
+    });
 
     test(`P-10.1 a wrong token does not start the checker when nothing changed (${kind})`, async () => {
       const guard = makeGuard({ covered });
