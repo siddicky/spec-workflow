@@ -223,6 +223,94 @@ test("F-001 only the last run of a log is counted", () => {
   assert.deepEqual(classify("validate", PYTEST, 1, lines("3 failed in 0.02s", "1 failed in 0.01s")), { class: "confirmed", executed: 1 });
 });
 
+for (const [what, cmd, exit, text, oracle] of [
+  ["pytest: one failed beside one that passed", PYTEST, 1, lines("5 passed in 0.02s", "1 failed, 1 passed in 0.01s")],
+  ["PHPUnit: one failed beside one that passed", PHPUNIT, 1, lines("OK (5 tests, 5 assertions)", "FAILURES!", "Tests: 2, Assertions: 2, Failures: 1.")],
+  ["Jest: a body failed beside one that passed", JEST, 1,
+    lines("Tests:       5 passed, 5 total") + jestRun([jestBlock(TO_BE, [IN_BODY])], "1 failed, 1 passed, 2 total"), jestOracle],
+]) {
+  test(`F-001 a mixed run is counted from its last closing line, ${what}`, () => {
+    assert.deepEqual(classify("validate", cmd, exit, text, oracle), { class: "confirmed", executed: 2 });
+  });
+}
+
+for (const [what, cmd, exit, text, oracle] of [
+  ["pytest: the last run only collected", PYTEST, 1, lines("1 failed, 1 passed in 0.02s", "2 tests collected in 0.01s")],
+  ["pytest: the last run collected nothing", PYTEST, 5, lines("1 failed, 1 passed in 0.02s", "=== no tests collected (2 deselected) in 0.02s ===")],
+  ["pytest: the last run passed and the command failed", PYTEST, 1, lines("1 failed in 0.02s", "1 passed in 0.01s")],
+  ["Jest: a test's name holds a count", JEST, 1, jestRun([jestBlock("no database", [], "only 1 passed, 2 failed")]), jestOracle],
+  ["Jest: a hook failed beside a test that passed", JEST, 1,
+    jestRun([jestBlock("no database", [`Object.<anonymous> (${JEST_FILE}:1:26)`])], "1 failed, 1 passed, 2 total"),
+    { file: JEST_FILE, source: `beforeEach(() => { ${THROWS} });\n${PASSING_BODY}` }],
+]) {
+  test(`F-001 a run without a failing body is not confirmed, ${what}`, () => {
+    assert.equal(classify("validate", cmd, exit, text, oracle).class, "unresolved");
+  });
+}
+
+for (const [what, cmd, text] of [
+  ["pytest", PYTEST, "1 passed, 1 error in 0.02s\n"],
+  ["PHPUnit", PHPUNIT, lines("ERRORS!", "Tests: 2, Assertions: 1, Errors: 1.")],
+  ["PHPUnit's class without a test", PHPUNIT, lines("WARNINGS!", "Tests: 1, Assertions: 0, Warnings: 1.")],
+]) {
+  test(`F-001 ${what}: an error or a warning with exit 0 is not a passed test after a fix`, () => {
+    assert.equal(classify("fix", cmd, 0, text).class, "unresolved");
+  });
+}
+
+const jestJson = (tests, counts, names = [`/app/${JEST_FILE}`]) => JSON.stringify({
+  numFailedTests: 0, numPassedTests: 0, numRuntimeErrorTestSuites: 0, numTotalTests: tests.length, success: false, ...counts,
+  testResults: names.map((name, i) => ({ name, assertionResults: i === 0 ? tests : [] })),
+});
+const failedTest = (title, frame) => ({ title, fullName: title, status: "failed", failureMessages: [
+  `Error: ${TO_BE}\n    at ${frame}\n    at new Promise (<anonymous>)\n    at _callCircusTest (/app/node_modules/jest-circus/build/run.js:212:40)`] });
+const JEST_JSON = "npx jest --json bug.test.js";
+const ABSOLUTE_BODY = `Object.toBe (/app/${JEST_FILE}:1:31)`;
+
+test("F-001 Jest's JSON report: a stack that leads to the body is confirmed", () => {
+  const text = jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 });
+  assert.deepEqual(classify("validate", JEST_JSON, 1, text, jestOracle), { class: "confirmed", executed: 1 });
+  assert.deepEqual(classify("validate", JEST_JSON, 1, JSON.stringify(JSON.parse(text), null, 2), jestOracle), { class: "confirmed", executed: 1 });
+});
+
+test("F-001 Jest's JSON report: a passed test is passed after the fix", () => {
+  const text = jestJson([{ title: "one", status: "passed", failureMessages: [] }], { numPassedTests: 1, success: true });
+  assert.deepEqual(classify("fix", JEST_JSON, 0, text, jestOracle), { class: "passed", executed: 1 });
+});
+
+for (const [what, text] of [
+  ["a hook failed beside a test that passed", jestJson([failedTest("one", `Object.<anonymous> (/app/${JEST_FILE}:2:1)`)], { numFailedTests: 1, numPassedTests: 1 })],
+  ["two files of the run end with the test's path", jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 }, [`/app/${JEST_FILE}`, `/app/other/${JEST_FILE}`])],
+  ["the hook's message holds a count and other output follows", lines(jestJson([failedTest("only 1 passed the probe", "open (/app/db.js:1:1)")], { numFailedTests: 1 }), "npm notice")],
+  ["an earlier report has the failing body", lines(jestJson([failedTest("one", ABSOLUTE_BODY)], { numFailedTests: 1 }), jestJson([], {}))],
+]) {
+  test(`F-001 Jest's JSON report: ${what}: the test stays unresolved`, () => {
+    assert.equal(classify("validate", JEST_JSON, 1, text, jestOracle).class, "unresolved");
+  });
+}
+
+test("F-001 Vitest's JSON report keeps its count", () => {
+  const text = JSON.stringify({ numTotalTests: 2, numPassedTests: 1, numFailedTests: 1, success: false, testResults: [] });
+  assert.deepEqual(classify("validate", "npx vitest run bug.test.ts --reporter=json", 1, text), { class: "confirmed", executed: 2 });
+});
+
+for (const [what, source] of [
+  ["the table, with a long comment before the body's list",
+    `test.each([fixture(() => { ${THROWS} })])/*${" the rows ".repeat(30)}*/("one", () => { expect(1).toBe(2); });\n`],
+  ["a table whose tests are registered elsewhere", `const each = test.each([fixture(() => { ${THROWS} })]);\neach("one", () => {});\n`],
+  ["the name", `test(fixture(() => { ${THROWS} }), () => { expect(1).toBe(2); });\n`],
+  ["a call that returns the body", `test("one", fixture(() => { ${THROWS} }));\n`],
+]) {
+  test(`F-001 Jest: a setup callback in ${what} is not the test's body`, () => {
+    assert.equal(jestCase(source, ["new Error"], "no database").class, "unresolved");
+  });
+}
+
+test("F-001 Jest: a stack that a hook's message quotes is no evidence", () => {
+  const block = ["  ● one", "", "    the last run failed:", `        at ${IN_BODY}`, "", "      at open (db.js:1:1)", ""];
+  assert.equal(classify("validate", JEST, 1, jestRun([block]), jestOracle).class, "unresolved");
+});
+
 for (const [runner, cmd, text] of singleFailures) {
   test(`F-002 ${runner}: a check that a plan names gets no count from a run with only failures`, () => {
     const row = check(cmd, 1, text);

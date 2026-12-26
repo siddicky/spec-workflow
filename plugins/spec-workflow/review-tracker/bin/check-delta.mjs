@@ -1369,7 +1369,7 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
-export const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
+const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
 
 // A runner can report a failure even when a shell wrapper exits zero.
 export function reportedTestFailure(output) {
