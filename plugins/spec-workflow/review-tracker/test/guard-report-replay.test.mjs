@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { createReplayGuard } from "./helpers/replay-guard.mjs";
 import { cleanChildEnv, initGitRepo, setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
 import { evidenceByClass } from "../server/evidence-report.mjs";
+import { addResult, claimReplay } from "../../skills/spec-guard/scripts/replay-results.mjs";
 
 const env = setupTestEnv("rt-guard-report-replay-");
 after(env.cleanup);
@@ -47,6 +48,7 @@ function runScript(name, args) {
   for (const variable of ["TLC_CMD", "TLC_FORCE_CONTAINER", "GUARD_RECORD_NOW"]) delete childEnv[variable];
   const done = spawnSync(process.execPath, [path.join(SCRIPTS, name), ...args], { cwd: env.root, encoding: "utf8", env: childEnv });
   assert.equal(done.status, 0, done.stdout + done.stderr);
+  return done.stdout;
 }
 
 /** A build of `slug` that closed `complete`, with its tracker file and its report outside the repo. */
@@ -198,6 +200,28 @@ test("P-7.2 an entry whose replay disagreed is not checked, whatever its latest 
   fs.rmSync(resultsDir, { recursive: true });
   fs.writeFileSync(resultsDir, "");
   assert.deepEqual(build.lines(), [disagreesIn("KI-1", "unknown")]);
+});
+
+test("P-7.2 an entry whose replay has not finished or could not save its result is not checked until a later replay agrees", () => {
+  const unfinished = `- KI-1: not checked: a replay has not finished or could not save its result${NOT_COMPARED}`;
+  const summary = () => runScript("guard-report.mjs", [recorded.specsDir, recorded.slug, build.trackerFile]);
+  assert.deepEqual(linesWith(agreementAt(finalHead)), [checked(AGREES)]);
+  const claim = claimReplay(conformanceDir, { commit: finalHead, repo: repo.dir, date: new Date().toISOString() });
+
+  assert.deepEqual(build.lines(), [unfinished]);
+  assert.match(summary(), /\(0 checked, 1 not checked\)/);
+  withAttempt({ outcome: "failed" }, () => assert.deepEqual(build.lines(), [`- KI-1: not checked: failed${NOT_COMPARED}`]));
+
+  addResult(conformanceDir, agreementAt(finalHead));
+  assert.ok(fs.existsSync(claim), "the claim is still there");
+  assert.deepEqual(build.lines(), [checked(AGREES)]);
+  assert.match(summary(), /\(1 checked, 0 not checked\)/);
+});
+
+test("P-7.2 an open disagreement comes before the claim of a replay that has not finished", () => {
+  storeReplays(disagreementAt(finalHead));
+  claimReplay(conformanceDir, { commit: finalHead, repo: repo.dir, date: new Date().toISOString() });
+  assert.deepEqual(build.lines(), [disagreesIn("KI-1", FIRST_REPLAY)]);
 });
 
 test("P-7.2 an agreement counts only for the model that the listed attempt passed with", () => {
