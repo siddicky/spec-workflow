@@ -14,7 +14,7 @@ import { readJUnit, twinRunner } from "../server/test-reports.mjs";
 const MAX_FAILED_TESTS = 5;
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
-class Refused extends Error {}
+export class Refused extends Error {}
 class Unchecked extends Error {}
 class NoWorktree extends Error {}
 
@@ -27,7 +27,7 @@ function gitBytes(cwd, args) {
   return r.stdout;
 }
 const trackedAt = (cwd, rev) => gitBytes(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", rev]).toString("latin1").split("\0").filter(Boolean);
-const blobAt = (cwd, rev, rel) => gitBytes(cwd, ["cat-file", "blob", `${rev}:${rel}`]).toString("latin1");
+export const blobAt = (cwd, rev, rel) => gitBytes(cwd, ["cat-file", "blob", `${rev}:${rel}`]).toString("latin1");
 
 // One latin1 character per byte, so a file that is not UTF-8 survives the edit unchanged.
 const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1");
@@ -155,7 +155,7 @@ function mayEdit(files, rel) {
   return (files ?? []).map((f) => path.posix.normalize(f).replace(/\/$/, "")).some((f) => f === "." || rel === f || rel.startsWith(`${f}/`));
 }
 
-function editRules({ worktree, headSha, checks, setup, testGlobs }) {
+export function editRules({ worktree, headSha, checks, setup, testGlobs }) {
   const commands = [...checks, ...setup.map((cmd) => ({ cmd }))];
   const inputs = new Set(checkInputs(worktree, headSha, commands).map((input) => input.path));
   let sources = null;
