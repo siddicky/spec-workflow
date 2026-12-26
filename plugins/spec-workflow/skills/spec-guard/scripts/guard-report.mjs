@@ -6,14 +6,23 @@
 //   `complete`. Each entry under <slug>.guards.evidence/ is listed from its latest attempt:
 //     - <KI>: checked: <rule names>; bounds <constants>; at <sha12>
 //     - <KI>: not checked: failed | blocked (<reason>) | stale (<reason>) | passed on another commit (<sha12>) |
-//       recorded before this release; record it again | the attempt cannot be read
+//       recorded before this release; record it again | the attempt cannot be read | the model disagrees with the code |
+//       a replay has not finished or could not save its result
+//   Every entry's line ends with what its replays (guard-replay.mjs) say of its model and the code of the build:
+//     ; the model agrees with the code (<n> runs)             the model as it is now, which is the one the attempt passed with,
+//                                                             and the code of the build's final head, by a replay on that head
+//                                                             or on a later commit that changed nothing but .claude/specs/
+//     ; the model disagrees with the code (replay <id>)       the entry then reads not checked, whatever its attempt says
+//     ; the model was not compared with the code at this commit
 //   Exit 0: the report was written, or already said the same. Exit 2: refused or failed, and the report is unchanged.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { BOUNDED_MODELS_TITLE, boundedModelsSection } from "../../../review-tracker/server/evidence-report.mjs";
-import { orderAttempts } from "./guard-record.mjs";
+import { readCoverage } from "./guard-maintain.mjs";
+import { orderAttempts, walkModel } from "./guard-record.mjs";
+import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const USAGE = "usage: guard-report.mjs <specs dir> <slug> <tracker file>";
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -24,6 +33,9 @@ const EVIDENCE_TITLE = "Evidence by class";
 const REPORT_TITLE_PREFIX = "# spec-ralph report: ";
 const RUN_LINE_PREFIX = "- run: ";
 const CANNOT_READ = "the attempt cannot be read";
+const DISAGREES = "the model disagrees with the code";
+const NOT_COMPARED = "the model was not compared with the code at this commit";
+const UNFINISHED_REPLAY = "a replay has not finished or could not save its result";
 const PINNED_CHECKER_MODES = ["local", "container"];
 const TLA_STRING_RE = /("(?:[^"\\]|\\.)*(?:"|\\?$))/s;
 const LINE_BREAK_RE = /[\r\n\v\f\u0085\u2028\u2029]/;
@@ -163,6 +175,39 @@ function reportEntry(id, attempt, repos) {
   return { id, checked: false, why: CANNOT_READ };
 }
 
+function coveredRepo(modelDir, repos) {
+  const aliases = Object.keys(readCoverage(modelDir).coverage?.repos ?? {});
+  return aliases.length === 1 ? repos.find(({ alias }) => (alias ?? "repo") === aliases[0]) : undefined;
+}
+
+function currentModelDigest(modelDir) {
+  const { entries, special } = walkModel(modelDir);
+  const isWhole = special.length === 0 && entries.every((entry) => entry.sha256 !== null);
+  return isWhole ? modelDigest(entries) : null;
+}
+
+function askReplays({ specsDir, slug, id, model, repo, modelDir }) {
+  try {
+    const folder = conformanceFolder(specsDir, slug, id);
+    const digests = digestsOf({ model, modelDir, folder, repo: repo?.path, commit: repo?.finalHead });
+    return modelAndCode({ specsDir, slug, id, digests });
+  } catch {
+    return { state: "not compared" };
+  }
+}
+
+function withModelAndCode(entry, { specsDir, slug, attempt, repos }) {
+  const modelDir = path.join(specsDir, `${slug}.guards`, entry.id);
+  const repo = coveredRepo(modelDir, repos);
+  const model = currentModelDigest(modelDir);
+  const { state, id: replay, commit, runs, openClaim } = askReplays({ specsDir, slug, id: entry.id, model, repo, modelDir });
+  if (state === "disagrees") return { id: entry.id, checked: false, why: DISAGREES, modelAndCode: `${DISAGREES} (replay ${replay ?? "unknown"})` };
+  if (entry.checked && openClaim !== undefined) return { id: entry.id, checked: false, why: UNFINISHED_REPLAY, modelAndCode: NOT_COMPARED };
+  const isOfBuild = repo !== undefined && isBuildCommit(repo, commit ?? repo.finalHead);
+  const agrees = state === "agrees" && attempt?.outcome === "pass" && attempt.model_digest === model && isOfBuild;
+  return { ...entry, modelAndCode: agrees ? `the model agrees with the code (${runs} runs)` : NOT_COMPARED };
+}
+
 function entryIds(evidenceDir) {
   let names;
   try {
@@ -218,6 +263,11 @@ function headingsOf(report) {
   return headings;
 }
 
+function sectionBody(entries) {
+  const [, label, blank, ...lines] = boundedModelsSection(entries);
+  return [label, blank, ...lines.map((line, i) => (entries[i] ? `${line}; ${entries[i].modelAndCode}` : line))];
+}
+
 function withEntries(report, entries, reportFile) {
   const headings = headingsOf(report);
   const titles = headings.flatMap((h, i) => (h.level === 3 && h.text === BOUNDED_MODELS_TITLE ? [i] : []));
@@ -228,8 +278,7 @@ function withEntries(report, entries, reportFile) {
     refuse(`${reportFile} has no "${BOUNDED_MODELS_TITLE}" section inside "${EVIDENCE_TITLE}"`);
   }
   const following = headings.slice(at + 1).find((h) => h.level === 2 || h.level === 3);
-  const [, ...body] = boundedModelsSection(entries);
-  const text = fromBytes(Buffer.from(`${body.join("\n")}\n${following ? "\n" : ""}`, "utf8"));
+  const text = fromBytes(Buffer.from(`${sectionBody(entries).join("\n")}\n${following ? "\n" : ""}`, "utf8"));
   const before = report.slice(0, headings[at].next);
   return `${before}${before.endsWith("\n") ? "" : "\n"}${text}${following ? report.slice(following.start) : ""}`;
 }
@@ -254,7 +303,10 @@ function main(args) {
   const reportFile = reportFileOf(run);
   const evidenceDir = path.join(specsDir, `${slug}.guards.evidence`);
   const repos = buildRepos(run);
-  const entries = entryIds(evidenceDir).map((id) => reportEntry(id, readLatestAttempt(path.join(evidenceDir, id), slug, id), repos));
+  const entries = entryIds(evidenceDir).map((id) => {
+    const attempt = readLatestAttempt(path.join(evidenceDir, id), slug, id);
+    return withModelAndCode(reportEntry(id, attempt, repos), { specsDir, slug, attempt, repos });
+  });
 
   const report = fromBytes(readInput(reportFile, "report"));
   checkReportIsOf(report, run, reportFile);

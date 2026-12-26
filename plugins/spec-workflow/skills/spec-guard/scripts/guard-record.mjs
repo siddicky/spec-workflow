@@ -33,13 +33,19 @@
 //     else's is ever touched. Without the option nothing is spawned.
 //     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
 //     result.json.review ({status: missing | invalid | valid}).
-//     Property approval (a guard with Coverage.json, or whose history recorded coverage): the approval token is the sha256 of
-//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When the
-//     baseline (the property_approval of the latest non-blocked attempt that has one, else the earliest credited pass) has another
-//     token, the attempt is blocked `property changed; not approved (approve with --approve-property <token>)` and the checker is
-//     not run. --approve-property <token> is checked on every covered guard: it must equal the current token (else refused, nothing written,
-//     whether or not the property changed or a baseline exists); it records
-//     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
+//     Property approval (every guard, with or without coverage): the approval token is the sha256 of
+//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <Rules.tla sha256>], ...] sorted by name}). Rules.tla stands for
+//     each rule as a whole, so any change to it asks once, a comment or the Witness too; each of result.json's property.rules records
+//     its sha256 as full_definition_sha256, with full_definition_covers `file`. Definitions in the model's other modules are the
+//     model, not the rule: a change there asks for no approval. When Property.md, Rules.tla or the set of rules differs from the
+//     latest earlier attempt that a pinned checker decided (`pass` or `failed`, never custom mode), or that attempt names no sha256
+//     for Rules.tla, the attempt is blocked `property changed; not approved: <what> (approve with --approve-property <token>)` and the
+//     checker is not run. <what> names the description, then each rule that came, went or has another definition_sha256 (its
+//     `<name> ==` line and the indented lines after it), or `the text of Rules.tla` when that file differs and no rule is named.
+//     --approve-property <token> records result.json.property_approval. A token other than the needed one (the current property's own
+//     when nothing changed) never starts the checker: a guard with Coverage.json, or whose history recorded coverage, is
+//     refused and nothing is written; any other is blocked. An approval on an attempt that the checker did not decide has to be
+//     given again.
 //     Bounds approval (every guard, with or without coverage): the constants are the `Name = value` pairs of Normal.cfg, compared
 //     as a map with the spaces outside strings removed. When a CONSTANT or CONSTANTS section holds anything but such pairs, or a
 //     name twice, the attempt is blocked `the constants of Normal.cfg cannot be read: <text>; ...`, a first recording too: the
@@ -47,9 +53,9 @@
 //     checker decided (`pass` or `failed`, never custom mode), the attempt is blocked `bounds changed; not approved: <Name> <old>
 //     -> <new>[, ...] (approve with --approve-property <token>)` and the checker is not run. That token is the approval token with
 //     the property's own token in place of the Property.md sha256 and [name, value] of each new constant in place of the rules, so
-//     it also approves a property changed at the same time; it is then the only token --approve-property takes. It records
-//     result.json.bounds_approval ({token, constants, approved_at}), and property_approval with the property's own token on a
-//     guard with coverage. result.json.bounds_without_comments is true when bounds holds Normal.cfg's lines without their comments.
+//     it also approves a property changed at the same time (one reason then names both changes); it is then the only token
+//     --approve-property takes. It records result.json.bounds_approval ({token, constants, approved_at}), and property_approval with
+//     the property's own token. result.json.bounds_without_comments is true when bounds holds Normal.cfg's lines without their comments.
 //     An older attempt's bounds are never read for its constants: they come from the Normal.cfg it was made with, found by the
 //     sha256 in its configs, which is the model's Normal.cfg now or a version of it in git (the index or a commit). When none has
 //     that sha256, or the constants in it cannot be read, the attempt is blocked the same way, with the new constants in place of
@@ -65,7 +71,9 @@
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
+//   blocked  one reason, the first that fails: model content, coverage, a replay that disagreed, has not finished or could not
+//            save its result, or replays that cannot be read (guard-replay.mjs), approval, revision, consistency,
+//            checker, the runner's reason                                                                           2
 //   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
 //   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
@@ -88,6 +96,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 import { driftReport, readCoverage } from "./guard-maintain.mjs";
+import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -143,7 +152,7 @@ function checkBuild(trackerFile, slug) {
 }
 
 // the known-issues row of the entry: the line index, or a refusal
-function findRow(lines, id) {
+export function findRow(lines, id) {
   const idx = lines.findIndex((l) => {
     const cells = l.split("|");
     return cells.length >= 3 && cells[0].trim() === "" && cells[1].trim() === id;
@@ -227,59 +236,7 @@ function ruleDefinition(tlaLines, name) {
   return body;
 }
 
-// the full definition of a rule in Rules.tla (F-045): the `<name> ==` line and every following line up to, not including, the next
-// line that starts a new top-level unit at column 0 (a definition, a function definition `F[x \in S] ==` too, a module delimiter,
-// or EXTENDS/CONSTANT(S)/VARIABLE(S)/ASSUME/THEOREM/LOCAL/INSTANCE/RECURSIVE). Internal blank lines and column-0 comment lines are
-// kept; trailing blank and comment lines are dropped. null when absent. ruleDefinition (above) is unchanged and keeps its uses.
-// Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
-// line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
-const TOP_LEVEL = [
-  /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
-  /^-{4,}/,
-  /^={4,}/,
-  /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
-];
-// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments }
-function tlaLineCode(tlaLines) {
-  let depth = 0;
-  return tlaLines.map((line) => {
-    const inComment = depth > 0;
-    let code = "";
-    let i = 0;
-    while (i < line.length) {
-      const two = line.slice(i, i + 2);
-      if (depth > 0) {
-        if (two === "(*") { depth++; i += 2; } else if (two === "*)") { depth--; i += 2; if (depth === 0) code += " "; } else i++;
-        continue;
-      }
-      if (two === "(*") { depth = 1; i += 2; continue; }
-      if (two === "\\*") break;
-      if (line[i] === '"') {
-        let j = i + 1;
-        while (j < line.length && line[j] !== '"') j += line[j] === "\\" ? 2 : 1;
-        code += line.slice(i, j + 1);
-        i = j + 1;
-        continue;
-      }
-      code += line[i];
-      i++;
-    }
-    return { inComment, code };
-  });
-}
-function ruleFullDefinition(tlaLines, name) {
-  const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
-  const code = tlaLineCode(tlaLines);
-  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
-  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
-  if (at < 0) return null;
-  let end = at + 1;
-  while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
-  while (end > at + 1 && code[end - 1].code.trim() === "") end--;
-  return tlaLines.slice(at, end);
-}
-
-// the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, definition sha256], sorted by name
+// the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, full definition sha256], sorted by name
 export function approvalToken(propertySha, rules) {
   const sorted = rules.map(([n, h]) => [n, h]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return sha256(JSON.stringify({ property: propertySha, rules: sorted }));
@@ -353,7 +310,7 @@ const attemptDate = (name) => {
 // every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
 // (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
 // A read error (not bad content) is pushed on faults when the caller passes one, so a caller that must not hide an I/O error can raise it.
-function readAttempts(entryDir, slug, id, faults = null) {
+export function readAttempts(entryDir, slug, id, faults = null) {
   let names = [];
   try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
   return orderAttempts(names).map((attempt) => {
@@ -451,9 +408,10 @@ function dispositionOf(id, last, fixSlug) {
   return "none";
 }
 
-// The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// The evidence classes of an attempt, four lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
 // pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
-// (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// (written by a later step); no implementation verifier exists, so that class is always unavailable. An attempt that did not record
+// what the replays of its model say was not compared with the code.
 // Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
 // drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
 function coverageShowsDrift(coverage) {
@@ -480,12 +438,15 @@ function replayClass(replay) {
   if (replay.verdict === "inconclusive") return `inconclusive (${shown(replay.why, "no reason recorded")})`;
   return "not run";
 }
+const NOT_COMPARED = "model not compared with the code";
 function evidenceClassLines(attempt) {
+  const { text } = obj(attempt.model_and_code);
   return [
     "- Evidence classes:",
     `  - model checker: ${checkerClass(attempt)}`,
     `  - counterexample replay: ${replayClass(attempt.replay)}`,
     "  - implementation verifier: unavailable (no implementation verifier configured)",
+    `  - model and code: ${typeof text === "string" && text ? inline(text) : NOT_COMPARED}`,
   ];
 }
 
@@ -879,7 +840,7 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // walkModel also keeps what it read: `bytes` maps each readable entry's path to its bytes (a symlink to a regular file keeps its
 // target's bytes), and `special` lists every entry that is neither a regular file, a directory nor a symlink (a fifo, a socket),
 // which is never opened, and `dirs` lists every directory (an empty one, or one whose listing failed, too). digestDir is the listing alone.
-function walkModel(dir, strict = false) {
+export function walkModel(dir, strict = false) {
   const entries = [];
   const bytes = new Map();
   const special = [];
@@ -1035,17 +996,21 @@ function checkModelContent(modelDir, snap) {
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
   const tla = snap.text("Rules.tla").split(/\r?\n/);
+  const rulesSha = snap.entry("Rules.tla").sha256;
   const rules = [];
-  const fullRules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
-    rules.push({ name, definition, definition_sha256: sha256(definition) });
-    fullRules.push({ name, full_definition_sha256: sha256((ruleFullDefinition(tla, name) ?? body).join("\n")) });
+    rules.push({
+      name,
+      definition,
+      definition_sha256: sha256(definition),
+      full_definition_sha256: rulesSha,
+      full_definition_covers: "file",
+    });
   }
-  // fullRules is kept beside the property: it enters result.json only for a guard with coverage (the property approval)
-  return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules }, fullRules };
+  return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
 }
 
 // ---- the revision: the checkout against the build's final head, per repo ----
@@ -1282,7 +1247,7 @@ function workspaceAliases(dir) {
 }
 
 // the full commit of sha in repo, an ancestor of its HEAD, or a refusal
-function resolveCommit(repo, sha, given, where) {
+export function resolveCommit(repo, sha, given, where) {
   const r = git(repo, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
   const full = r.status === 0 ? r.stdout.trim() : "";
   if (!/^[0-9a-f]{40}$/.test(full)) refuse(`not a commit: ${given}`);
@@ -1824,18 +1789,23 @@ function record(argv, own) {
   // token other than the needed one is refused before anything is written, whatever the baseline says (also with no baseline). A
   // history that cannot be read counts as uncovered here when Coverage.json is absent (the attempt is then blocked by the history
   // fault). Constants that cannot be read have no token, so any token then leaves the attempt blocked with what cannot be read.
-  // On a guard with no coverage anywhere a wrong token is not refused: changed bounds stay blocked, and nothing else needs one.
-  const currentToken = model.reason ? null : propertyTokens(model).full;
-  const current = { modelDir, normalSha: snap.entry("Normal.cfg")?.sha256 ?? null, constants: words.constants.constants };
-  if (options.approveProperty !== null && currentToken !== null && unreadConstants === null) {
+  // On a guard with no coverage anywhere a wrong token is not refused: the attempt is blocked, below.
+  const currentToken = model.reason ? null : propertyToken(model.property);
+  const current = {
+    modelDir,
+    property: model.property,
+    propertyToken: currentToken,
+    rulesSha: snap.entry("Rules.tla")?.sha256 ?? null,
+    normalSha: snap.entry("Normal.cfg")?.sha256 ?? null,
+    constants: words.constants.constants,
+  };
+  const approvable = currentToken !== null && unreadConstants === null;
+  if (options.approveProperty !== null && approvable) {
     let earlier = [];
     try { earlier = readAttempts(entryDir, slug, id); } catch { /* the write-ahead reports it */ }
-    const changed = boundsChange(earlier, current, currentToken);
-    if (options.approveProperty !== (changed?.token ?? currentToken) && (!coverage.absent || lastCovered(earlier) !== null)) {
-      const given = `--approve-property ${options.approveProperty.slice(0, 8)}`;
-      refuse(changed
-        ? `${given} does not match the changed bounds: ${changed.summary} (approve with --approve-property ${changed.token})`
-        : `${given} does not match the current property ${currentToken.slice(0, 8)}`);
+    const problem = approvalProblem(changesSince(earlier, current), current, options.approveProperty);
+    if (problem !== null && (!coverage.absent || lastCovered(earlier) !== null)) {
+      refuse(`--approve-property ${options.approveProperty.slice(0, 8)} is not the token needed: ${problem}`);
     }
   }
   // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
@@ -1914,28 +1884,21 @@ function record(argv, own) {
       report: coverage.lines ?? [],
       new_writers: coverage.writers ?? [],
     };
-    // property approval (a guard with Coverage.json, or whose history recorded coverage): each rule is recorded with its full
-    // definition hash too; a property whose token differs from the baseline's is blocked unless this recording approves it
-    const inScope = !coverage.absent || lastCovered(history) !== null;
-    const property = model.property && inScope
-      ? { ...model.property, rules: model.property.rules.map((r) => ({ ...r, full_definition_sha256: model.fullRules.find((f) => f.name === r.name)?.full_definition_sha256 ?? null })) }
-      : model.property ?? null;
-    const approvable = currentToken !== null && unreadConstants === null;
-    const changedBounds = !approvable ? null : boundsChange(history, current, currentToken);
-    const approved = approvable && options.approveProperty === (changedBounds?.token ?? currentToken);
-    const boundsApproval = changedBounds && approved
-      ? { token: changedBounds.token, constants: Object.fromEntries(current.constants), approved_at: today() } : null;
-    const boundsReason = unreadConstants ?? (changedBounds && !approved
-      ? `bounds changed; not approved: ${changedBounds.summary} (approve with --approve-property ${changedBounds.token})` : null);
-    const approval = inScope && approved ? {
+    const askReplays = replayReader({ specsDir, slug, id, snap, copyDir, revision });
+    let replays = askReplays();
+    const property = model.property ?? null;
+    const changes = approvable ? changesSince(history, current) : null;
+    const approvalReason = unreadConstants ?? (approvable ? approvalProblem(changes, current, options.approveProperty) : null);
+    const approved = approvable && options.approveProperty !== null && approvalReason === null;
+    const boundsApproval = approved && changes.bounds
+      ? { token: changes.bounds.token, constants: Object.fromEntries(current.constants), approved_at: today() } : null;
+    const approval = approved ? {
       token: currentToken,
-      property_sha256: model.property.sha256,
-      rules: model.fullRules.map((f) => ({ name: f.name, definition_sha256: f.full_definition_sha256 })),
+      property_sha256: property.sha256,
+      rules: property.rules.map((r) => ({ name: r.name, definition_sha256: r.full_definition_sha256 })),
       approved_at: today(),
     } : null;
-    const propertyReason = inScope && currentToken !== null && approval === null && propertyChanged(history, model)
-      ? `property changed; not approved (approve with --approve-property ${currentToken})` : null;
-    // any drift finding: the checker is not run, and the attempt is stale unless its bounds block it
+    // any drift finding: the checker is not run, and the attempt is stale unless a missing approval blocks it
     const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
@@ -1993,6 +1956,7 @@ function record(argv, own) {
         model_digest: sha256(JSON.stringify(modelBefore)),
         configs: configs ?? {},
         coverage: coverageRecord,
+        model_and_code: replays.modelAndCode,
         checker,
         property,
         ...(approval ? { property_approval: approval } : {}),
@@ -2008,6 +1972,10 @@ function record(argv, own) {
         runner,
         evidence_runs: parsed?.evidence ?? [],
       };
+    };
+    const readReplaysAgain = () => {
+      const isInReason = replays.problem !== null && (reason ?? "").includes(replays.problem);
+      if (!isInReason) replays = askReplays();
     };
     const resultText = () => `${JSON.stringify(buildResult(), null, 2)}\n`;
 
@@ -2040,6 +2008,7 @@ function record(argv, own) {
     };
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
+      readReplaysAgain();
       const why = errText(err);
       const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
@@ -2091,7 +2060,7 @@ function record(argv, own) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !boundsReason && !propertyReason) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !replays.problem && !drifted && !approvalReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
@@ -2116,14 +2085,14 @@ function record(argv, own) {
         if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
-      // 1b. the coverage's own reason (model content), the bounds approval, then drift: stale; 4. checker (a holds or VIOLATED
-      // result only), 5. the runner's own NOT CHECKED reason
-      reason = blockedBefore ?? model.reason ?? coverage.reason ?? boundsReason;
+      // 1b. the coverage's own reason (model content), the replays, the approval of changed rules and bounds, then drift: stale;
+      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? unreadConstants ?? replays.problem ?? approvalReason;
       if (!reason && drifted) {
         outcome = "stale";
         reason = `covered code changed: ${coverage.lines.join("; ")}`;
       } else {
-        reason = reason ?? propertyReason ?? revision.reason ?? consistency;
+        reason = reason ?? revision.reason ?? consistency;
         if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
         if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
         outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
@@ -2131,6 +2100,8 @@ function record(argv, own) {
 
       readInputs();
       configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
+      readReplaysAgain();
+      if (outcome === "pass" && replays.problem) readFault(replays.problem);
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -2164,6 +2135,50 @@ function record(argv, own) {
   }
 }
 
+function checkConformanceReadable(folder) {
+  for (const place of [path.dirname(folder), folder]) {
+    if (fs.lstatSync(place, { throwIfNoEntry: false }) === undefined) return;
+    fs.readdirSync(place);
+  }
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    const name = path.relative(folder, file);
+    try {
+      const text = fs.statSync(file).isFile() ? fs.readFileSync(file, "utf8") : null;
+      if (name === "conformance.json") JSON.parse(text);
+    } catch (err) {
+      const isRenamedResult = err?.code === "ENOENT" && fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
+      if (!isRenamedResult) throw new Error(unreadable(name, err));
+    }
+  }
+}
+
+function askModelAndCode({ specsDir, slug, id, takeDigests }) {
+  try {
+    const { state, text, openClaim } = modelAndCode({ specsDir, slug, id, digests: takeDigests() });
+    if (state === "disagrees") return { modelAndCode: { state, text }, problem: `the model ${text}` };
+    if (openClaim !== undefined) return { modelAndCode: { state, text }, problem: text };
+    checkConformanceReadable(conformanceFolder(specsDir, slug, id));
+    return { modelAndCode: { state, text }, problem: null };
+  } catch (err) {
+    const problem = `the replays of the model cannot be read: ${errText(err)}`;
+    return { modelAndCode: { state: "not compared", text: `${NOT_COMPARED}: ${problem}` }, problem };
+  }
+}
+
+function replayReader({ specsDir, slug, id, snap, copyDir, revision }) {
+  const aliases = Object.keys(readCoverage(copyDir).coverage?.repos ?? {});
+  const { path: repo, head: commit } = revision.repos.find((r) => (r.alias ?? "repo") === aliases[0]) ?? {};
+  const model = snap.special.length ? null : modelDigest(snap.entries);
+  let code = null;
+  const takeDigests = () => {
+    const digests = digestsOf({ model, modelDir: copyDir, folder: conformanceFolder(specsDir, slug, id), repo, commit });
+    code ??= digests.code;
+    return { ...digests, code };
+  };
+  return () => askModelAndCode({ specsDir, slug, id, takeDigests });
+}
+
 // the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
 // each error's own words, as the guarded region's handler always has, and both places that build it read the same paths
 const faultText = (faults) => (faults?.length ? `attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}` : null);
@@ -2171,43 +2186,52 @@ const faultText = (faults) => (faults?.length ? `attempt record cannot be read: 
 // the latest attempt whose result.json is there but holds no readable record (not JSON, no outcome), or null
 const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.missing).at(-1) ?? null;
 
-// the current property's approval tokens: full (each rule by its full definition, F-045) and legacy (each rule by ruleDefinition's
-// hash, compared only against a baseline recorded before full hashes existed, F-060)
-function propertyTokens(model) {
-  const sha = model.property.sha256;
-  return {
-    full: approvalToken(sha, model.fullRules.map((f) => [f.name, f.full_definition_sha256])),
-    legacy: approvalToken(sha, model.property.rules.map((r) => [r.name, r.definition_sha256])),
-  };
-}
+// the token that approves a property: Property.md and each rule by the sha256 of Rules.tla
+const propertyToken = (property) => approvalToken(property.sha256, property.rules.map((r) => [r.name, r.full_definition_sha256]));
 
 // a decided attempt: a pass or a failure from a pinned checker that is not in custom mode; a credited pass is one that passed
-const decided = (a) => ["pass", "failed"].includes(a.outcome) && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
+export const decided = (a) => ["pass", "failed"].includes(a.outcome) && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
 const credited = (a) => a.outcome === "pass" && decided(a);
-const recordedRules = (a) => list(obj(a.property).rules).map(obj);
-const hasFullHashes = (a) => recordedRules(a).length > 0 && recordedRules(a).every((r) => typeof r.full_definition_sha256 === "string");
+export const recordedRules = (a) => list(obj(a.property).rules).map(obj);
 
-// The property baseline of an entry's history (D7, F-008, F-060, F-061): { token, legacy } or null when there is none. The
-// property_approval of the latest attempt that has one (a blocked attempt never sets a baseline), else the earliest credited pass
-// recorded with full definition hashes, else the earliest credited pass compared by its legacy hashes.
-function propertyBaseline(history) {
-  const approved = history.filter((a) => a.outcome !== "blocked" && !a.unreadable && typeof obj(a.property_approval).token === "string").at(-1);
-  if (approved) return { token: approved.property_approval.token, legacy: false };
-  const passes = history.filter(credited);
-  const full = passes.find(hasFullHashes);
-  if (full) return { token: approvalToken(obj(full.property).sha256 ?? null, recordedRules(full).map((r) => [r.name, r.full_definition_sha256])), legacy: false };
-  const first = passes[0];
-  if (first) return { token: approvalToken(obj(first.property).sha256 ?? null, recordedRules(first).map((r) => [r.name, r.definition_sha256 ?? null])), legacy: true };
-  return null;
+// the baseline of the rules, the description and the bounds: the latest decided attempt of a history that recorded them, or null
+const latestDecided = (history, recorded) => history.filter((a) => decided(a) && recorded(a)).at(-1) ?? null;
+
+// What differs between the current property and the history's latest decided attempt, as words for the reason: the description, then
+// the name of each rule that came, went or has another definition_sha256, or the text of Rules.tla when no rule is named; null when
+// nothing differs or nothing was decided.
+function propertyChange(history, { property, rulesSha }) {
+  const base = latestDecided(history, (a) => recordedRules(a).length > 0);
+  if (!base) return null;
+  const was = new Map(recordedRules(base).map((r) => [r.name, r.definition_sha256]));
+  const now = new Map(property.rules.map((r) => [r.name, r.definition_sha256]));
+  const sameRulesFile = list(base.model).map(obj).find((e) => e.path === "Rules.tla")?.sha256 === rulesSha;
+  const changed = [...new Set([...was.keys(), ...now.keys()])]
+    .filter((name) => !was.has(name) || !now.has(name) || (!sameRulesFile && was.get(name) !== now.get(name)));
+  const words = [
+    ...(obj(base.property).sha256 === property.sha256 ? [] : ["the description"]),
+    ...changed.map(inline),
+    ...(sameRulesFile || changed.length ? [] : ["the text of Rules.tla"]),
+  ];
+  return words.length ? words.join(", ") : null;
 }
 
-// whether the model's property differs from the history's baseline (false when there is none); a legacy baseline is compared by
-// the legacy token (F-060), every other by the full one
-function propertyChanged(history, model) {
-  const base = propertyBaseline(history);
-  if (!base) return false;
-  const tokens = propertyTokens(model);
-  return base.token !== (base.legacy ? tokens.legacy : tokens.full);
+// what the current model changes against the history's baseline: { property, bounds }, each null when it did not change
+const changesSince = (history, current) => ({ property: propertyChange(history, current), bounds: boundsChange(history, current) });
+
+// Why the given token (null: none) does not let the checker run, or null when it may: a change needs its token, and a token that is
+// given has to be the needed one, also when nothing changed.
+function approvalProblem({ property, bounds }, current, given) {
+  const needed = bounds?.token ?? current.propertyToken;
+  if (given === needed) return null;
+  if (!property && !bounds) {
+    return given === null ? null : `nothing changed; the token of the current property is ${needed}`;
+  }
+  const reasons = [
+    ...(property ? [`property changed; not approved: ${property}`] : []),
+    ...(bounds ? [`bounds changed; not approved: ${bounds.summary}`] : []),
+  ];
+  return `${reasons.join("; ")} (approve with --approve-property ${needed})`;
 }
 
 // The text of the model's Normal.cfg that has this sha256, among the versions git has of it: the index and every commit that touches
@@ -2250,13 +2274,13 @@ function constantsOfAttempt(attempt, current) {
 }
 
 // How the current constants differ from those of the history's latest decided attempt: { token, summary }, the token that approves
-// them with the property of propertyToken and each difference as `<Name> <old> -> <new>`; null when they are the same or nothing was
+// them with the current property and each difference as `<Name> <old> -> <new>`; null when they are the same or nothing was
 // decided. When that attempt's constants are not known, the summary says so and gives the current ones.
-function boundsChange(history, current, propertyToken) {
-  const base = history.filter((a) => decided(a) && Array.isArray(a.bounds)).at(-1);
+function boundsChange(history, current) {
+  const base = latestDecided(history, (a) => Array.isArray(a.bounds));
   if (!base) return null;
   const { constants } = current;
-  const token = approvalToken(propertyToken, [...constants]);
+  const token = approvalToken(current.propertyToken, [...constants]);
   const read = constantsOfAttempt(base, current);
   const was = read?.constants;
   if (!was) {
@@ -2446,6 +2470,66 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
     seamStep("after-guarded-write");   // nothing that can throw runs after this point, except process exit
   }
   return { status: next, published: published !== null };
+}
+
+/**
+ * Takes a guard's pass back, for a replay that disagreed: publishes the entry, under the publication lock and in the write-ahead's
+ * order, as if its latest attempt had been blocked with `reason` today. No attempt is recorded. An entry with no attempt and no
+ * `guarded` Status is left alone. Returns `{problem}`: null, or why the entry may still show its old result. Without the lock
+ * nothing is written.
+ */
+export function withdrawPass({ specsDir, slug, id, reason }) {
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  let holder = null;
+  try {
+    holder = acquireLock(lockFile);
+    return { problem: publishWithdrawal({ specsDir, slug, id, reason }) };
+  } catch (err) {
+    return { problem: errText(err) };
+  } finally {
+    if (holder !== null) releaseLock(lockFile, holder);
+  }
+}
+
+function publishWithdrawal({ specsDir, slug, id, reason }) {
+  const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
+  const now = new Date();
+  let problem = null;
+  let history = [];
+  let attempt = `${utcStamp(now)}-001`;
+  let guardsText = null;
+  try {
+    history = readAttempts(entryDir, slug, id);
+    attempt = nextAttemptId(entryDir, now);
+  } catch (err) {
+    problem = unreadable(path.relative(specsDir, entryDir), err);
+  }
+  try {
+    guardsText = readIfPresent(path.join(specsDir, `${slug}.guards.md`));
+    if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+  } catch (err) {
+    problem ??= err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`;
+  }
+  const kiLines = fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n");
+  const isGuarded = statusOf(kiLines[findRow(kiLines, id)]).startsWith("guarded ");
+  if (!isGuarded && !history.length) return problem;
+
+  const latest = history.at(-1);
+  const recorded = latest?.fix_slug;
+  const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : `${slug}-${id.toLowerCase()}`;
+  const replays = askModelAndCode({ specsDir, slug, id, takeDigests: () => null });
+  const withdrawn = {
+    ...(latest === undefined || latest.unreadable ? { attempt } : latest),
+    entry: id,
+    slug,
+    date: today(),
+    outcome: "blocked",
+    reason,
+    fix_slug: fix,
+    model_and_code: replays.problem ? replays.modelAndCode : null,
+  };
+  publishAttempts({ specsDir, slug, id, fix, attempts: [...history, withdrawn], guardsText, guardsFault: problem !== null, kiLines });
+  return problem;
 }
 
 // The publication seam: writes the entry's section and Status from an already-decided pass or failed result, as a one-attempt

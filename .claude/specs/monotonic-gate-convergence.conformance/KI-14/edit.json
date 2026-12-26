@@ -1,0 +1,9 @@
+{
+  "edits": [
+    {
+      "file": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "before": "lane.attest.stance === \"PARTIAL\" && allVerifiedPass && runtimeReady",
+      "after": "lane.attest.stance === \"PARTIAL\" && runtimeReady"
+    }
+  ]
+}
