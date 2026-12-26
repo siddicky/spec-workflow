@@ -15,9 +15,8 @@ const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b2
 const RULE = "AtMostOneCharge == charges <= 1";
 const WEAK_RULE = "AtMostOneCharge == charges <= 2";
 const RULE_WEAKENED_AFTER_BLANK_LINE = `${RULE}\n\n  \\/ charges <= 2`;
-const RULE_WITH_FIELD_NAMED_LET = "AtMostOneCharge == charges <= [LET |-> 1].LET";
 const ZERO_TOKEN = "0".repeat(64);
-const RULES_FILE_CHANGED = "the text of Rules.tla changed since an attempt recorded without full hashes";
+const RULES_TEXT = "the text of Rules.tla";
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const tokenOver = (property, pairs) => sha256(JSON.stringify({ property, rules: pairs }));
@@ -119,10 +118,11 @@ function makeGuard({ covered }) {
       bytes[at] = to;
       fs.writeFileSync(path.join(modelDir, "Rules.tla"), bytes);
     },
-    token: () => tokenOver(sha256(readModel("Property.md")), [["AtMostOneCharge", sha256(ruleText)]]),
-    tokenOfWholeFile: () => tokenOver(sha256(readModel("Property.md")), [
-      ["AtMostOneCharge", sha256(fs.readFileSync(path.join(modelDir, "Rules.tla")))],
-    ]),
+    writeModel: (file, text) => fs.writeFileSync(path.join(modelDir, file), text),
+    rulesSha256: () => sha256(fs.readFileSync(path.join(modelDir, "Rules.tla"))),
+    token(rule = "AtMostOneCharge") {
+      return tokenOver(sha256(readModel("Property.md")), [[rule, this.rulesSha256()]]);
+    },
     rewriteLatest(change) {
       const file = resultFile(attempts().at(-1));
       const result = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -185,20 +185,39 @@ function assertRefused(recorded, token) {
 
 const propertyChanged = (what, token) => `property changed; not approved: ${what} (approve with --approve-property ${token})`;
 const assertRuleBlocked = (recorded, guard) => assertBlocked(recorded, propertyChanged("AtMostOneCharge", guard.token()));
+const assertTextBlocked = (recorded, guard) => assertBlocked(recorded, propertyChanged(RULES_TEXT, guard.token()));
 
 const withoutFullHashes = (result) => {
-  for (const rule of result.property.rules) delete rule.full_definition_sha256;
+  for (const rule of result.property.rules) {
+    delete rule.full_definition_sha256;
+    delete rule.full_definition_covers;
+  }
   delete result.property_approval;
 };
-
-const withoutCovers = (result) => {
-  for (const rule of result.property.rules) delete rule.full_definition_covers;
+const withFullHashesOfTheRuleOnly = (result) => {
+  for (const rule of result.property.rules) Object.assign(rule, { full_definition_sha256: sha256(RULE), full_definition_covers: "rule" });
+};
+const withFullHashesOfAnotherCut = (result) => {
+  for (const rule of result.property.rules) {
+    rule.full_definition_sha256 = sha256("another cut of the rule");
+    delete rule.full_definition_covers;
+  }
+};
+const OLDER_RECORDS = {
+  "with only the shorter hashes": withoutFullHashes,
+  "with full hashes of the rule's own lines": withFullHashesOfTheRuleOnly,
+  "with full hashes that do not say what they cover": withFullHashesOfAnotherCut,
+};
+const RECORDS_WITHOUT_RULES_SHA256 = {
+  "no model files": (result) => { delete result.model; },
+  "no Rules.tla among its model files": (result) => { result.model = result.model.filter((file) => file.path !== "Rules.tla"); },
+  "no sha256 for Rules.tla": (result) => { delete result.model.find((file) => file.path === "Rules.tla").sha256; },
 };
 
 const changeDescription = (guard) => guard.edit("Property.md", "at most one charge", "at most two charges");
 const CHANGES = {
   "a weakened rule": ["AtMostOneCharge", (guard) => guard.setRule(WEAK_RULE)],
-  "a rule weakened after a blank line": ["AtMostOneCharge", (guard) => guard.setRule(RULE_WEAKENED_AFTER_BLANK_LINE)],
+  "a rule weakened after a blank line": [RULES_TEXT, (guard) => guard.setRule(RULE_WEAKENED_AFTER_BLANK_LINE)],
   "a changed description": ["the description", changeDescription],
   "a changed description and a weakened rule": ["the description, AtMostOneCharge", (guard) => {
     changeDescription(guard);
@@ -254,20 +273,26 @@ const READ_DEFINITIONS = {
     `Shown == charges <= ${limit}\n\nAtMostOneCharge == [][FALSE]_Shown`,
 };
 
-const RULES_THAT_READ_NOTHING_ELSE = {
+const PLAIN_RULES = {
   "with a value of its own": RULE,
   "with a definition in its own LET": "AtMostOneCharge ==\n  LET Limit == 1\n  IN charges <= Limit",
   "with a word that holds the name of another definition": "AtMostOneCharge == charges <= [NotWitness |-> 1].NotWitness",
+  "with a field named LET": "AtMostOneCharge == charges <= [LET |-> 1].LET",
+};
+
+const HARMLESS_EDITS = {
+  "a changed comment": (guard) => guard.edit("Rules.tla", "(* The promise and", "(* The rule and"),
+  "a changed Witness": (guard) => guard.edit("Rules.tla", "attempts >= 2", "attempts >= 1"),
 };
 
 const MODULE_HEADER = "------------------------------ MODULE Rules";
 const SURROUNDINGS = {
-  "a copy of the rule above the module header": (guard) =>
-    guard.edit("Rules.tla", MODULE_HEADER, `AtMostOneCharge == charges <= 0\n${MODULE_HEADER}`),
-  "a comment sign above the module header and a copy of the rule below the module": (guard) => {
+  "a copy of the rule above the module header": [RULES_TEXT, (guard) =>
+    guard.edit("Rules.tla", MODULE_HEADER, `AtMostOneCharge == charges <= 0\n${MODULE_HEADER}`)],
+  "a comment sign above the module header and a copy of the rule below the module": ["AtMostOneCharge", (guard) => {
     guard.edit("Rules.tla", MODULE_HEADER, `Notes (* on the rules\n${MODULE_HEADER}`);
     guard.edit("Rules.tla", "lateProcessed\n==", 'lateProcessed\nNote == "*)"\n====\n---- MODULE Old ----\nAtMostOneCharge == charges <= 0\n==');
-  },
+  }],
 };
 
 describe("the baseline of the rules", { concurrency: 4 }, () => {
@@ -294,8 +319,8 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
         guard.setRule(ruleWithLimit(1));
         assertDecided(await guard.record({ finds: "violation" }), "failed");
         guard.setRule(ruleWithLimit(2));
-        const token = guard.tokenOfWholeFile();
-        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", token));
+        const token = guard.token();
+        assertTextBlocked(await guard.record(), guard);
         const approved = await guard.record({ token });
         assertDecided(approved);
         assert.equal(approved.result.property_approval.token, token);
@@ -309,7 +334,7 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       assertDecided(await guard.record({ finds: "violation" }), "failed");
       guard.setRule(ruleWithLimit(2));
       const token = guard.token();
-      assertRuleBlocked(await guard.record(), guard);
+      assertTextBlocked(await guard.record(), guard);
       const approved = await guard.record({ token });
       assertDecided(approved);
       assert.equal(approved.result.property_approval.token, token);
@@ -322,8 +347,8 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
         const first = await guard.record({ finds: "violation" });
         assertDecided(first, "failed");
         guard.setRule(rulesWithLimit(2));
-        const token = guard.tokenOfWholeFile();
-        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", token));
+        const token = guard.token();
+        assertTextBlocked(await guard.record(), guard);
         assert.equal(first.result.property.rules[0].full_definition_covers, "file");
         const approved = await guard.record({ token });
         assertDecided(approved);
@@ -332,61 +357,104 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       });
     }
 
-    for (const [described, rule] of Object.entries(RULES_THAT_READ_NOTHING_ELSE)) {
-      test(`P-10.3 a changed Witness asks nothing for a rule ${described} (${kind})`, async () => {
+    test(`P-10.1 after a failed first attempt an EXTENDS that takes the limit from another module is blocked (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      guard.writeModel("OriginalLimit.tla", "---- MODULE OriginalLimit ----\nLimit == 1\n====\n");
+      guard.writeModel("RelaxedLimit.tla", "---- MODULE RelaxedLimit ----\nLimit == 2\n====\n");
+      guard.edit("Rules.tla", "EXTENDS Checkout", "EXTENDS Checkout, OriginalLimit");
+      guard.setRule("AtMostOneCharge == charges <= Limit");
+      assertDecided(await guard.record({ finds: "violation" }), "failed");
+      guard.edit("Rules.tla", "EXTENDS Checkout, OriginalLimit", "EXTENDS Checkout, RelaxedLimit");
+      const token = guard.token();
+      assertTextBlocked(await guard.record(), guard);
+      const approved = await guard.record({ token });
+      assertDecided(approved);
+      assert.equal(approved.result.property_approval.token, token);
+      assertDecided(await guard.record());
+    });
+
+    for (const [edit, apply] of Object.entries(HARMLESS_EDITS)) {
+      test(`P-10.3 ${edit} in Rules.tla asks once, and not again after it was approved and decided (${kind})`, async () => {
         const guard = makeGuard({ covered });
-        if (rule !== RULE) guard.setRule(rule);
-        const first = await guard.record();
-        assertDecided(first);
-        assert.equal(first.result.property.rules[0].full_definition_sha256, sha256(rule));
-        assert.equal(first.result.property.rules[0].full_definition_covers, "rule");
-        guard.edit("Rules.tla", "attempts >= 2", "attempts >= 1");
+        assertDecided(await guard.record());
+        apply(guard);
+        const token = guard.token();
+        assertTextBlocked(await guard.record(), guard);
+        assertTextBlocked(await guard.record(), guard);
+        const approved = await guard.record({ token });
+        assertDecided(approved);
+        assert.equal(approved.result.property_approval.token, token);
+        const again = await guard.record();
+        assertDecided(again);
+        assert.equal("property_approval" in again.result, false);
+      });
+    }
+
+    for (const [described, rule] of Object.entries(PLAIN_RULES)) {
+      for (const eol of ["LF", "CRLF"]) {
+        test(`P-10.3 an unchanged Rules.tla needs no token for a rule ${described} (${eol}, ${kind})`, async () => {
+          const guard = makeGuard({ covered });
+          if (rule !== RULE) guard.setRule(rule);
+          if (eol === "CRLF") guard.useCrlf();
+          const first = await guard.record();
+          assertDecided(first);
+          assert.equal("property_approval" in first.result, false);
+          assert.equal(first.result.property.rules[0].full_definition_sha256, guard.rulesSha256());
+          assert.equal(first.result.property.rules[0].full_definition_covers, "file");
+          const again = await guard.record();
+          assertDecided(again);
+          assert.equal("property_approval" in again.result, false);
+        });
+      }
+    }
+
+    for (const [described, makeOlder] of Object.entries(OLDER_RECORDS)) {
+      test(`P-10.3 an unchanged Rules.tla needs no token against an attempt ${described} (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        assertDecided(await guard.record());
+        guard.rewriteLatest(makeOlder);
+        assertDecided(await guard.record());
+      });
+
+      test(`KI-3 a comment changed since an attempt ${described} asks once (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        assertDecided(await guard.record());
+        guard.rewriteLatest(makeOlder);
+        guard.edit("Rules.tla", "(* The promise and", "(* The rule and");
+        assertTextBlocked(await guard.record(), guard);
+        assertDecided(await guard.record({ token: guard.token() }));
+        assertDecided(await guard.record());
+      });
+
+      test(`P-10.1 a definition widened since an attempt ${described} is blocked (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        const rulesWithLimit = READ_DEFINITIONS["a definition with a value"];
+        guard.setRule(rulesWithLimit(1));
+        assertDecided(await guard.record({ finds: "violation" }), "failed");
+        guard.rewriteLatest(makeOlder);
+        guard.setRule(rulesWithLimit(2));
+        assertTextBlocked(await guard.record(), guard);
+      });
+    }
+
+    for (const [missing, remove] of Object.entries(RECORDS_WITHOUT_RULES_SHA256)) {
+      test(`P-10.3 an unchanged Rules.tla asks once against an attempt that records ${missing} (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        assertDecided(await guard.record());
+        guard.rewriteLatest(remove);
+        assertTextBlocked(await guard.record(), guard);
+        assertDecided(await guard.record({ token: guard.token() }));
         assertDecided(await guard.record());
       });
     }
 
-    test(`P-10.3 an unchanged Rules.tla needs no token against a full hash of another cut (${kind})`, async () => {
-      const guard = makeGuard({ covered });
-      assertDecided(await guard.record());
-      guard.rewriteLatest((result) => {
-        result.property.rules[0].full_definition_sha256 = sha256("another cut of the rule");
-        withoutCovers(result);
-      });
-      assertDecided(await guard.record());
-    });
-
-    test(`P-10.3 a comment changed since an attempt that does not say what its full hashes cover asks once (${kind})`, async () => {
-      const guard = makeGuard({ covered });
-      assertDecided(await guard.record());
-      guard.rewriteLatest(withoutCovers);
-      guard.edit("Rules.tla", "(* The promise and", "(* The rule and");
-      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.token()));
-      assertDecided(await guard.record({ token: guard.token() }));
-      assertDecided(await guard.record());
-      guard.edit("Rules.tla", "(* The rule and", "(* The promise and");
-      assertDecided(await guard.record());
-    });
-
-    test(`P-10.1 a definition widened since an attempt that does not say what its full hashes cover is blocked (${kind})`, async () => {
-      const guard = makeGuard({ covered });
-      const rulesWithLimit = READ_DEFINITIONS["a definition with a value"];
-      guard.setRule(rulesWithLimit(1));
-      assertDecided(await guard.record({ finds: "violation" }), "failed");
-      guard.rewriteLatest((result) => {
-        result.property.rules[0].full_definition_sha256 = sha256("AtMostOneCharge == charges <= Limit");
-        withoutCovers(result);
-      });
-      guard.setRule(rulesWithLimit(2));
-      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.tokenOfWholeFile()));
-    });
-
-    for (const [surrounding, addTo] of Object.entries(SURROUNDINGS)) {
+    for (const [surrounding, [what, addTo]] of Object.entries(SURROUNDINGS)) {
       test(`P-10.1 ${surrounding} does not hide a weakened rule (${kind})`, async () => {
         const guard = makeGuard({ covered });
         addTo(guard);
         assertDecided(await guard.record({ finds: "violation" }), "failed");
         guard.setRule(WEAK_RULE);
-        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", guard.tokenOfWholeFile()));
+        assertBlocked(await guard.record(), propertyChanged(what, guard.token()));
       });
     }
 
@@ -396,21 +464,8 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       guard.replaceRulesByte(0x3f, 0xff);
       assertDecided(await guard.record({ finds: "violation" }), "failed");
       guard.replaceRulesByte(0xff, 0xfe);
-      assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", guard.tokenOfWholeFile()));
+      assertTextBlocked(await guard.record(), guard);
     });
-
-    for (const eol of ["LF", "CRLF"]) {
-      test(`P-10.3 an unchanged rule with a field named LET keeps its full hash and needs no token (${eol}, ${kind})`, async () => {
-        const guard = makeGuard({ covered });
-        guard.setRule(RULE_WITH_FIELD_NAMED_LET);
-        if (eol === "CRLF") guard.useCrlf();
-        const first = await guard.record();
-        assertDecided(first);
-        assert.equal("property_approval" in first.result, false);
-        assert.equal(first.result.property.rules[0].full_definition_sha256, sha256(RULE_WITH_FIELD_NAMED_LET));
-        assertDecided(await guard.record());
-      });
-    }
 
     test(`P-10.1 a wrong token does not start the checker when nothing changed (${kind})`, async () => {
       const guard = makeGuard({ covered });
@@ -435,8 +490,8 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       const approved = await guard.record({ token });
       assertDecided(approved);
       assert.equal(approved.result.property_approval.token, token);
-      assert.deepEqual(approved.result.property_approval.rules, [{ name: "AtMostOneCharge", definition_sha256: sha256(WEAK_RULE) }]);
-      assert.equal(approved.result.property.rules[0].full_definition_sha256, sha256(WEAK_RULE));
+      assert.deepEqual(approved.result.property_approval.rules, [{ name: "AtMostOneCharge", definition_sha256: guard.rulesSha256() }]);
+      assert.equal(approved.result.property.rules[0].full_definition_sha256, guard.rulesSha256());
 
       const again = await guard.record();
       assertDecided(again);
@@ -451,31 +506,10 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       assertDecided(await guard.record());
       guard.rewriteLatest(withoutFullHashes);
       guard.setRule(RULE_WEAKENED_AFTER_BLANK_LINE);
-      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.token()));
+      assertTextBlocked(await guard.record(), guard);
       guard.setRule(WEAK_RULE);
       assertRuleBlocked(await guard.record(), guard);
       guard.setRule(RULE);
-      assertDecided(await guard.record());
-    });
-
-    test(`P-10.3 an attempt with the full hashes and no approval needs no token for the same rules (${kind})`, async () => {
-      const guard = makeGuard({ covered });
-      const first = await guard.record();
-      assertDecided(first);
-      assert.equal("property_approval" in first.result, false);
-      assert.equal(first.result.property.rules[0].full_definition_sha256, sha256(RULE));
-      guard.edit("Rules.tla", "(* The promise and", "(* The rule and");
-      assertDecided(await guard.record());
-    });
-
-    test(`KI-3 a comment changed since an attempt without full hashes asks once (${kind})`, async () => {
-      const guard = makeGuard({ covered });
-      assertDecided(await guard.record());
-      guard.rewriteLatest(withoutFullHashes);
-      guard.edit("Rules.tla", "(* The promise and", "(* The rule and");
-      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.token()));
-      assertDecided(await guard.record({ token: guard.token() }));
-      guard.edit("Rules.tla", "(* The rule and", "(* The promise and");
       assertDecided(await guard.record());
     });
 
@@ -520,7 +554,7 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       guard.edit("Rules.tla", `${RULE}\n`, `${RULE}\nAtMostTwoCharges == charges <= 2\n`);
       guard.edit("Property.md", "Rules: AtMostOneCharge", "Rules: AtMostTwoCharges");
       for (const file of ["Normal.cfg", "Broken.cfg"]) guard.edit(file, "INVARIANT AtMostOneCharge", "INVARIANT AtMostTwoCharges");
-      const token = tokenOver(sha256(guard.readModel("Property.md")), [["AtMostTwoCharges", sha256("AtMostTwoCharges == charges <= 2")]]);
+      const token = guard.token("AtMostTwoCharges");
       assertBlocked(await guard.record(), propertyChanged("the description, AtMostOneCharge, AtMostTwoCharges", token));
     });
   }

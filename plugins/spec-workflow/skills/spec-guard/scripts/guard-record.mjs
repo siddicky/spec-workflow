@@ -34,19 +34,18 @@
 //     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
 //     result.json.review ({status: missing | invalid | valid}).
 //     Property approval (every guard, with or without coverage): the approval token is the sha256 of
-//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}); the sha256 of
-//     Rules.tla stands for a full definition when it is not proven that the rule's own lines are all of the rule and read no other
-//     definition of that file; full_definition_covers (`rule` or `file`) in each of result.json's property.rules says which of the two
-//     was hashed. Definitions in the model's other modules are the model, not the rule: a change there asks for no approval. When
-//     Property.md or a rule differs from the latest earlier attempt that a pinned checker decided (`pass` or `failed`, never custom
-//     mode), the attempt is blocked `property changed; not approved: <the description, rule names> (approve with
-//     --approve-property <token>)` and the checker is not run. No rule's text changed while Rules.tla has the sha256 that attempt
-//     recorded. A rule recorded without its full hash or without full_definition_covers is compared by the hash that ends at its
-//     first blank line; when that one is equal but Rules.tla has another sha256 than the attempt recorded, the reason names
-//     `the text of Rules.tla changed since an attempt recorded without full hashes`. --approve-property <token> records
-//     result.json.property_approval. A token other than the needed one (the current property's own when nothing changed) never starts
-//     the checker: a guard with Coverage.json, or whose history recorded coverage, is refused and nothing is written; any other is
-//     blocked. An approval on an attempt that the checker did not decide has to be given again.
+//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <Rules.tla sha256>], ...] sorted by name}). Rules.tla stands for
+//     each rule as a whole, so any change to it asks once, a comment or the Witness too; each of result.json's property.rules records
+//     its sha256 as full_definition_sha256, with full_definition_covers `file`. Definitions in the model's other modules are the
+//     model, not the rule: a change there asks for no approval. When Property.md, Rules.tla or the set of rules differs from the
+//     latest earlier attempt that a pinned checker decided (`pass` or `failed`, never custom mode), or that attempt names no sha256
+//     for Rules.tla, the attempt is blocked `property changed; not approved: <what> (approve with --approve-property <token>)` and the
+//     checker is not run. <what> names the description, then each rule that came, went or has another definition_sha256 (its
+//     `<name> ==` line and the indented lines after it), or `the text of Rules.tla` when that file differs and no rule is named.
+//     --approve-property <token> records result.json.property_approval. A token other than the needed one (the current property's own
+//     when nothing changed) never starts the checker: a guard with Coverage.json, or whose history recorded coverage, is
+//     refused and nothing is written; any other is blocked. An approval on an attempt that the checker did not decide has to be
+//     given again.
 //     Bounds approval (every guard, with or without coverage): the constants are the `Name = value` pairs of Normal.cfg, compared
 //     as a map with the spaces outside strings removed. When a CONSTANT or CONSTANTS section holds anything but such pairs, or a
 //     name twice, the attempt is blocked `the constants of Normal.cfg cannot be read: <text>; ...`, a first recording too: the
@@ -234,138 +233,7 @@ function ruleDefinition(tlaLines, name) {
   return body;
 }
 
-// the full definition of a rule in Rules.tla (F-045): the `<name> ==` line and every following line up to, not including, the next
-// line that starts a new top-level unit at column 0 (a definition, a function definition `F[x \in S] ==` too, a module delimiter,
-// or EXTENDS/CONSTANT(S)/VARIABLE(S)/ASSUME/THEOREM/LOCAL/INSTANCE/RECURSIVE). Internal blank lines and column-0 comment lines are
-// kept; trailing blank and comment lines are dropped. ruleDefinition (above) is unchanged and keeps its uses.
-// Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
-// line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
-// null when absent, or when it is not proven that these lines are all of the rule (isWholeRule) and read no other definition of the
-// file (readsNoOtherDefinition): Rules.tla as a whole then stands for it.
-const TOP_LEVEL = [
-  /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
-  /^-{4,}/,
-  /^={4,}/,
-  /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
-];
-// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments and with
-// every string literal emptied }
-function tlaLineCode(tlaLines) {
-  let depth = 0;
-  return tlaLines.map((line) => {
-    const inComment = depth > 0;
-    let code = "";
-    let i = 0;
-    while (i < line.length) {
-      const two = line.slice(i, i + 2);
-      if (depth > 0) {
-        if (two === "(*") { depth++; i += 2; } else if (two === "*)") { depth--; i += 2; if (depth === 0) code += " "; } else i++;
-        continue;
-      }
-      if (two === "(*") { depth = 1; i += 2; continue; }
-      if (two === "\\*") break;
-      if (line[i] === '"') {
-        let j = i + 1;
-        while (j < line.length && line[j] !== '"') j += line[j] === "\\" ? 2 : 1;
-        code += '""';
-        i = j + 1;
-        continue;
-      }
-      code += line[i];
-      i++;
-    }
-    return { inComment, code };
-  });
-}
-// Whether every bracket and every LET of a code text is closed inside it, in order. As the pinned TLA+ parser (SANY) reads it, a LET
-// may follow an operator without a space (`\inLET`, `0..LET`), and LET and IN may name a record field.
-const NESTING = /<<|>>|[([{}\])]|(?<!(?<!\.)\.\s*)LET(?!\s*(?:\|->|:))|(?<!\w|\.\s*)IN(?!\w|\s*(?:\|->|:))/g;
-const CLOSER = { "(": ")", "[": "]", "{": "}", "<<": ">>", LET: "IN" };
-function isClosed(codeText) {
-  const expected = [];
-  for (const [token] of codeText.matchAll(NESTING)) {
-    if (CLOSER[token]) expected.push(CLOSER[token]);
-    else if (expected.pop() !== token) return false;
-  }
-  return expected.length === 0;
-}
-const MODULE_START = /^.*?-{4,}[ \t]*MODULE/;
-const UNQUALIFIED_INSTANCE = /(?<!==\s*)INSTANCE/;
-const UNIT_START = new RegExp([
-  /^[A-Za-z_]\w*\s*(?:\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]]|\[[^[\]]*\])*\])?\s*==(?!=)/,
-  ...TOP_LEVEL.slice(1),
-].map((r) => r.source).join("|"));
-// Whether the lines from `at` up to `end` are proven to be the whole definition that the checker takes for the rule. `lines` is the
-// text of Rules.tla, `code` the same lines as tlaLineCode gives them, `definition` matches the rule's `<name> ==`. A false answer
-// costs an approval at most, so everything these checks do not settle is false.
-function isWholeRule({ lines, code, at, end, definition }) {
-  const text = lines.join("\n");
-  const codeText = code.join("\n");
-  const header = lines.findIndex((l) => MODULE_START.test(l));
-  const oneModule = !/[\r\uFFFD]/.test(text) && codeText.split("MODULE").length === 2
-    && header >= 0 && code[header].startsWith(MODULE_START.exec(lines[header])[0]);
-  const oneDefinition = [...codeText.matchAll(definition)].length === 1 && !UNQUALIFIED_INSTANCE.test(codeText);
-  const insideModule = header < at && !code.slice(header, at).some((l) => l.includes("===="));
-  const cut = code.slice(at, end).join("\n");
-  const next = code.slice(end).find((l) => l.trim() !== "");
-  const endsBeforeUnit = !/\.\s*$/.test(cut) && (next === undefined || UNIT_START.test(next));
-  return oneModule && oneDefinition && insideModule && isClosed(cut) && endsBeforeUnit;
-}
-// Every definition of a code text, those in a LET too, as [{ name, sign: the index of its `==` }]; null when a head is not plainly
-// `Name ==`, `Name(...) ==` or `Name[...] ==`. The parameter `b` of an infix `a ++ b ==` looks like a plain name, so a plain head
-// has to follow something that can end an expression, a declaration or a separator line. SANY reads `(+)` as `\oplus`, and `\inLET`
-// as `\in LET`.
-const BEFORE_PLAIN_HEAD = new RegExp([
-  /^/, /(?<![\w\\])\w+/, /\\[A-Za-z]+LET/, /[}'"]/, />>/, /(?<!\[)\]/, /(?<!\((?:[-+./]|\\X))\)/, /(?<!\^)\^[+*#]/, /-{4,}/, /={4,}/,
-].map((r) => `(?:${r.source})$`).join("|"));
-function openingBracket(text) {
-  let depth = 0;
-  for (let i = text.length - 1; i >= 0; i--) {
-    if (")]}".includes(text[i])) depth++;
-    else if ("([{".includes(text[i]) && --depth === 0) return i;
-  }
-  return -1;
-}
-function definitionsOf(codeText) {
-  const found = [];
-  for (const { 0: { length }, index: sign } of codeText.matchAll(/={2,}/g)) {
-    if (length >= 4) continue;
-    let head = codeText.slice(0, sign).trimEnd();
-    if (/[)\]]$/.test(head)) head = head.slice(0, Math.max(0, openingBracket(head))).trimEnd();
-    const name = /(?<!\w)\w+$/.exec(head)?.[0];
-    if (length !== 2 || !name || !BEFORE_PLAIN_HEAD.test(head.slice(0, -name.length).trimEnd())) return null;
-    found.push({ name, sign });
-  }
-  return found;
-}
-// Whether the code of the lines from `at` up to `end` names no definition that stands outside them. SANY ends an operator before a
-// name that follows it without a space: `\inLimit`, `[A]_Limit`, `<<A>>_Limit` and `WF_Limit(A)` all read Limit.
-function readsNoOtherDefinition({ code, at, end }) {
-  const codeText = code.join("\n");
-  const definitions = /[^\x00-\x7F]/.test(codeText) ? null : definitionsOf(codeText);
-  if (!definitions) return false;
-  const cut = code.slice(at, end).join("\n");
-  const from = code.slice(0, at).reduce((length, line) => length + line.length + 1, 0);
-  return definitions.filter(({ sign }) => sign < from || sign >= from + cut.length)
-    .every(({ name }) => !new RegExp(String.raw`(?:(?<!\w)(?:[WS]F_)?|(?:\]|>>)_|\\[A-Za-z]+)${name}(?!\w)`).test(cut));
-}
-function ruleFullDefinition(tlaLines, name) {
-  const escaped = name.replace(/[^\w]/g, "\\$&");
-  const re = new RegExp(`^${escaped}\\s*==(?!=)`);
-  const lineCode = tlaLineCode(tlaLines);
-  const code = lineCode.map((c) => c.code);
-  const startsUnit = (i, test) => !lineCode[i].inComment && test(tlaLines[i]) && test(code[i]);
-  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
-  if (at < 0) return null;
-  let end = at + 1;
-  while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
-  while (end > at + 1 && code[end - 1].trim() === "") end--;
-  const definition = new RegExp(`(?<!\\w)${escaped}\\s*==(?!=)`, "g");
-  const proven = isWholeRule({ lines: tlaLines, code, at, end, definition }) && readsNoOtherDefinition({ code, at, end });
-  return proven ? tlaLines.slice(at, end) : null;
-}
-
-// the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, definition sha256], sorted by name
+// the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, full definition sha256], sorted by name
 export function approvalToken(propertySha, rules) {
   const sorted = rules.map(([n, h]) => [n, h]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return sha256(JSON.stringify({ property: propertySha, rules: sorted }));
@@ -1121,18 +989,18 @@ function checkModelContent(modelDir, snap) {
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
   const tla = snap.text("Rules.tla").split(/\r?\n/);
+  const rulesSha = snap.entry("Rules.tla").sha256;
   const rules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
-    const ownLines = ruleFullDefinition(tla, name);
     rules.push({
       name,
       definition,
       definition_sha256: sha256(definition),
-      full_definition_sha256: sha256(ownLines?.join("\n") ?? snap.bytes.get("Rules.tla")),
-      full_definition_covers: ownLines ? "rule" : "file",
+      full_definition_sha256: rulesSha,
+      full_definition_covers: "file",
     });
   }
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
@@ -2257,7 +2125,7 @@ const faultText = (faults) => (faults?.length ? `attempt record cannot be read: 
 // the latest attempt whose result.json is there but holds no readable record (not JSON, no outcome), or null
 const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.missing).at(-1) ?? null;
 
-// the token that approves a property: Property.md and each rule by its full definition (F-045)
+// the token that approves a property: Property.md and each rule by the sha256 of Rules.tla
 const propertyToken = (property) => approvalToken(property.sha256, property.rules.map((r) => [r.name, r.full_definition_sha256]));
 
 // a decided attempt: a pass or a failure from a pinned checker that is not in custom mode; a credited pass is one that passed
@@ -2268,28 +2136,21 @@ export const recordedRules = (a) => list(obj(a.property).rules).map(obj);
 // the baseline of the rules, the description and the bounds: the latest decided attempt of a history that recorded them, or null
 const latestDecided = (history, recorded) => history.filter((a) => decided(a) && recorded(a)).at(-1) ?? null;
 
-// What differs between the current property and the history's latest decided attempt, as words for the reason: the description and the
-// name of each rule that changed, came or went; null when nothing differs or nothing was decided. In the same Rules.tla no rule
-// changed. In another one an equal hash shows an unchanged rule only when it is a full hash that says what it covers: the shorter hash
-// ends at the rule's first blank line, and a full hash without full_definition_covers says nothing of the definitions the rule reads.
+// What differs between the current property and the history's latest decided attempt, as words for the reason: the description, then
+// the name of each rule that came, went or has another definition_sha256, or the text of Rules.tla when no rule is named; null when
+// nothing differs or nothing was decided.
 function propertyChange(history, { property, rulesSha }) {
   const base = latestDecided(history, (a) => recordedRules(a).length > 0);
   if (!base) return null;
-  const was = new Map(recordedRules(base).map((r) => [r.name, r]));
-  const now = new Map(property.rules.map((r) => [r.name, r]));
+  const was = new Map(recordedRules(base).map((r) => [r.name, r.definition_sha256]));
+  const now = new Map(property.rules.map((r) => [r.name, r.definition_sha256]));
   const sameRulesFile = list(base.model).map(obj).find((e) => e.path === "Rules.tla")?.sha256 === rulesSha;
-  const hasCoveringHash = (name) => typeof was.get(name)?.full_definition_sha256 === "string"
-    && ["rule", "file"].includes(was.get(name).full_definition_covers);
-  const changed = [...new Set([...was.keys(), ...now.keys()])].filter((name) => {
-    if (!was.has(name) || !now.has(name)) return true;
-    const field = hasCoveringHash(name) ? "full_definition_sha256" : "definition_sha256";
-    return !sameRulesFile && was.get(name)[field] !== now.get(name)[field];
-  });
-  const undecidable = !sameRulesFile && [...now.keys()].some((name) => !changed.includes(name) && !hasCoveringHash(name));
+  const changed = [...new Set([...was.keys(), ...now.keys()])]
+    .filter((name) => !was.has(name) || !now.has(name) || (!sameRulesFile && was.get(name) !== now.get(name)));
   const words = [
     ...(obj(base.property).sha256 === property.sha256 ? [] : ["the description"]),
     ...changed.map(inline),
-    ...(undecidable ? ["the text of Rules.tla changed since an attempt recorded without full hashes"] : []),
+    ...(sameRulesFile || changed.length ? [] : ["the text of Rules.tla"]),
   ];
   return words.length ? words.join(", ") : null;
 }
