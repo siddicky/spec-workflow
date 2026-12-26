@@ -66,6 +66,10 @@ const NOT_CODE = {
     "a regular expression with a slash in a class": "x = /[/] < 7/g",
     "a regular expression after the head of an if": "if (x) / < 7/.test(y)",
     "a regular expression as the default export": "export default / < 7/",
+    "a regular expression that a for loop goes over": "for (const x of / < 7/.exec(y)) z()",
+    "a regular expression after the body of a declared function": "function f() {} / < 7/.test(y)",
+    "a regular expression on the line after a jump to a label": "a: for (;;) { break a\n/ < 7/.test(y) }",
+    "a regular expression on the line after a closing brace": "type A = { a: B }\n/ < 7/.test(y)",
     "the first line that names the interpreter": "#!/usr/bin/env -S node --test",
   },
   python: {
@@ -73,6 +77,7 @@ const NOT_CODE = {
     "a string": "'a < b'",
     "a three-quoted string": '"""a < b\n a < b"""',
     "a three-quoted string with an escaped quote": '"""a \\""" b < c"""',
+    "an f-string with a brace in a comment of its field": 'f"""{a  # } """\n} a < b"""',
     "an f-string that holds its own quotes": "f'{f(', a < b')}'",
   },
   php: {
@@ -82,6 +87,10 @@ const NOT_CODE = {
     "a string over two lines": "<?php 'a\n a < b';",
     "a double-quoted string": '<?php "a < b \\" a < b";',
     "a heredoc": "<?php <<<EOT\na < b\nEOTX a < b\n  EOT;",
+    "a heredoc with its label and quotes in {$}": '<?php <<<EOT\n{$a["EOT\nEOT < 7"]} a < b\nEOT;',
+    "a shell command with a backtick in {$}": '<?php `{$a["`"]} a < b`;',
+    "a string with a brace and a quote in a comment of {$}": '<?php "{$a[/* } " */ $b]} a < b";',
+    "a string with a quoted key in \${}": '<?php "\${a["b < 7"]} a < b";',
     "a nowdoc": "<?php <<<'EOT'\na < b\nEOT;",
     "HTML outside the tags": "a < b <?php f(); ?> a < b <?= $x ?> a < b",
     "HTML after a comment that the closing tag ends": "<?php // x ?> a < b",
@@ -106,6 +115,9 @@ const STILL_CODE = [
   ["javascript", "the number between two divisions", "x / 2 / y", ["x / 3 / y", "x / 1 / y"]],
   ["javascript", "the number after two divisions", "a / b / 2", ["a / b / 3", "a / b / 1"]],
   ["javascript", "the number after a division of a call and an index", "f(x) / y[i] / 2", ["f(x) / y[i] / 3", "f(x) / y[i] / 1"]],
+  ["javascript", "the number after a class expression", "a = class {} / 2 / y", ["a = class {} / 3 / y", "a = class {} / 1 / y"]],
+  ["javascript", "the number after a variable named of in a for loop", "for (let of = a; of / 2 / y;) b()", ["for (let of = a; of / 3 / y;) b()", "for (let of = a; of / 1 / y;) b()"]],
+  ["typescript", "the number after a function expression with an object as its return type", "a = function(): { b: C } {} / 2 / y", ["a = function(): { b: C } {} / 3 / y", "a = function(): { b: C } {} / 1 / y"]],
   ["javascript", "the comparison inside ${} of a template", "`a < b ${a < b} a < b`", ["`a < b ${a <= b} a < b`"]],
   ["javascript", "the code after an object inside ${}", "`${{ a }} < 7` && b", ["`${{ a }} < 7` || b"]],
   ["javascript", "the code after a comment and a string", "/* 1 */ '2' < b // 3", ["/* 1 */ '2' <= b // 3"]],
@@ -113,6 +125,7 @@ const STILL_CODE = [
   ["python", "the code after an f-string with a quote in its format", "f\"{x:'>1}\" < b", ["f\"{x:'>1}\" <= b"]],
   ["php", "an attribute, which # does not hide", "<?php #[A(0)]", ["<?php #[A(1)]"]],
   ["php", "the code behind the end of a heredoc", "<?php f(<<<EOT\n1\n EOT, $a < $b);", [" EOT, $a <= $b);"]],
+  ["php", "the code after an escaped brace and a nowdoc that opens one", "<?php \"\\{$a\" . <<<'EOT'\n{$a[\"\nEOT . ($a < $b);", ["EOT . ($a <= $b);"]],
   ["php", "the code in a short echo tag", "1 <?= $a < $b ?> 2", ["1 <?= $a <= $b ?> 2"]],
   ["tla", "the code after a nested comment", "A == (* (* 1 *) 2 *) a < b", ["A == (* (* 1 *) 2 *) a <= b"]],
 ];
@@ -172,7 +185,21 @@ test("P-1.4 the first bullet stays, the second is swapped and dropped, and an ac
 
 test("P-1.4 a first bullet on a line of its own, after a comment or inside another list is neither swapped nor dropped", () => {
   const text = lines("A ==", "  \\* why", "  /\\ a", "  /\\ \\/ b", "     \\/ c", "  /\\ d =>", "       /\\ e");
-  assert.deepEqual(mutationsOf(text, "tla").map(({ id }) => id), ["condition@4:1", "logical@4:3", "logical@5:6", "condition@6:1", "logical@6:3"]);
+  assert.deepEqual(mutationsOf(text, "tla").map(({ id }) => id), ["logical@4:3", "logical@5:6", "logical@6:3"]);
+});
+
+const listChanges = (...text) => mutationsOf(lines(...text), "tla").filter(({ kind }) => kind === "condition" || kind === "logical").map(({ id }) => id);
+
+test("P-1.4 a list ends at what stands in its column or left of it, and at what closes something around it", () => {
+  assert.deepEqual(listChanges("A == IF /\\ a", "        /\\ b", "     THEN /\\ c", "          /\\ d", "     ELSE e"), ["condition@2:1", "logical@2:9", "condition@4:1", "logical@4:11"]);
+  assert.deepEqual(listChanges("A == F(/\\ a", "       /\\ b,", "       /\\ c", "       /\\ d)"), ["logical@2:8", "logical@4:8"]);
+  assert.deepEqual(listChanges("A == /\\ a", "     /\\ b", "  \\/ c"), ["condition@2:1", "logical@2:6", "logical@3:3"]);
+  assert.deepEqual(listChanges("A == LET x == /\\ a", "              /\\ b", "         y == /\\ c", "     IN /\\ x", "        /\\ y"), ["condition@2:1", "logical@2:15", "condition@5:1", "logical@5:9"]);
+});
+
+test("P-1.4 a comment between bullets does not end their list, and a tab reaches to the next multiple of eight", () => {
+  assert.deepEqual(listChanges("A ==", "  /\\ a", "\\* why", "  /\\ b \\* what", "  /\\ c"), ["condition@4:1", "logical@4:3", "condition@5:1", "logical@5:3"]);
+  assert.deepEqual(listChanges("A ==", "\t/\\ a", "        /\\ b"), ["condition@3:1", "logical@3:9"]);
 });
 
 const MODULE = ["---- MODULE M ----", "EXTENDS Naturals", "VARIABLES a,", "  b", "vars == <<a, b>>"];
@@ -183,6 +210,15 @@ test("P-1.4 a definition is left alone only when UNCHANGED of every variable is 
   assert.equal(changedDefinition("Done == a = 1 /\\ UNCHANGED <<a, b>>"), false);
   assert.equal(changedDefinition("Done == /\\ a = 1", "        /\\ UNCHANGED a", "        /\\ UNCHANGED b"), false);
   assert.equal(changedDefinition("Done == (a = 1 \\/ b = 1) /\\ UNCHANGED vars"), false);
+  assert.equal(changedDefinition("Done == IF a = 1 THEN UNCHANGED vars ELSE UNCHANGED <<b, a>>"), false);
+  assert.equal(changedDefinition("Done == CASE a = 1 -> UNCHANGED vars [] OTHER -> UNCHANGED vars"), false);
+  assert.equal(changedDefinition("Done == \\E x \\in {1} : a = x /\\ UNCHANGED vars"), false);
+  assert.equal(changedDefinition("Done == LET stay == UNCHANGED vars IN a = 1 /\\ stay"), false);
+  assert.equal(changedDefinition("Step == IF a = 1 THEN UNCHANGED vars ELSE b' = 1"), true);
+  assert.equal(changedDefinition("Step == a = 1 => UNCHANGED vars"), true);
+  assert.equal(changedDefinition("Step == \\A x \\in {1} : a = x /\\ UNCHANGED vars"), true);
+  assert.equal(changedDefinition("Step == a = 1 /\\ [][UNCHANGED vars]_vars"), true);
+  assert.equal(changedDefinition("Step == a = 1 /\\ UNCHANGED <<a + b>>"), true);
   assert.equal(changedDefinition("Wait == a = 1 /\\ UNCHANGED a"), true);
   assert.equal(changedDefinition("Step == a' = 1 /\\ UNCHANGED b"), true);
 });
@@ -210,6 +246,13 @@ test("a dropped condition takes its whole line with it, whatever ends that line"
   assert.equal(dropped("A == /\\ a\n     /\\ b\n     /\\ c\n"), "A == /\\ a\n     /\\ c\n");
   assert.equal(dropped("A == /\\ a\r\n     /\\ b\r\n     /\\ c\r\n"), "A == /\\ a\r\n     /\\ c\r\n");
   assert.equal(dropped("A == /\\ a\n     /\\ b"), "A == /\\ a\n");
+});
+
+test("a condition is dropped only when its whole item is on its line and nothing else is", () => {
+  const conditions = (...text) => mutationsOf(lines(...text), "tla").filter(({ kind }) => kind === "condition").map(({ line }) => line);
+  assert.deepEqual(conditions("A == (/\\ a", "      /\\ b)"), []);
+  assert.deepEqual(conditions("A == /\\ a", "     /\\ b = {c,", "            d}", "     /\\ e"), [4]);
+  assert.deepEqual(conditions("A == /\\ a", "     /\\ \\E x \\in b :", "          /\\ c", "          /\\ d"), [4]);
 });
 
 test("a condition whose line opens a comment that runs on is not dropped", () => {
