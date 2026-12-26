@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readCoverage } from "./guard-maintain.mjs";
 import { runDriver } from "./replay-driver.mjs";
-import { judge, modelShape, pinnedChecker, readModel, ruleVariables } from "./replay-trace.mjs";
+import { countStates, judge, modelShape, pinnedChecker, readModel, ruleVariables } from "./replay-trace.mjs";
 
 const DIFFERENT_RUNS_NEEDED = 100;
 const VIEW_FILE = "replay.json";
@@ -28,8 +28,11 @@ function dataKey(value) {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${dataKey(value[key])}`).join(",")}}`;
 }
 
+/** A text that is equal for two lists of lines exactly when they ask for the same actions with the same inputs. */
+const stepsKey = (lines) => dataKey(lines.map(({ action, inputs }) => [action, inputs]));
+
 /** How many runs differ in the actions they asked for and their inputs. What the code did with them does not count. */
-export const countDifferentRuns = (runs) => new Set(runs.map((run) => dataKey(run.map(({ action, inputs }) => [action, inputs])))).size;
+export const countDifferentRuns = (runs) => new Set(runs.map(stepsKey)).size;
 
 const kindOf = (value) => (Array.isArray(value) ? "list" : typeof value !== "object" ? typeof value : isSet(value) ? "set" : "record");
 
@@ -73,14 +76,11 @@ export function changedLogs(runs, name, actions) {
   });
 }
 
-/**
- * The view without the other definitions that read a variable `name` stands for. Such a definition no longer fits a changed
- * value of `name`, so it would have the log rejected also when the step leaves `name` free.
- */
-function viewToJudge(model, view, name) {
+/** The other definitions of the view that read a variable `name` stands for: they would tell its value when it is left out. */
+function otherReaders(model, view, name) {
   const readBy = (one) => (model.variables.includes(one) ? [one] : ruleVariables(model, `INVARIANT ${one}`));
   const read = new Set(readBy(name));
-  return view.filter((one) => one === name || model.variables.includes(one) || !readBy(one).some((variable) => read.has(variable)));
+  return view.filter((one) => one !== name && !model.variables.includes(one) && readBy(one).some((variable) => read.has(variable)));
 }
 
 /** The driver's own files in a conformance folder, relative to it: all but the view, the edit and the results. */
@@ -157,23 +157,44 @@ function describeRejection(runs, { run, line }) {
   return `run ${run}, line ${line}: ${refused ? `the model can take ${step}, which the code refused` : `the model cannot take ${step}`}`;
 }
 
-/** `actions` leaves out the steps that change nothing: like a refused line, they reject every changed value. */
+/** For each log the number of states that fit it, when its last line is compared without the names `leftOut` gives for it. */
+async function statesAtEnd({ modelDir, view, logs, leftOut }) {
+  if (logs.length === 0) return [];
+  const counts = await during(`the logs with a changed value of ${logs.map(({ name }) => name).join(", ")}, in this order`, () => {
+    const { runs, reason } = countStates(modelDir, logs.map(({ run }) => run), view, logs.map(leftOut));
+    return reason === undefined ? runs : notEstablished(reason);
+  });
+  return logs.map(({ name, run }, n) => {
+    const states = counts?.[n];
+    if (!Array.isArray(states) || states.length !== run.length || !states.every(Number.isInteger)) notEstablished(`the checker did not count the states for a log of ${name}`);
+    const unsettled = states.slice(0, -1).findIndex((count) => count !== 1);
+    if (unsettled >= 0) notEstablished(`${states[unsettled]} states and not one fit line ${unsettled + 1} of a log with a changed value of ${name} on line ${run.length}`);
+    return states.at(-1);
+  });
+}
+
+/**
+ * A changed log counts only where the model fixes the value: where one state fits the same log when the name is not compared.
+ * There every other value is wrong. `actions` leaves out the steps that change nothing, which fix every value.
+ */
 async function checkChangedLogs({ modelDir, model, actions, view, runs, controls }) {
   controls.changed_logs = Object.fromEntries(view.map((name) => [name, NO_VERDICT]));
-  const logs = view.flatMap((name) => changedLogs(runs, name, actions).map((run) => ({ name, run, compared: viewToJudge(model, view, name) })));
-  const rejected = new Set();
-  for (const group of Map.groupBy(logs, ({ compared }) => compared.join(" ")).values()) {
-    const lines = await during(`the logs with a changed value of ${group.map(({ name }) => name).join(", ")}, in this order`,
-      () => rejectedLines(modelDir, group.map(({ run }) => run), group[0].compared));
-    for (const [n, { name, run }] of group.entries()) {
-      if (lines[n] === null) continue;
-      if (lines[n] !== run.length) notEstablished(`a log with a changed value of ${name} on line ${run.length} was rejected at line ${lines[n]}`);
-      rejected.add(name);
-    }
-  }
+  const logs = view.flatMap((name) => {
+    const readers = otherReaders(model, view, name);
+    return changedLogs(runs, name, actions).map((run) => ({ name, run, readers }));
+  });
+  const withoutName = await statesAtEnd({ modelDir, view, logs, leftOut: ({ name, readers }) => [name, ...readers] });
+  const unfit = logs.find((_, n) => withoutName[n] < 1);
+  if (unfit) notEstablished(`no state fits a log of the code that is compared without ${unfit.name} on its last line`);
+
+  const fixed = logs.filter((_, n) => withoutName[n] === 1);
+  const withName = await statesAtEnd({ modelDir, view, logs: fixed, leftOut: ({ readers }) => readers });
+  const unseen = new Set(fixed.filter((_, n) => withName[n] !== 0).map(({ name }) => name));
+  const rejected = new Set(fixed.map(({ name }) => name).filter((name) => !unseen.has(name)));
   controls.changed_logs = Object.fromEntries(view.map((name) => [name, rejected.has(name) ? "rejected" : "accepted"]));
-  const accepted = view.filter((name) => !rejected.has(name));
-  if (accepted.length) notEstablished(`the model accepts every log with a changed value of ${accepted.join(", ")}`);
+  if (unseen.size) notEstablished(`the comparison does not see ${[...unseen].join(", ")}: a log with a wrong value of it was accepted`);
+  const free = view.filter((name) => !rejected.has(name));
+  if (free.length) notEstablished(`the model leaves the value of ${free.join(", ")} free after every action`);
 }
 
 /** The driver may choose its runs by their number, so the runs of the control are also made with the guard in place. */
@@ -184,14 +205,25 @@ function judgeUneditedControl({ modelDir, view, request }) {
   });
 }
 
-async function checkGuardRemoved({ modelDir, folder, view, request, controls }) {
+/**
+ * How many runs were rejected because of the edit: run r counts when run r with the guard asked for the same steps up to and
+ * including the rejected line. `lines` has the rejected line per run, or null, and every run with the guard was accepted.
+ */
+export function countRejectedByEdit(runs, lines, runsWithGuard) {
+  return lines.filter((line, r) => line !== null && stepsKey(runs[r].slice(0, line)) === stepsKey(runsWithGuard[r].slice(0, line))).length;
+}
+
+async function checkGuardRemoved({ modelDir, folder, view, request, runsWithGuard, controls }) {
   const control = { outcome: NO_VERDICT, runs: 0, rejected: 0 };
   controls.guard_removed = control;
-  await during(`without the guard, as ${EDIT_FILE} removes it`, async () => {
+  const lines = await during(`without the guard, as ${EDIT_FILE} removes it`, async () => {
     const runs = await drive({ ...request, edit: readEdit(modelDir, folder) });
     control.runs = runs.length;
-    control.rejected = rejectedLines(modelDir, runs, view).filter((line) => line !== null).length;
+    const rejected = rejectedLines(modelDir, runs, view);
+    control.rejected = countRejectedByEdit(runs, rejected, runsWithGuard);
+    return rejected;
   });
+  if (!(control.rejected > 0) && lines.some((line) => line !== null)) notEstablished("the runs rejected without the guard asked for other steps than the runs with it");
   control.outcome = control.rejected > 0 ? "rejected" : "accepted";
   if (!(control.rejected > 0)) notEstablished(`no run without the guard was rejected: the model accepts all ${control.runs} runs after the edit of ${EDIT_FILE}`);
 }
@@ -224,7 +256,7 @@ async function findDisagreement({ modelDir, folder, config, repo, commit }, fact
     facts.first_rejected = unedited.rejected;
     return `${describeRejection(unedited.runs, unedited.rejected)}; it is one of the ${unedited.runs.length} runs made on the unedited code for the control`;
   }
-  await checkGuardRemoved({ modelDir, folder, view, request: controlRequest, controls: facts.controls });
+  await checkGuardRemoved({ modelDir, folder, view, request: controlRequest, runsWithGuard: unedited.runs, controls: facts.controls });
   return null;
 }
 
@@ -232,14 +264,17 @@ async function findDisagreement({ modelDir, folder, config, repo, commit }, fact
  * Compares the model in `modelDir` with the code of `commit` in `repo`. `folder` is the guard's conformance folder and `config`
  * its `replay.json`. Resolves to `{verdict, reason, facts}` and never rejects. The verdict is `agrees` (with the reason null),
  * `disagrees` when the checker rejected a run, or `not established` for whatever else kept the comparison from its end.
- * Known limit: when the driver's runs depend on chance or on the time, a run rejected without the guard may be one that was
- * never made with it.
+ * Known limit: a run without the guard is matched to the run with it by the actions and inputs they log. When what the code
+ * does with the same steps depends on chance, on the time or on something not logged, a rejection may come from that and not
+ * from the edit.
  *
  * `facts` has `runs`, `different_runs`, `actions` (`{taken, refused}` by name), `first_rejected` (`{run, line}`, counted from 1,
  * or null; the reason says when it is one of the control's runs on the unedited code), `checker` (`{jar, sha256, java}` or null)
  * and `controls`. A control is `"not run"` when the verdict was decided before it. Else `changed_logs` holds `rejected`,
- * `accepted` or `no verdict` for every name of the view, and `guard_removed` is `{outcome, runs, rejected}` with one of the
- * same words and the numbers of runs made and rejected.
+ * `accepted` or `no verdict` for every name of the view, where `accepted` means that the model leaves the name free or that the
+ * comparison does not see it. `guard_removed` is `{outcome, runs, rejected}` with one of the same words, the number of runs
+ * made, and the number of rejected ones that asked for the same steps as with the guard. Its outcome is also `no verdict` when
+ * every rejected run asked for other steps.
  */
 export async function decide(request) {
   const facts = { runs: 0, different_runs: 0, actions: {}, first_rejected: null, controls: { changed_logs: NOT_RUN, guard_removed: NOT_RUN }, checker: null };
