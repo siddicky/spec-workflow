@@ -1,3 +1,13 @@
+/**
+ * How a driver of this slug's guards makes its runs, alone or shared among processes. It holds nothing of KI-20.
+ *
+ * The drivers of KI-14 and KI-2 use it as an unchanged copy beside their own `driver.mjs`. A driver is copied to a folder of its own
+ * before it runs, with the files of its conformance folder only, so `../KI-20/processes.mjs` is not there. The one in the
+ * commit's copy (`.claude/specs/monotonic-gate-convergence.conformance/KI-20/` below the working directory) is not part of
+ * their driver's digest: a result of theirs would stay valid when it changes. The last line of a driver is
+ *
+ *   await runDriver(fileURLToPath(import.meta.url), makeRuns);
+ */
 import { fork } from "node:child_process";
 
 const FEWEST_RUNS_TO_SHARE = 10;

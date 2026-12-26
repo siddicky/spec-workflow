@@ -42,9 +42,14 @@ function readState(text) {
   const iterations = (lane?.history ?? []).filter(({ iter }) => Number.isInteger(iter));
   const attestations = (lane?.history ?? []).filter(({ attest }) => attest !== undefined);
   const flags = iterations.at(-1)?.integrity_flags;
+  const findings = attestations.map((review) => {
+    const { iter } = lane.history.slice(0, lane.history.indexOf(review)).findLast((entry) => Number.isInteger(entry.iter));
+    return `${lane.id}#${iter}`;
+  });
   return {
     lane,
     notes: task.repro_notes?.length ?? 0,
+    findings,
     view: {
       iter: iterations.length,
       laneStatus: lane === undefined ? "checking" : lane.status,
@@ -57,24 +62,34 @@ function readState(text) {
   };
 }
 
-function readAnswer(text, { flagged, misses }) {
+function readAnswer(text) {
   const [, v] = /^ATTEST T-1: (FIXED|PARTIAL|NOT-FIXED) /m.exec(text);
   const [, a] = /^FLAG J-1: (OK|PROBLEM) /m.exec(text) ?? [null, "NONE"];
-  if (flagged && a === "NONE" && misses === 0) return { action: "FirstMiss", inputs: { v } };
-  return { action: "Record", inputs: { v, a, converges: /^REPRO R-1: /m.test(text) } };
+  const answeredFixed = [...text.matchAll(/^PRIOR (L-\d+#\d+): FIXED /gm)].map(([, finding]) => finding);
+  return { v, a, hasReproduction: /^REPRO R-1: /m.test(text), answeredFixed };
+}
+
+function readReview(call, stateFile) {
+  const before = readState(call.before(stateFile));
+  const after = readState(call.after(stateFile));
+  const answer = readAnswer(call.before(before.lane.attest.output_file));
+  const answersEveryFinding = before.findings.every((finding) => answer.answeredFixed.includes(finding));
+  return { ...answer, before, after, answersEveryFinding, isFiled: after.notes - before.notes === 1 };
 }
 
 function readAttestation(call, stateFile) {
-  const before = readState(call.before(stateFile));
-  const step = readAnswer(call.before(before.lane.attest.output_file), before.view);
-  const filed = readState(call.after(stateFile)).notes - before.notes;
-  assert.equal(filed, step.inputs.converges ? 1 : 0, "the reproduction block of an answer is filed as a note");
-  return step;
+  const { v, a, before, hasReproduction, answersEveryFinding, isFiled } = readReview(call, stateFile);
+  const isFirstMiss = before.view.flagged && a === "NONE" && before.view.misses === 0;
+  assert.equal(isFiled, hasReproduction && !isFirstMiss, "the reproduction block of a recorded answer is filed as a note");
+  if (isFirstMiss) return { action: "FirstMiss", inputs: { v } };
+  return { action: "Record", inputs: { v, a, converges: hasReproduction && answersEveryFinding } };
 }
+
+const stateFileOf = (calls) => calls.find(({ tool }) => tool === "create_impl_run").answer.state_file;
 
 function readSteps(calls) {
   const created = calls.find(({ tool }) => tool === "create_impl_run");
-  const stateFile = created.answer.state_file;
+  const stateFile = stateFileOf(calls);
   const steps = [{ action: "Init", inputs: {}, state: readState(created.after(stateFile)).view, refused: false }];
   for (const [n, call] of calls.entries()) {
     const { tool, error } = call;
@@ -129,6 +144,33 @@ test("P-8.1 without the guard a second unanswered FIXED closes the task, and wit
     assert.deepEqual(requests(withGuard), requests(withoutGuard));
     assert.deepEqual([withoutGuard.at(-1).state.taskStatus, withGuard.at(-1).state.taskStatus], ["done", "open"], `run ${n + 1}`);
   }
+});
+
+test("P-8.1 a second assignment is taken while one is in flight, and after a first miss it starts again at 0", () => {
+  const pairs = replayed.recordings[0].runs.flatMap((lines) => lines.flatMap((line, n) => {
+    const next = lines[n + 1];
+    if ([line, next].some((one) => one?.action !== "AssignAttest" || one.refused)) return [];
+    const step = lines.slice(0, n).findLast(({ refused }) => !refused).action;
+    return [{ step, misses: [line.state.misses, next.state.misses] }];
+  }));
+  const { FirstMiss: afterMiss = [], Iterate: afterIteration = [] } = Object.groupBy(pairs, ({ step }) => step);
+  assert.ok(afterMiss.length > 0, "no second assignment after a first miss");
+  assert.ok(afterIteration.length > 0, "no second assignment without a miss");
+  for (const { misses } of afterMiss) assert.deepEqual(misses, [1, 0]);
+  for (const { misses } of afterIteration) assert.deepEqual(misses, [0, 0]);
+});
+
+test("P-8.1 a PARTIAL with a filed note closes the task only when it answers the earlier findings with FIXED", () => {
+  const { runs, callsOfRun } = replayed.recordings[0];
+  const reviews = runs.flatMap((_, n) => {
+    const calls = callsOfRun(n + 1);
+    return calls.filter(({ tool, error }) => tool === "record_lane_attest" && !error).map((call) => readReview(call, stateFileOf(calls)));
+  }).filter(({ v, a, isFiled, before }) => v === "PARTIAL" && a === "OK" && isFiled && before.findings.length > 0);
+  const { true: answering = [], false: silent = [] } = Object.groupBy(reviews, ({ answersEveryFinding }) => answersEveryFinding);
+  assert.ok(answering.length > 0, "no review answers the earlier findings");
+  assert.ok(silent.length > 0, "no review leaves the earlier findings out");
+  for (const { after } of answering) assert.equal(after.view.taskStatus, "done");
+  for (const { after } of silent) assert.equal(after.view.taskStatus, "open");
 });
 
 test("P-8.5 every line the driver logs is a call of the tracker with that outcome and those values", () => {

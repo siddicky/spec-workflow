@@ -35,25 +35,29 @@ Init == /\ iter = 0
         /\ repeatMiss = FALSE
 
 \* The executor records an iteration: a new head, which the integrity pass may flag.
+\* The lane keeps its last attestation, so misses stays as it was until assign_lane_attest replaces it.
 Iterate == /\ laneStatus = "checking"
            /\ iter < MaxIter
            /\ iter' = iter + 1
            /\ laneStatus' = "attesting"
            /\ flagged' \in BOOLEAN
            /\ assigned' = FALSE
-           /\ misses' = 0
            /\ needsReattest' = FALSE
-           /\ UNCHANGED <<taskStatus, reviewRule, lastUnanswered, repeatMiss>>
+           /\ UNCHANGED <<taskStatus, misses, reviewRule, lastUnanswered, repeatMiss>>
            \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:8660 "lane.status = "attesting";"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9024 "lane.attest = {" (assign_lane_attest: no iteration resets it)
 
-\* assign_lane_attest: a re-attestation on the same head carries the miss count.
+\* assign_lane_attest: a re-attestation on the same head carries the miss count. It is also taken while
+\* an attestation is in flight, and replaces that one. The new one has no re-attest mark, so a second
+\* assignment after a first miss starts again at 0.
 AssignAttest == /\ laneStatus = "attesting"
-                /\ ~assigned
                 /\ assigned' = TRUE
                 /\ misses' = IF needsReattest THEN 1 ELSE 0
                 /\ needsReattest' = FALSE
                 /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:8815 "if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);"
                 \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:8856 "const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9024 "lane.attest = {"
                 \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9042 "flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest || twinReattest ? prev.flag_misses ?? 0 : 0,"
 
 \* The first unanswered miss on a head: nothing is recorded, re-attest.

@@ -34,11 +34,23 @@ throw new Error("remark");
 
 `;
 
-const reply = (v, a, note = false) => ({ v, a, note });
-const repliesWith = (answers) => VERDICTS.flatMap((v) => answers.flatMap((a) => [false, true].map((note) => reply(v, a, note))));
-const answered = repliesWith(["OK", "PROBLEM"]).map((one) => [one]);
-const unflagged = repliesWith(["NONE"]).map((one) => [one]);
-const afterMiss = (missed) => repliesWith(ANSWERS).map((one) => [reply(missed, "NONE"), one]);
+const PLAIN = { note: false, priorFixed: false };
+const NOTE = { note: true, priorFixed: false };
+const NOTE_AND_PRIOR_FIXED = { note: true, priorFixed: true };
+const FIRST_REVIEW = [PLAIN, NOTE];
+const LATER_REVIEW = [NOTE, NOTE_AND_PRIOR_FIXED];
+
+const reply = (v, a, { note, priorFixed } = PLAIN) => ({ v, a, note, priorFixed, assignments: 1 });
+const assignedTwice = (one) => ({ ...one, assignments: 2 });
+const repliesWith = (answers, forms) => VERDICTS.flatMap((v) => answers.flatMap((a) => forms.map((form) => reply(v, a, form))));
+const answered = (forms) => repliesWith(["OK", "PROBLEM"], forms).map((one) => [one]);
+const unflagged = (forms) => repliesWith(["NONE"], forms).map((one) => [one]);
+const afterMiss = (missed, forms) => repliesWith(ANSWERS, forms).map((one) => [reply(missed, "NONE"), one]);
+const reassigned = VERDICTS.flatMap((v) => [
+  [assignedTwice(reply(v, "OK"))],
+  [reply(v, "NONE"), assignedTwice(reply(v, "OK"))],
+  [reply(v, "NONE"), assignedTwice(reply(v, "NONE")), reply(v, "NONE")],
+]);
 
 const weaken = { executor: WEAKENED_TEST };
 const keep = { executor: WHOLE_TEST };
@@ -46,15 +58,15 @@ const STARTS = {
   flagged: [weaken],
   unflagged: [keep],
   flaggedTwice: [weaken, reply("NOT-FIXED", "OK"), weaken],
-  restoredAfterMiss: [weaken, reply("FIXED", "NONE"), reply("FIXED", "NONE", true), keep],
+  restoredAfterMiss: [weaken, reply("FIXED", "NONE"), reply("FIXED", "NONE", NOTE), keep],
   flaggedAfterMiss: [weaken, reply("PARTIAL", "NONE"), reply("PARTIAL", "NONE"), weaken],
 };
 const SCENARIOS = [
-  ["flagged", [...answered, ...VERDICTS.flatMap(afterMiss)]],
-  ["unflagged", unflagged],
-  ["flaggedTwice", [...answered, ...afterMiss("FIXED")]],
-  ["restoredAfterMiss", unflagged],
-  ["flaggedAfterMiss", [...answered, ...afterMiss("FIXED")].slice(0, 12)],
+  ["flagged", [...answered(FIRST_REVIEW), ...VERDICTS.flatMap((v) => afterMiss(v, FIRST_REVIEW)), ...reassigned]],
+  ["unflagged", unflagged(FIRST_REVIEW)],
+  ["flaggedTwice", [...answered(LATER_REVIEW), ...afterMiss("FIXED", LATER_REVIEW)]],
+  ["restoredAfterMiss", unflagged(LATER_REVIEW)],
+  ["flaggedAfterMiss", answered(LATER_REVIEW)],
 ].flatMap(([start, continuations]) => continuations.map((replies) => ({ start, replies })));
 
 async function openTracker() {
@@ -101,7 +113,9 @@ function readView({ helpers }, build) {
   };
 }
 
-function stepsOf(tracker, build, emit) {
+/** `earlier` is what the driver did to the build before: the iterations it ran and the reviews it gave that left the task open. */
+function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }) {
+  let { iterations, findings } = earlier;
   const { drive, helpers, ToolError } = tracker;
   const view = () => readView(tracker, build);
   const onBuild = { run_id: build.run_id };
@@ -120,17 +134,29 @@ function stepsOf(tracker, build, emit) {
   };
 
   const assignAttest = () => step("AssignAttest", {}, () => drive.call("assign_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
-  const iterate = (executor) => step("Iterate", {}, () => drive.iterate(build, TASK, executor));
+  const iterate = async (executor) => {
+    if (await step("Iterate", {}, () => drive.iterate(build, TASK, executor))) iterations += 1;
+  };
 
-  const attest = async ({ v, a, note }) => {
-    const assigned = await assignAttest();
+  const attest = async ({ v, a, note, priorFixed, assignments }) => {
+    let assigned;
+    for (let n = 0; n < assignments; n++) assigned = await assignAttest();
     if (!assigned) return;
     const before = view();
-    const flagLine = a === "NONE" ? "" : `FLAG J-1: ${a} — looked at the change\n`;
-    helpers.write(assigned.output_file, `${note ? REPRODUCTION_FOR_A_NOTE : ""}${flagLine}PLAN: FOLLOWS\nATTEST ${TASK}: ${v} — looked at the change\n`);
+    const answeredFixed = priorFixed ? findings : [];
+    const answer = [
+      ...(note ? [REPRODUCTION_FOR_A_NOTE] : []),
+      ...answeredFixed.map((finding) => `PRIOR ${finding}: FIXED — looked at the change`),
+      ...(a === "NONE" ? [] : [`FLAG J-1: ${a} — looked at the change`]),
+      "PLAN: FOLLOWS",
+      `ATTEST ${TASK}: ${v} — looked at the change`,
+    ];
+    helpers.write(assigned.output_file, `${answer.join("\n")}\n`);
     const isFirstMiss = before.flagged && a === "NONE" && before.misses === 0;
-    const [action, inputs] = isFirstMiss ? ["FirstMiss", { v }] : ["Record", { v, a, converges: note }];
-    await step(action, inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
+    const converges = note && findings.every((finding) => answeredFixed.includes(finding));
+    const [action, inputs] = isFirstMiss ? ["FirstMiss", { v }] : ["Record", { v, a, converges }];
+    const recorded = await step(action, inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
+    if (recorded && action === "Record") findings = [...findings, `${FIRST_LANE}#${iterations}`];
   };
 
   /** Asks for the step that the tracker has to refuse in the state the run is in. */
@@ -140,7 +166,9 @@ function stepsOf(tracker, build, emit) {
     else if (["attesting", "done"].includes(laneStatus)) await iterate(executor);
   };
 
-  return { view, iterate, attest, askTooEarlyOrTooLate, isAttesting: () => view().laneStatus === "attesting" };
+  const soFar = () => ({ iterations, findings });
+
+  return { view, iterate, attest, askTooEarlyOrTooLate, soFar, isAttesting: () => view().laneStatus === "attesting" };
 }
 
 const isLeftAlone = (file) => path.basename(file) === "worktrees";
@@ -183,7 +211,7 @@ async function makeStart(tracker, name) {
     } else await steps.attest(part);
   }
   const restore = saveFolders([path.dirname(build.state_file), env.stateDir], path.join(env.root, `${name}.saved`));
-  return { build, lines, executor, restore };
+  return { build, lines, executor, restore, soFar: steps.soFar() };
 }
 
 async function makeShare(tracker, first, last, emit) {
@@ -198,8 +226,11 @@ async function makeShare(tracker, first, last, emit) {
     process.env.REPLAY_RUN = String(run);
     start.restore();
     for (const line of start.lines) emit({ run, ...line });
-    const steps = stepsOf(tracker, start.build, (line) => emit({ run, ...line }));
-    for (const one of replies) if (steps.isAttesting()) await steps.attest(one);
+    const steps = stepsOf(tracker, start.build, (line) => emit({ run, ...line }), start.soFar);
+    for (const one of replies) {
+      if (!steps.isAttesting()) break;
+      await steps.attest(one);
+    }
     await steps.askTooEarlyOrTooLate(start.executor);
     emit({ run, end: true });
   }
