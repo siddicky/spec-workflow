@@ -52,12 +52,17 @@ function attempt({
   };
 }
 
-function coveringTheFile(rulesFile) {
-  const result = attempt({ rulesFile });
-  Object.assign(result.property.rules[0], { full_definition_sha256: sha256(rulesFile), full_definition_covers: "file" });
+function coveringTheFile(rulesFile, options = {}) {
+  const result = attempt({ rulesFile, ...options });
+  const overTheFile = { full_definition_sha256: sha256(rulesFile), full_definition_covers: "file" };
+  for (const rule of result.property.rules) Object.assign(rule, overTheFile);
   return result;
 }
 
+const withoutCovers = (result) => {
+  for (const rule of result.property.rules) delete rule.full_definition_covers;
+  return result;
+};
 const withMoreRules = (result, more) => ({ ...result, property: { ...result.property, rules: [...result.property.rules, ...more] } });
 const withRules = (rules) => ({ ...attempt(), property: { sha256: sha256(DESCRIPTION), rules } });
 
@@ -92,6 +97,7 @@ function assertListed(specsDir, lines) {
 const assertPair = (earlier, later, lines) => assertListed(makeSpecs({ "demo KI-1": { [FIRST]: earlier, [SECOND]: later } }), lines);
 const changed = (what, from = FIRST, to = SECOND) => `demo KI-1: ${from} -> ${to}: changed ${what}`;
 const notCompared = (why, name = SECOND) => `demo KI-1 ${name}: cannot be compared: ${why}`;
+const contradicted = (names) => notCompared(`Rules.tla is the same file as in ${FIRST} and the hashes of ${names} differ`);
 
 describe("pairs with changed rules", () => {
   test("P-11.1 only the pair with a changed rule and no approval is listed, across two slugs", () => {
@@ -158,17 +164,32 @@ describe("pairs with changed rules", () => {
     assertPair(attempt({ rulesFile: "one" }), coveringTheFile("one"), []);
   });
 
-  test("P-11.1 a full hash of another cut is a change when Rules.tla is another file", () => {
-    assertPair(attempt({ hashes: "full", rulesFile: "one" }), coveringTheFile("two"), [changed("Limit")]);
-    assertPair(attempt({ rulesFile: "one" }), coveringTheFile("two"), [changed("Limit")]);
-    assertPair(coveringTheFile("one"), attempt({ rulesFile: "two" }), [changed("Limit")]);
+  test("P-11.1 a full hash of another cut does not say which rule changed when Rules.tla is another file", () => {
+    const pairs = [
+      [attempt({ hashes: "full", rulesFile: "one" }), coveringTheFile("two")],
+      [attempt({ rulesFile: "one" }), coveringTheFile("two")],
+      [coveringTheFile("one"), attempt({ rulesFile: "two" })],
+    ];
+    for (const [earlier, later] of pairs) assertPair(earlier, later, [notCompared(NOT_COVERED)]);
+  });
+
+  test("P-11.1 a changed Rules.tla is listed when both attempts have full hashes over it, unless the later one is approved", () => {
+    const later = (options) => coveringTheFile("two", options);
+    const approves = { rules: { Limit: "two" } };
+    assertPair(coveringTheFile("one"), later(), [changed("the text of Rules.tla")]);
+    assertPair(withoutCovers(coveringTheFile("one")), withoutCovers(later()), [changed("the text of Rules.tla")]);
+    assertPair(coveringTheFile("one"), later({ description: OTHER_DESCRIPTION }), [changed("the description, the text of Rules.tla")]);
+    assertPair(coveringTheFile("one"), later({ rules: RULE_B }), [changed("Limit")]);
+    assertPair(coveringTheFile("one"), later({ approves }), []);
+    assertPair(coveringTheFile("one"), later({ approves: OWN }), [changed("the text of Rules.tla")]);
+    assertPair(coveringTheFile("one"), coveringTheFile("one"), []);
   });
 
   for (const hashes of ["full", "covering"]) {
-    test(`P-11.1 full hashes of the same cut that differ are a change, whatever the shorter hashes and Rules.tla say (${hashes})`, () => {
+    test(`P-11.1 full hashes of the same cut that differ are a change, whatever the shorter hashes say (${hashes})`, () => {
       const longer = { Limit: `${RULE_A.Limit}\n\n  \\/ charges <= 2` };
       const before = attempt({ hashes, rulesFile: "one" });
-      const after = attempt({ hashes, rules: longer, rulesFile: "one" });
+      const after = attempt({ hashes, rules: longer, rulesFile: "two" });
       assertPair(before, after, [changed("Limit")]);
       const older = attempt({ hashes: "short", rules: { Safe: "Safe == TRUE" } }).property.rules;
       assertPair(withMoreRules(before, older), withMoreRules(after, older), [changed("Limit")]);
@@ -233,7 +254,7 @@ describe("attempts that cannot be compared", () => {
       withRules([{ ...ruleEntry, full_definition_covers: "file" }]), "the full hash of rule Limit is not the one of its Rules.tla",
     ],
     "a full hash of a file and no model": [
-      { ...coveringTheFile("one"), model: null }, "the full hash of rule Limit is not the one of its Rules.tla",
+      { ...coveringTheFile("one"), model: null }, "its model is not a list of files",
     ],
     "a description hash that is not a sha256": [
       { ...attempt(), property: { sha256: "not-a-sha256", rules: [ruleEntry] } }, "it has no sha256 of the description",
@@ -244,6 +265,8 @@ describe("attempts that cannot be compared", () => {
     "a hash of another model file that is null": [
       { ...attempt(), model: [...attempt().model, { path: "Broken.cfg", sha256: null }] }, "the hash of Broken.cfg is not a sha256",
     ],
+    "no model": [{ ...attempt({ approves: OWN }), model: undefined }, "its model is not a list of files"],
+    "a model that is null": [{ ...attempt({ hashes: "full", approves: OWN }), model: null }, "its model is not a list of files"],
     "a model that is not a list": [{ ...attempt(), model: {} }, "its model is not a list of files"],
     "a model file that is null": [{ ...attempt(), model: [null] }, "a file of its model has no path"],
     "a model without Rules.tla": [{ ...attempt(), model: [] }, "its model does not name Rules.tla once"],
@@ -253,6 +276,19 @@ describe("attempts that cannot be compared", () => {
     "a checker mode that is not text": [
       attempt({ rules: RULE_B, approves: OWN, checker: { pinned: true, mode: { name: "local" } } }), "the mode of its checker is not text",
     ],
+    "a checker mode that is null": [
+      attempt({ rules: RULE_B, approves: OWN, checker: { pinned: true, mode: null } }), "the mode of its checker is not text",
+    ],
+    "no checker mode": [attempt({ rules: RULE_B, approves: OWN, checker: { pinned: true } }), "the mode of its checker is not text"],
+    "an unpinned checker without a mode": [attempt({ checker: { pinned: false, mode: null } }), "the mode of its checker is not text"],
+    "a checker that was neither pinned nor custom": [
+      attempt({ rules: RULE_B, approves: OWN, checker: { pinned: false, mode: "local" } }), "its result is from a checker that was not pinned",
+    ],
+    "a full hash and no shorter one": [attempt({ hashes: "onlyFull", approves: OWN }), "rule Limit has no shorter hash"],
+    "a full hash that is null": [withRules([{ ...ruleEntry, full_definition_sha256: null }]), "a hash of rule Limit is not text"],
+    "a cover that is null": [
+      withRules([{ ...ruleEntry, full_definition_covers: null }]), "full_definition_covers of rule Limit is neither rule nor file",
+    ],
     "a pinned that is not a boolean": [
       attempt({ checker: { pinned: "yes", mode: "local" } }), "it does not say whether its checker was pinned",
     ],
@@ -260,6 +296,22 @@ describe("attempts that cannot be compared", () => {
     "the outcome stale and rules that are not a list": [{ ...withRules({}), outcome: "stale" }, "it has no rules"],
     "the outcome blocked and a property that is text": [
       { ...attempt({ outcome: "blocked" }), property: "Limit" }, "it has no sha256 of the description",
+    ],
+    "the outcome blocked and no property": [
+      { ...attempt({ outcome: "blocked" }), property: undefined }, "it has no sha256 of the description",
+    ],
+    "the outcome blocked, a null property and no checker": [
+      { ...attempt({ outcome: "blocked" }), property: null, checker: undefined }, "it does not say whether its checker was pinned",
+    ],
+    "the outcome blocked, a null property and a checker mode that is not text": [
+      { ...attempt({ outcome: "blocked" }), property: null, checker: { pinned: false, mode: 1 } }, "the mode of its checker is not text",
+    ],
+    "the outcome stale, a null property and no model": [
+      { ...attempt({ outcome: "stale" }), property: null, model: undefined }, "its model is not a list of files",
+    ],
+    "the outcome stale, a null property and a file hash that is not a sha256": [
+      { ...attempt({ outcome: "stale" }), property: null, model: [{ path: "Rules.tla", sha256: "x" }] },
+      "the hash of Rules.tla is not a sha256",
     ],
     "the outcome stale and a file hash that is not a sha256": [
       { ...attempt({ outcome: "stale" }), model: [{ path: "Rules.tla", sha256: "x" }] }, "the hash of Rules.tla is not a sha256",
@@ -290,6 +342,10 @@ describe("attempts that cannot be compared", () => {
         [FIFTH]: attempt(),
       },
     }), []);
+  });
+
+  test("P-11.2 a result of a custom checker, which is never pinned, is not listed", () => {
+    assertPair(attempt(), attempt({ rules: RULE_B, checker: { pinned: false, mode: "custom" } }), []);
   });
 
   test("P-11.2 a result.json that cannot be read is listed with the error", () => {
@@ -361,24 +417,46 @@ describe("attempts that cannot be compared", () => {
     ]);
   });
 
-  test("P-11.2 a pair with no hash in common is listed, and so is its changed description", () => {
-    const noHashInCommon = notCompared(`no hash in common with ${FIRST} for Limit`);
-    assertPair(attempt({ hashes: "short" }), attempt({ hashes: "onlyFull" }), [noHashInCommon]);
-    assertPair(attempt({ hashes: "short" }), attempt({ hashes: "onlyFull", description: OTHER_DESCRIPTION }), [
-      changed("the description"),
-      noHashInCommon,
-    ]);
+  test("P-11.2 a pair with no hash in common is listed by the attempt that has no shorter hash", () => {
+    const noShorterHash = (name) => notCompared("rule Limit has no shorter hash", name);
+    assertPair(attempt({ hashes: "short" }), attempt({ hashes: "onlyFull" }), [noShorterHash(SECOND)]);
+    assertPair(attempt({ hashes: "onlyFull" }), attempt({ hashes: "short" }), [noShorterHash(FIRST)]);
   });
 
-  test("P-11.2 a pair without a full hash for every rule is not compared by the full hash of one of them", () => {
+  test("P-11.2 an attempt with a shorter hash for some of its rules only is not compared", () => {
     const safe = attempt({ hashes: "short", rules: { Safe: "Safe == TRUE" } }).property.rules;
-    const otherSafe = attempt({ hashes: "short", rules: { Safe: "Safe == FALSE" } }).property.rules;
-    const before = withMoreRules(attempt({ hashes: "onlyFull" }), safe);
-    const after = attempt({ hashes: "onlyFull", rules: RULE_B });
-    const missing = notCompared(`not every rule has a full hash here and in ${FIRST}, and the older one is missing for Limit`);
-    assertPair(before, before, [missing]);
-    assertPair(before, withMoreRules(after, safe), [missing]);
-    assertPair(before, withMoreRules(after, otherSafe), [changed("Safe"), missing]);
+    const mixed = withMoreRules(attempt({ hashes: "onlyFull" }), safe);
+    assertPair(mixed, mixed, [FIRST, SECOND].map((name) => notCompared("rule Limit has no shorter hash", name)));
+  });
+
+  for (const approved of [false, true]) {
+    test(`P-11.2 hashes of one kind that differ for the same Rules.tla are listed (${approved ? "approved" : "not approved"})`, () => {
+      const approves = approved ? OWN : null;
+      const longer = { Limit: `${RULE_A.Limit}\n\n  \\/ charges <= 2` };
+      for (const hashes of ["full", "covering"]) {
+        const later = attempt({ hashes, rules: longer, rulesFile: "one", approves });
+        assertPair(attempt({ hashes, rulesFile: "one" }), later, [contradicted("Limit")]);
+      }
+      const otherShorter = attempt({ hashes: "short", rules: RULE_B, rulesFile: "one", approves });
+      assertPair(attempt({ hashes: "short", rulesFile: "one" }), otherShorter, [contradicted("Limit")]);
+      const approvesFile = approved ? { rules: { Limit: "one" } } : null;
+      assertPair(coveringTheFile("one"), coveringTheFile("one", { rules: RULE_B, approves: approvesFile }), [contradicted("Limit")]);
+    });
+  }
+
+  test("P-11.2 a changed description is listed beside hashes that do not decide", () => {
+    const later = (approves) => attempt({ hashes: "short", rulesFile: "two", description: OTHER_DESCRIPTION, approves });
+    assertPair(attempt({ hashes: "short", rulesFile: "one" }), later(null), [changed("the description"), notCompared(OLDER_HASHES)]);
+    assertPair(attempt({ hashes: "short", rulesFile: "one" }), later(OWN), []);
+  });
+
+  test("P-11.2 an attempt with full hashes for some of its rules only has no valid approval", () => {
+    const safe = { Safe: "Safe == TRUE" };
+    const [safeEntry] = attempt({ hashes: "short", rules: safe }).property.rules;
+    const later = (approves) => withMoreRules(attempt({ rulesFile: "two", approves }), [safeEntry]);
+    const earlier = withMoreRules(attempt({ rulesFile: "one" }), [safeEntry]);
+    assertPair(earlier, later({ rules: { ...RULE_A, ...safe } }), [notCompared(OLDER_HASHES)]);
+    assertPair(earlier, later({ rules: RULE_A }), [notCompared(OLDER_HASHES)]);
   });
 
   for (const [earlier, later] of [["short", "short"], ["short", "covering"], ["covering", "short"]]) {
@@ -405,14 +483,17 @@ describe("attempts that cannot be compared", () => {
     });
   }
 
-  test("P-11.2 equal full hashes that do not say what they cover are listed when a record does not name Rules.tla", () => {
-    assertPair(attempt({ hashes: "full" }), { ...attempt({ hashes: "full" }), model: null }, [
-      notCompared("the sha256 of Rules.tla is not in both records and the recorded hashes do not cover every definition a rule reads"),
-    ]);
+  test("P-11.2 equal full hashes of the rules' own lines do not decide when Rules.tla changed", () => {
+    assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two" }), [notCompared(NOT_COVERED)]);
+    assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two", approves: OWN }), []);
   });
 
-  test("P-11.2 equal full hashes that cover what a rule reads decide also when Rules.tla changed", () => {
-    assertPair(attempt({ rulesFile: "one" }), attempt({ rulesFile: "two" }), []);
+  test("P-11.2 an older attempt followed by one with full hashes over Rules.tla is listed unless the file or an approval decides", () => {
+    const older = attempt({ hashes: "short", rulesFile: "one" });
+    assertPair(older, coveringTheFile("two"), [notCompared(OLDER_HASHES)]);
+    assertPair(older, coveringTheFile("two", { approves: OWN }), [notCompared(OLDER_HASHES)]);
+    assertPair(older, coveringTheFile("two", { approves: { rules: { Limit: "two" } } }), []);
+    assertPair(older, coveringTheFile("one"), []);
   });
 });
 
