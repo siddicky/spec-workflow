@@ -15,12 +15,7 @@ const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b2
 const RULE = "AtMostOneCharge == charges <= 1";
 const WEAK_RULE = "AtMostOneCharge == charges <= 2";
 const RULE_WEAKENED_AFTER_BLANK_LINE = `${RULE}\n\n  \\/ charges <= 2`;
-const ruleWithColumnZeroLet = (limit) => `AtMostOneCharge == LET\nLimit == ${limit}\n                   IN charges <= Limit`;
-const ruleWithFieldNamedIn = (limit) => `AtMostOneCharge == LET\nNamed == [IN |-> 0].IN\nLimit == ${limit}\n  IN charges <= Limit + Named`;
-const ruleWithDefinitionInString = (limit) => `AtMostOneCharge ==\nNamed(")==") /\\ charges <= ${limit}`;
-const ruleAfterCarriageReturn = (limit) =>
-  `AtMostOneCharge ==\n  (charges <= 0\n\\* another allowed charge\r    \\/ charges <= ${limit})`;
-const ruleAfterNamesake = (before) => (limit) => `${before}\nAtMostOneCharge == charges <= ${limit}`;
+const RULE_WITH_FIELD_NAMED_LET = "AtMostOneCharge == charges <= [LET |-> 1].LET";
 const ZERO_TOKEN = "0".repeat(64);
 const RULES_FILE_CHANGED = "the text of Rules.tla changed since an attempt recorded without full hashes";
 
@@ -114,7 +109,20 @@ function makeGuard({ covered }) {
     restoreCoveredCode() {
       repo.git("revert", "--no-edit", "HEAD");
     },
+    useCrlf() {
+      fs.writeFileSync(path.join(modelDir, "Rules.tla"), readModel("Rules.tla").replaceAll("\n", "\r\n"));
+    },
+    replaceRulesByte(from, to) {
+      const bytes = fs.readFileSync(path.join(modelDir, "Rules.tla"));
+      const at = bytes.indexOf(from);
+      assert.ok(at >= 0, `Rules.tla does not hold the byte ${from}`);
+      bytes[at] = to;
+      fs.writeFileSync(path.join(modelDir, "Rules.tla"), bytes);
+    },
     token: () => tokenOver(sha256(readModel("Property.md")), [["AtMostOneCharge", sha256(ruleText)]]),
+    tokenOfWholeFile: () => tokenOver(sha256(readModel("Property.md")), [
+      ["AtMostOneCharge", sha256(fs.readFileSync(path.join(modelDir, "Rules.tla")))],
+    ]),
     rewriteLatest(change) {
       const file = resultFile(attempts().at(-1));
       const result = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -194,13 +202,43 @@ const CHANGES = {
   }],
 };
 
+const ruleAfter = (before) => (limit) => `${before}\nAtMostOneCharge == charges <= ${limit}`;
 const LAYOUTS = {
-  "in a LET binding at column 0": ruleWithColumnZeroLet,
-  "in a LET binding at column 0 after a record field named IN": ruleWithFieldNamedIn,
-  "after a string that holds a definition sign": ruleWithDefinitionInString,
-  "after a line comment that ends in a lone carriage return": ruleAfterCarriageReturn,
-  "after a LET binding of the same name": ruleAfterNamesake("Other == LET\nAtMostOneCharge == 0\n  IN AtMostOneCharge"),
-  "after a nested module with a rule of the same name": ruleAfterNamesake("---- MODULE Inner ----\nAtMostOneCharge == TRUE\n===="),
+  "in a LET binding at column 0": (limit) => `AtMostOneCharge == LET\nLimit == ${limit}\n                   IN charges <= Limit`,
+  "in a LET binding at column 0 after a record field named IN": (limit) =>
+    `AtMostOneCharge == LET\nNamed == [IN |-> 0].IN\nLimit == ${limit}\n  IN charges <= Limit + Named`,
+  "in a LET binding at column 0 after a membership operator without a space": (limit) =>
+    `AtMostOneCharge == charges \\inLET\nLimit == ${limit}\n                 IN 0..Limit`,
+  "in a LET binding at column 0 after a range operator without a space": (limit) =>
+    `AtMostOneCharge == charges \\in 0..LET\nLimit == ${limit}\n                 IN Limit`,
+  "in a LET inside a call at column 0": (limit) => `AtMostOneCharge == charges <=\nF(LET Limit(x) == ${limit} IN Limit(0))`,
+  "in a LET inside an ELSE at column 0": (limit) =>
+    `AtMostOneCharge == charges <= IF FALSE THEN 0\nELSE (LET Limit(x) == ${limit} IN Limit(0))`,
+  "in a record field named LOCAL at column 0": (limit) => `AtMostOneCharge ==\n  charges <= [\nLOCAL |-> ${limit}].LOCAL`,
+  "after the selection of a field named LOCAL at column 0": (limit) =>
+    `AtMostOneCharge == 0 < [LOCAL |-> 1].\nLOCAL /\\ charges <= ${limit}`,
+  "in a call at column 0 before another definition on its line": (limit) =>
+    `AtMostOneCharge == charges <=\nF(${limit}) Other(x) == x`,
+  "in a call at column 0 before the end of the module on its line": (limit) => `AtMostOneCharge == charges <=\nF(${limit}) ====`,
+  "after a line comment that ends in a lone carriage return": (limit) =>
+    `AtMostOneCharge ==\n  (charges <= 0\n\\* another allowed charge\r    \\/ charges <= ${limit})`,
+  "after a LET binding of the same name": ruleAfter("Other == LET\nAtMostOneCharge == 0\n  IN AtMostOneCharge"),
+  "after a nested module with a rule of the same name": ruleAfter("---- MODULE Inner ----\nAtMostOneCharge == TRUE\n===="),
+  "after two module headers on one line and a nested rule of the same name": ruleAfter(
+    "---- MODULE Inner ---- ---- MODULE Deeper ----\nUnused == TRUE\n====\nAtMostOneCharge == TRUE\n====",
+  ),
+  "in an INSTANCE that defines it after a LET binding of the same name": (limit) =>
+    `Other == LET\nAtMostOneCharge == TRUE\n  IN AtMostOneCharge\nINSTANCE Base WITH Limit <- ${limit}`,
+};
+
+const MODULE_HEADER = "------------------------------ MODULE Rules";
+const SURROUNDINGS = {
+  "a copy of the rule above the module header": (guard) =>
+    guard.edit("Rules.tla", MODULE_HEADER, `AtMostOneCharge == charges <= 0\n${MODULE_HEADER}`),
+  "a comment sign above the module header and a copy of the rule below the module": (guard) => {
+    guard.edit("Rules.tla", MODULE_HEADER, `Notes (* on the rules\n${MODULE_HEADER}`);
+    guard.edit("Rules.tla", "lateProcessed\n==", 'lateProcessed\nNote == "*)"\n====\n---- MODULE Old ----\nAtMostOneCharge == charges <= 0\n==');
+  },
 };
 
 describe("the baseline of the rules", { concurrency: 4 }, () => {
@@ -227,23 +265,58 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
         guard.setRule(ruleWithLimit(1));
         assertDecided(await guard.record({ finds: "violation" }), "failed");
         guard.setRule(ruleWithLimit(2));
-        const blocked = await guard.record();
-        const [token] = blocked.result.reason.match(/[0-9a-f]{64}/) ?? [];
-        assertBlocked(blocked, propertyChanged("AtMostOneCharge", token));
+        const token = guard.tokenOfWholeFile();
+        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", token));
         const approved = await guard.record({ token });
         assertDecided(approved);
         assert.equal(approved.result.property_approval.token, token);
       });
     }
 
-    test(`P-10.1 a copy of the rule above the module header does not hide a weakened rule (${kind})`, async () => {
+    test(`P-10.1 after a failed first attempt a rule weakened after a string that holds a definition sign is blocked (${kind})`, async () => {
       const guard = makeGuard({ covered });
-      const header = "------------------------------ MODULE Rules";
-      guard.edit("Rules.tla", header, `AtMostOneCharge == charges <= 0\n${header}`);
+      const ruleWithLimit = (limit) => `AtMostOneCharge ==\nNamed(")==") /\\ charges <= ${limit}`;
+      guard.setRule(ruleWithLimit(1));
       assertDecided(await guard.record({ finds: "violation" }), "failed");
-      guard.setRule(WEAK_RULE);
+      guard.setRule(ruleWithLimit(2));
+      const token = guard.token();
       assertRuleBlocked(await guard.record(), guard);
+      const approved = await guard.record({ token });
+      assertDecided(approved);
+      assert.equal(approved.result.property_approval.token, token);
     });
+
+    for (const [surrounding, addTo] of Object.entries(SURROUNDINGS)) {
+      test(`P-10.1 ${surrounding} does not hide a weakened rule (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        addTo(guard);
+        assertDecided(await guard.record({ finds: "violation" }), "failed");
+        guard.setRule(WEAK_RULE);
+        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", guard.tokenOfWholeFile()));
+      });
+    }
+
+    test(`P-10.1 a changed byte that is not UTF-8 in a rule is blocked (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      guard.setRule('AtMostOneCharge == charges <= IF Mark = "?" THEN 1 ELSE 2');
+      guard.replaceRulesByte(0x3f, 0xff);
+      assertDecided(await guard.record({ finds: "violation" }), "failed");
+      guard.replaceRulesByte(0xff, 0xfe);
+      assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", guard.tokenOfWholeFile()));
+    });
+
+    for (const eol of ["LF", "CRLF"]) {
+      test(`P-10.3 an unchanged rule with a field named LET keeps its full hash and needs no token (${eol}, ${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        guard.setRule(RULE_WITH_FIELD_NAMED_LET);
+        if (eol === "CRLF") guard.useCrlf();
+        const first = await guard.record();
+        assertDecided(first);
+        assert.equal("property_approval" in first.result, false);
+        assert.equal(first.result.property.rules[0].full_definition_sha256, sha256(RULE_WITH_FIELD_NAMED_LET));
+        assertDecided(await guard.record());
+      });
+    }
 
     test(`P-10.1 a wrong token does not start the checker when nothing changed (${kind})`, async () => {
       const guard = makeGuard({ covered });

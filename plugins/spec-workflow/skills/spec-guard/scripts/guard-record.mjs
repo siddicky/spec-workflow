@@ -34,7 +34,8 @@
 //     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
 //     result.json.review ({status: missing | invalid | valid}).
 //     Property approval (every guard, with or without coverage): the approval token is the sha256 of
-//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When
+//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}); the sha256 of
+//     Rules.tla stands for a full definition whose extent in that file is not proven. When
 //     Property.md or a rule differs from the latest earlier attempt that a pinned checker decided (`pass` or `failed`, never custom
 //     mode), the attempt is blocked `property changed; not approved: <the description, rule names> (approve with
 //     --approve-property <token>)` and the checker is not run. A rule recorded without its full hash is compared by the hash that ends
@@ -236,17 +237,13 @@ function ruleDefinition(tlaLines, name) {
 // kept; trailing blank and comment lines are dropped. ruleDefinition (above) is unchanged and keeps its uses.
 // Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
 // line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
-// As the pinned TLA+ parser (SANY) reads a module: a lone carriage return ends a line, text above the module header is prose, a LET
-// binding may start at column 0 (so no unit starts while a LET is open), and a record field may be named IN. When the rule's own
-// line is not found this way the whole module stands for it: the full definition may hold more than the rule, never less.
+// null when absent, or when isWholeRule cannot show that these lines are all of the rule: Rules.tla as a whole then stands for it.
 const TOP_LEVEL = [
   /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
   /^-{4,}/,
   /^={4,}/,
   /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
 ];
-const MODULE_HEADER = /-{4,}[ \t]*MODULE\b/;
-const LET_OR_IN = /(?<!\w)LET(?!\w)|(?<!\w|\.\s*)IN(?!\w|\s*(?:\|->|:))/g;
 // each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments and with
 // every string literal emptied }
 function tlaLineCode(tlaLines) {
@@ -276,41 +273,53 @@ function tlaLineCode(tlaLines) {
     return { inComment, code };
   });
 }
-// for each line, how many LETs are open where it starts
-function openLetsAt(codeLines) {
-  const words = [...codeLines.join("\n").matchAll(LET_OR_IN)];
-  let open = 0;
-  let lineStart = 0;
-  let next = 0;
-  return codeLines.map((line) => {
-    for (; next < words.length && words[next].index < lineStart; next++) open += words[next][0] === "LET" ? 1 : -1;
-    lineStart += line.length + 1;
-    return open;
-  });
+// Whether every bracket and every LET of a code text is closed inside it, in order. As the pinned TLA+ parser (SANY) reads it, a LET
+// may follow an operator without a space (`\inLET`, `0..LET`), and LET and IN may name a record field.
+const NESTING = /<<|>>|[([{}\])]|(?<!(?<!\.)\.\s*)LET(?!\s*(?:\|->|:))|(?<!\w|\.\s*)IN(?!\w|\s*(?:\|->|:))/g;
+const CLOSER = { "(": ")", "[": "]", "{": "}", "<<": ">>", LET: "IN" };
+function isClosed(codeText) {
+  const expected = [];
+  for (const [token] of codeText.matchAll(NESTING)) {
+    if (CLOSER[token]) expected.push(CLOSER[token]);
+    else if (expected.pop() !== token) return false;
+  }
+  return expected.length === 0;
 }
-// for each line of a text that starts with a module header, how many modules it is nested in; 0 from the end of the first module on
-function moduleDepthAt(codeLines) {
-  let depth = 0;
-  return codeLines.map((line, i) => {
-    if (MODULE_HEADER.test(line) && (i === 0 || depth > 0)) depth++;
-    else if (/^\s*={4,}/.test(line) && depth > 0) depth--;
-    return depth;
-  });
+const MODULE_START = /^.*?-{4,}[ \t]*MODULE/;
+const UNQUALIFIED_INSTANCE = /(?<!==\s*)INSTANCE/;
+const UNIT_START = new RegExp([
+  /^[A-Za-z_]\w*\s*(?:\((?:[^()]|\([^()]*\))*\)|\[(?:[^[\]]|\[[^[\]]*\])*\])?\s*==(?!=)/,
+  ...TOP_LEVEL.slice(1),
+].map((r) => r.source).join("|"));
+// Whether the lines from `at` up to `end` are proven to be the whole definition that the checker takes for the rule. `lines` is the
+// text of Rules.tla, `code` the same lines as tlaLineCode gives them, `definition` matches the rule's `<name> ==`. A false answer
+// costs an approval at most, so everything these checks do not settle is false.
+function isWholeRule({ lines, code, at, end, definition }) {
+  const text = lines.join("\n");
+  const codeText = code.join("\n");
+  const header = lines.findIndex((l) => MODULE_START.test(l));
+  const oneModule = !/[\r\uFFFD]/.test(text) && codeText.split("MODULE").length === 2
+    && header >= 0 && code[header].startsWith(MODULE_START.exec(lines[header])[0]);
+  const oneDefinition = [...codeText.matchAll(definition)].length === 1 && !UNQUALIFIED_INSTANCE.test(codeText);
+  const insideModule = header < at && !code.slice(header, at).some((l) => l.includes("===="));
+  const cut = code.slice(at, end).join("\n");
+  const next = code.slice(end).find((l) => l.trim() !== "");
+  const endsBeforeUnit = !/\.\s*$/.test(cut) && (next === undefined || UNIT_START.test(next));
+  return oneModule && oneDefinition && insideModule && isClosed(cut) && endsBeforeUnit;
 }
-function ruleFullDefinition(tlaText, name) {
-  const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
-  const textLines = tlaText.split(/\r\n?|\n/);
-  const tlaLines = textLines.slice(Math.max(0, textLines.findIndex((l) => MODULE_HEADER.test(l))));
+function ruleFullDefinition(tlaLines, name) {
+  const escaped = name.replace(/[^\w]/g, "\\$&");
+  const re = new RegExp(`^${escaped}\\s*==(?!=)`);
   const code = tlaLineCode(tlaLines);
-  const openLets = openLetsAt(code.map((c) => c.code));
-  const moduleDepth = moduleDepthAt(code.map((c) => c.code));
-  const startsUnit = (i, test) => !code[i].inComment && openLets[i] === 0 && test(tlaLines[i]) && test(code[i].code);
-  const at = tlaLines.findIndex((l, i) => moduleDepth[i] === 1 && startsUnit(i, (t) => re.test(t)));
-  if (at < 0) return tlaLines;
+  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
+  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
+  if (at < 0) return null;
   let end = at + 1;
   while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
   while (end > at + 1 && code[end - 1].code.trim() === "") end--;
-  return tlaLines.slice(at, end);
+  const definition = new RegExp(`(?<!\\w)${escaped}\\s*==(?!=)`, "g");
+  const proven = isWholeRule({ lines: tlaLines, code: code.map((c) => c.code), at, end, definition });
+  return proven ? tlaLines.slice(at, end) : null;
 }
 
 // the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, definition sha256], sorted by name
@@ -1068,14 +1077,13 @@ function checkModelContent(modelDir, snap) {
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tlaText = snap.text("Rules.tla");
-  const tla = tlaText.split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
-    const fullDefinition = ruleFullDefinition(tlaText, name).join("\n");
+    const fullDefinition = ruleFullDefinition(tla, name)?.join("\n") ?? snap.bytes.get("Rules.tla");
     rules.push({ name, definition, definition_sha256: sha256(definition), full_definition_sha256: sha256(fullDefinition) });
   }
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
