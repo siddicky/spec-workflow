@@ -9,6 +9,26 @@
     {
       "repo": "repo",
       "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "closeTask reproductions handed over",
+      "definition": "^      if \\(by && \\(g\\.repros \\?\\? \\[\\]\\)\\.length\\) \\{$",
+      "lines": [
+        4833,
+        4845
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "isConvergeableUnconfirmed",
+      "definition": "^  const isConvergeableUnconfirmed = \\(rep\\) =>",
+      "lines": [
+        7236,
+        7237
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
       "symbol": "priorVerifiedPass",
       "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$",
       "lines": [
@@ -19,11 +39,41 @@
     {
       "repo": "repo",
       "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "carriedConvergeable",
+      "definition": "^  const carriedConvergeable = \\(task, fresh\\) =>$",
+      "lines": [
+        7245,
+        7247
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
       "symbol": "record_lane_iteration fix runs",
       "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(",
       "lines": [
         8468,
         8468
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_iteration reproduction failures",
+      "definition": "^      const reproFailures = \\[\\];$",
+      "lines": [
+        8579,
+        8590
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_iteration lane status",
+      "definition": "^      if \\(allPassed && !failing\\.length && emptyDiff\\) \\{$",
+      "lines": [
+        8643,
+        8679
       ]
     },
     {
@@ -64,6 +114,26 @@
       "lines": [
         9335,
         9354
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest stored reproductions",
+      "definition": "^      const ro = reproOn\\(s\\) \\? storeRepros\\(",
+      "lines": [
+        9386,
+        9410
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+      "symbol": "priorHistoryStatus",
+      "definition": "^export function priorHistoryStatus\\(",
+      "lines": [
+        262,
+        275
       ]
     }
   ],
