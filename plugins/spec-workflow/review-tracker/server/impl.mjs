@@ -12855,11 +12855,12 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
       const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
-      if (unjudged)
-        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`);
       const lost = testsLostByHandOver(s, { task, by, lane, kind, reason });
-      if (lost)
-        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${lost.tests.map(({ task: holder, rep }) => `${holder.id}/${rep.id} (${rep.file}: ${rep.behaviour})`).join("; ")} would be lost: ${lost.why}. Instead: ${lost.instead}`);
+      const refusals = [
+        ...(unjudged ? [`lane ${unjudged.lane.id} is attesting, and ${by.id} would owe the twin of ${unjudged.pins.join(", ")}, which was not run on the lane's head — reset_lane ${unjudged.lane.id} first, then resolve_task, then assign_lane_iteration ${by.id}, which asks for ${unjudged.pins.length > 1 ? "these twins" : "this twin"}; or record_lane_attest first`] : []),
+        ...(lost ? [`${lost.tests.map(({ task: holder, rep }) => `${holder.id}/${rep.id} (${rep.file}: ${rep.behaviour})`).join("; ")} would be lost: ${lost.why}. Instead: ${lost.instead}`] : []),
+      ];
+      if (refusals.length) throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${refusals.join(". Also, ")}`);
       // every obligation the task holds changes hands here, or the call is refused with nothing written
       const done = closeTask(s, task, { kind, by, reason, lane, wave: s.wave });
       note(task, s.wave, `resolved ${kind}${by ? ` ${by.id}` : ""}: ${reason}`);

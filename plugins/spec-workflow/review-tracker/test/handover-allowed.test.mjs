@@ -49,7 +49,7 @@ function answerInContainer(answer) {
 const tasksUpTo = (steps) => Array.from({ length: steps }, (_, i) => `T-${i + 1}`);
 
 let builds = 0;
-async function startBuild({ workspace = false, steps }) {
+async function startBuild({ workspace = false, steps, route = tasksUpTo(steps) }) {
   const name = `allowed-${++builds}`;
   const runtime = runtimeFor(claimsOf({ steps }));
   if (workspace) for (const check of Object.values(runtime.checks)) check.service = "web-api";
@@ -63,7 +63,7 @@ async function startBuild({ workspace = false, steps }) {
     runtime,
     params: { plan_adherence: true, monotonic_gate: true, max_lanes: steps },
   });
-  await D.call("route_wave", { run_id: run.run_id, candidates: tasksUpTo(steps) });
+  await D.call("route_wave", { run_id: run.run_id, candidates: route });
   return { ...run, workspace };
 }
 
@@ -188,8 +188,9 @@ test("P-2.1 a task without a test, or whose only test was rejected or retired, g
   }
 });
 
-test("P-2.1 a test that passed on a lane that has merged, or on a done lane this call marks superseded, goes to a done task", async () => {
-  const run = await startBuild({ steps: 3 });
+/** T-1 to T-3 went through a merge: the test of T-3 passed on a merged lane, that of T-2 on the lane its open repair holds back. */
+async function buildWithSettledTests({ steps }) {
+  const run = await startBuild({ steps, route: tasksUpTo(3) });
   await finish(run, "T-1", { "src/shared.txt": "from T-1\n" });
   await iterate(run, ["T-2", "T-3"]);
   await attachTest(run, "T-2", "replaced");
@@ -206,18 +207,45 @@ test("P-2.1 a test that passed on a lane that has merged, or on a done lane this
   const reopened = stateOf(run);
   reopened.tasks.find(({ id }) => id === "T-3").status = "returned";
   write(run.state_file, reopened);
-  await resolve(run, "T-3", "landed_by", "T-1");
-
   const repair = reopened.tasks.find(({ conflict_branch }) => conflict_branch);
-  const { handed } = await resolve(run, repair.id, "landed_by", "T-1");
-  assert.deepEqual([handed.closed_with_it, handed.retired_branches], [["T-2"], [replacedLane]]);
+  return { run, repair, replacedLane, mergedLane };
+}
 
-  await D.call("route_wave", { run_id: run.run_id, candidates: [] });
+async function handOverSettledTests({ run, repair, replacedLane }, resolution, by) {
+  await resolve(run, "T-3", resolution, by);
+  const { handed } = await resolve(run, repair.id, resolution, by);
+  assert.deepEqual([handed.closed_with_it, handed.retired_branches], [["T-2"], [replacedLane]]);
+}
+
+async function assertNextMergeRunsSettledTests({ run, replacedLane, mergedLane }, by) {
   await D.call("assign_wave_merge", { run_id: run.run_id });
   assert.deepEqual(stateOf(run).waves.at(-1).merge_assigned.repro_rows, [
-    { task: "T-1", id: "R-1", lane: mergedLane, carried: true },
-    { task: "T-1", id: "R-2", lane: replacedLane, carried: true },
+    { task: by, id: "R-1", lane: mergedLane, carried: true },
+    { task: by, id: "R-2", lane: replacedLane, carried: true },
   ]);
+}
+
+test("P-2.1 a test that passed on a lane that has merged, or on a done lane this call marks superseded, goes to a done task", async () => {
+  const build = await buildWithSettledTests({ steps: 3 });
+  await handOverSettledTests(build, "landed_by", "T-1");
+  await D.call("route_wave", { run_id: build.run.run_id, candidates: [] });
+  await assertNextMergeRunsSettledTests(build, "T-1");
+});
+
+test("P-2.1 both go to a task whose lane is held, and the next merge runs them once the hold is answered", async () => {
+  const build = await buildWithSettledTests({ steps: 4 });
+  const { run } = build;
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-4"] });
+  await iterate(run, ["T-4"]);
+  assert.equal((await attest(run, "T-4", "FIXED", { plan: "DEVIATES FAILS-CLOSED — it uses a helper file" })).lane_status, "held");
+  await handOverSettledTests(build, "superseded_by", "T-4");
+  assert.equal(laneOf(run, "T-4").status, "held");
+
+  const answered = await D.call("answer_plan_hold", {
+    run_id: run.run_id, lane_id: laneOf(run, "T-4").id, answer: "accept_deviation", reason: "the helper file is fine", decision_ref: "D-2",
+  });
+  assert.equal(answered.task_status, "done", JSON.stringify(answered));
+  await assertNextMergeRunsSettledTests(build, "T-4");
 });
 
 /** T-1 is pending, T-2 returned and the lane of T-3 between two tries; T-4, T-5 and T-6 were given back with a test each. */
