@@ -191,6 +191,10 @@ const withoutFullHashes = (result) => {
   delete result.property_approval;
 };
 
+const withoutCovers = (result) => {
+  for (const rule of result.property.rules) delete rule.full_definition_covers;
+};
+
 const changeDescription = (guard) => guard.edit("Property.md", "at most one charge", "at most two charges");
 const CHANGES = {
   "a weakened rule": ["AtMostOneCharge", (guard) => guard.setRule(WEAK_RULE)],
@@ -229,6 +233,31 @@ const LAYOUTS = {
   ),
   "in an INSTANCE that defines it after a LET binding of the same name": (limit) =>
     `Other == LET\nAtMostOneCharge == TRUE\n  IN AtMostOneCharge\nINSTANCE Base WITH Limit <- ${limit}`,
+};
+
+const READ_DEFINITIONS = {
+  "a definition with a value": (limit) => `Limit == ${limit}\n\nAtMostOneCharge == charges <= Limit`,
+  "a definition with a parameter": (limit) => `Within(n) == n <= ${limit}\n\nAtMostOneCharge == Within(charges)`,
+  "a function definition": (limit) => `Limit[n \\in 0..9] == ${limit}\n\nAtMostOneCharge == charges <= Limit[0]`,
+  "a definition through a second one": (limit) =>
+    `Limit == ${limit}\n\nWithin(n) == n <= Limit\n\nAtMostOneCharge == Within(charges)`,
+  "a definition that stands after it": (limit) => `AtMostOneCharge == charges <= Limit\n\nLimit == ${limit}`,
+  "an infix operator": (limit) => `a ++ b == a <= b * ${limit}\n\nAtMostOneCharge == charges ++ 1`,
+  "an infix operator in parentheses": (limit) => `a (+) b == a <= b * ${limit}\n\nAtMostOneCharge == charges \\oplus 1`,
+  "an infix operator defined across two lines": (limit) => `a ++\nb == a <= b * ${limit}\n\nAtMostOneCharge == charges ++ 1`,
+  "a postfix operator": (limit) => `a^# == a <= ${limit}\n\nAtMostOneCharge == charges^#`,
+  "a definition named right after a membership operator": (limit) =>
+    `Allowed == 0..${limit}\n\nAtMostOneCharge == charges \\inAllowed`,
+  "a definition named right after a set difference": (limit) =>
+    `Allowed == 0..${limit}\n\nAtMostOneCharge == {charges}\\Allowed = {}`,
+  "a definition named as the subscript of an action": (limit) =>
+    `Shown == charges <= ${limit}\n\nAtMostOneCharge == [][FALSE]_Shown`,
+};
+
+const RULES_THAT_READ_NOTHING_ELSE = {
+  "with a value of its own": RULE,
+  "with a definition in its own LET": "AtMostOneCharge ==\n  LET Limit == 1\n  IN charges <= Limit",
+  "with a word that holds the name of another definition": "AtMostOneCharge == charges <= [NotWitness |-> 1].NotWitness",
 };
 
 const MODULE_HEADER = "------------------------------ MODULE Rules";
@@ -284,6 +313,71 @@ describe("the baseline of the rules", { concurrency: 4 }, () => {
       const approved = await guard.record({ token });
       assertDecided(approved);
       assert.equal(approved.result.property_approval.token, token);
+    });
+
+    for (const [read, rulesWithLimit] of Object.entries(READ_DEFINITIONS)) {
+      test(`P-10.1 after a failed first attempt a rule that reads ${read} is blocked when that is widened (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        guard.setRule(rulesWithLimit(1));
+        const first = await guard.record({ finds: "violation" });
+        assertDecided(first, "failed");
+        guard.setRule(rulesWithLimit(2));
+        const token = guard.tokenOfWholeFile();
+        assertBlocked(await guard.record(), propertyChanged("AtMostOneCharge", token));
+        assert.equal(first.result.property.rules[0].full_definition_covers, "file");
+        const approved = await guard.record({ token });
+        assertDecided(approved);
+        assert.equal(approved.result.property_approval.token, token);
+        assertDecided(await guard.record());
+      });
+    }
+
+    for (const [described, rule] of Object.entries(RULES_THAT_READ_NOTHING_ELSE)) {
+      test(`P-10.3 a changed Witness asks nothing for a rule ${described} (${kind})`, async () => {
+        const guard = makeGuard({ covered });
+        if (rule !== RULE) guard.setRule(rule);
+        const first = await guard.record();
+        assertDecided(first);
+        assert.equal(first.result.property.rules[0].full_definition_sha256, sha256(rule));
+        assert.equal(first.result.property.rules[0].full_definition_covers, "rule");
+        guard.edit("Rules.tla", "attempts >= 2", "attempts >= 1");
+        assertDecided(await guard.record());
+      });
+    }
+
+    test(`P-10.3 an unchanged Rules.tla needs no token against a full hash of another cut (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      assertDecided(await guard.record());
+      guard.rewriteLatest((result) => {
+        result.property.rules[0].full_definition_sha256 = sha256("another cut of the rule");
+        withoutCovers(result);
+      });
+      assertDecided(await guard.record());
+    });
+
+    test(`P-10.3 a comment changed since an attempt that does not say what its full hashes cover asks once (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      assertDecided(await guard.record());
+      guard.rewriteLatest(withoutCovers);
+      guard.edit("Rules.tla", "(* The promise and", "(* The rule and");
+      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.token()));
+      assertDecided(await guard.record({ token: guard.token() }));
+      assertDecided(await guard.record());
+      guard.edit("Rules.tla", "(* The rule and", "(* The promise and");
+      assertDecided(await guard.record());
+    });
+
+    test(`P-10.1 a definition widened since an attempt that does not say what its full hashes cover is blocked (${kind})`, async () => {
+      const guard = makeGuard({ covered });
+      const rulesWithLimit = READ_DEFINITIONS["a definition with a value"];
+      guard.setRule(rulesWithLimit(1));
+      assertDecided(await guard.record({ finds: "violation" }), "failed");
+      guard.rewriteLatest((result) => {
+        result.property.rules[0].full_definition_sha256 = sha256("AtMostOneCharge == charges <= Limit");
+        withoutCovers(result);
+      });
+      guard.setRule(rulesWithLimit(2));
+      assertBlocked(await guard.record(), propertyChanged(RULES_FILE_CHANGED, guard.tokenOfWholeFile()));
     });
 
     for (const [surrounding, addTo] of Object.entries(SURROUNDINGS)) {

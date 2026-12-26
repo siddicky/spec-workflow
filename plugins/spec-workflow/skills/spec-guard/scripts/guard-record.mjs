@@ -35,11 +35,14 @@
 //     result.json.review ({status: missing | invalid | valid}).
 //     Property approval (every guard, with or without coverage): the approval token is the sha256 of
 //     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}); the sha256 of
-//     Rules.tla stands for a full definition whose extent in that file is not proven. When
+//     Rules.tla stands for a full definition when it is not proven that the rule's own lines are all of the rule and read no other
+//     definition of that file; full_definition_covers (`rule` or `file`) in each of result.json's property.rules says which of the two
+//     was hashed. Definitions in the model's other modules are the model, not the rule: a change there asks for no approval. When
 //     Property.md or a rule differs from the latest earlier attempt that a pinned checker decided (`pass` or `failed`, never custom
 //     mode), the attempt is blocked `property changed; not approved: <the description, rule names> (approve with
-//     --approve-property <token>)` and the checker is not run. A rule recorded without its full hash is compared by the hash that ends
-//     at its first blank line; when that one is equal but Rules.tla has another sha256 than the attempt recorded, the reason names
+//     --approve-property <token>)` and the checker is not run. No rule's text changed while Rules.tla has the sha256 that attempt
+//     recorded. A rule recorded without its full hash or without full_definition_covers is compared by the hash that ends at its
+//     first blank line; when that one is equal but Rules.tla has another sha256 than the attempt recorded, the reason names
 //     `the text of Rules.tla changed since an attempt recorded without full hashes`. --approve-property <token> records
 //     result.json.property_approval. A token other than the needed one (the current property's own when nothing changed) never starts
 //     the checker: a guard with Coverage.json, or whose history recorded coverage, is refused and nothing is written; any other is
@@ -237,7 +240,8 @@ function ruleDefinition(tlaLines, name) {
 // kept; trailing blank and comment lines are dropped. ruleDefinition (above) is unchanged and keeps its uses.
 // Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
 // line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
-// null when absent, or when isWholeRule cannot show that these lines are all of the rule: Rules.tla as a whole then stands for it.
+// null when absent, or when it is not proven that these lines are all of the rule (isWholeRule) and read no other definition of the
+// file (readsNoOtherDefinition): Rules.tla as a whole then stands for it.
 const TOP_LEVEL = [
   /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
   /^-{4,}/,
@@ -307,18 +311,57 @@ function isWholeRule({ lines, code, at, end, definition }) {
   const endsBeforeUnit = !/\.\s*$/.test(cut) && (next === undefined || UNIT_START.test(next));
   return oneModule && oneDefinition && insideModule && isClosed(cut) && endsBeforeUnit;
 }
+// Every definition of a code text, those in a LET too, as [{ name, sign: the index of its `==` }]; null when a head is not plainly
+// `Name ==`, `Name(...) ==` or `Name[...] ==`. The parameter `b` of an infix `a ++ b ==` looks like a plain name, so a plain head
+// has to follow something that can end an expression, a declaration or a separator line. SANY reads `(+)` as `\oplus`, and `\inLET`
+// as `\in LET`.
+const BEFORE_PLAIN_HEAD = new RegExp([
+  /^/, /(?<![\w\\])\w+/, /\\[A-Za-z]+LET/, /[}'"]/, />>/, /(?<!\[)\]/, /(?<!\((?:[-+./]|\\X))\)/, /(?<!\^)\^[+*#]/, /-{4,}/, /={4,}/,
+].map((r) => `(?:${r.source})$`).join("|"));
+function openingBracket(text) {
+  let depth = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (")]}".includes(text[i])) depth++;
+    else if ("([{".includes(text[i]) && --depth === 0) return i;
+  }
+  return -1;
+}
+function definitionsOf(codeText) {
+  const found = [];
+  for (const { 0: { length }, index: sign } of codeText.matchAll(/={2,}/g)) {
+    if (length >= 4) continue;
+    let head = codeText.slice(0, sign).trimEnd();
+    if (/[)\]]$/.test(head)) head = head.slice(0, Math.max(0, openingBracket(head))).trimEnd();
+    const name = /(?<!\w)\w+$/.exec(head)?.[0];
+    if (length !== 2 || !name || !BEFORE_PLAIN_HEAD.test(head.slice(0, -name.length).trimEnd())) return null;
+    found.push({ name, sign });
+  }
+  return found;
+}
+// Whether the code of the lines from `at` up to `end` names no definition that stands outside them. SANY ends an operator before a
+// name that follows it without a space: `\inLimit`, `[A]_Limit`, `<<A>>_Limit` and `WF_Limit(A)` all read Limit.
+function readsNoOtherDefinition({ code, at, end }) {
+  const codeText = code.join("\n");
+  const definitions = /[^\x00-\x7F]/.test(codeText) ? null : definitionsOf(codeText);
+  if (!definitions) return false;
+  const cut = code.slice(at, end).join("\n");
+  const from = code.slice(0, at).reduce((length, line) => length + line.length + 1, 0);
+  return definitions.filter(({ sign }) => sign < from || sign >= from + cut.length)
+    .every(({ name }) => !new RegExp(String.raw`(?:(?<!\w)(?:[WS]F_)?|(?:\]|>>)_|\\[A-Za-z]+)${name}(?!\w)`).test(cut));
+}
 function ruleFullDefinition(tlaLines, name) {
   const escaped = name.replace(/[^\w]/g, "\\$&");
   const re = new RegExp(`^${escaped}\\s*==(?!=)`);
-  const code = tlaLineCode(tlaLines);
-  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
+  const lineCode = tlaLineCode(tlaLines);
+  const code = lineCode.map((c) => c.code);
+  const startsUnit = (i, test) => !lineCode[i].inComment && test(tlaLines[i]) && test(code[i]);
   const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
   if (at < 0) return null;
   let end = at + 1;
   while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
-  while (end > at + 1 && code[end - 1].code.trim() === "") end--;
+  while (end > at + 1 && code[end - 1].trim() === "") end--;
   const definition = new RegExp(`(?<!\\w)${escaped}\\s*==(?!=)`, "g");
-  const proven = isWholeRule({ lines: tlaLines, code: code.map((c) => c.code), at, end, definition });
+  const proven = isWholeRule({ lines: tlaLines, code, at, end, definition }) && readsNoOtherDefinition({ code, at, end });
   return proven ? tlaLines.slice(at, end) : null;
 }
 
@@ -1083,8 +1126,14 @@ function checkModelContent(modelDir, snap) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
-    const fullDefinition = ruleFullDefinition(tla, name)?.join("\n") ?? snap.bytes.get("Rules.tla");
-    rules.push({ name, definition, definition_sha256: sha256(definition), full_definition_sha256: sha256(fullDefinition) });
+    const ownLines = ruleFullDefinition(tla, name);
+    rules.push({
+      name,
+      definition,
+      definition_sha256: sha256(definition),
+      full_definition_sha256: sha256(ownLines?.join("\n") ?? snap.bytes.get("Rules.tla")),
+      full_definition_covers: ownLines ? "rule" : "file",
+    });
   }
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
 }
@@ -2220,20 +2269,23 @@ export const recordedRules = (a) => list(obj(a.property).rules).map(obj);
 const latestDecided = (history, recorded) => history.filter((a) => decided(a) && recorded(a)).at(-1) ?? null;
 
 // What differs between the current property and the history's latest decided attempt, as words for the reason: the description and the
-// name of each rule that changed, came or went; null when nothing differs or nothing was decided. A rule recorded without its full
-// hash has one that ends at its first blank line: an equal one shows an unchanged rule only when Rules.tla is the same file too.
+// name of each rule that changed, came or went; null when nothing differs or nothing was decided. In the same Rules.tla no rule
+// changed. In another one an equal hash shows an unchanged rule only when it is a full hash that says what it covers: the shorter hash
+// ends at the rule's first blank line, and a full hash without full_definition_covers says nothing of the definitions the rule reads.
 function propertyChange(history, { property, rulesSha }) {
   const base = latestDecided(history, (a) => recordedRules(a).length > 0);
   if (!base) return null;
   const was = new Map(recordedRules(base).map((r) => [r.name, r]));
   const now = new Map(property.rules.map((r) => [r.name, r]));
-  const hasFullHash = (name) => typeof was.get(name)?.full_definition_sha256 === "string";
-  const changed = [...new Set([...was.keys(), ...now.keys()])].filter((name) => {
-    const field = hasFullHash(name) ? "full_definition_sha256" : "definition_sha256";
-    return !was.has(name) || was.get(name)[field] !== now.get(name)?.[field];
-  });
   const sameRulesFile = list(base.model).map(obj).find((e) => e.path === "Rules.tla")?.sha256 === rulesSha;
-  const undecidable = !sameRulesFile && [...now.keys()].some((name) => !changed.includes(name) && !hasFullHash(name));
+  const hasCoveringHash = (name) => typeof was.get(name)?.full_definition_sha256 === "string"
+    && ["rule", "file"].includes(was.get(name).full_definition_covers);
+  const changed = [...new Set([...was.keys(), ...now.keys()])].filter((name) => {
+    if (!was.has(name) || !now.has(name)) return true;
+    const field = hasCoveringHash(name) ? "full_definition_sha256" : "definition_sha256";
+    return !sameRulesFile && was.get(name)[field] !== now.get(name)[field];
+  });
+  const undecidable = !sameRulesFile && [...now.keys()].some((name) => !changed.includes(name) && !hasCoveringHash(name));
   const words = [
     ...(obj(base.property).sha256 === property.sha256 ? [] : ["the description"]),
     ...changed.map(inline),
