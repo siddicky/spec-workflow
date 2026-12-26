@@ -1,0 +1,9 @@
+{
+  "edits": [
+    {
+      "file": "plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+      "before": "(r.cycle <= cycle ? keys.includes(reportKey(r)) : isCappableReport(r))",
+      "after": "(r.cycle <= cycle ? keys.includes(reportKey(r)) : r.kind === \"original\" || isCappableReport(r))"
+    }
+  ]
+}
