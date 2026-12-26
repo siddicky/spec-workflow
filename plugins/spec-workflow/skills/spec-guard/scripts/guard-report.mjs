@@ -8,9 +8,9 @@
 //     - <KI>: not checked: failed | blocked (<reason>) | stale (<reason>) | passed on another commit (<sha12>) |
 //       recorded before this release; record it again | the attempt cannot be read | the model disagrees with the code
 //   Every entry's line ends with what its replays (guard-replay.mjs) say of its model and the code of the build:
-//     ; the model agrees with the code (<n> runs)             the model the attempt passed with and the code of the build's final
-//                                                             head, by a replay on that head or on a later commit that changed
-//                                                             nothing but .claude/specs/
+//     ; the model agrees with the code (<n> runs)             the model as it is now, which is the one the attempt passed with,
+//                                                             and the code of the build's final head, by a replay on that head
+//                                                             or on a later commit that changed nothing but .claude/specs/
 //     ; the model disagrees with the code (replay <id>)       the entry then reads not checked, whatever its attempt says
 //     ; the model was not compared with the code at this commit
 //   Exit 0: the report was written, or already said the same. Exit 2: refused or failed, and the report is unchanged.
@@ -20,8 +20,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { BOUNDED_MODELS_TITLE, boundedModelsSection } from "../../../review-tracker/server/evidence-report.mjs";
 import { readCoverage } from "./guard-maintain.mjs";
-import { orderAttempts } from "./guard-record.mjs";
-import { conformanceFolder, digestsOf, modelAndCode } from "./replay-results.mjs";
+import { orderAttempts, walkModel } from "./guard-record.mjs";
+import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const USAGE = "usage: guard-report.mjs <specs dir> <slug> <tracker file>";
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -178,10 +178,16 @@ function coveredRepo(modelDir, repos) {
   return aliases.length === 1 ? repos.find(({ alias }) => (alias ?? "repo") === aliases[0]) : undefined;
 }
 
-function askReplays({ specsDir, slug, id, attempt, repo, modelDir }) {
+function currentModelDigest(modelDir) {
+  const { entries, special } = walkModel(modelDir);
+  const isWhole = special.length === 0 && entries.every((entry) => entry.sha256 !== null);
+  return isWhole ? modelDigest(entries) : null;
+}
+
+function askReplays({ specsDir, slug, id, model, repo, modelDir }) {
   try {
     const folder = conformanceFolder(specsDir, slug, id);
-    const digests = digestsOf({ model: attempt?.model_digest, modelDir, folder, repo: repo?.path, commit: repo?.finalHead });
+    const digests = digestsOf({ model, modelDir, folder, repo: repo?.path, commit: repo?.finalHead });
     return modelAndCode({ specsDir, slug, id, digests });
   } catch {
     return { state: "not compared" };
@@ -191,10 +197,11 @@ function askReplays({ specsDir, slug, id, attempt, repo, modelDir }) {
 function withModelAndCode(entry, { specsDir, slug, attempt, repos }) {
   const modelDir = path.join(specsDir, `${slug}.guards`, entry.id);
   const repo = coveredRepo(modelDir, repos);
-  const { state, id: replay, commit, runs } = askReplays({ specsDir, slug, id: entry.id, attempt, repo, modelDir });
+  const model = currentModelDigest(modelDir);
+  const { state, id: replay, commit, runs } = askReplays({ specsDir, slug, id: entry.id, model, repo, modelDir });
   if (state === "disagrees") return { id: entry.id, checked: false, why: DISAGREES, modelAndCode: `${DISAGREES} (replay ${replay ?? "unknown"})` };
   const isOfBuild = repo !== undefined && isBuildCommit(repo, commit ?? repo.finalHead);
-  const agrees = state === "agrees" && attempt?.outcome === "pass" && isOfBuild;
+  const agrees = state === "agrees" && attempt?.outcome === "pass" && attempt.model_digest === model && isOfBuild;
   return { ...entry, modelAndCode: agrees ? `the model agrees with the code (${runs} runs)` : NOT_COMPARED };
 }
 

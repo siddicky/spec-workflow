@@ -209,6 +209,31 @@ test("P-7.2 an agreement counts only for the model that the listed attempt passe
   withChange(recorded.attemptFile, () => "{", () => assert.deepEqual(build.lines(), [`- KI-1: not checked: the attempt cannot be read${NOT_COMPARED}`]));
 });
 
+test("P-7.2 an agreement no longer counts when the model changed since, and counts again when the model is put back", () => {
+  storeReplays(agreementAt(finalHead));
+  const rules = path.join(modelDir, "Rules.tla");
+  const pipe = path.join(modelDir, "pipe");
+  const assertNotCompared = (what) => assert.deepEqual(build.lines(), [checked(NOT_COMPARED)], what);
+  const assertAgreesAgain = () => assert.deepEqual(build.lines(), [checked(AGREES)]);
+
+  withChange(rules, (text) => text.replace("~Overdrawn", "TRUE"), () => assertNotCompared("a changed rule file"));
+  assertAgreesAgain();
+  withChange(path.join(modelDir, "Coverage.json"), appendByte, () => assertNotCompared("Coverage.json with the same paths"));
+  assertAgreesAgain();
+  withChange(rules, (text) => text, () => {
+    fs.rmSync(rules);
+    assertNotCompared("a removed rule file");
+  });
+  assertAgreesAgain();
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  try {
+    assertNotCompared("an entry that is no file");
+  } finally {
+    fs.rmSync(pipe);
+  }
+  assertAgreesAgain();
+});
+
 test("P-7.2 an agreement does not count without the list of the covered files or without the repo that it names", () => {
   storeReplays(agreementAt(finalHead));
   const ofAnotherRepo = (text) => {
