@@ -1,35 +1,49 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { setupTestEnv } from "./helpers/env.mjs";
+import { installFakeDocker, write } from "./helpers/realign.mjs";
 
 const env = setupTestEnv("rt-failed-counts-");
-after(env.cleanup);
+const testPath = process.env.PATH;
+after(() => { process.env.PATH = testPath; env.cleanup(); });
 
-const { checkResult, reportedTestFailure } = await import("../bin/check-delta.mjs");
-const { classifyRun } = await import("../server/repro-evidence.mjs");
+const { applyDelta, checkPassed, checkResult, failureSignatures, reportedTestFailure } = await import("../bin/check-delta.mjs");
+const { classifyRun, evidenceDigest } = await import("../server/repro-evidence.mjs");
+const { deploymentStore } = await import("../server/orbstack.mjs");
 
 const PYTEST = "pytest tests/test_bug.py";
 const PHPUNIT = "vendor/bin/phpunit tests/BugTest.php";
 const JEST = "npx jest bug.test.js";
 
-const classify = (phase, cmd, exit, text) => classifyRun({ phase, cmd, exit, timedOut: false, killed: false, text });
+const classify = (phase, cmd, exit, text, oracle = {}) => classifyRun({ phase, cmd, exit, timedOut: false, killed: false, text, ...oracle });
 const check = (cmd, exit, text) => checkResult({ ac: "AC-1", cmd, check_kind: "behavioral_test" }, { exit }, { output: text });
 const lines = (...rows) => `${rows.join("\n")}\n`;
+
+const JEST_FILE = "bug.test.js";
+const TO_BE = "expect(received).toBe(expected) // Object.is equality";
+const jestBlock = (message, frames, title = "one") => [`  ● ${title}`, "", `    ${message}`, "", ...frames.map((frame) => `      at ${frame}`), ""];
+const jestClosing = (tests) => ["Test Suites: 1 failed, 1 total", `Tests:       ${tests}`, "Snapshots:   0 total", "Time:        0.108 s"];
+const jestRun = (blocks, tests = "1 failed, 1 total") => lines(`FAIL ./${JEST_FILE}`, ...blocks.flat(), ...jestClosing(tests));
+const FAILING_BODY = 'test("one", () => { expect(1).toBe(2); });\n';
+const IN_BODY = `Object.toBe (${JEST_FILE}:1:31)`;
+const jestOracle = { file: JEST_FILE, source: FAILING_BODY };
 
 const singleFailures = [
   ["pytest", PYTEST, "1 failed in 0.02s\n"],
   ["pytest with the row of =", PYTEST, "=================== 1 failed in 0.02s ===================\n"],
   ["PHPUnit", PHPUNIT, lines("FAILURES!", "Tests: 1, Assertions: 1, Failures: 1.")],
-  ["Jest", JEST, lines("Test Suites: 1 failed, 1 total", "Tests:       1 failed, 1 total", "Snapshots:   0 total")],
+  ["Jest", JEST, jestRun([jestBlock(TO_BE, [IN_BODY])]), jestOracle],
 ];
 
-for (const [runner, cmd, text] of singleFailures) {
+for (const [runner, cmd, text, oracle] of singleFailures) {
   test(`P-5.1 ${runner}: the only test of a run is confirmed when it fails`, () => {
-    assert.deepEqual(classify("validate", cmd, 1, text), { class: "confirmed", executed: 1 });
+    assert.deepEqual(classify("validate", cmd, 1, text, oracle), { class: "confirmed", executed: 1 });
   });
 
   test(`P-5.1 ${runner}: a reported failure with exit 0 is never passed`, () => {
-    assert.equal(classify("fix", cmd, 0, text).class, "unresolved");
+    assert.equal(classify("fix", cmd, 0, text, oracle).class, "unresolved");
     assert.equal(check(cmd, 0, text).acceptance_valid, false);
   });
 }
@@ -47,15 +61,17 @@ for (const [runner, cmd, text] of [
   });
 }
 
-for (const [what, cmd, text, failed] of [
+for (const [what, cmd, text, failed, oracle] of [
   ["pytest with skipped tests", PYTEST, "1 failed, 2 skipped in 0.02s\n", 1],
   ["pytest with an error", PYTEST, "2 failed, 1 error in 0.02s\n", 2],
   ["pytest over a minute", PYTEST, "==== 1 failed in 65.32s (0:01:05) ====\n", 1],
   ["PHPUnit with an error and a skipped test", PHPUNIT, "Tests: 4, Assertions: 2, Errors: 1, Failures: 2, Skipped: 1.\n", 2],
-  ["Jest with skipped and todo tests", JEST, "Tests:       2 failed, 1 skipped, 3 todo, 6 total\n", 2],
+  ["Jest with skipped and todo tests", JEST,
+    jestRun([jestBlock(TO_BE, [IN_BODY]), jestBlock(TO_BE, [`Object.toBe (${JEST_FILE}:2:31)`], "two")], "2 failed, 1 skipped, 3 todo, 6 total"), 2,
+    { file: JEST_FILE, source: FAILING_BODY + FAILING_BODY.replace("one", "two") }],
 ]) {
   test(`P-5.1 ${what}: only the failed tests are counted`, () => {
-    assert.deepEqual(classify("validate", cmd, 1, text), { class: "confirmed", executed: failed });
+    assert.deepEqual(classify("validate", cmd, 1, text, oracle), { class: "confirmed", executed: failed });
   });
 }
 
@@ -99,11 +115,13 @@ test("P-5.2 pytest: 1 failed with exit 0 is unresolved", () => {
 
 for (const [what, cmd, text] of [
   ["pytest", PYTEST, "the old run had 1 failed in 0.02s\n"],
+  ["pytest's word", PYTEST, "1 failed request in 0.02s\n"],
   ["PHPUnit", PHPUNIT, "the old run had Tests: 1, Assertions: 1, Failures: 1.\n"],
-  ["Jest", JEST, "the old run had Tests: 1 failed, 1 total\n"],
+  ["Jest", JEST, lines(...jestBlock(TO_BE, [IN_BODY]), "the old run had Tests: 1 failed, 1 total")],
 ]) {
   test(`P-5.2 ${what}: a count inside a sentence is not a closing line`, () => {
     assert.equal(check(cmd, 1, text).executed_count, null);
+    assert.equal(classify("validate", cmd, 1, text, jestOracle).class, "unresolved");
   });
 }
 
@@ -122,3 +140,138 @@ for (const [runner, cmd, text, executed] of [
     assert.equal(check(cmd, 1, text).executed_count, executed);
   });
 }
+
+const THROWS = 'throw new Error("no database");';
+const PASSING_BODY = 'test("one", () => { expect(1).toBe(1); });\n';
+const frameAt = (source, needle, name = "Object.<anonymous>") => {
+  const index = source.indexOf(needle);
+  assert.notEqual(index, -1, `the fixture has no ${needle}`);
+  const before = source.slice(0, index).split("\n");
+  return `${name} (${JEST_FILE}:${before.length}:${before.at(-1).length + 1})`;
+};
+const jestCase = (source, needles, message) =>
+  classify("validate", JEST, 1, jestRun([jestBlock(message, needles.map((needle) => frameAt(source, needle)))]), { file: JEST_FILE, source });
+
+for (const [what, source, needles] of [
+  ["beforeAll throws", `beforeAll(() => { ${THROWS} });\n${PASSING_BODY}`, ["new Error"]],
+  ["beforeEach throws", `beforeEach(() => { ${THROWS} });\n${PASSING_BODY}`, ["new Error"]],
+  ["an expect in beforeAll fails", `beforeAll(() => { expect(0).toBe(1); });\n${PASSING_BODY}`, ["toBe(1)"]],
+  ["a hook of many lines calls a helper",
+    `function open() { ${THROWS} }\nbeforeAll(() => {\n  const a = 1;\n  const b = 2;\n  const c = a + b;\n  open(c);\n});\n${PASSING_BODY}`,
+    ["new Error", "open(c)"]],
+  ["afterEach throws after a body that passed", `${PASSING_BODY}afterEach(() => { ${THROWS} });\n`, ["new Error"]],
+  ["a hook stands after the test on its line", `${PASSING_BODY.trimEnd()} beforeEach(() => { ${THROWS} });\n`, ["new Error"]],
+  ["a comment and a string in the hook name a test call",
+    `beforeAll(() => {\n  // the server that test("one") needs\n  const label = "it(";\n  ${THROWS}\n});\n${PASSING_BODY}`, ["new Error"]],
+  ["the hook calls the test method of a regular expression",
+    `beforeAll(() => {\n  if (/["'(]/.test("(")) ${THROWS}\n});\n${PASSING_BODY}`, ["new Error"]],
+  ["the stack names only a helper that stands after the test", `${PASSING_BODY}async function open() { ${THROWS} }\nbeforeAll(open);\n`, ["new Error"]],
+  ["a hook that times out names its own call", `${PASSING_BODY}beforeAll(() => new Promise(() => {}));\n`, ["beforeAll"]],
+]) {
+  test(`F-001 Jest: ${what}: the test stays unresolved`, () => {
+    assert.equal(jestCase(source, needles, "no database").class, "unresolved");
+  });
+}
+
+for (const [what, source, needles] of [
+  ["a failing body", FAILING_BODY, ["toBe(2)"]],
+  ["a body that calls a helper beside a hook that works",
+    'function f(){ throw new Error("bug"); }\nbeforeAll(() => {});\ntest("one", () => { f(); });\n', ["new Error", "f(); }"]],
+  ["test.only", 'beforeEach(() => {});\ntest.only("one", () => { expect(1).toBe(2); });\n', ["toBe(2)"]],
+  ["it in a describe", 'describe("a", () => {\n  beforeEach(() => {});\n  it("one", async () => {\n    expect(1).toBe(2);\n  });\n});\n', ["toBe(2)"]],
+  ["test.each with a list", 'test.each([[1, ")"], [2, "("]])("one", (n) => {\n  expect(n).toBe(3);\n});\n', ["toBe(3)"]],
+  ["test.each with a table", 'test.each`\n  n | m\n  ${1} | ${2}\n`("one", ({ n, m }) => {\n  expect(n).toBe(m);\n});\n', ["toBe(m)"]],
+]) {
+  test(`F-001 Jest: ${what} is confirmed`, () => {
+    assert.deepEqual(jestCase(source, needles, TO_BE), { class: "confirmed", executed: 1 });
+  });
+}
+
+for (const [what, frames, oracle] of [
+  ["no source", [IN_BODY], { file: JEST_FILE }],
+  ["no file", [IN_BODY], { source: FAILING_BODY }],
+  ["no frame", [], jestOracle],
+  ["a frame in another file of that name", [`Object.toBe (other/${JEST_FILE}:1:31)`], jestOracle],
+  ["a frame past the end of the source", [`Object.toBe (${JEST_FILE}:9:31)`], jestOracle],
+]) {
+  test(`F-001 Jest: a failure with ${what} is unresolved`, () => {
+    assert.equal(classify("validate", JEST, 1, jestRun([jestBlock(TO_BE, frames)]), oracle).class, "unresolved");
+  });
+}
+
+test("F-001 Jest: what a passing body logged does not turn a failing hook into its failure", () => {
+  const source = `test("one", () => { console.log("ran"); });\nafterEach(() => { ${THROWS} });\n`;
+  const text = jestRun([jestBlock("console.log", [frameAt(source, "log(", "Object.log")], "Console"), jestBlock("no database", [frameAt(source, "new Error")])]);
+  assert.equal(classify("validate", JEST, 1, text, { file: JEST_FILE, source }).class, "unresolved");
+});
+
+for (const [what, cmd, exit, text, oracle] of [
+  ["pytest: no test ran", PYTEST, 5, lines("1 failed in 0.02s", "no tests ran in 0.01s")],
+  ["pytest: the test was skipped", PYTEST, 1, lines("1 failed in 0.02s", "1 skipped in 0.01s")],
+  ["pytest: only an error", PYTEST, 1, lines("1 failed in 0.02s", "1 error in 0.01s")],
+  ["PHPUnit: only errors", PHPUNIT, 2, lines("Tests: 1, Assertions: 1, Failures: 1.", "", "ERRORS!", "Tests: 1, Assertions: 0, Errors: 1.")],
+  ["PHPUnit: No tests executed!", PHPUNIT, 1, lines("Tests: 1, Assertions: 1, Failures: 1.", "", "No tests executed!")],
+  ["Jest: the test was skipped", JEST, 1, jestRun([jestBlock(TO_BE, [IN_BODY])]) + lines(...jestClosing("1 skipped, 1 total")), jestOracle],
+  ["Jest: no body is named in the last run", JEST, 1, jestRun([jestBlock(TO_BE, [IN_BODY])]) + jestRun([jestBlock("no database", [])]), jestOracle],
+]) {
+  test(`F-001 an earlier failing summary does not count, ${what}`, () => {
+    assert.equal(classify("validate", cmd, exit, text, oracle).class, "unresolved");
+  });
+}
+
+test("F-001 only the last run of a log is counted", () => {
+  assert.deepEqual(classify("validate", PYTEST, 1, lines("3 failed in 0.02s", "1 failed in 0.01s")), { class: "confirmed", executed: 1 });
+});
+
+for (const [runner, cmd, text] of singleFailures) {
+  test(`F-002 ${runner}: a check that a plan names gets no count from a run with only failures`, () => {
+    const row = check(cmd, 1, text);
+    assert.equal(row.executed_count, null);
+    assert.equal(row.acceptance_valid, false);
+  });
+}
+
+test("F-002 PHPUnit: a check that is red on the base is refused when another test fails now", () => {
+  const log = (name) => {
+    const file = path.join(env.root, `${name}.log`);
+    fs.writeFileSync(file, lines("There was 1 failure:", "", `1) Tests\\BugTest::${name}`, "Failed asserting that false is true.", "", "FAILURES!", "Tests: 3, Assertions: 3, Failures: 1."));
+    return file;
+  };
+  const cmd = "vendor/bin/phpunit";
+  const signatures = failureSignatures(log("testOld"));
+  const planned = { ac: null, cmd, check_kind: "regression_check", delta_of: cmd, baseline_sigs: signatures.sigs ?? signatures };
+  const row = applyDelta(planned, checkResult(planned, { exit: 1, timed_out: false, log: log("testNew") }, { revision: "x", cwd: env.root }));
+  assert.equal(checkPassed(row), false);
+});
+
+const docker = installFakeDocker(env.root);
+const containerRun = async (source, frames, deployed = source) => {
+  const run = "i-00000000-0000-0000-0000-000000000001";
+  const deployment_id = "a".repeat(32);
+  const sha256 = evidenceDigest(Buffer.from(source));
+  const dir = path.join(env.stateDir, "orbstack", run, deployment_id);
+  const model = { services: { web: { image: "node" } } };
+  write(path.join(dir, "deployment.json"), {
+    deployment_id, project: "specwf-test", status: "ready", environment_sha256: "e".repeat(64), overlay: { [JEST_FILE]: sha256 },
+  });
+  write(path.join(dir, "compose.json"), model);
+  write(path.join(dir, "source", JEST_FILE), deployed);
+  docker.setControl({ model, exec: [
+    { when: "web sha256sum", stdout: `${sha256}  ${JEST_FILE}\n` },
+    { when: "web sh -c", status: 1, stderr: jestRun([jestBlock(TO_BE, frames)]) },
+  ] });
+  const { receipt } = await deploymentStore(env.stateDir).runRepro(run, {
+    deployment_id, task: "T-1", id: "R-1", oracle: { path: JEST_FILE, sha256 }, service: "web", cmd: JEST, phase: "validate", attempt: 1,
+  });
+  return { class: receipt.repro.class, executed: receipt.repro.executed };
+};
+
+test("F-001 the container's reproduction run hands over the test's path and its text", async () => {
+  assert.deepEqual(await containerRun(FAILING_BODY, [IN_BODY]), { class: "confirmed", executed: 1 });
+  const hook = `beforeAll(() => { expect(0).toBe(1); });\n${PASSING_BODY}`;
+  assert.equal((await containerRun(hook, [frameAt(hook, "toBe(1)", "Object.toBe")])).class, "unresolved");
+});
+
+test("F-001 the container's reproduction run uses no text that is not the approved test", async () => {
+  assert.equal((await containerRun(FAILING_BODY, [IN_BODY], `${FAILING_BODY}\n`)).class, "unresolved");
+});
