@@ -1,0 +1,375 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { once } from "node:events";
+import { spawn, spawnSync } from "node:child_process";
+import { createReplayGuard } from "./helpers/replay-guard.mjs";
+import { cleanChildEnv, initGitRepo, setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
+
+const env = setupTestEnv("rt-replay-driver-");
+after(env.cleanup);
+const temporary = path.join(env.root, "tmp");
+fs.mkdirSync(temporary);
+const callersTemporary = process.env.TMPDIR;
+process.env.TMPDIR = temporary;
+after(() => {
+  if (callersTemporary === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = callersTemporary;
+});
+
+const MODULE = path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/replay-driver.mjs");
+const { runDriver } = await import(MODULE);
+
+const COVERED = ["src/spend.mjs", "src/refill.mjs", "test/spend.test.mjs", "link.mjs", "gone.mjs"];
+const guard = createReplayGuard(path.join(env.root, "repo"));
+const { repo } = guard;
+fs.mkdirSync(path.join(repo.dir, "test"));
+fs.writeFileSync(path.join(repo.dir, "test/spend.test.mjs"), "const amount = 1;\n");
+fs.writeFileSync(path.join(repo.dir, ".gitignore"), ".spec-ralph/\n");
+fs.symlinkSync("src/spend.mjs", path.join(repo.dir, "link.mjs"));
+repo.git("add", ".");
+repo.git("commit", "-qm", "Add a test and a link");
+fs.mkdirSync(path.join(repo.dir, ".spec-ralph/build"), { recursive: true });
+fs.writeFileSync(path.join(repo.dir, ".spec-ralph/build/state.json"), '{"open":true}\n');
+const EDIT = { text: fs.readFileSync(path.join(guard.conformanceDir, "edit.json"), "utf8"), covered: COVERED };
+
+const INIT = '{"run":1,"action":"Init","inputs":{},"state":{"left":4}}';
+const END = '{"run":1,"end":true}';
+const ONE_RUN = `console.log(${JSON.stringify(`${INIT}\n${END}`)});\n`;
+
+let drivers = 0;
+function driverFolder(source) {
+  const folder = path.join(env.root, `driver-${++drivers}`);
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "driver.mjs"), source);
+  return { folder, names: ["driver.mjs"] };
+}
+
+const requestFor = (source, { timeout_sec = 60, ...rest } = {}) => ({
+  repo: repo.dir, commit: repo.head(), driverFiles: driverFolder(source), config: { driver: ["node", "driver.mjs"], timeout_sec }, runs: 1, ...rest,
+});
+const drive = (source, options) => runDriver(requestFor(source, options));
+
+async function reasonOf(source, options) {
+  const result = await drive(source, options);
+  assert.deepEqual(Object.keys(result), ["reason"]);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+  return result.reason;
+}
+
+function filesUnder(dir) {
+  return Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory()).map((entry) => {
+    const file = path.join(entry.parentPath, entry.name);
+    return [path.relative(dir, file), entry.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file, "base64")];
+  }));
+}
+
+function repoState() {
+  const git = (...args) => {
+    const r = spawnSync("git", ["--no-optional-locks", "-C", repo.dir, ...args], { encoding: "utf8", env: cleanChildEnv() });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  return { files: filesUnder(repo.dir), status: git("status", "--porcelain", "--ignored"), refs: git("for-each-ref"), worktrees: git("worktree", "list", "--porcelain") };
+}
+
+function isRunning(pid) {
+  const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+}
+
+async function noteIn(file) {
+  for (const until = Date.now() + 20_000; Date.now() < until;) {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    if (text.endsWith("\n")) return text.trim();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${file} was not written`);
+}
+
+test("P-4.1 the driver sees its own copy, folders and environment, with and without the edit", async () => {
+  const callers = path.join(env.root, "callers-config");
+  fs.mkdirSync(callers);
+  fs.writeFileSync(path.join(callers, "settings.json"), "the caller's\n");
+  const source = `import fs from "node:fs";
+import path from "node:path";
+const seen = { ...process.env };
+delete seen.__CF_USER_TEXT_ENCODING;
+const listed = fs.readdirSync(seen.XDG_CONFIG_HOME);
+fs.writeFileSync(path.join(seen.XDG_CONFIG_HOME, "settings.json"), "the driver's");
+const state = { seen, listed, cwd: process.cwd(), driver: import.meta.dirname, args: process.argv.slice(2), code: fs.readFileSync("src/spend.mjs", "utf8") };
+fs.writeFileSync("src/spend.mjs", "overwritten");
+console.log(JSON.stringify({ run: 1, action: "Init", inputs: {}, state }));
+console.log(JSON.stringify({ run: 1, end: true }));
+`;
+  const original = fs.readFileSync(path.join(repo.dir, "src/spend.mjs"), "utf8");
+  const edited = original.replace("if (amount > account.left) return false;", "if (amount < 1) return false;");
+  const before = repoState();
+  const callersConfig = process.env.XDG_CONFIG_HOME;
+  try {
+    for (const edit of [undefined, EDIT]) {
+      const request = requestFor(source, { edit });
+      process.env.REPLAY_CANARY = "seen";
+      process.env.XDG_CONFIG_HOME = callers;
+      process.env.GIT_DIR = path.join(env.root, "elsewhere");
+      const { runs, reason } = await runDriver(request);
+      delete process.env.GIT_DIR;
+      assert.equal(reason, undefined);
+      const { seen, listed, cwd, driver, args, code } = runs[0][0].state;
+      const work = path.dirname(cwd);
+      assert.equal(path.dirname(work), temporary);
+      assert.deepEqual(Object.keys(seen).sort(), ["HOME", "LANG", "PATH", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]);
+      const { LANG, PATH, ...folders } = seen;
+      assert.equal(new Set(Object.values(folders)).size, 6);
+      for (const folder of [...Object.values(folders), driver]) assert.equal(path.dirname(folder), work);
+      assert.deepEqual(listed, []);
+      assert.deepEqual(args, ["--runs", "1"]);
+      assert.equal(code, edit ? edited : original);
+      assert.deepEqual(fs.readdirSync(callers), ["settings.json"]);
+      assert.equal(fs.readFileSync(path.join(callers, "settings.json"), "utf8"), "the caller's\n");
+    }
+  } finally {
+    delete process.env.REPLAY_CANARY;
+    delete process.env.GIT_DIR;
+    if (callersConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = callersConfig;
+  }
+  assert.deepEqual(repoState(), before);
+});
+
+const WRITER = 'const fs = require("node:fs"); setInterval(() => fs.appendFileSync("written", "x"), 5);';
+const withChild = (note, options, ending) => `import fs from "node:fs";
+import { spawn } from "node:child_process";
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(WRITER)}], ${options});
+child.unref();
+fs.writeFileSync(${JSON.stringify(note)}, child.pid + " " + process.pid + "\\n");
+while (!fs.existsSync("written")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+${ending}`;
+
+test("P-4.2 however the driver ends, the repo is as before, its folder is gone and its child process has ended", async () => {
+  const before = repoState();
+  const endings = {
+    well: { ending: ONE_RUN },
+    crashed: { ending: 'throw new Error("no such account");', why: "the driver ended with exit 1: Error: no such account" },
+    limit: { ending: "setInterval(() => {}, 1000);", timeout_sec: 4, why: "the driver did not end within 4 s" },
+    edit: { ending: ONE_RUN, edit: EDIT },
+  };
+  for (const [name, { ending, why, ...options }] of Object.entries(endings)) {
+    const note = path.join(env.root, `pid-${name}`);
+    const { runs, reason } = await drive(withChild(note, '{ stdio: "inherit" }', ending), options);
+    assert.equal(reason, why, name);
+    assert.equal(runs?.length, why ? undefined : 1, name);
+    for (const pid of fs.readFileSync(note, "utf8").trim().split(" ")) assert.equal(isRunning(pid), false, `${name}: ${pid} is running`);
+    assert.deepEqual(fs.readdirSync(temporary), [], name);
+    assert.deepEqual(repoState(), before, name);
+  }
+});
+
+const CALLER = "const { runDriver } = await import(process.argv[1]); await runDriver(JSON.parse(process.argv[2]));";
+const startCaller = (request) => spawn(process.execPath, ["--input-type=module", "-e", CALLER, MODULE, JSON.stringify(request)], { stdio: "ignore", env: cleanChildEnv() });
+
+test("P-4.2 the repo is as before when the process that called runDriver is killed, and a signal it can catch leaves nothing", async () => {
+  const before = repoState();
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    const note = path.join(env.root, `pid-${signal}`);
+    const caller = startCaller(requestFor(withChild(note, '{ stdio: "ignore", detached: true }', "setInterval(() => {}, 1000);"), { edit: EDIT }));
+    const pids = (await noteIn(note)).split(" ").map(Number);
+    const ended = once(caller, "exit");
+    caller.kill(signal);
+    assert.deepEqual(await ended, [null, signal]);
+    assert.deepEqual(repoState(), before);
+    if (signal === "SIGTERM") {
+      assert.deepEqual(pids.filter(isRunning), []);
+      assert.deepEqual(fs.readdirSync(temporary), []);
+    }
+    for (const pid of pids.filter(isRunning)) process.kill(pid, "SIGKILL");
+  }
+  for (const name of fs.readdirSync(temporary)) fs.rmSync(path.join(temporary, name), { recursive: true, force: true, maxRetries: 5 });
+});
+
+test("descendants that left the process group and lost their parent are killed, and other processes are not", async () => {
+  const bystander = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  const orphanNote = path.join(env.root, "pid-orphan");
+  const shellNote = path.join(env.root, "pid-shell");
+  const parentOfOrphan = `const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", cwd: "/" });
+require("node:fs").writeFileSync(${JSON.stringify(orphanNote)}, child.pid + "\\n");
+child.unref();`;
+  const source = `import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+spawnSync(process.execPath, ["-e", ${JSON.stringify(parentOfOrphan)}]);
+const shell = spawn("/bin/sh", ["-c", "while :; do sleep 1; done"], { detached: true, stdio: "ignore", env: {} });
+fs.writeFileSync(${JSON.stringify(shellNote)}, shell.pid + "\\n");
+fs.writeSync(1, ${JSON.stringify(`${INIT}\n${END}\n`)});
+process.exit(0);
+`;
+  try {
+    const { runs, reason } = await drive(source);
+    assert.equal(reason, undefined);
+    assert.equal(runs.length, 1);
+    for (const note of [orphanNote, shellNote]) assert.equal(isRunning(fs.readFileSync(note, "utf8").trim()), false, note);
+    assert.equal(isRunning(bystander.pid), true);
+  } finally {
+    bystander.kill("SIGKILL");
+  }
+});
+
+test("the driver runs the code of the commit and not of the working copy, and its lines come back run by run", async () => {
+  const file = path.join(repo.dir, "src/refill.mjs");
+  const committed = fs.readFileSync(file, "utf8");
+  const request = {
+    repo: repo.dir, commit: repo.head(), driverFiles: { folder: guard.conformanceDir, names: ["driver.mjs"] },
+    config: { driver: ["node", "./driver.mjs"], timeout_sec: 60 }, runs: 3,
+  };
+  fs.writeFileSync(file, committed.replace("LIMIT = 4", "LIMIT = 9"));
+  try {
+    const { runs, reason } = await runDriver(request);
+    assert.equal(reason, undefined);
+    assert.deepEqual(runs.map((run) => run.length), [6, 6, 6]);
+    assert.deepEqual(runs[0][0], { run: 1, action: "Init", inputs: {}, state: { left: 4, refills: 0, Level: "ok" } });
+    assert.deepEqual(runs[2][1], { run: 3, action: "Refill", inputs: {}, state: { left: 4, refills: 0, Level: "ok" }, refused: true });
+  } finally {
+    fs.writeFileSync(file, committed);
+  }
+});
+
+test("an edit that is not exact, or not of covered code, is refused", async () => {
+  const one = { file: "src/spend.mjs", before: "return true;", after: "return false;" };
+  const refusals = [
+    [{ edits: [{ ...one, before: "account.left" }] }, /edit 1: before is found more than once in src\/spend\.mjs/],
+    [{ edits: [{ ...one, before: "account.right" }] }, /edit 1: before is not found in src\/spend\.mjs/],
+    [{ edits: [{ ...one, before: "" }] }, /before is not found/],
+    [{ edits: [{ ...one, after: one.before }] }, /changes nothing/],
+    [{ edits: [one, { ...one, before: "  return false;\n}", after: "  return true;\n}" }] }, /change nothing in src\/spend\.mjs/],
+    [{ edits: [{ ...one, file: ".gitignore" }] }, /"\.gitignore" is not a file that Coverage\.json covers/],
+    [{ edits: [{ ...one, file: "test/spend.test.mjs", before: "amount", after: "sum" }] }, /is a test file/],
+    [{ edits: [{ ...one, file: "../src/spend.mjs" }] }, /leaves the repo/],
+    [{ edits: [{ ...one, file: path.join(repo.dir, "src/spend.mjs") }] }, /absolute path/],
+    [{ edits: [{ ...one, file: "link.mjs" }] }, /not a regular file/],
+    [{ edits: [{ ...one, file: "gone.mjs" }] }, /not a regular file/],
+    [{ edits: [{ ...one, why: "it removes the guard" }] }, /unknown key "why"/],
+    [{ edits: [one], schema_version: 1 }, /unknown key "schema_version"/],
+    [{ edits: [{ ...one, after: 1 }] }, /needs the texts/],
+    [{ edits: [] }, /no edit/],
+    ['{"edits": [{"file": "src/spend.mjs", "before": "x", "before": "return true;", "after": "y"}]}', /"before" is there twice/],
+    ["{", /cannot be read/],
+  ];
+  for (const [edit, why] of refusals) {
+    const text = typeof edit === "string" ? edit : JSON.stringify(edit);
+    const reason = await reasonOf(ONE_RUN, { edit: { text, covered: COVERED } });
+    assert.match(reason, /^the edit is refused: /);
+    assert.match(reason, why);
+  }
+});
+
+test("output that is not exactly the runs asked for gives a reason and no runs", async () => {
+  const step = '{"run":1,"action":"Spend","inputs":{"amount":1},"state":{"left":3}}';
+  const second = `${INIT}\n${END}`.replaceAll('"run":1', '"run":2');
+  const between = (line) => `${INIT}\n${line}\n${END}`;
+  const outputs = [
+    ["", /made 0 runs and not the 1/],
+    [`${INIT}\n${END}\n${second}`, /made 2 runs and not the 1/],
+    [`${step}\n${END}`, /line 1 .*does not start with Init/],
+    [`${INIT}\n${step}`, /run 1 of the driver has no end/],
+    [`${INIT}\n${second}`, /line 2 .*run 1 has not ended/],
+    [second, /line 1 .*run 1 comes next/],
+    [between(INIT), /line 2 .*second Init/],
+    [`${INIT}\n${END}\nready`, /line 3 /],
+    [between(""), /line 2 /],
+    [between("[]"), /line 2 .*not an object/],
+    [between(step.replace('"state"', '"note":"x","state"')), /unknown key "note"/],
+    [between(step.replace('"left":3', '"left":3,"left":2')), /"left" is there twice/],
+    [between(step.replace("3}", "9007199254740993}")), /not a whole number that can be read exactly/],
+    [between(step.replace('"run":1', '"run":"1"')), /number of its run/],
+    [between(step.replace('"Spend"', "7")), /no action/],
+    [between(step.replace('{"amount":1}', "[1]")), /inputs are not an object/],
+    [between(step.replace('{"left":3}', "null")), /state is not an object/],
+    [between(step.replace("}}", '},"refused":"yes"}')), /refused is not true or false/],
+    [`${INIT}\n${END.replace("true", "1")}`, /"end": true/],
+  ];
+  for (const [output, why] of outputs) assert.match(await reasonOf(`process.stdout.write(${JSON.stringify(output)});`), why);
+  assert.match(await reasonOf(`${ONE_RUN}process.stdout.write(Buffer.from([0xff]));`), /not UTF-8/);
+  assert.match(await reasonOf(`${ONE_RUN}process.exitCode = 3;`), /ended with exit 3/);
+  assert.match(await reasonOf(`${ONE_RUN}process.kill(process.pid, "SIGKILL");`), /killed by SIGKILL/);
+});
+
+test("a request that cannot be run gives a reason", async () => {
+  const requests = [
+    [{ commit: "HEAD" }, /not 40 hex digits/],
+    [{ commit: "0".repeat(40) }, /cat-file failed/],
+    [{ commit: repo.git("rev-parse", "HEAD^{tree}") }, /is not a commit/],
+    [{ repo: temporary }, /rev-parse failed/],
+    [{ runs: 0 }, /number of runs/],
+    [{ timeout_sec: 1e9 }, /timeout_sec/],
+    [{ config: { driver: "node driver.mjs", timeout_sec: 5 } }, /list of words/],
+    [{ config: { driver: ["no-such-program"], timeout_sec: 5 } }, /did not start/],
+  ];
+  for (const [options, why] of requests) assert.match(await reasonOf(ONE_RUN, options), why);
+  const before = repoState();
+  process.env.TMPDIR = repo.dir;
+  try {
+    assert.match((await drive(ONE_RUN)).reason, /lies in the repo/);
+  } finally {
+    process.env.TMPDIR = temporary;
+  }
+  assert.deepEqual(repoState(), before);
+});
+
+test("a link in the driver's folder and a file outside it are not copied", async () => {
+  const secret = path.join(env.root, "secret.txt");
+  fs.writeFileSync(secret, "not for the driver");
+  const { folder } = driverFolder(ONE_RUN);
+  fs.symlinkSync(secret, path.join(folder, "data.txt"));
+  fs.symlinkSync(env.root, path.join(folder, "up"));
+  for (const [name, why] of [["data.txt", /symbolic link/], ["up/secret.txt", /symbolic link/], ["../secret.txt", /not the name/], ["none.txt", /not a file/]]) {
+    assert.match(await reasonOf(ONE_RUN, { driverFiles: { folder, names: ["driver.mjs", name] } }), why);
+  }
+});
+
+test("a link of the commit that does not end in the copy is refused, also when nothing is there yet", async () => {
+  for (const [n, target] of [env.root, "../../outside", "missing/file"].entries()) {
+    const other = initGitRepo(path.join(env.root, `links-${n}`), { "a.txt": "a\n" });
+    fs.symlinkSync(target, path.join(other.dir, "out"));
+    other.git("add", ".");
+    other.git("commit", "-qm", "Add a link");
+    assert.match(await reasonOf(ONE_RUN, { repo: other.dir, commit: other.head() }), /symbolic link that does not end in the copy: out/);
+  }
+});
+
+test("hooks, filters and settings of the repo, a submodule and a name with a newline leave the repo as it is", async () => {
+  const other = initGitRepo(path.join(env.root, "settings"), { "a.txt": "text\n", "new\nline.txt": "odd\n", ".gitattributes": "a.txt filter=mark\n" });
+  other.git("update-index", "--add", "--cacheinfo", `160000,${other.head()},sub`);
+  other.git("commit", "-qm", "Add a submodule");
+  const commit = other.head();
+  const mark = path.join(other.dir, "mark.sh");
+  fs.writeFileSync(mark, `#!/bin/sh\necho ran >> "${path.join(other.dir, "ran")}"\necho filtered\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(other.dir, ".git/hooks"), { recursive: true });
+  const settings = { "filter.mark.smudge": `"${mark}"`, "filter.mark.required": "true", "core.splitIndex": "true", "core.autocrlf": "true" };
+  for (const [name, value] of Object.entries(settings)) other.git("config", name, value);
+  fs.copyFileSync(mark, path.join(other.dir, ".git/hooks/post-index-change"));
+  const before = filesUnder(other.dir);
+  const source = `import fs from "node:fs";
+const state = { names: fs.readdirSync(".").sort(), text: fs.readFileSync("a.txt", "utf8"), odd: fs.readFileSync("new\\nline.txt", "utf8"), sub: fs.readdirSync("sub") };
+console.log(JSON.stringify({ run: 1, action: "Init", inputs: {}, state }));
+console.log(JSON.stringify({ run: 1, end: true }));
+`;
+  const { runs, reason } = await drive(source, { repo: other.dir, commit });
+  assert.equal(reason, undefined);
+  assert.deepEqual(runs[0][0].state, { names: [".gitattributes", "a.txt", "new\nline.txt", "sub"], text: "text\n", odd: "odd\n", sub: [] });
+  assert.deepEqual(filesUnder(other.dir), before);
+});
+
+test("folders that the driver closed are removed, and a link in them is not followed", async () => {
+  const before = repoState();
+  const { runs, reason } = await drive(`import fs from "node:fs";
+fs.mkdirSync("closed/inner", { recursive: true });
+fs.writeFileSync("closed/inner/file", "x");
+fs.symlinkSync(${JSON.stringify(repo.dir)}, "closed/repo");
+fs.chmodSync("closed/inner", 0);
+fs.chmodSync("closed", 0o500);
+${ONE_RUN}`);
+  assert.equal(reason, undefined);
+  assert.equal(runs.length, 1);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+  assert.deepEqual(repoState(), before);
+});
