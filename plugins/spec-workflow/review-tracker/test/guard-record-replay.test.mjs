@@ -16,6 +16,7 @@ const SCRIPTS = path.join(PLUGIN_ROOT, "skills/spec-guard/scripts");
 const RECORDER = path.join(SCRIPTS, "guard-record.mjs");
 const REPLAY = path.join(SCRIPTS, "guard-replay.mjs");
 const { renderSection, withdrawPass } = await import(pathToFileURL(RECORDER));
+const { addResult } = await import(pathToFileURL(path.join(SCRIPTS, "replay-results.mjs")));
 
 const PINNED_JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
 const LINE = "  - model and code: ";
@@ -547,6 +548,34 @@ describe("replays that end without a stored result, and what an entry shows of i
       fs.rmSync(hold, { recursive: true });
     }
     await assertBlockedUntilRepaired(guard, repairCode);
+  });
+
+  test("an agreement stored while the driver runs does not end the claim of a disagreement that then cannot be stored", async () => {
+    const hold = path.join(env.root, "hold-before-full-disk");
+    const started = path.join(hold, "started");
+    const go = path.join(hold, "go");
+    const holding = `import fs from "node:fs";
+  if (fs.existsSync(${JSON.stringify(hold)})) {
+    fs.writeFileSync(${JSON.stringify(started)}, "");
+    while (!fs.existsSync(${JSON.stringify(go)})) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  `;
+    const { guard } = await guardWithOutdatedAgreement(holding);
+    const [agreementName] = fs.readdirSync(guard.files.results);
+    const agreement = JSON.parse(read(path.join(guard.files.results, agreementName)));
+    fs.mkdirSync(hold);
+    const replay = guard.startReplay(preload(fullDisk));
+    try {
+      await replay.reaches(started);
+      addResult(guard.conformanceDir, { ...agreement, commit: guard.repo.head() });
+    } finally {
+      fs.writeFileSync(go, "");
+    }
+    const unsaved = await replay.ended;
+    assert.equal(unsaved.exit, 1, unsaved.stderr);
+    assert.match(unsaved.stderr, /the result could not be written: ENOSPC/);
+    assert.equal(guard.claims().length, 1);
+    assertBlockedUnchecked(await guard.record(), new RegExp(`^model not compared with the code: .*${guard.repo.head().slice(0, 12)}`));
   });
 
   test("an attempt that does not pass records what the replays say at its end, and keeps its outcome and its reason", async () => {

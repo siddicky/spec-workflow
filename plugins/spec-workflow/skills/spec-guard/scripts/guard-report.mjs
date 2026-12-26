@@ -6,7 +6,8 @@
 //   `complete`. Each entry under <slug>.guards.evidence/ is listed from its latest attempt:
 //     - <KI>: checked: <rule names>; bounds <constants>; at <sha12>
 //     - <KI>: not checked: failed | blocked (<reason>) | stale (<reason>) | passed on another commit (<sha12>) |
-//       recorded before this release; record it again | the attempt cannot be read | the model disagrees with the code
+//       recorded before this release; record it again | the attempt cannot be read | the model disagrees with the code |
+//       a replay has not finished or could not save its result
 //   Every entry's line ends with what its replays (guard-replay.mjs) say of its model and the code of the build:
 //     ; the model agrees with the code (<n> runs)             the model as it is now, which is the one the attempt passed with,
 //                                                             and the code of the build's final head, by a replay on that head
@@ -34,6 +35,7 @@ const RUN_LINE_PREFIX = "- run: ";
 const CANNOT_READ = "the attempt cannot be read";
 const DISAGREES = "the model disagrees with the code";
 const NOT_COMPARED = "the model was not compared with the code at this commit";
+const UNFINISHED_REPLAY = "a replay has not finished or could not save its result";
 const PINNED_CHECKER_MODES = ["local", "container"];
 const TLA_STRING_RE = /("(?:[^"\\]|\\.)*(?:"|\\?$))/s;
 const LINE_BREAK_RE = /[\r\n\v\f\u0085\u2028\u2029]/;
@@ -198,8 +200,9 @@ function withModelAndCode(entry, { specsDir, slug, attempt, repos }) {
   const modelDir = path.join(specsDir, `${slug}.guards`, entry.id);
   const repo = coveredRepo(modelDir, repos);
   const model = currentModelDigest(modelDir);
-  const { state, id: replay, commit, runs } = askReplays({ specsDir, slug, id: entry.id, model, repo, modelDir });
+  const { state, id: replay, commit, runs, openClaim } = askReplays({ specsDir, slug, id: entry.id, model, repo, modelDir });
   if (state === "disagrees") return { id: entry.id, checked: false, why: DISAGREES, modelAndCode: `${DISAGREES} (replay ${replay ?? "unknown"})` };
+  if (entry.checked && openClaim !== undefined) return { id: entry.id, checked: false, why: UNFINISHED_REPLAY, modelAndCode: NOT_COMPARED };
   const isOfBuild = repo !== undefined && isBuildCommit(repo, commit ?? repo.finalHead);
   const agrees = state === "agrees" && attempt?.outcome === "pass" && attempt.model_digest === model && isOfBuild;
   return { ...entry, modelAndCode: agrees ? `the model agrees with the code (${runs} runs)` : NOT_COMPARED };
