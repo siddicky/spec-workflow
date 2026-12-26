@@ -68,37 +68,44 @@ function modelErrorIn(output, error) {
   return (UNEXPECTED_EXCEPTION.exec(output) ?? FIRST_ERROR.exec(output))[1].trim();
 }
 
-/**
- * How a run of the checker ended, by the table of `classify` in `tlc-check.sh`: what it printed and its exit code have to agree.
- * A sign that the checker itself failed, anywhere in the output, outweighs every ending that it printed.
- * `kind` is `violated` (with `rule`), `deadlock`, `clean` (with `distinct`, the number of states), `model error` (the checker
- * cannot read or evaluate the model) or `failed`. The kinds without a `rule` or a number have a `reason`.
- */
-export function endingOf(output, status) {
-  const failed = (reason) => ({ kind: "failed", reason });
-  const disagree = (printed) => failed(`the checker printed ${printed} and ended with exit ${status}`);
-
+/** What the checker reports in `output`: its first `error`, what that error says, and a `sign` that the checker itself failed. */
+function reportIn(output) {
   const lines = output.split("\n").map((line) => line.trim());
   const first = lines.findIndex((line) => line.startsWith(ERROR));
   const error = lines[first] ?? "";
   const rule = VIOLATED.exec(error)?.[1];
   const deadlock = DEADLOCK.test(error);
-  const modelError = !rule && !deadlock && MODEL_ERROR_EXITS.has(status) ? modelErrorIn(output, error) : null;
+  const modelError = rule || deadlock ? null : modelErrorIn(output, error);
 
   let unexplained = lines;
   if (rule || deadlock || modelError) {
     const explained = modelError ? [PATH_FOLLOWS, POSITIONS_FOLLOW, EXCEPTION_OF_THE_MODEL] : [PATH_FOLLOWS];
     unexplained = lines.with(first, error.slice(ERROR.length)).filter((line) => !explained.some((pattern) => pattern.test(line)));
   }
-  const sign = signOfFailure(unexplained.join("\n"));
-  if (sign !== undefined) return disagree(`"${sign}"`);
+  return { error, rule, deadlock, modelError, sign: signOfFailure(unexplained.join("\n")) };
+}
+
+/**
+ * How a run of the checker ended, by the table of `classify` in `tlc-check.sh`: what it printed and its exit code have to agree.
+ * A sign that the checker itself failed, anywhere in the output, outweighs every ending that it printed, and also `stopped`,
+ * the ending of a run that did not come to its own end.
+ * `kind` is `violated` (with `rule`), `deadlock`, `clean` (with `distinct`, the number of states), `model error` (the checker
+ * cannot read or evaluate the model) or `failed`. The kinds without a `rule` or a number have a `reason`.
+ */
+export function endingOf(output, status, stopped = null) {
+  const failed = (reason) => ({ kind: "failed", reason });
+  const disagree = (printed) => failed(`the checker printed ${printed} and ended with exit ${status}`);
+
+  const { error, rule, deadlock, modelError, sign } = reportIn(output);
+  if (sign !== undefined) return stopped ? failed(`the checker printed "${sign}"; ${stopped.reason}`) : disagree(`"${sign}"`);
+  if (stopped) return stopped;
   if (!FINISHED.test(output)) return failed(`the checker did not finish (exit ${status})`);
 
   const completed = NO_ERROR.test(output);
   if (completed && error) return disagree("an error and that it found none");
   if (rule) return status === EXIT.violated ? { kind: "violated", rule } : disagree("a violated rule");
   if (deadlock) return status === EXIT.deadlock ? { kind: "deadlock", reason: "a deadlock was reached" } : disagree("a deadlock");
-  if (modelError) return { kind: "model error", reason: modelError };
+  if (modelError) return MODEL_ERROR_EXITS.has(status) ? { kind: "model error", reason: modelError } : disagree("an error of the model");
 
   if (!completed) return disagree("no ending that is known");
   if (status !== EXIT.clean) return disagree("no error");
@@ -144,9 +151,20 @@ function refuseIrregularEntries(modelDir, folder = "") {
   }
 }
 
+function refuseFileOutside(modelDir, file) {
+  const [first] = path.relative(modelDir, path.resolve(modelDir, file)).split(path.sep);
+  if (first === "" || first === "..") throw new Error(`the changed file ${file} does not lie in ${modelDir}`);
+}
+
 function writeNewFile(file, content) {
   fs.rmSync(file, { recursive: true, force: true });
   fs.writeFileSync(file, content, { flag: "wx" });
+}
+
+function stopOf({ error, signal }, limitSec) {
+  if (error?.code === "ETIMEDOUT") return { kind: "time limit", reason: `the checker did not end within ${limitSec} s` };
+  if (error) return { kind: "failed", reason: `the checker did not run: ${error.message}` };
+  return signal ? { kind: "failed", reason: `the checker was killed (${signal})` } : null;
 }
 
 function runChecker({ checker, dir, scratch, module, config, files, limitSec }) {
@@ -160,10 +178,7 @@ function runChecker({ checker, dir, scratch, module, config, files, limitSec }) 
     const run = spawnSync("java", ["-XX:+UseParallelGC", `-Djava.io.tmpdir=${tmp}`, "-cp", checker.jar, "tlc2.TLC", "-workers", "1",
       "-metadir", path.join(place, "states"), "-config", config, module],
     { cwd: work, encoding: "utf8", maxBuffer: MAX_CHECKER_OUTPUT_BYTES, stdio: ["ignore", "pipe", "pipe"], timeout: limitSec * 1000, killSignal: "SIGKILL" });
-    if (run.error?.code === "ETIMEDOUT") return { kind: "time limit", reason: `the checker did not end within ${limitSec} s` };
-    if (run.error) return { kind: "failed", reason: `the checker did not run: ${run.error.message}` };
-    if (run.signal) return { kind: "failed", reason: `the checker was killed (${run.signal})` };
-    return endingOf(`${run.stdout}\n${run.stderr}`, run.status);
+    return endingOf(`${run.stdout ?? ""}\n${run.stderr ?? ""}`, run.status, stopOf(run, limitSec));
   } finally {
     fs.rmSync(place, { recursive: true, force: true, maxRetries: 3 });
   }
@@ -240,6 +255,7 @@ function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
 function withChecks({ modelDir: given, change, ...options }, use) {
   const modelDir = fs.realpathSync(given);
   refuseIrregularEntries(modelDir);
+  if (change) refuseFileOutside(modelDir, change.file);
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-mutate-")));
   try {
     const dir = path.join(scratch, "model");
@@ -256,7 +272,7 @@ function withChecks({ modelDir: given, change, ...options }, use) {
  * `witness` and the name of each broken configuration. `onRun` gets `{run, seconds, ending, detail}` after each check.
  *
  * Only reads `modelDir`, and throws before anything is run or written when it holds an entry that is neither a regular file nor
- * a folder. Returns `{outcome, by, detail}`:
+ * a folder, or when the file of the change does not lie in it. Returns `{outcome, by, detail}`:
  * - `caught` by `rule`, `logs`, `witness` or the name of a broken configuration;
  * - `not judged` by `rule`, when the checker cannot read or evaluate the model, with its first error;
  * - `timed out` by `rule`;
@@ -274,8 +290,8 @@ export function judgeChange({ change, ...options }) {
     if (ofRules.ending === "model error") return outcome("not judged", rules, ofRules);
     const ofLogs = logs.run();
     if (ofLogs.ending === "caught") return outcome("caught", logs, ofLogs);
-    if (ofRules.ending === "time limit") return outcome("timed out", rules, ofRules);
-    if (!["expected", "deadlock"].includes(ofRules.ending)) return open(rules, ofRules);
+    if (ofRules.ending === "time limit" && ofLogs.ending !== "failed") return outcome("timed out", rules, ofRules);
+    if (!["expected", "deadlock", "time limit"].includes(ofRules.ending)) return open(rules, ofRules);
 
     const unanswered = ofLogs.ending === "failed" ? [open(logs, ofLogs)] : [];
     for (const check of [witness, ...broken]) {

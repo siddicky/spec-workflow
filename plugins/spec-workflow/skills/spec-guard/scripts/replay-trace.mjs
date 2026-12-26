@@ -51,20 +51,42 @@ const STATES_LEFT = /^[\d,]+ states generated, [\d,]+ distinct states found, ([\
 /** What the model prints comes in quotes, on one line; it is not a report of the checker. */
 const PRINTED_STRING = /"(?:\\.|[^"\\\n])*"/g;
 const TOOL_FAILURE = new RegExp([
-  String.raw`\bError:`,
+  String.raw`(?<!\bproduced the following )\bError:`,
   String.raw`\w\.[\w$]*(?:Exception|Error|Throwable)\b`,
   String.raw`\w(?:Exception|Error):`,
   String.raw`\bException in thread\b`,
   String.raw`^Caused by:`,
   String.raw`^at [\w.$/@]+\(`,
   String.raw`\bJava StackOverflowError\b`,
-  String.raw`\b[Oo]ut [Oo]f [Mm]emory\b`,
+  String.raw`\bout of memory\b`,
   String.raw`\bA fatal error has been detected\b`,
   String.raw`\bCannot find source file\b`,
   String.raw`\bDisk I/O error\b`,
   String.raw`\bwhen (?:reading|writing) the disk\b`,
   String.raw`\bTLC bug\b`,
-].join("|"));
+  String.raw`\bTLC encountered the following error\b`,
+  String.raw`\bTLC could not make a directory\b`,
+  String.raw`\bTLC writes its files to a directory\b`,
+  String.raw`\bTLC could not read in the trace\b`,
+  String.raw`\bTLC failed in checking traces\b`,
+  String.raw`\bWrong invocation of TLC error printer\b`,
+  String.raw`\berror while (?:parsing|formating)\b`,
+  String.raw`\bAssertion error in\b`,
+  String.raw`\bRegistry initialization error\b`,
+  String.raw`\bFound a Java class for module .* but unable to read\b`,
+  String.raw`\bFailed to recover the (?:initial|next) state from its fingerprint\b`,
+  String.raw`\bThe fingerprint is not in set\b`,
+  String.raw`\bis already on disk\b`,
+  String.raw`\bFailed to construct a path\b`,
+  String.raw`\ban obsolete disk file\b`,
+  String.raw`\bUnable not rename file\b`,
+  String.raw`^(?:\w+: )?Unable to open `,
+  String.raw`\bThe provided input stream was null\b`,
+  String.raw`\bFile must be not null\b`,
+  String.raw`\bIndex error\.`,
+  String.raw`\bProgress report thread died\b`,
+  String.raw`\bThread has been interrupted\b`,
+].join("|"), "i");
 
 const wordsOf = (code) => new Set(code.match(WORD) ?? []);
 const namesOf = (code) => new Set(code.match(NAME) ?? []);
@@ -633,12 +655,13 @@ function runChecker({ checker, dir, module, config, limitMs }) {
       "-workers", "1", "-deadlock", "-config", `${TRACE_MODULE}.cfg`, TRACE_MODULE],
     { cwd: work, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: limitMs, killSignal: "SIGKILL" });
     const log = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+    const sign = signOfFailure(`${run.stdout ?? ""}\n${run.stderr ?? ""}`);
+    if (sign !== undefined) return { reason: sign };
     if (run.error?.code === "ETIMEDOUT") return { reason: `the checker did not end within ${limitMs / 1000} s` };
     if (run.error) return { reason: `the checker did not run: ${run.error.message}` };
-    const sign = signOfFailure(`${run.stdout}\n${run.stderr}`);
-    const complete = sign === undefined && run.status === 0 && /No error has been found/.test(log) && [...log.matchAll(STATES_LEFT)].at(-1)?.[1] === "0";
+    const complete = run.status === 0 && /No error has been found/.test(log) && [...log.matchAll(STATES_LEFT)].at(-1)?.[1] === "0";
     if (complete) return { log };
-    return { reason: sign ?? `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
+    return { reason: `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

@@ -11,7 +11,7 @@ const env = setupTestEnv("rt-mutation-judge-");
 after(env.cleanup);
 
 const { endingOf, judgeChange, judgeOriginal } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/mutation-judge.mjs"));
-const { judge } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/replay-trace.mjs"));
+const { judge, signOfFailure } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/replay-trace.mjs"));
 
 const guard = createMutationGuard(path.join(env.root, "repo"));
 const { modelDir, view } = guard;
@@ -52,6 +52,12 @@ function modelWith(files) {
   fs.cpSync(modelDir, dir, { recursive: true });
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
   return dir;
+}
+
+/** A copy of the model with `change` made in it. */
+function changedModel({ file, start: from, end, replacement }) {
+  const text = fs.readFileSync(path.join(modelDir, file), "utf8");
+  return modelWith({ [file]: text.slice(0, from) + replacement + text.slice(end) });
 }
 
 /** Runs `use` with a `java` that does `lines` for each start of the checker whose arguments fit `pattern`, and is the real one else. */
@@ -124,24 +130,38 @@ test("a broken configuration that violates another rule than its own leaves the 
   assert.equal(judgeOriginal({ modelDir: dir, runs: spentRuns, view }), false);
 });
 
+const REPLAY = '*"-config GR_Trace.cfg"*';
+/** A replay in which the first run fits the model up to its first line and no further. */
+const REJECTS_LINE_2 = String.raw`marker=$(sed -n 's/^GR_Seen == PrintT(<<"\([^"]*\)".*/\1/p' GR_Trace.tla)
+printf '<<"%s", 1, 0>>\n<<"%s", 1, 1>>\n' "$marker" "$marker"
+echo 'Model checking completed. No error has been found.'
+echo '3 states generated, 2 distinct states found, 0 states left on queue.'
+exit 0`;
+
 test("P-8.2 a change that the checker cannot read or evaluate is not judged, also when the logs would reject it", () => {
   const rejected = [[start, spend(1, 1)]];
   assert.equal(judged(LEVEL, rejected).by, "logs");
-  const cases = [
+  const notJudged = (change, line) => {
+    const answer = judged(change, rejected);
+    assert.deepEqual([answer.outcome, answer.by], ["not judged", "rule"], `${change.replacement}: ${answer.detail}`);
+    assert.match(answer.detail, line);
+  };
+  const rejectedByLogs = [
     [ownChange("Budget.tla", "refills = 0", "refills = = 0"), /^Encountered .* at line 13\b/],
-    [ruleChange("Budget.tla", "\\/ Refill", "/\\ Refill"), /^Precedence conflict .* line 28\b/],
     [ownChange("Rules.tla", "~Overdrawn", "~Overspent"), /^line 4, col 20 .*: Unknown operator: `Overspent'/],
-    [ruleChange("Budget.tla", "Spec == Init /\\ [][Next]_vars", "Spec == Init \\/ [][Next]_vars"), /did not specify the initial state predicate/],
     [ownChange("Rules.tla", "~Overdrawn", "~left"), /~/],
     [ruleChange("Budget.tla", "/\\ UNCHANGED refills", ""), /^Successor state is not completely specified by action Spend\b/],
     [ownChange("Budget.tla", "left' = left - amount", 'left\' = left - "a"'), /^Attempted to apply the operator/],
     [ownChange("Budget.tla", "left' = left - amount", "left' = left \\div 0"), /\\div is 0/],
   ];
-  for (const [change, line] of cases) {
-    const answer = judged(change, rejected);
-    assert.deepEqual([answer.outcome, answer.by], ["not judged", "rule"], `${change.replacement}: ${answer.detail}`);
-    assert.match(answer.detail, line);
-  }
+  withChecker(REPLAY, REJECTS_LINE_2, () => {
+    for (const [change, line] of rejectedByLogs) {
+      assert.deepEqual(judge(changedModel(change), rejected, view).runs, [{ accepted: false, line: 2 }], change.replacement);
+      notJudged(change, line);
+    }
+  });
+  notJudged(ruleChange("Budget.tla", "\\/ Refill", "/\\ Refill"), /^Precedence conflict .* line 28\b/);
+  notJudged(ruleChange("Budget.tla", "Spec == Init /\\ [][Next]_vars", "Spec == Init \\/ [][Next]_vars"), /did not specify the initial state predicate/);
 });
 
 test("P-8.2 a change that makes the model endless is timed out, unless the logs reject it", () => {
@@ -151,6 +171,18 @@ test("P-8.2 a change that makes the model endless is timed out, unless the logs 
   const refusedRefill = { action: "Refill", inputs: {}, state: account(3, 3), refused: true };
   const runs = [...refilledRuns, [start, ...threeRefills, spend(1, 3, 3), refusedRefill]];
   assert.deepEqual(judged(ENDLESS, runs, { limitSec }), { outcome: "caught", by: "logs", detail: "run 3, line 9" });
+});
+
+test("a log check that failed is told before the time limit of the rules, unless another check catches the change", () => {
+  const lines = `case "$*" in
+  *"-config Normal.cfg"*) exec sleep 5 ;;
+  ${REPLAY}) echo 'Java ran out of memory.'; exit 1 ;;
+esac`;
+  withChecker("*tlc2.TLC*", lines, () => {
+    const limitSec = { rule: 1 };
+    assert.deepEqual(judged(LEVEL, spentRuns, { limitSec }), { outcome: "open", by: "checker", detail: "logs: no verdict: Java ran out of memory." });
+    assert.equal(judged(NO_COUNT, spentRuns, { limitSec }).by, "witness");
+  });
 });
 
 const FAILURES = [
@@ -185,7 +217,6 @@ test("a rejected log still catches a change whose rules the checker failed to ch
   assert.deepEqual(answer, { outcome: "caught", by: "logs", detail: "run 2, line 2" });
 });
 
-const REPLAY = '*"-config GR_Trace.cfg"*';
 const replayThenSays = (line) => `'${realJava}' "$@"
 code=$?
 printf '%s\\n' '${line}' >&2
@@ -284,10 +315,6 @@ test("the original gives its known results, and not when one of them is another"
     let last;
     assert.equal(judgeOriginal({ modelDir: dir, runs, view, onRun: ({ run }) => { last = run; } }), false);
     return last;
-  };
-  const changedModel = ({ file, start: from, end, replacement }) => {
-    const text = fs.readFileSync(path.join(modelDir, file), "utf8");
-    return modelWith({ [file]: text.slice(0, from) + replacement + text.slice(end) });
   };
   assert.equal(lastCheck(changedModel(NO_CHECK), spentRuns), "rule");
   assert.equal(lastCheck(modelDir, [[start, spend(1, 1)]]), "logs");
@@ -395,6 +422,76 @@ test("a sign that the checker failed outweighs every ending, wherever it stands"
   }
 });
 
+const FAILED_TOOL = [
+  "TLC Bug: Progress report thread died.",
+  "This is a TLC bug: TLC could not find its built-in String module.",
+  "This is probably a TLC bug(7).",
+  "Java ran out of memory during liveness checking.  Running Java with a larger memory",
+  "Out Of Memory. There are probably too many initial states.",
+  "This was a Java StackOverflowError. It was probably the result",
+  "when reading the disk (StatePoolReader.run):",
+  "when writing the disk (StatePoolWriter.run):",
+  "TLC encountered the following error while restarting from a checkpoint;",
+  "TLC encountered the following error reading the queue of unexplored states:",
+  "TLC encountered the following error writing the queue of unexplored states:",
+  "TLC encountered the following error when trying to read the configuration file Normal.cfg:",
+  "TLC writes its files to a directory whose name is generated from the current time.",
+  "TLC could not make a directory for the disk files it needs to write.",
+  "TLC could not make a directory /full/states for the disk files it needs to write.",
+  "TLC could not read in the trace. gone",
+  "TLC failed in checking traces.",
+  "Wrong invocation of TLC error printer. Error code not found.",
+  "error while parsing ?",
+  "error while formating ?",
+  "TLA+ Parser check: Assertion error in epa().",
+  "TLA+ Registry initialization error. The name Budget is already in use.",
+  "Found a Java class for module Budget, but unable to read",
+  "Failed to recover the initial state from its fingerprint.",
+  "Failed to recover the next state from its fingerprint.",
+  "The fingerprint is not in set.",
+  "Warning: DiskFPSet.mergeNewEntries: 12 is already on disk.",
+  "BEGraph.GetPath: Failed to construct a path.",
+  "Exception cleaning up an obsolete disk file.",
+  "Warning: Failed to clean up an obsolete disk file. Please manually delete 3.fp if free disk space is low.",
+  "Unable not rename file during the clean-up.",
+  "Unable to open states/3.fp.",
+  "The provided input stream was null, empty or could not be accessed.",
+  "File must be not null",
+  "Index error.",
+  "Progress report thread died.",
+  "Thread has been interrupted.",
+  "Disk I/O error accessing the file for states.",
+];
+const ABOUT_THE_MODEL = [
+  "but it produced the following error:",
+  "Evaluating invariant Rule failed.",
+  "Note that a bug can cause TLC to incorrectly report this error.",
+  "The second argument of \\div is 0.",
+  "Successor state is not completely specified by the next-state action.",
+  "TLC expected a boolean value, but did not find one. 3",
+  "Attempted to compare 3 with the value",
+  "Parsing or semantic analysis failed.",
+  "This was probably caused by an error in the spec or model.",
+  "Warning: The variable left was changed while it is specified as UNCHANGED at",
+];
+
+test("what the pinned checker says of its own failure is a sign in any case of its letters, what it says of a model is none", () => {
+  for (const line of FAILED_TOOL) {
+    for (const written of [line, line.toUpperCase(), line.toLowerCase()]) assert.equal(signOfFailure(`before\n${written}\nafter`), written);
+  }
+  for (const line of ABOUT_THE_MODEL) assert.equal(signOfFailure(line), undefined);
+});
+
+test("a run that was stopped is read all the same, and only a sign of a failure outweighs its limit", () => {
+  const stopped = { kind: "time limit", reason: "the checker did not end within 3 s" };
+  for (const output of ["", "Progress(3): 9 states generated", TOLD_ENDINGS[0][2]]) assert.equal(endingOf(output, null, stopped), stopped);
+  for (const line of FAILED_TOOL) {
+    const { kind, reason } = endingOf(`${line}\nProgress(3)`, null, stopped);
+    assert.equal(kind, "failed");
+    assert.ok(reason.includes(line), reason);
+  }
+});
+
 test("two endings in one output are none, and a path without its violation is an error", () => {
   const [violated, , deadlock, clean] = TOLD_ENDINGS.map(([, , told]) => told);
   const outputs = [
@@ -487,4 +584,17 @@ test("a guard's folder that is reached through a link, or holds the names of the
   const { outcome, by } = judgeChange({ modelDir: link, change: LEVEL, runs: [], view });
   assert.deepEqual([outcome, by], ["undecided", null]);
   assert.deepEqual(contents(), before);
+});
+
+test("a change whose file does not lie in the model's folder is refused before anything is run or written", () => {
+  const source = path.join(modelDir, "Budget.tla");
+  const before = fs.readFileSync(source, "utf8");
+  for (const file of [path.join("..", "Budget.tla"), path.join(env.root, "Budget.tla"), "..", ""]) {
+    withNothingToRun(() => assert.throws(() => judged({ ...LEVEL, file }, spentRuns), /does not lie in /, file));
+  }
+  withNothingToRun(() => {
+    const file = path.relative(path.join(process.env.TMPDIR, "guard-mutate-000000", "model"), source);
+    assert.throws(() => judged({ ...LEVEL, file }, spentRuns), /does not lie in /);
+  });
+  assert.equal(fs.readFileSync(source, "utf8"), before);
 });
