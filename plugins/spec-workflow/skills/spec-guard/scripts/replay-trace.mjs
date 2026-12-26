@@ -48,6 +48,24 @@ const CONFIG_BINDING = new RegExp(String.raw`(${CONFIG_NAME})[ \t]*=[ \t]*(${CON
 const LINE_KEYS = new Set(["run", "action", "inputs", "state", "refused"]);
 const STATES_LEFT = /^[\d,]+ states generated, [\d,]+ distinct states found, ([\d,]+) states left on queue\.$/gm;
 
+/** What the model prints comes in quotes, on one line; it is not a report of the checker. */
+const PRINTED_STRING = /"(?:\\.|[^"\\\n])*"/g;
+const TOOL_FAILURE = new RegExp([
+  String.raw`\bError:`,
+  String.raw`\w\.[\w$]*(?:Exception|Error|Throwable)\b`,
+  String.raw`\w(?:Exception|Error):`,
+  String.raw`\bException in thread\b`,
+  String.raw`^Caused by:`,
+  String.raw`^at [\w.$/@]+\(`,
+  String.raw`\bJava StackOverflowError\b`,
+  String.raw`\b[Oo]ut [Oo]f [Mm]emory\b`,
+  String.raw`\bA fatal error has been detected\b`,
+  String.raw`\bCannot find source file\b`,
+  String.raw`\bDisk I/O error\b`,
+  String.raw`\bwhen (?:reading|writing) the disk\b`,
+  String.raw`\bTLC bug\b`,
+].join("|"));
+
 const wordsOf = (code) => new Set(code.match(WORD) ?? []);
 const namesOf = (code) => new Set(code.match(NAME) ?? []);
 
@@ -596,6 +614,15 @@ export function pinnedChecker() {
   return { jar, sha256, java: version[0].trim() };
 }
 
+/**
+ * The line of the checker's `output` that says that the checker failed or met an error, or undefined when none does. Of several
+ * it is the first that starts with `Error:`, else the first.
+ */
+export function signOfFailure(output) {
+  const signs = output.split("\n").map((line) => line.trim()).filter((line) => TOOL_FAILURE.test(line.replace(PRINTED_STRING, '""')));
+  return signs.find((line) => line.startsWith("Error:")) ?? signs[0];
+}
+
 function runChecker({ checker, dir, module, config, limitMs }) {
   const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-")));
   try {
@@ -608,10 +635,10 @@ function runChecker({ checker, dir, module, config, limitMs }) {
     const log = `${run.stdout ?? ""}${run.stderr ?? ""}`;
     if (run.error?.code === "ETIMEDOUT") return { reason: `the checker did not end within ${limitMs / 1000} s` };
     if (run.error) return { reason: `the checker did not run: ${run.error.message}` };
-    const complete = run.status === 0 && /No error has been found/.test(log) && [...log.matchAll(STATES_LEFT)].at(-1)?.[1] === "0";
+    const sign = signOfFailure(`${run.stdout}\n${run.stderr}`);
+    const complete = sign === undefined && run.status === 0 && /No error has been found/.test(log) && [...log.matchAll(STATES_LEFT)].at(-1)?.[1] === "0";
     if (complete) return { log };
-    const lines = log.split("\n").map((line) => line.trim());
-    return { reason: lines.find((line) => /^Error:/.test(line)) ?? `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
+    return { reason: sign ?? `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

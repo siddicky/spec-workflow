@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { applyMutation } from "../../../review-tracker/server/mutation-rules.mjs";
-import { judge, pinnedChecker } from "./replay-trace.mjs";
+import { judge, pinnedChecker, signOfFailure } from "./replay-trace.mjs";
 
 const DEFAULT_LIMIT_SEC = 300;
 const MAX_CHECKER_OUTPUT_BYTES = 256 * 1024 * 1024;
@@ -16,33 +16,17 @@ const EXIT = { clean: 0, deadlock: 11, violated: 12 };
 /** TLC's codes for a failed Assert, a failed evaluation of a step and of a rule, a failed parse, a wrong SPECIFICATION, and all the rest. */
 const MODEL_ERROR_EXITS = new Set([14, 75, 76, 150, 151, 255]);
 
-/** What the model prints comes in quotes, on one line; it is not a report of the checker. */
-const PRINTED_STRING = /"(?:\\.|[^"\\\n])*"/g;
-const REPORTED_ERROR = /\bError:/;
+const ERROR = "Error:";
 const FIRST_ERROR = /^Error: (.*)$/m;
 const VIOLATED = /^Error: Invariant (\S+) is violated(?:\.| by the initial state:?)$/;
 const DEADLOCK = /^Error: Deadlock reached\./;
 const PARSING_FAILED = /^Error: Parsing or semantic analysis failed\./;
 const PATH_FOLLOWS = /^Error: The behavior up to this point is:$/;
 const POSITIONS_FOLLOW = /^Error: The error occurred when TLC was evaluating the nested$/;
-const NO_ERROR = /Model checking completed\. No error has been found\./;
+const NO_ERROR = /^Model checking completed\. No error has been found\./m;
 const FINISHED = /^Finished in \d/m;
 const STATES = /^\d[\d,]* states generated, (\d[\d,]*) distinct states found, (\d[\d,]*) states left on queue\.\s*$/gm;
 
-const TOOL_FAILURE = new RegExp([
-  String.raw`\w\.[\w$]*(?:Exception|Error|Throwable)\b`,
-  String.raw`\w(?:Exception|Error):`,
-  String.raw`\bException in thread\b`,
-  String.raw`^Caused by:`,
-  String.raw`^at [\w.$/@]+\(`,
-  String.raw`\bJava StackOverflowError\b`,
-  String.raw`\b[Oo]ut [Oo]f [Mm]emory\b`,
-  String.raw`\bA fatal error has been detected\b`,
-  String.raw`\bCannot find source file\b`,
-  String.raw`\bDisk I/O error\b`,
-  String.raw`\bwhen (?:reading|writing) the disk\b`,
-  String.raw`\bTLC bug\b`,
-].join("|"));
 /** The two exceptions by which TLC and its parser report what is wrong with a model, as they print them. */
 const EXCEPTION_OF_THE_MODEL = /^(?:The exception was a java\.lang\.RuntimeException|tla2sany\.semantic\.AbortException)$/;
 
@@ -64,6 +48,9 @@ const DIRECTIVE = "SPECIFICATION|INIT|NEXT|INVARIANTS?|CONSTANTS?|CHECK_DEADLOCK
 const RULE_LIST = new RegExp(String.raw`"[^"\n]*"|\bINVARIANTS?\b((?:\s+(?!(?:${DIRECTIVE})\b)\w+)*)`, "g");
 const OUTSIDE_COMMENT = /"[^"\n]*"|\(\*|\\\*[^\r\n]*|[^]/y;
 const INSIDE_COMMENT = /\(\*|\*\)|[^]/y;
+
+/** The reasons of `judge` that lie with the checker: all but the time limit, several states that fit, and what it is given. */
+const REPLAY_FAILED = /^(?:no pinned checker: |no verdict: (?!run \d+, line \d+: |the checker did not end within ))/;
 
 const WITNESS_MODULE = "TlcWitnessCheck";
 const WITNESS_RULE = "NotWitness";
@@ -91,30 +78,31 @@ export function endingOf(output, status) {
   const failed = (reason) => ({ kind: "failed", reason });
   const disagree = (printed) => failed(`the checker printed ${printed} and ended with exit ${status}`);
 
-  const report = output.replace(PRINTED_STRING, '""');
-  const lines = report.split("\n").map((line) => line.trim());
-  const errors = lines.filter((line) => REPORTED_ERROR.test(line));
-  const rule = VIOLATED.exec(errors[0])?.[1];
-  const deadlock = DEADLOCK.test(errors[0]);
-  const modelError = errors.length && !rule && !deadlock && MODEL_ERROR_EXITS.has(status) ? modelErrorIn(output, errors[0]) : null;
+  const lines = output.split("\n").map((line) => line.trim());
+  const first = lines.findIndex((line) => line.startsWith(ERROR));
+  const error = lines[first] ?? "";
+  const rule = VIOLATED.exec(error)?.[1];
+  const deadlock = DEADLOCK.test(error);
+  const modelError = !rule && !deadlock && MODEL_ERROR_EXITS.has(status) ? modelErrorIn(output, error) : null;
 
-  const mayFollow = modelError ? [PATH_FOLLOWS, POSITIONS_FOLLOW] : [PATH_FOLLOWS];
-  const otherError = rule || deadlock || modelError
-    ? errors.slice(1).find((error) => !mayFollow.some((pattern) => pattern.test(error)))
-    : errors[0];
-  const sign = lines.find((line) => TOOL_FAILURE.test(line) && !(modelError && EXCEPTION_OF_THE_MODEL.test(line))) ?? otherError;
+  let unexplained = lines;
+  if (rule || deadlock || modelError) {
+    const explained = modelError ? [PATH_FOLLOWS, POSITIONS_FOLLOW, EXCEPTION_OF_THE_MODEL] : [PATH_FOLLOWS];
+    unexplained = lines.with(first, error.slice(ERROR.length)).filter((line) => !explained.some((pattern) => pattern.test(line)));
+  }
+  const sign = signOfFailure(unexplained.join("\n"));
   if (sign !== undefined) return disagree(`"${sign}"`);
-  if (!FINISHED.test(report)) return failed(`the checker did not finish (exit ${status})`);
+  if (!FINISHED.test(output)) return failed(`the checker did not finish (exit ${status})`);
 
-  const completed = NO_ERROR.test(report);
-  if (completed && errors.length) return disagree("an error and that it found none");
+  const completed = NO_ERROR.test(output);
+  if (completed && error) return disagree("an error and that it found none");
   if (rule) return status === EXIT.violated ? { kind: "violated", rule } : disagree("a violated rule");
   if (deadlock) return status === EXIT.deadlock ? { kind: "deadlock", reason: "a deadlock was reached" } : disagree("a deadlock");
   if (modelError) return { kind: "model error", reason: modelError };
 
   if (!completed) return disagree("no ending that is known");
   if (status !== EXIT.clean) return disagree("no error");
-  const [, distinct, left] = [...report.matchAll(STATES)].at(-1) ?? [];
+  const [, distinct, left] = [...output.matchAll(STATES)].at(-1) ?? [];
   if (left === undefined) return failed("the checker did not report the states left on its queue");
   if (numberIn(left) !== 0) return failed(`the checker stopped with ${left} states left on its queue`);
   if (numberIn(distinct) === 0) return failed("the checker explored 0 states");
@@ -229,7 +217,7 @@ function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
     }),
     logs: check("logs", (limit) => {
       const answer = judge(dir, runs, view, { limitMs: limit * 1000 });
-      if (!answer.runs) return { ending: "no verdict", detail: answer.reason };
+      if (!answer.runs) return { ending: REPLAY_FAILED.test(answer.reason) ? "failed" : "no verdict", detail: answer.reason };
       const rejected = answer.runs.findIndex((run) => !run.accepted);
       return rejected < 0
         ? { ending: "expected", detail: `${runs.length} runs are accepted` }
@@ -289,7 +277,7 @@ export function judgeChange({ change, ...options }) {
     if (ofRules.ending === "time limit") return outcome("timed out", rules, ofRules);
     if (!["expected", "deadlock"].includes(ofRules.ending)) return open(rules, ofRules);
 
-    const unanswered = [];
+    const unanswered = ofLogs.ending === "failed" ? [open(logs, ofLogs)] : [];
     for (const check of [witness, ...broken]) {
       const answer = check.run();
       if (answer.ending === "caught") return outcome("caught", check, answer);

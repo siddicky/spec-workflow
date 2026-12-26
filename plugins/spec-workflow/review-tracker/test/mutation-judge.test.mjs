@@ -11,6 +11,7 @@ const env = setupTestEnv("rt-mutation-judge-");
 after(env.cleanup);
 
 const { endingOf, judgeChange, judgeOriginal } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/mutation-judge.mjs"));
+const { judge } = await import(path.join(PLUGIN_ROOT, "skills/spec-guard/scripts/replay-trace.mjs"));
 
 const guard = createMutationGuard(path.join(env.root, "repo"));
 const { modelDir, view } = guard;
@@ -182,6 +183,69 @@ test("a checker that fails only at the witness or at a broken configuration is n
 test("a rejected log still catches a change whose rules the checker failed to check", () => {
   const answer = withChecker('*"-config Normal.cfg"*', FAILURES[2][1], () => judged(LEVEL, spentRuns));
   assert.deepEqual(answer, { outcome: "caught", by: "logs", detail: "run 2, line 2" });
+});
+
+const REPLAY = '*"-config GR_Trace.cfg"*';
+const replayThenSays = (line) => `'${realJava}' "$@"
+code=$?
+printf '%s\\n' '${line}' >&2
+exit $code`;
+/** A checker that does `lines` for the replay and gives the other checks what the unchanged model gives. */
+const onlyReplay = (lines) => `case "$*" in
+  *"-config GR_Trace.cfg"*)
+${lines} ;;
+  *"-config Normal.cfg"*)
+    echo 'Model checking completed. No error has been found.'
+    echo '9 states generated, 4 distinct states found, 0 states left on queue.'
+    status=0 ;;
+  *"-config Witness.cfg"*) echo 'Error: Invariant NotWitness is violated.'; status=12 ;;
+  *) echo 'Error: Invariant NeverOverdrawn is violated.'; status=12 ;;
+esac
+echo 'Finished in 00s at (2026-12-26 10:00:00)'
+exit $status`;
+
+test("a replay whose checker reports a failure beside its ending gives no verdict, whatever its lines say", () => {
+  const signs = [
+    "Error: Disk I/O error accessing the file for states.",
+    "Error: TLC threw an unexpected exception.",
+    'Exception in thread "TLCWorker" java.lang.OutOfMemoryError: Java heap space',
+    "Java ran out of memory.",
+  ];
+  for (const sign of signs) {
+    withChecker("*tlc2.TLC*", onlyReplay(replayThenSays(sign)), () => {
+      assert.equal(judge(modelDir, spentRuns, view).reason, `no verdict: ${sign}`);
+      assert.deepEqual(judged(LEVEL, spentRuns), { outcome: "open", by: "checker", detail: `logs: no verdict: ${sign}` });
+      assert.equal(judgeOriginal({ modelDir, runs: spentRuns, view }), false);
+    });
+  }
+  withChecker(REPLAY, replayThenSays('"Error: java.lang.OutOfMemoryError"'), () => {
+    assert.deepEqual(judged(LEVEL, spentRuns), { outcome: "caught", by: "logs", detail: "run 2, line 2" });
+    assert.equal(judgeOriginal({ modelDir, runs: spentRuns, view }), true);
+  });
+});
+
+test("a replay whose checker fails leaves the change open, unless another check catches it", () => {
+  const silent = `echo 'Model checking completed. No error has been found.'
+echo '9 states generated, 4 distinct states found, 0 states left on queue.'
+exit 0`;
+  for (const [what, lines] of [...FAILURES, ["prints none of the lines it was asked for", silent]]) {
+    const answer = withChecker("*tlc2.TLC*", onlyReplay(lines), () => judged(LEVEL, spentRuns));
+    assert.deepEqual([answer.outcome, answer.by], ["open", "checker"], what);
+    assert.match(answer.detail, /^logs: no verdict: /, what);
+  }
+  withChecker(REPLAY, FAILURES[0][1], () => {
+    assert.equal(judged(NO_COUNT, spentRuns).by, "witness");
+    assert.equal(judged(ALWAYS_CHECKS, spentRuns).by, "Broken.cfg");
+  });
+});
+
+test("a replay that ends without a verdict and without a failure of the checker decides nothing", () => {
+  const slow = judged(LEVEL, spentRuns, { limitSec: { logs: 0.001 } });
+  assert.deepEqual([slow.outcome, slow.by], ["undecided", null]);
+  assert.match(slow.detail, /^logs: no verdict: the checker did not end within 0\.001 s$/);
+  const unreadable = judged(LEVEL, [[spend(3, 1)]]);
+  assert.deepEqual([unreadable.outcome, unreadable.by], ["undecided", null]);
+  assert.match(unreadable.detail, /^logs: a line cannot be read: /);
 });
 
 test("a checker that cannot start leaves the change open and the original without its known results", () => {
