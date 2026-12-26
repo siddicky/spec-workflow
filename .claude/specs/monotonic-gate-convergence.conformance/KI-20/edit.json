@@ -1,0 +1,9 @@
+{
+  "edits": [
+    {
+      "file": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "before": "if (stance === \"FIXED\" && unanswered.length && (task.review_rule || s.monotonic_gate === true)) {",
+      "after": "if (false) {"
+    }
+  ]
+}
