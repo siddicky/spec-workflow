@@ -242,7 +242,7 @@ theorem gate_sound {r : Run} (hi : Inv r) {extra : Bool} (hopen : gateOpen r.st 
         (r.st.cfg.diff = true ∧ sev = .major ∧ x.outsideTag = true) ∨
         (LastCycle r.st ∧ (view r.st root).newNow = true)) ∨
       (r.st.cfg.monotonic = true ∧ sev = .major ∧ (view r.st root).capped.isSome = true) ∨
-      (r.st.cfg.variantScope = true ∧ root.variant ≠ r.st.variant) := by
+      (r.st.cfg.variantScope = true ∧ root.variant ≠ r.st.variant ∧ (x.variant <|> m.variant) ≠ r.st.variant) := by
   obtain ⟨m, hm, hid, x, hx, hxs, hxv⟩ := hi.rep e he sev hrep
   refine ⟨m, hm, hid, x, hx, hxs, hxv, ?_⟩
   intro root
@@ -261,7 +261,11 @@ theorem gate_sound {r : Run} (hi : Inv r) {extra : Bool} (hopen : gateOpen r.st 
   case neg =>
     right; right
     simp only [inScope, Bool.or_eq_true, not_or, Bool.not_eq_true'] at hscope
-    exact ⟨by simpa using hscope.1, fun hh => hscope.2 (by simp [view, hh, s])⟩
+    refine ⟨by simpa using hscope.1.1, fun hh => hscope.1.2 (by simp [view, hh, s]), fun hh => hscope.2 ?_⟩
+    have : (x.variant <|> m.variant) ∈ (view s root).liveVariants :=
+      List.mem_flatMap.2 ⟨m, hmem, List.mem_map.2 ⟨R, List.mem_filter.2 ⟨List.mem_map_of_mem hx, (List.mem_filter.1 hlive).2⟩, rfl⟩⟩
+    rw [hh] at this
+    simpa using this
   -- the defect is in the view the gate reads
   have hroot : root ∈ s.findings := root_mem hm
   have hview : view s root ∈ (views s).filter (inScope s) := by
@@ -434,7 +438,7 @@ theorem gate_never_open_on_open_must_fix (es : List Event) (extra : Bool)
         ((run es).st.cfg.diff = true ∧ sev = .major ∧ x.outsideTag = true) ∨
         (LastCycle (run es).st ∧ (view (run es).st root).newNow = true)) ∨
       ((run es).st.cfg.monotonic = true ∧ sev = .major ∧ (view (run es).st root).capped.isSome = true) ∨
-      ((run es).st.cfg.variantScope = true ∧ root.variant ≠ (run es).st.variant) :=
+      ((run es).st.cfg.variantScope = true ∧ root.variant ≠ (run es).st.variant ∧ (x.variant <|> m.variant) ≠ (run es).st.variant) :=
   gate_sound (run_inv es) hopen hc he hrep hsev
 
 /-- The headline, with every documented exemption switched off by its precondition: in a plan review (consensus rule,

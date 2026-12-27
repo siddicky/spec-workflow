@@ -1,4 +1,4 @@
-// Two sequences on the real tools, each next to the same sequence done the way that holds.
+// The two sequences the proof turned up, on the real tools; the gate must be HELD on every line.
 //   node repro.mjs
 import fs from "node:fs";
 import os from "node:os";

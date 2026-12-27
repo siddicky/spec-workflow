@@ -377,7 +377,7 @@ theorem step_inv {r : Run} (h : Inv r) (ev : Event) : Inv (step r ev) := by
     · rename_i f0 h0
       have hm := liveRoot_mem h0
       have hk : Keeps fun f => { f with rereports := f.rereports ++
-          [{ lane := some lane, sev, outsideTag := outside, cycle := r.st.cycle, seq := r.st.eventSeq + 1, kinds }] } := by
+          [{ lane := some lane, sev, outsideTag := outside, cycle := r.st.cycle, seq := r.st.eventSeq + 1, kinds, variant := r.st.variant }] } := by
         intro f; refine ⟨rfl, fun x hx => ?_⟩
         simp only [Finding.reports, List.mem_cons, List.mem_append] at hx ⊢
         rcases hx with hx | hx
@@ -396,7 +396,7 @@ theorem step_inv {r : Run} (h : Inv r) (ev : Event) : Inv (step r ev) := by
         · simp only [List.mem_singleton] at he; subst he
           refine ⟨_, List.mem_map_of_mem hm, ?_, ?_⟩
           · simp
-          · refine ⟨{ lane := some lane, sev, outsideTag := outside, cycle := r.st.cycle, seq := r.st.eventSeq + 1, kinds }, by simp [Finding.reports], rfl, ?_⟩
+          · refine ⟨{ lane := some lane, sev, outsideTag := outside, cycle := r.st.cycle, seq := r.st.eventSeq + 1, kinds, variant := r.st.variant }, by simp [Finding.reports], rfl, ?_⟩
             rcases hs with ⟨_, _, _, _, hs⟩ | ⟨_, _, _, _, hs⟩ <;> simp at hs
             exact hs.2.2.1
       · exact fun p hp => (h.tgt p hp).mono (sub_app _ _)
@@ -456,7 +456,7 @@ theorem step_inv {r : Run} (h : Inv r) (ev : Event) : Inv (step r ev) := by
           simp only [Option.some.injEq] at hd'; subst hd'
           exact ⟨_, me, hid.symm, by simp only; omega, cycleFixed, target, rfl⟩
         · intro _
-          exact ⟨{ seq := r.st.eventSeq + 2, cycle := cycleFixed }, by simp, by simp only; omega⟩
+          exact ⟨{ seq := r.st.eventSeq + 2, cycle := cycleFixed, recorded := some r.st.cycle }, by simp, by simp only; omega⟩
         · intro y hy
           rcases List.mem_append.1 hy with hy | hy
           · obtain ⟨_, e0, he0, _, hq, _⟩ := (h.fok x hx).fix y hy

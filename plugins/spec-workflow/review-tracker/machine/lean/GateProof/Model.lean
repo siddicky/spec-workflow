@@ -51,11 +51,13 @@ structure Report where
   cycle : Int
   seq : Int
   kinds : Kinds
+  variant : Option Nat := none   -- the variant a re-report was made on; none: its finding's
 deriving Repr
 
 structure FixEv where
   seq : Int
-  cycle : Option Int
+  cycle : Option Int               -- the caller's cycle_fixed
+  recorded : Option Int := cycle   -- the cycle the event was put on record in
 deriving Repr
 
 structure Att where
@@ -249,6 +251,7 @@ def newIn (live : List Rep) (firstFix : Option Int) (c : Int) : Bool :=
 
 structure View where
   root : Finding
+  liveVariants : List (Option Nat)
   severity : Option Sev
   severityUncapped : Option Sev
   capped : Option CapReason
@@ -300,7 +303,8 @@ def view (s : State) (root : Finding) : View :=
     | none => none
   let resolved := adopted && fix.isSome && rereported.isEmpty && att.any (·.stance == .fixed)
   let scopeReps := if live.isEmpty then reps else live
-  { root, severity, severityUncapped := uncapped, capped, adopted, dismissed := live.isEmpty, fix, rereported
+  { root, liveVariants := members.flatMap fun m => ((repsOf s m).filter (·.live)).map (·.r.variant <|> m.variant)
+    severity, severityUncapped := uncapped, capped, adopted, dismissed := live.isEmpty, fix, rereported
     fixAttestation := att, resolved
     late := s.cfg.diff && severity == some .major && resolved && scopeReps.all (·.outside)
     confirmed := fix.any (fun f => (reviewTargets s).any (fun t => decide (t > f.seq)))
@@ -311,7 +315,7 @@ def views (s : State) : List View :=
 
 /-! ### The gate -/
 
-def inScope (s : State) (d : View) : Bool := !s.cfg.variantScope || d.root.variant == s.variant
+def inScope (s : State) (d : View) : Bool := !s.cfg.variantScope || d.root.variant == s.variant || d.liveVariants.contains s.variant
 
 def gatedOf (s : State) : Option Nat := s.gatedSnapshot <|> s.snapshot
 
@@ -325,7 +329,7 @@ def releasable (s : State) (d : View) : Bool := endsOpen s && d.newNow && d.reso
 
 def staleCritical (s : State) (d : View) : Bool :=
   d.resolved && d.severity == some .critical && (gatedOf s).isSome &&
-    d.fix.any (·.cycle == some s.cycle) && !(d.fixAttestation.any (·.snapshot == gatedOf s))
+    d.fix.any (·.recorded == some s.cycle) && !(d.fixAttestation.any (·.snapshot == gatedOf s))
 
 /-- An ADOPTED must-fix that is not verified fixed (not_fixed, not_attested, fix_rejected, stale_critical). -/
 def unresolved (s : State) (d : View) : Bool := !d.resolved || staleCritical s d
