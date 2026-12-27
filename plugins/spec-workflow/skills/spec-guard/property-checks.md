@@ -194,7 +194,7 @@ A guard without a driver has no `replay.json` in `<slug>.conformance/<KI id>/`, 
 
 ## Mutation: change the model and see what notices
 
-A guard that also passes with a mistake in its model shows little. `guard-mutate.mjs` makes every small change that fixed rules give to the model, one at a time and in a copy, such as `<` to `<=` or a dropped condition. A change is caught by the rule, by the logs of the driver, by the witness or by a broken configuration. One that none of them catches is compared with the original, exactly and under every configuration, and is `equivalent` when both models allow the same steps. It needs a guard whose replay agrees. It runs the repo's own code once: run it only after the operator's Go.
+A guard that also passes with a mistake in its model shows little. `guard-mutate.mjs` makes every small change that fixed rules give to the model, one at a time and in a copy, such as `<` to `<=` or a dropped condition. A change is caught by the rule, by the logs of the driver, by the witness or by a broken configuration. One that none of them catches is compared with the original, exactly and under every configuration, and is `equivalent` when both models allow the same steps and neither a rule nor the witness reads what was changed. An error of the checker or a time limit can keep a change from that comparison; it is then open or timed out. It needs a guard whose replay agrees. It runs the repo's own code once: run it only after the operator's Go.
 
 `node ${CLAUDE_SKILL_DIR}/scripts/guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <1 to 8>]`
 
@@ -202,11 +202,13 @@ A guard that also passes with a mistake in its model shows little. `guard-mutate
 - `open` means that at least one change was noticed by nothing or ran into the time limit, or that nothing was caught at all: a mistake like that in the model could go unseen.
 - `not run` means that there is no result that can be relied on: no run has stored one, or its files cannot be read or do not fit the model. `not run on this version: <what> changed since <id>` means that the model, the driver, the view, the edit or the code is another one now, so the command has to run again.
 
-Never weaken a rule or remove a driver's step to get `complete`. A change that stays open shows what the guard cannot see. The line names the step that only one of the two models can take:
+Never weaken a rule or remove a driver's step to get `complete`. A change that stays open can show what the guard cannot see. Its line names the step that only one of the two models can take, or gives a reason in place of a step, for example that the checker failed, that a time limit was reached, or that a rule reads what was changed. When it names a step:
 
 - Only the changed model can take it: the model could allow too much and nobody would notice. Let the driver ask the real code for that step and log that it was refused.
 - Only the original can take it: no scenario shows the step. Add one that does.
 - The difference shows only in a value that the view does not have. Add the variable or definition to the view when the code decides it too.
+
+When it gives a reason, read the reason first: there is no step to add to the driver. Leave the change open, or ask the operator for the review below.
 
 After a change of the driver or the view, run the replay again, record the entry, and run the command again.
 

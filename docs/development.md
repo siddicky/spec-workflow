@@ -221,6 +221,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-review-resume-state-repro.test.mjs` | A review leaves the repo's own last Codex task alone |
 | `mutation-review-verdict-boundary-repro.test.mjs` | Only one clear verdict with evidence settles a change |
 | `mutation-connected.test.mjs` | The stored results of KI-14 and KI-20: `complete` for this tree, a part judged again, and the comparison of logged lines with calls of the tracker |
+| `mutation-claims-readme-repro.test.mjs` | The example of the claims file in the tracker README is valid JSON with a file, a change and a reason |
 | `mutation-instructions.test.mjs` | The guard texts, the spec-ralph and spec-flow skills on small wrong changes, and the MIT notice beside the rules |
 
 For the Orca companion plugin:

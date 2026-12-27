@@ -270,10 +270,10 @@ In the build's report a line ends with `; mutation: complete (...), judged at <s
 
 ### When a change stays open
 
-Never weaken a rule or remove a driver's step to get `complete`. Look at the step that the line names, with the operator:
+Never weaken a rule or remove a driver's step to get `complete`. Look at the line of the change with the operator. It names the step that only one of the two models can take, or gives a reason in place of a step:
 
 - The real code can show the difference. Add a scenario to the driver that takes the step, or one that asks for it and sees the code refuse it. Every logged line still comes from the code. Then run the replay again, record the entry, and run this command again.
-- The real code cannot show it, or the change ran into the time limit. Leave it open, or ask the operator for the review.
+- The real code cannot show it, the change ran into the time limit, or the line gives a reason and no step, for example because the checker failed. Leave it open, or ask the operator for the review.
 
 **The review is one paid call, made only after the operator's Go.** It is one read-only call to Codex about all open and timed-out changes of one result. `<id>` is the name of the result's file without `.json`, `--author` is the model that wrote the guard, and `--go` takes the operator's words, copied and never written by you:
 

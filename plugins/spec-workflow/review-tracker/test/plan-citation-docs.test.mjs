@@ -109,7 +109,11 @@ test("P-7.3 the manifests, the marketplace entry, the server and the release not
   const entry = readJson(REPO_ROOT, ".claude-plugin", "marketplace.json").plugins.find((plugin) => plugin.name === "spec-workflow");
   assert.equal(entry.version, "0.47.0");
   includes(entry.description, "(tracker 1.46.0)");
-  assert.equal((await tools.list_runs.run({})).server_version, "1.46.0");
+  const { server_version } = await tools.list_runs.run({});
+  assert.equal(server_version, "1.46.0");
+  assert.equal(readJson(TRACKER_ROOT, "server", "package.json").version, server_version);
+  const lock = readJson(TRACKER_ROOT, "server", "package-lock.json");
+  assert.deepEqual([lock.version, lock.packages[""].version], [server_version, server_version]);
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
   assert.match(releases[0], /^## 0\.47\.0 .*\(review-tracker 1\.46\.0\)$/);
   assert.match(releases[1], /^## 0\.46\.1 /);
