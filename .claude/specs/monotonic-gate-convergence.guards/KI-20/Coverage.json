@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "ce810696940ad138a462038f2ab82e648d591c96"
+      "synced": "353578d94b251eef7edcd819ec8fef2c5e479234"
     }
   },
   "items": [
@@ -12,8 +12,8 @@
       "symbol": "record_lane_iteration attesting",
       "definition": "^        lane\\.status = \"attesting\";$",
       "lines": [
-        8841,
-        8841
+        8869,
+        8869
       ]
     },
     {
@@ -22,8 +22,8 @@
       "symbol": "assign_lane_attest reattest",
       "definition": "^      const reattest = prev\\?\\.needs_reattest && prev\\.snapshot === lane\\.last_head_sha \\? prev\\.needs_reattest : null;$",
       "lines": [
-        9054,
-        9054
+        9082,
+        9082
       ]
     },
     {
@@ -32,8 +32,8 @@
       "symbol": "assign_lane_attest flag_misses",
       "definition": "^        flag_misses: reattest \\? prev\\.flag_misses \\?\\? 1 : planReattest \\|\\| twinReattest \\|\\| claimReattest \\? prev\\.flag_misses \\?\\? 0 : 0,$",
       "lines": [
-        9246,
-        9246
+        9274,
+        9274
       ]
     },
     {
@@ -42,8 +42,8 @@
       "symbol": "record_lane_attest first miss",
       "definition": "^      const flagReattest = unanswered\\.length > 0 && !\\(lane\\.attest\\.flag_misses >= 1\\);$",
       "lines": [
-        9342,
-        9384
+        9370,
+        9412
       ]
     },
     {
@@ -52,8 +52,8 @@
       "symbol": "record_lane_attest FIXED demotions",
       "definition": "^      if \\(stance === \"FIXED\" && unanswered\\.length && \\(task\\.review_rule \\|\\| s\\.monotonic_gate === true\\)\\) \\{$",
       "lines": [
-        9397,
-        9409
+        9425,
+        9437
       ]
     },
     {
@@ -62,8 +62,8 @@
       "symbol": "record_lane_attest notesOnly",
       "definition": "^        const notesOnly = lane\\.attest\\.stance !== \"FIXED\" && !contradiction",
       "lines": [
-        9510,
-        9514
+        9538,
+        9542
       ]
     },
     {
@@ -72,8 +72,8 @@
       "symbol": "record_lane_attest unconfirmedPartial",
       "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer",
       "lines": [
-        9523,
-        9525
+        9551,
+        9553
       ]
     },
     {
@@ -82,8 +82,8 @@
       "symbol": "record_lane_attest closure",
       "definition": "^        \\} else if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$",
       "lines": [
-        9568,
-        9587
+        9596,
+        9615
       ]
     }
   ],
