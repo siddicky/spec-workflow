@@ -1370,53 +1370,81 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 }
 
 const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
-const LINE_PREFIX = String.raw`(?:[ \t]*(?:\[[^\]\n]*\]|[^\s|]+[ \t]*\||${TIME_STAMP})[ \t]+)*`;
-const LEADING_PREFIX = new RegExp(`^${LINE_PREFIX}`);
+const LINE_PREFIX = new RegExp(String.raw`^[ \t]*(?:(?:\[[^\]]*\]|[^\s|]+[ \t]*\||${TIME_STAMP}(?!\S))[ \t]*)*`);
 const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
-const RUNNER_FAILURE_SUMMARY = new RegExp([
-  String.raw`^${LINE_PREFIX}(?:#|ℹ) fail [1-9]\d*\s*$`,
-  String.raw`^${LINE_PREFIX}FAILED \([^\n]*(?:failures|errors)=[1-9]\d*`,
-  String.raw`^${LINE_PREFIX}[ \t]*(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))`,
-  String.raw`^${LINE_PREFIX}Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*\b`,
-].join("|"));
-const PHPUNIT_COUNTS = /Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*/g;
+const RUNNER_FAILURE_SUMMARY = /^\s*(?:(?:#|ℹ) fail [1-9]\d*\s*$|FAILED \(.*(?:failures|errors)=[1-9]|Failed:\s*[1-9]|Test Files\s.*(?<![\w.-])[1-9]\d* failed\b)/;
+const PHPUNIT_CLOSING_LINE = /(Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*), Failures: \d+/g;
 
-const FAILED_WORD = "failed|failing|failures?";
-const OUTCOME_WORD = `${FAILED_WORD}|errors?|ok|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed`;
-const IS_FAILED_WORD = new RegExp(`^(?:${FAILED_WORD})$`, "i");
-const OUT_OF = String.raw`(?:/\d+|[ \t]+of[ \t]+\d+)?`;
-const SUBTESTS = String.raw`(?:subtests?[ \t]+(?!\w+\s*[:=]\s*\d))?`;
-const WORD_END = String.raw`\b(?![.-][a-z])`;
-const LABELLED_OR_PLAIN_COUNT = new RegExp(String.raw`(?<![\w.-])(?:([a-z][\w.-]*)\s*([:=])\s*)?(\d+(?:\.\d+)?)${OUT_OF}(?=(?:[ \t]+${SUBTESTS}(${OUTCOME_WORD})${WORD_END})?)`, "gi");
-const COUNT_OF_TESTS = new RegExp([
-  String.raw`(?<![\w.-])\d+[ \t]+(?:(?:[a-z]+[ \t]+){0,2}(?:passed|passing)|tests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)${WORD_END}`,
-  String.raw`(?<![\w.-])(?:passed|passing|tests?(?:[ \t]+run)?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)\s*[:=]\s*\d`,
-].join("|"), "i");
-const DURATION = /(?:\b(?:in|after)[ \t]+)?(?<![\w.])(?:\d+(?:\.\d+)?[ \t]?(?:ms|s|m|h|secs?|seconds?|mins?|minutes?)\b|\d+(?::\d\d)+(?:\.\d+)?)/gi;
-const TOTAL_OR_SHARE_IN_BRACKETS = /\(\d+(?:(?:\.\d+)?[ \t]?%)?\)/g;
-const ONE_COUNT = String.raw`(?:\d+${OUT_OF}[ \t]+(?:[a-z]+[ \t]+(?:${OUTCOME_WORD})|[a-z]+)|(?:${OUTCOME_WORD})\s*[:=]\s*\d+${OUT_OF})`;
-const ONLY_COUNTS = new RegExp(String.raw`^[^\p{L}\p{N}]*${ONE_COUNT}(?:[^\p{L}\p{N}]+(?:and[ \t]+)?${ONE_COUNT})*[^\p{L}\p{N}]*$`, "iu");
+const COUNT_LINE_TOKEN = new RegExp([
+  String.raw`(?<![\p{L}\p{N}_.\-])(?<duration>(?:\d+(?:\.\d+)?[ \t]?(?:[mnµ]?s|m|h|secs?|seconds?|mins?|minutes?|hours?)(?![\p{L}_])[ \t]?)+|\d+(?::\d\d)+(?:\.\d+)?)(?![\p{L}\p{N}_])`,
+  String.raw`(?<![\p{L}\p{N}_.\-])(?<number>\d+(?:\.\d+)?%?)(?:/\d+|[ \t]+of[ \t]+\d+)?(?![\p{L}\p{N}_]|[.\-][\p{L}\p{N}_])`,
+  String.raw`(?<word>[\p{L}\p{N}_]+(?:[.'’\-][\p{L}\p{N}_]+)*(?:\(s\))?)(?=(?<assigned>\s*=(?!=))?)`,
+  String.raw`(?<![:=])(?<separator>[:=])(?![:=])`,
+  String.raw`\S`,
+].join("|"), "gu");
+const CONNECTING_WORD = /^(?:and|with|in|after|of|plus|took)$/i;
+const FAILED_WORD = /^(?:failed|failing|failures?)\b/i;
+const FAILED_LABEL = /^(?:failed|failing|failures?)(?:\(s\))?$/i;
+const NO_FAILURE = /^(?:(?:no|not|none|nothing|never|without|any|zero) |expected failures?\b)/i;
+const OUTCOME_WORD = /^(?:failed|failing|failures?|errors?|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed)\b/i;
+const TESTS_WORD = /^(?:passed|passing|tests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)(?:\(s\))?$/i;
 
-const holdsOnlyCounts = (line) => ONLY_COUNTS.test(line.replace(LEADING_PREFIX, "").replace(DURATION, "").replace(TOTAL_OR_SHARE_IN_BRACKETS, ""));
+const texts = (tokens) => tokens.map(({ word }) => word);
+const nameFailures = (words, pattern, anywhere) => words.some((word, i) =>
+  pattern.test(word) && (anywhere || i === 0 || i === words.length - 1) && !NO_FAILURE.test(`${words[i - 1] ?? ""} ${word}`));
 
-function hasFailureCount(line) {
-  const counts = [...line.matchAll(LABELLED_OR_PLAIN_COUNT)];
-  let next = null;
-  for (const count of counts.reverse()) {
-    const [whole, label, separator, number, word] = count;
-    const wordLabelsNext = Boolean(next?.labelled) && !line.slice(count.index + whole.length, next.index).trim();
-    const labelled = Boolean(label) && (separator === "=" || !word || wordLabelsNext);
-    const owner = labelled ? label : wordLabelsNext || number.includes(".") ? "" : word;
-    if (IS_FAILED_WORD.test(owner ?? "") && /[1-9]/.test(number)) return true;
-    next = { labelled, index: count.index };
+function readCounts(line, prefixEnd) {
+  const tokens = [...line.matchAll(COUNT_LINE_TOKEN)]
+    .map(({ index, groups }) => ({ ...groups, index, isNumber: Boolean(groups.number ?? groups.duration) }))
+    .filter(({ word }) => !CONNECTING_WORD.test(word ?? ""));
+  const besideNumber = new Set();
+  const counts = [];
+  let nextLabel = tokens.length, nextLabelIsShared = false;
+  for (let at = tokens.length - 1; at >= 0; at--) {
+    if (!tokens[at].isNumber) continue;
+    let behindEnd = at + 1;
+    while (behindEnd < nextLabel && tokens[behindEnd].word) behindEnd++;
+    const separator = tokens[at - 1]?.separator;
+    const labelEnd = separator ? at - 1 : at;
+    let runStart = labelEnd;
+    while (tokens[runStart - 1]?.word) runStart--;
+    const followsNumber = Boolean(tokens[runStart - 1]?.isNumber);
+    const labelIsWholeRun = separator === ":" && !followsNumber && labelEnd - runStart <= 3;
+    const labelStart = labelIsWholeRun ? runStart : Math.max(runStart, labelEnd - 1);
+    const label = tokens.slice(labelStart, labelEnd);
+    const labelled = Boolean(separator) && label.length > 0;
+    const labelIsShared = labelled && followsNumber && !/^\p{Lu}/u.test(label[0].word);
+    const behind = tokens.slice(at + 1, !labelled && nextLabelIsShared && nextLabel === at + 1 ? at + 2 : behindEnd);
+
+    const outcome = separator === "=" ? FAILED_WORD : OUTCOME_WORD;
+    const behindOwns = !labelled || behind.some(({ word }) => outcome.test(word));
+    const labelOwns = labelled && !(behindOwns && separator === ":" && labelIsShared);
+    for (const token of labelOwns ? [...label, ...behind] : behind) besideNumber.add(token);
+    if (/^\d+$/.test(tokens[at].number ?? "")) {
+      counts.push({
+        positive: /[1-9]/.test(tokens[at].number),
+        label: labelOwns ? texts(label) : [],
+        behind: behindOwns ? texts(behind) : [],
+        countsTests: [...(labelOwns || !separator ? label : []), ...(behindOwns ? behind.filter(({ assigned }) => !assigned) : [])]
+          .some(({ word }) => TESTS_WORD.test(word)),
+      });
+    }
+    nextLabel = labelOwns ? labelStart : tokens.length;
+    nextLabelIsShared = labelOwns && labelIsShared;
   }
-  return false;
+  const onlyCounts = tokens.every((token) => !/\p{L}/u.test(token.word ?? "") || token.index < prefixEnd || besideNumber.has(token));
+  return { counts, onlyCounts };
 }
 
 function reportsFailureCount(line) {
   if (!/fail/i.test(line)) return false;
-  const counts = line.replace(PHPUNIT_COUNTS, "");
-  return hasFailureCount(counts) && (COUNT_OF_TESTS.test(counts) || holdsOnlyCounts(counts));
+  const prefixEnd = line.match(LINE_PREFIX)[0].length;
+  if (RUNNER_FAILURE_SUMMARY.test(line) || RUNNER_FAILURE_SUMMARY.test(line.slice(prefixEnd))) return true;
+  const read = line.replace(PHPUNIT_CLOSING_LINE, (closing, countsBefore, index) => (/\p{L}/u.test(line.slice(prefixEnd, index)) ? countsBefore : closing));
+  const { counts, onlyCounts } = readCounts(read, prefixEnd);
+  const failed = counts.some(({ positive, label, behind }) =>
+    positive && (nameFailures(label, FAILED_LABEL, onlyCounts) || nameFailures(behind, FAILED_WORD, onlyCounts)));
+  return failed && (onlyCounts || counts.some(({ countsTests }) => countsTests));
 }
 
 /**
@@ -1426,13 +1454,14 @@ function reportsFailureCount(line) {
  * zero counts when the line is a known runner's summary, holds only counts, or also gives a number of tests, assertions
  * or the like: "passed=200 failed=5" is a failure, "emails_run claimed=1 failures=1" is a script's own text.
  * A label is a whole field name: "mail.delivery.failed=1" is a script's own field.
- * A number between two words belongs to the label before it ("passed=205 failed=0" has no failure), unless the word after
- * it is no label of its own ("Tests: 2 failed: 0 skipped" has two).
+ * A number belongs to the label before it ("passed=205 failed=0" has no failure, "claimed=1 checks=degraded" no number of
+ * checks), unless the word behind it is an outcome that is no label of its own number: "Tests: 2 failed: 0 skipped" has
+ * two failures. Where a line can be read both ways, the failure counts.
  */
 export function reportedTestFailure(output) {
   const lines = stripAnsi(String(output ?? "")).split(/\r\n?|\n/).filter((line) => !PASSING_RESULT_LINE.test(line));
   const text = lines.join("\n");
-  if (lines.some((line) => RUNNER_FAILURE_SUMMARY.test(line) || reportsFailureCount(line))) return true;
+  if (lines.some(reportsFailureCount)) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
     try {

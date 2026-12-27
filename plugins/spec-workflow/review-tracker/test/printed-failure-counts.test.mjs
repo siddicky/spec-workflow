@@ -96,14 +96,14 @@ test("P-6.1 a zero count is no failure in any place", () => {
 });
 
 test("P-6.1 a count inside a sentence is no failure, also behind a prefix", () => {
-  const sentences = ["the sweep ran 26 failures", "1 failed request in 0.02s", "Tests 3 failed logins", "the log says Tests: 1, Assertions: 1, Failures: 1."];
+  const sentences = ["the sweep ran 26 failures", "the import had 1 failed request in 0.02s", "the log says Tests: 1, Assertions: 1, Failures: 1."];
   assert.deepEqual(failureLines([...sentences, ...sentences.map((row) => `web | ${row}`)]), []);
 });
 
 test("P-6.1 a word that is only a part of a field name labels no count", () => {
   assert.deepEqual(failureLines([
     "mail.delivery.passed=7 mail.delivery.failed=1", "mail-delivery-passed=7 mail-delivery-failed=1",
-    "mail.passed=7 failed=1", "tests=7 mail.failed=1", "sent=7 tests.mail=1 failed=1", "tests=7 sent=1 failed-logins=0",
+    "delivery mail.passed=7 failed=1", "tests=7 mail.failed=1", "delivery sent=7 tests.mail=1 failed=1", "tests=7 sent=1 failed-logins=0",
   ]), []);
 });
 
@@ -147,4 +147,24 @@ test("P-6.2 the failed line of other runners' summaries is a failure", () => {
 
 test("P-6.2 a count on a line that ends in a carriage return is read", () => {
   assert.equal(reportedTestFailure("1 passed\r\n  1 failed\r\n"), true);
+});
+
+test("P-6.2 a line that holds only counts is read whatever its nouns and other counters are", () => {
+  const rows = [
+    "2 failing tests", "1 failed request in 0.02s", "3 test(s) failed", "Retries: 1, Failed: 1", "failed=1, retries=2",
+    "Tests failed: 1", "2 skipped, and 1 failed", "web | Summary: 10 tests, 2 tests failed", "Failed: 2 tests, Skipped: 1 tests",
+  ];
+  assert.deepEqual(failureLines(rows), rows);
+});
+
+test("P-6.2 a count that can be read as a failure stays one", () => {
+  const rows = ["passed=3 failed=true", "passed 3 failed 1", "tests=2 failed, 3 passed", "Passed: 3, Failed: 2 skipped", "failed=5 | passed=200", "Tests  1 skipped | 3 failed (4)"];
+  assert.deepEqual(failureLines(rows), rows);
+});
+
+test("P-6.1 a number that belongs to a label is no number of the word behind it", () => {
+  assert.deepEqual(failureLines([
+    "delivery claimed=1 checks=degraded failed=1", "delivery claimed=1 checks degraded failed=1", "delivery retried 1 checks=degraded failed=1",
+    "tests=3 failed=0 skipped=1", "200 tests passed without failures",
+  ]), []);
 });
