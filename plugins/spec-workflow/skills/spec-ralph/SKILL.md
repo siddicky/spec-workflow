@@ -111,9 +111,11 @@ On new rules-2 single-repo builds, `record_lane_attest` validates the stored byt
 | Runner | A failure counts when | A pass counts when |
 |---|---|---|
 | Node's test runner | Node's own report has a failing test body | the run exits 0, and the output does not say that no test ran |
-| Vitest, `encore test` | the tracker's own reporter, which it adds to the command, reports a stack frame in the body of the reviewer's test | that report has a passed test of the reviewer's file and no failed one |
+| Vitest, `encore test` | the tracker's own reporter, which it adds to the command, reports a stack frame in the body of the reviewer's test | that report has a passed test of the reviewer's file whose hooks all passed and that is not marked `fails`, and no failed one |
 | pytest, PHPUnit | the output has a stack frame in the body of the reviewer's test | the run exits 0, its closing lines agree, and the output does not say that no test ran |
 | Jest | not credited | not credited, in a workspace build either |
+
+The table is a summary and leaves conditions out. The tracker's `review-tracker/README.md` ("Which runs count" and "What each runner has to show") has the full rule of each runner.
 
 - The container also needs at least one test that ran for a pass, and so does the merge on the host. A try on the host does not. There a pytest or PHPUnit run that only skipped the test can be credited, and so can a Node run with the dot reporter whose name filter matched nothing.
 - A command that does not start `vitest` or `encore test` itself, such as `npm test`, cannot take the reporter. Such a run credits nothing when it is known to be Vitest: the command names it, the test file imports from `vitest`, or the output has Vitest's summary or JSON report. Otherwise it is judged by its exit code and output, like the run of any runner that is not in the table.
