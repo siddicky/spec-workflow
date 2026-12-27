@@ -121,6 +121,7 @@ export function rebaseCarried(f, cycleShift, seqShift) {
   }
   for (const e of f.fix_log ?? []) {
     e.cycle = shc(e.cycle);
+    if (e.recorded !== undefined) e.recorded = shc(e.recorded);
     e.seq = shs(e.seq);
   }
   return f;
@@ -164,12 +165,13 @@ export function recordReport(state, root, report) {
 }
 
 // Every adjudication is an event: it answers the reports then on record, and it states the fix (cycle_fixed, or
-// null: no fix landed).
+// null: no fix landed). The cycle the event is recorded in is kept apart from the cycle the caller says the fix landed
+// in: whether an attestation must be of the gated revision depends on the first, which nobody states.
 export function recordAdjudication(state, f, disposition, cycleFixed = null) {
   f.disposition = disposition;
   f.adjudicated_seq = nextSeq(state);
   f.cycle_fixed = Number.isInteger(cycleFixed) ? cycleFixed : null;
-  (f.fix_log ??= []).push({ seq: nextSeq(state), cycle: f.cycle_fixed });
+  (f.fix_log ??= []).push({ seq: nextSeq(state), cycle: f.cycle_fixed, recorded: state.cycle });
   return f;
 }
 
@@ -265,9 +267,9 @@ function reportsOfMember(m, chain, state) {
   const kinds = (x) => state.monotonic_gate === true
     ? { gate_defect: Boolean(x.gate_defect), coverage: Boolean(x.coverage), test_hardening: Boolean(x.test_hardening), scope_kind: x.claim?.scope_kind ?? x.scope_kind ?? null }
     : {};
-  push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true, ...kinds(m) });
+  push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true, variant_id: m.variant_id ?? null, ...kinds(m) });
   for (const r of m.independent_reports ?? [])
-    if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false, ...kinds(r) });
+    if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false, variant_id: r.variant_id ?? m.variant_id ?? null, ...kinds(r) });
   return out;
 }
 
@@ -351,7 +353,7 @@ function buildDefect(state, root, members, chains, reviews) {
   const accepted = members.filter((m) => !DISMISSALS.has(m.disposition));
   const attSources = [...accepted.map((m) => ({ m, after: -Infinity })), ...(accepted.includes(root) ? [] : [{ m: root, after: num(root.adjudicated_seq, LATE) }])];
   const fixLog = accepted
-    .flatMap((m) => (Array.isArray(m.fix_log) && m.fix_log.length ? m.fix_log : Number.isInteger(m.cycle_fixed) ? [{ seq: 0, cycle: m.cycle_fixed }] : []).map((e) => ({ seq: num(e.seq), cycle: e.cycle ?? null, on: m.id })))
+    .flatMap((m) => (Array.isArray(m.fix_log) && m.fix_log.length ? m.fix_log : Number.isInteger(m.cycle_fixed) ? [{ seq: 0, cycle: m.cycle_fixed }] : []).map((e) => ({ seq: num(e.seq), cycle: e.cycle ?? null, recorded: e.recorded ?? e.cycle ?? null, on: m.id })))
     .sort((a, b) => a.seq - b.seq);
   const lastFix = fixLog.at(-1) ?? null;
   const fix = adopted && lastFix && Number.isInteger(lastFix.cycle) ? lastFix : null;
@@ -386,7 +388,7 @@ function buildDefect(state, root, members, chains, reviews) {
     reported_again: !dismissed && !adopted && Boolean(root.disposition), // adjudicated once, then reported again: adjudicate again
     carried: reports.some((r) => r.carried),
     authors,
-    fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
+    fix, // {cycle, recorded, seq, on} | null: the latest fix event of an ADOPTED defect (recorded: the cycle it was put on record in; its cycle, for one recorded before that was kept)
     rereported, // live reports later than the fix: it did not hold
     fix_landed: fixLanded,
     fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it
@@ -527,7 +529,7 @@ export const defectOpen = (d) => d.disposition === null || (d.disposition === "A
 //  not_fixed       ADOPTED, no fix landed, or reported again after it
 //  not_attested    fix landed, no FIXED|PARTIAL|NOT-FIXED attestation after it by a non-author lane
 //  fix_rejected    the latest such attestation is not FIXED
-//  stale_critical  fixed this cycle, attested FIXED on a revision other than the gated one (stale_major: a warning)
+//  stale_critical  fix recorded this cycle, attested FIXED on a revision other than the gated one (stale_major: a warning)
 //  fresh           ADOPTED and new this cycle (found, or reported again after a fix)
 //  late            diff runs: MAJOR, every report outside the diff, fixed and attested FIXED (listed at approval)
 //  holding         fresh minus late: the cycle's new must-fixes hold for a confirmation cycle
@@ -556,19 +558,22 @@ export function capCounter(state) {
     : { n: state.cycle, label: `cycle ${state.cycle}` };
 }
 
+// A campaign's gate decides the variant under review: every defect whose own entry belongs to it, or that a live report
+// made on it names, whatever variant the entry was first found on.
+export const inScope = (state, d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant || d.reports.some((r) => r.live && r.variant_id === state.current_variant);
+
 export function gateHolds(state, precomputedViews = null) {
   const cycle = state.cycle;
   const unreconciled = reviewIssues(state);
   const gated = gatedSnapshotOf(state);
-  const inScope = (d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant;
-  const defects = (precomputedViews ?? defectViews(state)).filter(inScope);
+  const defects = (precomputedViews ?? defectViews(state)).filter((d) => inScope(state, d));
   const mustFix = defects.filter((d) => d.must_fix);
   const unadjudicated = mustFix.filter((d) => d.disposition === null);
   const adopted = mustFix.filter((d) => d.disposition === "ADOPTED");
   const notFixed = adopted.filter((d) => !d.fix_landed);
   const notAttested = adopted.filter((d) => d.fix_landed && !d.fix_attestation);
   const fixRejected = adopted.filter((d) => d.fix_landed && d.fix_attestation && d.fix_attestation.stance !== "FIXED");
-  const staleAtt = adopted.filter((d) => d.resolved && gated && d.fix.cycle === cycle && (d.fix_attestation.snapshot ?? null) !== gated);
+  const staleAtt = adopted.filter((d) => d.resolved && gated && d.fix.recorded === cycle && (d.fix_attestation.snapshot ?? null) !== gated);
   const staleCritical = staleAtt.filter((d) => d.severity === "CRITICAL");
   const staleMajor = staleAtt.filter((d) => d.severity !== "CRITICAL");
   const fresh = adopted.filter((d) => d.new_in(cycle));
