@@ -47,7 +47,10 @@ import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, wr
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 import { create, fire, registerMachine } from "../machine/machine.mjs";
 import * as TABLE from "../machine/table.mjs";
+import { guardClass, refuse, registerGuards } from "../machine/guards.mjs";
+import { IMPL_GUARDS } from "../machine/impl-guards.mjs";
 registerMachine(TABLE);
+registerGuards(IMPL_GUARDS);
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -2524,7 +2527,7 @@ export function registerImplTools(tools, H) {
   const repoOf = (s, id = SOLO) => {
     if (!multi(s)) return { path: s.repo, base_sha: s.base_sha, integration_branch: s.integration_branch, remote_refs: s.remote_refs ?? {}, setup_cmds: s.setup_cmds ?? [] };
     const r = s.repos[id];
-    if (!r) throw new ToolError(`unknown repo "${id}" in run ${s.run_id} (repos: ${Object.keys(s.repos).join(", ")})`);
+    if (!r) refuse("run.unknown_repo", `unknown repo "${id}" in run ${s.run_id} (repos: ${Object.keys(s.repos).join(", ")})`);
     return r;
   };
   const repoPath = (s, id = SOLO) => repoOf(s, id).path;
@@ -2568,7 +2571,7 @@ export function registerImplTools(tools, H) {
     const wave = lane ? s.waves.find((w) => w.n === lane.wave) : needWave(s);
     if (lane && expected === undefined && ["running", "interrupted"].includes(lane.status)) {
       const result = readJson(path.join(lane.out_dir, "result.json"), "lane result");
-      if (result.iter !== lane.current_iter || !result.head_sha) throw new ToolError("lane has no result for its current iteration");
+      if (result.iter !== lane.current_iter || !result.head_sha) refuse("runtime.lane_without_result", "lane has no result for its current iteration");
       expected = result.head_sha;
     }
     const repos = repoIds(s).map((id) => {
@@ -2665,12 +2668,12 @@ export function registerImplTools(tools, H) {
     if (!chosen) {
       const accepted = [...candidates.keys()];
       if (!task) {
-        throw new ToolError(
+        refuse("start_deployment.base_not_the_runs",
           `base_sha ${baseSha} is not the run's base (${accepted[0] ?? "none"}); pass base_sha ${JSON.stringify(accepted[0] ?? "")} for the run's base, or pass task_id alongside base_sha to deploy the base of a wave that task's lane ran in`,
           accepted[0] ? [{ tool: "start_deployment", args: { run_id: s.run_id, base_sha: accepted[0] } }] : undefined,
         );
       }
-      throw new ToolError(
+      refuse("start_deployment.base_not_the_tasks",
         `base_sha ${baseSha} is not an original base of ${task.id} (accepted: ${accepted.join(" or ")}); pass one of ${task.id}'s accepted base_sha values with task_id ${JSON.stringify(task.id)}`,
         accepted.map((b) => ({ tool: "start_deployment", args: { run_id: s.run_id, task_id: task.id, base_sha: b } })),
       );
@@ -2761,13 +2764,13 @@ export function registerImplTools(tools, H) {
     const memo = scopeFor(s);
     const key = memo ? JSON.stringify(target) : null;
     const hit = key !== null ? memo.receipts.get(key) : undefined;
-    if (hit?.error) throw new ToolError(hit.error);
+    if (hit?.error) refuse("runtime.receipt_base_unreadable", hit.error);
     if (hit) return hit;
     let source;
     try { source = Orb.fingerprint(target); }
     catch (err) {
       if (key !== null) memo.receipts.set(key, { error: `OrbStack evidence: ${err.message}` });
-      throw new ToolError(`OrbStack evidence: ${err.message}`);
+      refuse("runtime.receipt_base_failed", `OrbStack evidence: ${err.message}`);
     }
     const all = H.runtimeStore.receipts(s.run_id, target, source);
     // a new-rules build counts only a receipt from a deployment started from the recipe that is approved now and was
@@ -2823,7 +2826,7 @@ export function registerImplTools(tools, H) {
       }
       if (none.length) parts.push(`OrbStack evidence required for ${none.join(", ")} on ${target.key}. Start the deployment for this run/target once (next_action[0]), run_claim_check for each pending claim with its deployment_id, then retry recording. Once a recorded iteration or merge cites a verified receipt for a claim with no automatic check, later iterations and merges replay it.`);
       const lane = /^lane:([^:]+):/.exec(target.key)?.[1];
-      throw new ToolError(parts.join(" "), [
+      refuse("runtime.receipts_missing", parts.join(" "), [
         { tool: "start_deployment", args: { run_id: s.run_id, ...(lane ? { lane_id: lane } : {}) }, target: target.key },
         ...current.missing.map((claim) => ({
           tool: "run_claim_check", args: { run_id: s.run_id, claim, verdict: "verified" }, target: target.key, needs: "deployment_id from start_deployment",
@@ -2964,8 +2967,8 @@ export function registerImplTools(tools, H) {
           onProgress?.({ ...progress, services: structuredClone(progress.services) });
         }
       }));
-    } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
-    finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
+    } catch (err) { refuse("runtime.auto_verification_blocked", `OrbStack verification blocked: ${err.message}`); }
+    finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { refuse("runtime.auto_stop_failed", err.message); }); }
   };
 
   // Each Verification obligation's disposition, derived from the stored obligations, task landed-ness, the current wave's
@@ -3031,7 +3034,7 @@ export function registerImplTools(tools, H) {
       // a build reads its recipes where the build was created (never a lane's worktree); a review reads its target's repos
       const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
       decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
-    } catch (err) { throw new ToolError(err.message); }
+    } catch (err) { refuse("start_deployment.source_refused", err.message); }
     if (typeof target.materialize === "function") await target.materialize();
     try {
       const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
@@ -3051,13 +3054,13 @@ export function registerImplTools(tools, H) {
       const base = multi(s) ? s.repos?.[r.alias]?.base_sha : s.base_sha;
       if (!base) continue;
       try { byAlias[r.alias] = changedPathList(r.dir, base, r.head ?? "HEAD"); }
-      catch (err) { throw new ToolError(`the changed-file list of ${r.alias} could not be read: ${err.message}`); }
+      catch (err) { refuse("start_deployment.changed_files_unreadable", `the changed-file list of ${r.alias} could not be read: ${err.message}`); }
     }
     return byAlias;
   };
 
   const abs = (p, what) => {
-    if (typeof p !== "string" || !p.trim()) throw new ToolError(`${what} must be a non-empty string`);
+    if (typeof p !== "string" || !p.trim()) refuse("input.not_a_string", `${what} must be a non-empty string`);
     const e = p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
     return path.resolve(e);
   };
@@ -3071,7 +3074,7 @@ export function registerImplTools(tools, H) {
     });
     if (r.status !== 0) {
       if (allowFail) return null;
-      throw new ToolError(`git ${args.join(" ")} failed: ${(r.stderr || r.error?.message || "").trim().slice(0, 400)}`);
+      refuse("git.failed", `git ${args.join(" ")} failed: ${(r.stderr || r.error?.message || "").trim().slice(0, 400)}`);
     }
     return raw ? r.stdout : r.stdout.trim();
   };
@@ -3230,16 +3233,16 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       H.requireString(params.evidence, "external-movement evidence");
       const legacy = (s.remote_incidents ?? []).filter((r) => r.legacy_abort_reason && !r.resolution);
-      if (s.status !== "closed" || s.outcome !== "aborted" || !legacy.length) throw new ToolError("only a legacy remote-ref abort can be resumed here");
+      if (s.status !== "closed" || s.outcome !== "aborted" || !legacy.length) refuse("resume_remote_held_run.not_a_remote_abort", "only a legacy remote-ref abort can be resumed here");
       const paths = new Set(repoIds(s).map((id) => repoPath(s, id)));
       for (const [id, entry] of Object.entries(H.loadIndex())) if (id !== s.run_id && entry.kind === "implement" && entry.status === "open") {
         const other = loadImpl(id);
-        if (repoIds(other).some((r) => paths.has(repoPath(other, r)))) throw new ToolError(`open build ${id} holds this repository; resolve it before resuming`);
+        if (repoIds(other).some((r) => paths.has(repoPath(other, r)))) refuse("resume_remote_held_run.repo_held", `open build ${id} holds this repository; resolve it before resuming`);
       }
       let gate = null;
       if (s.gate_run_id) {
         gate = H.loadRun(s.gate_run_id);
-        if (gate.status === "closed" && !String(gate.close_reason ?? "").startsWith(`implementation run ${s.run_id} closed:`)) throw new ToolError("linked gate closed independently; review recovery before resuming");
+        if (gate.status === "closed" && !String(gate.close_reason ?? "").startsWith(`implementation run ${s.run_id} closed:`)) refuse("resume_remote_held_run.gate_closed_on_its_own", "linked gate closed independently; review recovery before resuming");
       }
       (s.closure_history ??= []).push({ outcome: s.outcome, closed_at: s.closed_at, reason: s.close_reason, recovery_evidence: params.evidence });
       for (const incident of legacy) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() }; } });
@@ -3260,19 +3263,19 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id); H.requireOpen(s);
       H.requireString(params.evidence, "attribution evidence");
       const incident = s.remote_incidents?.find((r) => r.id === params.incident_id);
-      if (!incident) throw new ToolError("unknown incident_id");
-      if (!["external_movement", "verification_restored", "acknowledged_publication"].includes(params.resolution)) throw new ToolError("invalid remote resolution");
+      if (!incident) refuse("resolve_remote_hold.unknown_incident", "unknown incident_id");
+      if (!["external_movement", "verification_restored", "acknowledged_publication"].includes(params.resolution)) refuse("resolve_remote_hold.unknown_resolution", "invalid remote resolution");
       if (params.resolution === "verification_restored") {
         migrateSnapshots(s);
         const raw = remoteRefs(repoPath(s, incident.repo));
-        if (raw[incident.remote] == null || Object.values(raw).some((r) => r === null)) throw new ToolError("remote verification still unavailable");
+        if (raw[incident.remote] == null || Object.values(raw).some((r) => r === null)) refuse("resolve_remote_hold.remote_unreadable", "remote verification still unavailable");
         // compared by sha256: the incident's before is a compact ref (or, from an older server, the text itself)
-        if (incident.before != null && snapSha(raw[incident.remote]) !== snapSha(incident.before)) throw new ToolError("remote refs differ from pre-outage evidence; resolve external_movement or acknowledged_publication with evidence");
+        if (incident.before != null && snapSha(raw[incident.remote]) !== snapSha(incident.before)) refuse("resolve_remote_hold.refs_differ", "remote refs differ from pre-outage evidence; resolve external_movement or acknowledged_publication with evidence");
         const snapshot = snapRefs(s.tracker_file, raw);
         s.remote_observed ??= {}; s.remote_observed[incident.repo] = snapshot;
         incident.restored_snapshot = snapshot;
       }
-      if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) throw new ToolError("incident resolution is immutable");
+      if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) refuse("resolve_remote_hold.already_resolved", "incident resolution is immutable");
       if (!incident.resolution) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" }; } });
       H.pushEvent(s, `remote incident ${incident.id} resolved ${params.resolution}`); H.saveRun(s);
       return { incident, next: nextHints(s) };
@@ -3281,7 +3284,7 @@ export function registerImplTools(tools, H) {
 
   const requireDirty = (repo, alias = null) => {
     const dirty = git(repo, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"]);
-    if (dirty) throw new ToolError(`${alias ? `repo ${alias} (${repo}): ` : ""}working tree is dirty (tracked changes); commit or stash first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
+    if (dirty) refuse("repo.dirty", `${alias ? `repo ${alias} (${repo}): ` : ""}working tree is dirty (tracked changes); commit or stash first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
   };
 
   const integrationHead = (s, id = SOLO) => {
@@ -3788,7 +3791,7 @@ export function registerImplTools(tools, H) {
     };
     const requireNoOpenContractChanges = (s) => {
       const err = openContractChangeError(s);
-      if (err) throw new ToolError(err);
+      if (err) refuse("contract.change_open", err);
     };
     const statePins = (s) => (s.acs ?? []).flatMap((a) => (a.pins ?? []).map((p) => ({ ...p, ac: a.ac })));
     function syncObligationsWithSnapshot(s) {
@@ -4111,12 +4114,12 @@ export function registerImplTools(tools, H) {
 
   const taskOf = (s, id) => {
     const t = s.tasks.find((x) => x.id === id);
-    if (!t) throw new ToolError(`unknown task_id "${id}"; tasks: ${s.tasks.map((x) => x.id).join(", ")}`);
+    if (!t) refuse("run.unknown_task", `unknown task_id "${id}"; tasks: ${s.tasks.map((x) => x.id).join(", ")}`);
     return t;
   };
   const laneOf = (s, id) => {
     const l = s.lanes.find((x) => x.id === id);
-    if (!l) throw new ToolError(`unknown lane_id "${id}"; lanes: ${s.lanes.map((x) => x.id).join(", ") || "(none)"}`);
+    if (!l) refuse("run.unknown_lane", `unknown lane_id "${id}"; lanes: ${s.lanes.map((x) => x.id).join(", ") || "(none)"}`);
     return l;
   };
   // where what a task closed in favour of another handed over is now (resolution.held_by, which closeTask keeps
@@ -4130,17 +4133,17 @@ export function registerImplTools(tools, H) {
   const curWave = (s) => s.waves[s.waves.length - 1] ?? null;
   const needWave = (s) => {
     const w = curWave(s);
-    if (!w) throw new ToolError("no wave yet — route_wave first");
+    if (!w) refuse("run.no_wave", "no wave yet — route_wave first");
     return w;
   };
   const noAbort = (s) => {
-    if (openRemoteHolds(s).length) throw new ToolError("publication evidence held — resolve_remote_hold with evidence, then continue");
-    if (s.abort_reason) throw new ToolError(`run aborted: ${s.abort_reason} — call close_impl_run outcome=aborted`);
+    if (openRemoteHolds(s).length) refuse("run.remote_held", "publication evidence held — resolve_remote_hold with evidence, then continue");
+    if (s.abort_reason) refuse("run.aborted", `run aborted: ${s.abort_reason} — call close_impl_run outcome=aborted`);
   };
   // A paused run hands out no new work: route_wave, the assign_* tools, retry_wave_verification and open_wave_gate refuse
   // (record_*, reset_lane, resolve_task and close_impl_run keep working, so what is running can still be recorded).
   const noPause = (s) => {
-    if (s.pause) throw new ToolError(`run ${s.run_id} is paused${s.pause.reason ? ` (${s.pause.reason})` : ""} since ${s.pause.since}: call unpause_impl_run first`);
+    if (s.pause) refuse("run.paused", `run ${s.run_id} is paused${s.pause.reason ? ` (${s.pause.reason})` : ""} since ${s.pause.since}: call unpause_impl_run first`);
   };
   // where a lane keeps its attestation files (attest-<n>.out.md): the places the replan signal reads findings from
   const laneDirOf = (s) => (lane) => od(s, "lanes", lane.id);
@@ -4221,7 +4224,7 @@ export function registerImplTools(tools, H) {
     try {
       return JSON.parse(fs.readFileSync(file, "utf8"));
     } catch (err) {
-      throw new ToolError(`${what} not readable at ${file}: ${err.code ?? err.message}`);
+      refuse("file.unreadable", `${what} not readable at ${file}: ${err.code ?? err.message}`);
     }
   };
   const logTail = (file) => {
@@ -4567,12 +4570,12 @@ export function registerImplTools(tools, H) {
     }
     // ---- validate ----
     if (!legacy) {
-      if (task.status === "done" || isClosed(task)) throw new ToolError(`${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
-      if (by && by.id === task.id) throw new ToolError(`${task.id} cannot be ${kind} itself`);
+      if (task.status === "done" || isClosed(task)) refuse("task.already_closed", `${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
+      if (by && by.id === task.id) refuse("task.stands_for_itself", `${task.id} cannot be ${kind} itself`);
       if (by && isClosed(by)) {
         const r = by.resolution; // read for the message only
         const now = r?.held_by;
-        throw new ToolError(
+        refuse("task.receiver_closed",
           `${task.id} cannot be ${kind} ${by.id}: ${by.id} is closed itself (${r?.kind ?? "skipped"}${r?.by_task ? ` ${r.by_task}` : ""}) and holds nothing any more${
             now === task.id
               ? `; what it stood for is with ${task.id} now, so this would be a cycle — name the task that really carries the work`
@@ -4599,7 +4602,7 @@ export function registerImplTools(tools, H) {
     // a branch of a closed task that never merged is not merged later either (a retry would land work the operator
     // replaced, claimed on the base, or dropped)
     for (const g of group) for (const l of s.lanes.filter((x) => x.task_id === g.id && x.status === "done" && !x.merged)) if (!retire.includes(l)) retire.push(l);
-    if (by && group.includes(by)) throw new ToolError(`${task.id} repairs the branch of ${by.id}, which has not landed: ${by.id} cannot stand for its own repair — name another task, or resolve ${task.id} on_base / waived`);
+    if (by && group.includes(by)) refuse("task.repair_stands_for_itself", `${task.id} repairs the branch of ${by.id}, which has not landed: ${by.id} cannot stand for its own repair — name another task, or resolve ${task.id} on_base / waived`);
     const closing = new Set(group.map((g) => g.id));
     // dependents: re-pointed at `by`, or released
     const rewired = [];
@@ -4645,7 +4648,7 @@ export function registerImplTools(tools, H) {
       };
       for (let c = cycle(); c; c = cycle()) {
         if (!legacy)
-          throw new ToolError(
+          refuse("task.receiver_waits_on_it",
             `${task.id} cannot be ${kind} ${by.id}: ${c[c.length - 1]} depends on ${[...closing].join(" / ")} and ${by.id} waits on ${c.length > 2 ? `${c.slice(1, -1).join(", ")}, which wait${c.length > 3 ? "" : "s"} on ` : ""}${c[c.length - 1]}, so handing ${task.id}'s dependents to ${by.id} would leave ${by.id} waiting on itself (${[...c, by.id].join(" -> ")}) — close ${c.slice(1).join(", ")} in favour of ${by.id} first, or name a task that does not depend on ${task.id}`,
           );
         // a tracker that already held this deadlock (written before the check existed): release the edge
@@ -4879,9 +4882,9 @@ export function registerImplTools(tools, H) {
   // {model, effort} or null, refused when the vendor cannot run it. `saved` is used only when neither argument was passed.
   const executorHighOf = (params, executor, saved = null) => {
     const given = params.executor_high_model;
-    if (given === undefined && params.executor_high_effort !== undefined) throw new ToolError("executor_high_effort needs executor_high_model");
+    if (given === undefined && params.executor_high_effort !== undefined) refuse("routing.high_effort_without_model", "executor_high_effort needs executor_high_model");
     if (given === null) {
-      if (params.executor_high_effort !== undefined) throw new ToolError("executor_high_effort needs executor_high_model");
+      if (params.executor_high_effort !== undefined) refuse("routing.high_effort_without_model_resume", "executor_high_effort needs executor_high_model");
       return null;
     }
     const raw = given !== undefined ? { model: given, effort: params.executor_high_effort ?? "high" } : saved;
@@ -4889,7 +4892,7 @@ export function registerImplTools(tools, H) {
     try {
       return checkExecutorHigh(raw, executor, "executor_high");
     } catch (err) {
-      throw new ToolError(err.message);
+      refuse("routing.high_effort_invalid", err.message);
     }
   };
   const executorHighView = (s) => (s.executor_high
@@ -5040,11 +5043,11 @@ export function registerImplTools(tools, H) {
   // older-rules run probes only when asked. -> {preflightVerification, preflightBypassReason}
   function preflightPolicy(params) {
     const reason = params.preflight_bypass_reason;
-    if (reason !== undefined && (typeof reason !== "string" || !reason.trim())) throw new ToolError("preflight_bypass_reason must be a non-empty string");
-    if (params.preflight_verification !== undefined && typeof params.preflight_verification !== "boolean") throw new ToolError("preflight_verification must be a boolean");
-    if (reason !== undefined && params.preflight_verification !== false) throw new ToolError("preflight_bypass_reason applies only when preflight_verification is false");
+    if (reason !== undefined && (typeof reason !== "string" || !reason.trim())) refuse("preflight.bypass_reason_empty", "preflight_bypass_reason must be a non-empty string");
+    if (params.preflight_verification !== undefined && typeof params.preflight_verification !== "boolean") refuse("preflight.flag_not_boolean", "preflight_verification must be a boolean");
+    if (reason !== undefined && params.preflight_verification !== false) refuse("preflight.bypass_reason_unused", "preflight_bypass_reason applies only when preflight_verification is false");
     if (H.legacyRules?.()) return { preflightVerification: params.preflight_verification === true, preflightBypassReason: null };
-    if (params.preflight_verification === false && reason === undefined) throw new ToolError("preflight_bypass_reason is required to bypass verification probing");
+    if (params.preflight_verification === false && reason === undefined) refuse("preflight.bypass_reason_missing", "preflight_bypass_reason is required to bypass verification probing");
     return { preflightVerification: params.preflight_verification !== false, preflightBypassReason: reason?.trim() ?? null };
   }
   const preflightChecks = (cfg) => [
@@ -5444,9 +5447,9 @@ export function registerImplTools(tools, H) {
   }
 
   function checkBuild(cfg, parsed, repos) {
-    if (sha256(fs.readFileSync(cfg.planPath, "utf8")) !== cfg.planSha) throw new ToolError("plan changed during creation; rerun preflight");
+    if (sha256(fs.readFileSync(cfg.planPath, "utf8")) !== cfg.planSha) refuse("create.plan_changed_during_check", "plan changed during creation; rerun preflight");
     const problems = buildProblems(cfg, parsed, repos);
-    if (problems.length) throw new ToolError(`build preflight failed:\n- ${problems.join("\n- ")}`);
+    if (problems.length) refuse("create.preflight_failed", `build preflight failed:\n- ${problems.join("\n- ")}`);
   }
   // The fields every new run starts with, whatever it changes.
   const runFields = (cfg, extra) => ({
@@ -5577,39 +5580,39 @@ export function registerImplTools(tools, H) {
   function validateResume(s, params, cfg) {
     EXP.assertExperimentResume(s, cfg.experiment); routingResumeCheck(s, params, cfg);
     if (params.gate_lanes !== undefined && !isDeepStrictEqual(normalizeGateRosterForCompare(cfg.gateLanes), normalizeGateRosterForCompare(gateRoster(s))))
-      throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
+      refuse("resume.gate_lanes_changed", "gate_lanes cannot change on resume; start a new run to change the reviewer roster");
     if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
-      throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
-    if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+      refuse("resume.executor_timeout_changed", "executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
+    if (cfg.runtime && !s.runtime) refuse("resume.runtime_added", "this legacy run cannot resume as an OrbStack run; close it and start a new build");
     if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
-      throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
-    if (params.executor_guidance !== undefined && params.executor_guidance !== (s.executor_guidance ?? "off")) throw new ToolError("executor_guidance cannot change on resume");
-    for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
+      refuse("resume.runtime_changed", "runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
+    if (params.executor_guidance !== undefined && params.executor_guidance !== (s.executor_guidance ?? "off")) refuse("resume.executor_guidance_changed", "executor_guidance cannot change on resume");
+    for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) refuse("resume.setting_changed", `${setting} cannot change on resume`);
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [], verificationObligations: s.verification_obligations ?? [],
     }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, Orb.claimCheckCeiling(s), s.task_claims === 1);
-    if (problems.length) throw new ToolError(problems.join("\n"));
+    if (problems.length) refuse("resume.plan_problems", problems.join("\n"));
   }
 
   async function createWorkspaceRun(params, wsIn, cfg) {
     const { planPath, planText, planSha, pathEnv, qaServers } = cfg;
     const root = WS.findWorkspace(wsIn);
-    if (!root || root !== fs.realpathSync(wsIn)) throw new ToolError(`${wsIn} is not a workspace root: it has no ${WS.MARKER} (create one: {"id": "<name>"}; every child directory that is a git repo becomes a repo of the workspace)`);
+    if (!root || root !== fs.realpathSync(wsIn)) refuse("create.not_a_workspace", `${wsIn} is not a workspace root: it has no ${WS.MARKER} (create one: {"id": "<name>"}; every child directory that is a git repo becomes a repo of the workspace)`);
     let all;
     try {
       all = WS.workspaceRepos(root);
     } catch (err) {
-      throw new ToolError(err.message);
+      refuse("create.workspace_unreadable", err.message);
     }
     const declared = planRepos(planText);
-    if (!declared) throw new ToolError(`the plan has no "## Repos" section: a workspace run needs the aliases of the repos it changes (for a single repo, pass repo instead of workspace)`);
-    if (declared.problems.length) throw new ToolError(`plan is not runnable:\n- ${declared.problems.join("\n- ")}`);
+    if (!declared) refuse("create.workspace_plan_without_repos", `the plan has no "## Repos" section: a workspace run needs the aliases of the repos it changes (for a single repo, pass repo instead of workspace)`);
+    if (declared.problems.length) refuse("create.workspace_plan_not_runnable", `plan is not runnable:\n- ${declared.problems.join("\n- ")}`);
     const unknown = declared.aliases.filter((a) => !Object.hasOwn(all, a));
-    if (unknown.length) throw new ToolError(`"## Repos" names ${unknown.join(", ")}, not a repo of workspace ${root} (repos: ${Object.keys(all).sort().join(", ") || "none"}; add one to ${WS.MARKER} "repos" if it is not an immediate child)`);
+    if (unknown.length) refuse("create.workspace_repo_unknown", `"## Repos" names ${unknown.join(", ")}, not a repo of workspace ${root} (repos: ${Object.keys(all).sort().join(", ") || "none"}; add one to ${WS.MARKER} "repos" if it is not an immediate child)`);
     const repos = Object.fromEntries(declared.aliases.map((a) => [a, all[a]]));
     const nested = WS.nestedRepos(repos);
-    if (nested.length) throw new ToolError(`nested repos are not supported: ${nested.map(([a, b]) => `${b} lies inside ${a}`).join("; ")}`);
+    if (nested.length) refuse("create.workspace_repos_nested", `nested repos are not supported: ${nested.map(([a, b]) => `${b} lies inside ${a}`).join("; ")}`);
     const slug = slugOf(planPath);
 
     // resume: the open build of this plan, from the workspace index
@@ -5622,7 +5625,7 @@ export function registerImplTools(tools, H) {
       } catch {}
       if (ex) H.requireTrackerFormat(ex, prev[1].tracker);
       if (ex?.status === "open") {
-        if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
+        if (ex.plan_sha256 !== planSha) refuse("create.workspace_run_open", `open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
         validateResume(ex, params, cfg);
         if (cfg.preflight) return { ready: true, resume: ex.run_id };
@@ -5654,7 +5657,7 @@ export function registerImplTools(tools, H) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
       try {
         const x = H.requireTrackerFormat(JSON.parse(fs.readFileSync(tf, "utf8")), tf);
-        if (x.status === "open") throw new ToolError(`repo ${a} (${p}) has an open single-repo run ${x.run_id} (${x.plan_path}): close_impl_run it first`);
+        if (x.status === "open") refuse("create.workspace_repo_has_run", `repo ${a} (${p}) has an open single-repo run ${x.run_id} (${x.plan_path}): close_impl_run it first`);
       } catch (err) {
         if (err instanceof ToolError) throw err;
       }
@@ -5686,7 +5689,7 @@ export function registerImplTools(tools, H) {
     WS.updateState(root, (st) => {
       checkBuild(cfg, parsed, repos);
       const held = WS.liveClaims(st, Object.keys(repos)).filter((c) => c.run_id !== runId);
-      if (held.length) throw new ToolError(`repo(s) held by open workspace run(s): ${held.map((c) => `${c.alias} by ${c.run_id} (${c.slug})`).join("; ")} — finish or close_impl_run those first, or plan around them`);
+      if (held.length) refuse("create.workspace_repos_held", `repo(s) held by open workspace run(s): ${held.map((c) => `${c.alias} by ${c.run_id} (${c.slug})`).join("; ")} — finish or close_impl_run those first, or plan around them`);
       for (const [a, p] of Object.entries(repos)) st.claims[a] = { run_id: runId, slug, tracker: trackerFile, path: p, at: new Date().toISOString() };
     });
     const repoState = {};
@@ -5832,46 +5835,46 @@ export function registerImplTools(tools, H) {
     // generations: the tokens a preflight reserved for the request's repos (preflight_impl_run hands them in)
     async run(params, preflight = false, generations = null) {
       H.requireMinServerVersion(params.min_server_version);
-      if (params.review_policy !== undefined && !["standard", "reduced", "adaptive-v1"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
-      if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
-      if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
+      if (params.review_policy !== undefined && !["standard", "reduced", "adaptive-v1"].includes(params.review_policy)) refuse("create.review_policy_invalid", "invalid review_policy");
+      if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) refuse("create.review_contract_invalid", "invalid review_contract_version");
+      if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) refuse("create.review_interval_invalid", "review_boundary_interval must be 1..50");
       // a new-rules build refuses runtime.recipe and runtime.compose_file as build problems (so a dry run lists them
       // together), so the shape check leaves them out and the refusal names each
       const rules2 = !H.legacyRules?.() && isObject(params.runtime);
       const runtime = rules2
-        ? (Orb.runtimeConfig({ ...params.runtime, recipe: undefined, compose_file: undefined }, ToolError), params.runtime)
-        : Orb.runtimeConfig(params.runtime, ToolError);
+        ? (Orb.runtimeConfig({ ...params.runtime, recipe: undefined, compose_file: undefined }, guardClass("create.runtime_invalid")), params.runtime)
+        : Orb.runtimeConfig(params.runtime, guardClass("create.runtime_invalid"));
       const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir, { dryRun: preflight });
       const planPath = abs(params.plan_path, "plan_path");
-      if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
-      if (params.light !== undefined && typeof params.light !== "boolean") throw new ToolError("light must be a boolean");
-      if (params.repro_handoff !== undefined && typeof params.repro_handoff !== "boolean") throw new ToolError("repro_handoff must be a boolean");
+      if ((params.repo === undefined) === (params.workspace === undefined)) refuse("create.repo_or_workspace", "give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
+      if (params.light !== undefined && typeof params.light !== "boolean") refuse("create.light_not_boolean", "light must be a boolean");
+      if (params.repro_handoff !== undefined && typeof params.repro_handoff !== "boolean") refuse("create.repro_handoff_not_boolean", "repro_handoff must be a boolean");
       const reproHandoff = params.repro_handoff !== false;
-      if (params.repro_citations !== undefined && typeof params.repro_citations !== "boolean") throw new ToolError("repro_citations must be a boolean");
+      if (params.repro_citations !== undefined && typeof params.repro_citations !== "boolean") refuse("create.repro_citations_not_boolean", "repro_citations must be a boolean");
       const reproCite = reproHandoff && params.repro_citations !== false;
       const wsIn = params.workspace !== undefined ? abs(params.workspace, "workspace") : null;
       const repoIn = wsIn ? null : abs(params.repo, "repo");
-      if (wsIn && params.light === true) throw new ToolError("the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
+      if (wsIn && params.light === true) refuse("create.light_with_workspace", "the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
       const pathEnv = H.requireString(params.path_env, "path_env", { max: 20000 });
       const cap = (v, name, def, min, max) => {
         if (v === undefined) return def;
         H.requireInt(v, name, { min });
-        if (v > max) throw new ToolError(`${name} must be <= ${max}`);
+        if (v > max) refuse("create.number_too_large", `${name} must be <= ${max}`);
         return v;
       };
       const waveCap = cap(params.wave_cap, "wave_cap", DEFAULTS.wave_cap, 1, 50);
       const laneIterCap = cap(params.lane_iter_cap, "lane_iter_cap", DEFAULTS.lane_iter_cap, 1, 20);
       const maxLanes = cap(params.max_lanes, "max_lanes", DEFAULTS.max_lanes, 1, 8);
       const replanAfter = OR.normalizeReplanAfter(params.replan_after);
-      if (replanAfter === null) throw new ToolError(`replan_after must be an integer 1..${OR.REPLAN_AFTER_MAX}, or 0 / false for off`);
-      if (params.auto !== undefined && typeof params.auto !== "boolean") throw new ToolError("auto must be a boolean");
-      if (params.unattended !== undefined && typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
+      if (replanAfter === null) refuse("create.replan_after_invalid", `replan_after must be an integer 1..${OR.REPLAN_AFTER_MAX}, or 0 / false for off`);
+      if (params.auto !== undefined && typeof params.auto !== "boolean") refuse("create.auto_not_boolean", "auto must be a boolean");
+      if (params.unattended !== undefined && typeof params.unattended !== "boolean") refuse("create.unattended_not_boolean", "unattended must be a boolean");
       const unattended = params.unattended === true;
-      if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
-      if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
-      if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
+      if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") refuse("create.reachability_not_boolean", "reachability_rules must be a boolean");
+      if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") refuse("create.monotonic_gate_not_boolean", "monotonic_gate must be a boolean");
+      if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") refuse("create.plan_adherence_not_boolean", "plan_adherence must be a boolean");
       const holdError = holdPolicyError(params);
-      if (holdError) throw new ToolError(holdError);
+      if (holdError) refuse("create.hold_policy_invalid", holdError);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const roles = resolveStageRoleDefaults();
       const lightCfg = params.light === true ? lightConfig() : null;
@@ -5886,16 +5889,16 @@ export function registerImplTools(tools, H) {
           else attester = roles.ralph.cross_vendor_fallback_order.find((v) => ATTESTERS.includes(v) && v !== executor) ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
         }
       }
-      if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
-      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      if (!EXECUTORS.includes(executor)) refuse("create.executor_unknown", `executor must be one of ${EXECUTORS.join("|")}`);
+      if (!ATTESTERS.includes(attester)) refuse("create.attester_unknown", `attester must be one of ${ATTESTERS.join("|")}`);
       const visualProvider = params.visual_provider ?? roles.ralph.visual?.provider ?? "codex";
-      if (!EXECUTORS.includes(visualProvider)) throw new ToolError(`visual_provider must be one of ${EXECUTORS.join("|")}`);
+      if (!EXECUTORS.includes(visualProvider)) refuse("create.visual_provider_unknown", `visual_provider must be one of ${EXECUTORS.join("|")}`);
       const visualModel = modelParam(params.visual_model, "visual_model")
         ?? (params.visual_provider && params.visual_provider !== roles.ralph.visual?.provider
           ? (roles.ralph.providers?.[visualProvider] ?? null)
           : (roles.ralph.visual?.model ?? null));
       const attesterEffort = params.attester_effort ?? (lightCfg && attester === lightCfg.provider ? lightCfg.effort : buildEffortFor(attester));
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) refuse("create.attester_effort_invalid", `attester_effort: ${effortError(attester, attesterEffort)}`);
       const attesterModel = modelParam(params.attester_model, "attester_model")
         ?? (lightCfg && attester === lightCfg.provider ? lightCfg.model : undefined)
         ?? (roles.ralph.attester?.explicit_model && attester === roles.ralph.attester.provider ? roles.ralph.attester.model : undefined);
@@ -5905,36 +5908,36 @@ export function registerImplTools(tools, H) {
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
       const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", Orb.DEFAULT_CLAIM_CHECK_CEILING, 120, 86400);
       const executorEffort = params.executor_effort ?? buildEffortFor(executor);
-      if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
+      if (executorEffort !== undefined && effortError(executor, executorEffort)) refuse("create.executor_effort_invalid", `executor_effort: ${effortError(executor, executorEffort)}`);
       const executorModel = params.executor_model !== undefined
         ? params.executor_model
         : (roles.ralph.executor?.explicit_model && executor === roles.ralph.executor.provider ? roles.ralph.executor.model : undefined);
       if (executorModel !== undefined && (typeof executorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorModel)))
-        throw new ToolError("executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
+        refuse("create.executor_model_invalid", "executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       const executorAdvisorModel = params.executor_advisor_model === undefined
         ? (executor === "claude" ? advisorModelFor("claude") : null)
         : params.executor_advisor_model;
       if (executorAdvisorModel !== null && (typeof executorAdvisorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorAdvisorModel)))
-        throw new ToolError("executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
+        refuse("create.advisor_model_invalid", "executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       const executorHigh = executorHighOf(params, executor, executor === roles.ralph.executor?.provider && executorModel === roles.ralph.executor.model ? roles.ralph.executor.high : null);
       const cmdList = (v) => Array.isArray(v) && v.every((c) => typeof c === "string" && c.trim());
       if (params.setup_cmds !== undefined) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
-        if (!ok) throw new ToolError(`setup_cmds must be an array of non-empty shell command strings${wsIn ? ", or {alias: [commands]}" : ""}`);
+        if (!ok) refuse("create.setup_cmds_invalid", `setup_cmds must be an array of non-empty shell command strings${wsIn ? ", or {alias: [commands]}" : ""}`);
       }
       const rawGateLanes = params.gate_lanes !== undefined ? params.gate_lanes : defaultGateLanes(lightCfg);
       let gateLanes;
       try {
         gateLanes = validateGateLanesList(rawGateLanes, loadModelsCatalog(), "gate_lanes", { requireModelEffort: true });
       } catch (err) {
-        throw new ToolError(err.message);
+        refuse("create.setup_cmds_refused", err.message);
       }
       const qaServers = { ...DEFAULT_QA_SERVERS };
       if (params.qa_mcp_servers !== undefined) {
-        if (!params.qa_mcp_servers || typeof params.qa_mcp_servers !== "object" || Array.isArray(params.qa_mcp_servers)) throw new ToolError("qa_mcp_servers must be an object");
+        if (!params.qa_mcp_servers || typeof params.qa_mcp_servers !== "object" || Array.isArray(params.qa_mcp_servers)) refuse("create.qa_servers_invalid", "qa_mcp_servers must be an object");
         for (const [name, def] of Object.entries(params.qa_mcp_servers)) {
           if (def === null) delete qaServers[name];
-          else if (!def || typeof def.command !== "string" || !def.command) throw new ToolError(`qa_mcp_servers.${name} needs a command string`);
+          else if (!def || typeof def.command !== "string" || !def.command) refuse("create.qa_server_without_command", `qa_mcp_servers.${name} needs a command string`);
           else qaServers[name] = def;
         }
       }
@@ -5943,10 +5946,10 @@ export function registerImplTools(tools, H) {
       try {
         planText = fs.readFileSync(planPath, "utf8");
       } catch (err) {
-        throw new ToolError(`plan not readable: ${planPath} (${err.code ?? err.message})`);
+        refuse("create.plan_unreadable", `plan not readable: ${planPath} (${err.code ?? err.message})`);
       }
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
-        throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
+        refuse("create.plan_not_approved", `plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
       const modelBindings = [
         ...(executorModel ? [{ vendor: executor, model: executorModel }] : []),
@@ -5956,7 +5959,7 @@ export function registerImplTools(tools, H) {
       ];
       const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorHigh, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, auto: params.auto, visualProvider, visualModel, modelBindings, reachabilityRules: params.reachability_rules === true, monotonicGate: params.monotonic_gate === true, planAdherence: params.plan_adherence === true, holdPolicy: params.hold_policy ?? "ask", holdTimeoutSec: params.hold_timeout_sec, attesterModel, routingIn };
       try { cfg.executorGuidance = guidancePolicy(params.executor_guidance); }
-      catch (err) { throw new ToolError(err.message); }
+      catch (err) { refuse("create.executor_guidance_invalid", err.message); }
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
@@ -5967,14 +5970,14 @@ export function registerImplTools(tools, H) {
       cfg.unprovable = params.unprovable;
       cfg.setupCmdsGiven = params.setup_cmds !== undefined;
       if (wsIn) {
-        if (params.repro_service !== undefined) throw new ToolError("repro_service is available only on single-repo builds");
+        if (params.repro_service !== undefined) refuse("create.repro_service_in_workspace", "repro_service is available only on single-repo builds");
         return createWorkspaceRun(params, wsIn, cfg);
       }
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
-      if (!top) throw new ToolError(`${repoIn} is not a git repository`);
+      if (!top) refuse("create.not_a_repository", `${repoIn} is not a git repository`);
       const repo = fs.realpathSync(top);
-      if (fs.realpathSync(repoIn) !== repo) throw new ToolError(`repo must be the repository root (${repo}), not a subdirectory`);
+      if (fs.realpathSync(repoIn) !== repo) refuse("create.not_the_repository_root", `repo must be the repository root (${repo}), not a subdirectory`);
 
       let reproContainer;
       try {
@@ -5982,26 +5985,26 @@ export function registerImplTools(tools, H) {
           rules2, workspace: false, handoff: reproHandoff, services: rules2 ? recipeOf(repo).recipe?.services ?? [] : [],
           checks: runtime?.checks, requested: params.repro_service,
         });
-      } catch (err) { throw new ToolError(err.message); }
+      } catch (err) { refuse("create.path_env_failed", err.message); }
       const trackerFile = path.join(repo, ".spec-ralph", "tracker.json");
       let existing = null;
       if (fs.existsSync(trackerFile)) {
         try {
           existing = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
         } catch (err) {
-          throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
+          refuse("create.tracker_unreadable", `${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
         }
       }
       // only an open run is read as state: a closed tracker of any format (a run from an older plugin) is just archived below
       if (existing?.status === "open") H.requireTrackerFormat(existing, trackerFile);
       if (existing?.status === "open") {
-        if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
+        if (existing.kind !== "implement") refuse("create.repo_has_other_run", `${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
-          throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
+          refuse("create.run_open", `open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
         requireDirty(repo);
         validateResume(existing, params, cfg);
         if (params.repro_service !== undefined && params.repro_service !== existing.repro_container?.service)
-          throw new ToolError("repro_service cannot change on resume");
+          refuse("create.repro_service_changed", "repro_service cannot change on resume");
         if (preflight) return { ready: true, resume: existing.run_id };
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
@@ -6032,7 +6035,7 @@ export function registerImplTools(tools, H) {
         // read only: a single-repo run never writes the workspace's state.json (stale claims are dropped by a workspace write)
         const st = WS.readState(wsAbove);
         const held = WS.liveClaims(st, Object.keys(st.claims)).filter((c) => c.path === repo);
-        if (held.length) throw new ToolError(`${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
+        if (held.length) refuse("create.repo_held_by_workspace", `${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
       }
       const parsed = parsePlan(planText, pathEnv, repo, null, git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }));
       const repos = { repo };
@@ -6057,7 +6060,7 @@ export function registerImplTools(tools, H) {
         const onDisk = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
         const current = onDisk?.status === "open" ? H.requireTrackerFormat(onDisk, trackerFile) : onDisk;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
-          throw new ToolError("implementation tracker changed during creation; rerun preflight");
+          refuse("create.tracker_changed_during_check", "implementation tracker changed during creation; rerun preflight");
         checkBuild(cfg, parsed, repos);
         const remoteSnapshot = snapRefs(trackerFile, refs);
         const baseSha = git(repo, ["rev-parse", "--verify", "HEAD"]);
@@ -6420,7 +6423,7 @@ export function registerImplTools(tools, H) {
     const ew = emptyWave(s);
     if (!ew) {
       const open = openTasks(s);
-      throw new ToolError(
+      refuse("route_wave.empty_wave_has_no_work",
         open.length
           ? `candidates is empty, but no done branch is waiting to merge and ${open.length} task(s) are still open (${open.slice(0, 8).map((t) => `${t.id} ${t.status}`).join(", ")}${open.length > 8 ? ", ..." : ""}): an empty list opens a wave without lanes, to retry a branch that failed to merge without a conflict or, once no task is open, to verify the resolved tasks. Route task ids instead (impl_status lists the tasks), or resolve_task what will not run`
           : "candidates is empty, but a wave without lanes has nothing to do: no done branch is waiting to merge, no task is open, and the latest merge ran with every resolution in place. impl_status next[] names the call (close_impl_run, or what the latest merge or gate still needs)",
@@ -6472,20 +6475,20 @@ export function registerImplTools(tools, H) {
   // is refused rather than split or doubled. An unowned finding and one whose owner is done are simply taken.
   function coversCheck(s, ids, i) {
     if (!Array.isArray(ids) || !ids.length || ids.some((x) => typeof x !== "string" || !/^F-\d+$/.test(x)) || new Set(ids).size !== ids.length)
-      throw new ToolError(`candidate ${i}: new.covers_findings must be a non-empty array of distinct finding ids (F-NNN)`);
-    if (!s.gate_run_id) throw new ToolError(`candidate ${i}: covers_findings names gate findings, but this run has no gate run yet`);
+      refuse("route_wave.covers_findings_malformed", `candidate ${i}: new.covers_findings must be a non-empty array of distinct finding ids (F-NNN)`);
+    if (!s.gate_run_id) refuse("route_wave.covers_findings_without_gate", `candidate ${i}: covers_findings names gate findings, but this run has no gate run yet`);
     const gs = H.loadRun(s.gate_run_id);
     const missing = ids.filter((id) => !gs.findings.some((f) => f.id === id));
-    if (missing.length) throw new ToolError(`candidate ${i}: unknown finding(s) ${missing.join(", ")} in gate run ${s.gate_run_id}`);
+    if (missing.length) refuse("route_wave.covers_unknown_finding", `candidate ${i}: unknown finding(s) ${missing.join(", ")} in gate run ${s.gate_run_id}`);
     const out = [];
     for (const id of ids) {
       const t = findingOwner(s, id);
       if (!t || !OPEN_TASK.has(t.status) || out.includes(t)) continue;
       const cov = taskFindings(t);
-      if (t.status === "active") throw new ToolError(`candidate ${i}: ${t.id} already covers ${cov.join(", ")} and has a lane in flight — let it finish or reset_lane + resolve_task it first`);
+      if (t.status === "active") refuse("route_wave.covered_task_in_flight", `candidate ${i}: ${t.id} already covers ${cov.join(", ")} and has a lane in flight — let it finish or reset_lane + resolve_task it first`);
       const outside = cov.filter((x) => !ids.includes(x));
       if (outside.length || t.source !== "gate-finding")
-        throw new ToolError(
+        refuse("route_wave.covered_task_partly",
           `candidate ${i}: open task ${t.id} covers ${cov.join(", ")}${outside.length ? ` (also ${outside.join(", ")}, outside this bundle)` : ""}${t.inherited_findings?.[id] ? ` (it took ${id} over from ${t.inherited_findings[id]})` : ""} — ${
             t.source !== "gate-finding" ? `it already answers for ${id}: leave ${id} out, or resolve_task ${t.id} first` : `add its findings to covers_findings, or resolve_task ${t.id} first`
           }`,
@@ -6499,7 +6502,7 @@ export function registerImplTools(tools, H) {
     const { covers_findings: findings, failed_check: failed, operator_decision: decision } = proposal;
     const label = `candidate ${i}`;
     if ([findings, failed, decision].filter((value) => value !== undefined).length !== 1)
-      throw new ToolError(`${label}: give exactly one of covers_findings, failed_check, or operator_decision; defer optional findings as known issues`);
+      refuse("route_wave.proposal_without_evidence", `${label}: give exactly one of covers_findings, failed_check, or operator_decision; defer optional findings as known issues`);
 
     if (findings !== undefined) {
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
@@ -6508,39 +6511,39 @@ export function registerImplTools(tools, H) {
       const current = ids(H.computeGate(gate).unresolved_must_fix);
       for (const id of findings) {
         if (!recorded.has(id) || !current.has(id))
-          throw new ToolError(`${label}: ${id} is not an unresolved adopted Must Fix`);
+          refuse("route_wave.proposal_finding_not_adopted", `${label}: ${id} is not an unresolved adopted Must Fix`);
       }
       return {};
     }
 
     if (decision !== undefined) {
-      if (s.unattended) throw new ToolError(`${label}: record new operator decisions in an attended session`);
-      if (!isObject(decision)) throw new ToolError(`${label}: operator_decision must be an object`);
+      if (s.unattended) refuse("route_wave.proposal_decision_unattended", `${label}: record new operator decisions in an attended session`);
+      if (!isObject(decision)) refuse("route_wave.proposal_decision_malformed", `${label}: operator_decision must be an object`);
       H.requireString(decision.decision_ref, "operator_decision.decision_ref", { max: 500 });
       H.requireString(decision.reason, "operator_decision.reason", { max: 2000 });
       return { key: `operator:${decision.decision_ref}` };
     }
 
-    if (!isObject(failed)) throw new ToolError(`${label}: failed_check must be an object`);
+    if (!isObject(failed)) refuse("route_wave.proposal_check_malformed", `${label}: failed_check must be an object`);
     H.requireString(failed.claim, "failed_check.claim", { max: 300 });
     H.requireString(failed.revision, "failed_check.revision", { max: 2000 });
     if (!wave?.merge || wave.merge.head_sha !== failed.revision || unverifiedWhy(s))
-      throw new ToolError(`${label}: failed_check must name the latest recorded merge revision for the current run state`);
+      refuse("route_wave.proposal_check_not_latest", `${label}: failed_check must name the latest recorded merge revision for the current run state`);
     const heads = Object.fromEntries(repoIds(s).map((id) =>
       [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
     if ((multi(s) ? headsSnapshot(heads) : heads[SOLO]) !== failed.revision)
-      throw new ToolError(`${label}: failed_check evidence is stale; the integration revision changed`);
+      refuse("route_wave.proposal_check_stale", `${label}: failed_check evidence is stale; the integration revision changed`);
 
-    if (wave.verification_retry) throw new ToolError(`${label}: retry_wave_verification before proposing a repair`,
+    if (wave.verification_retry) refuse("route_wave.proposal_retry_first", `${label}: retry_wave_verification before proposing a repair`,
       { tool: "retry_wave_verification", args: { run_id: s.run_id } });
 
     const matches = (wave.merge.failed_approved_checks ?? []).filter((check) =>
       check.claim === failed.claim && (!multi(s) || checkRepo(check.cmd) === proposal.repo));
     if (matches.length !== 1)
-      throw new ToolError(`${label}: ${failed.claim} must identify one failed approved check in this repo on that revision`);
+      refuse("route_wave.proposal_check_unknown", `${label}: ${failed.claim} must identify one failed approved check in this repo on that revision`);
     const check = matches[0];
     const owner = openTasks(s).find((task) => (task.local_checks ?? []).some(({ cmd }) => cmd === check.cmd));
-    if (owner) throw new ToolError(`${label}: route existing repair ${owner.id} for ${failed.claim}`);
+    if (owner) refuse("route_wave.proposal_check_has_repair", `${label}: route existing repair ${owner.id} for ${failed.claim}`);
     return { key: `check:${failed.revision}:${check.cmd}`, check };
   }
 
@@ -6608,10 +6611,10 @@ export function registerImplTools(tools, H) {
       requireNoOpenContractChanges(s);
       const prev = curWave(s);
       if (prev && (!prev.merge || !prev.gate))
-        throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
-      if (s.wave >= s.wave_cap) throw new ToolError(`wave cap ${s.wave_cap} reached — close_impl_run outcome=wave_cap`);
+        refuse("route_wave.previous_wave_open", `wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
+      if (s.wave >= s.wave_cap) refuse("route_wave.wave_cap", `wave cap ${s.wave_cap} reached — close_impl_run outcome=wave_cap`);
       if (!Array.isArray(params.candidates) || params.candidates.length > MAX_CANDIDATES)
-        throw new ToolError(`candidates must be an array of 0..${MAX_CANDIDATES} entries ([] opens a wave without lanes: a merge retry or a verification wave)`);
+        refuse("route_wave.candidates_malformed", `candidates must be an array of 0..${MAX_CANDIDATES} entries ([] opens a wave without lanes: a merge retry or a verification wave)`);
       // a bare task id is the same candidate as {task_id}
       params = { ...params, candidates: params.candidates.map((c) => (typeof c === "string" ? { task_id: c } : c)) };
       if (!params.candidates.length) return mergeOnlyWave(s);
@@ -6620,49 +6623,49 @@ export function registerImplTools(tools, H) {
       const seen = new Set();
       const proposalKeys = new Set();
       const plan = params.candidates.map((c, i) => {
-        if (!c || typeof c !== "object") throw new ToolError(`candidate ${i} must be an object`);
+        if (!c || typeof c !== "object") refuse("route_wave.candidate_not_object", `candidate ${i} must be an object`);
         if (c.task_id !== undefined) {
           const t = taskOf(s, c.task_id);
-          if (seen.has(t.id)) throw new ToolError(`candidate ${t.id} listed twice`);
+          if (seen.has(t.id)) refuse("route_wave.candidate_twice", `candidate ${t.id} listed twice`);
           seen.add(t.id);
-          if (t.status === "active") throw new ToolError(`${t.id} has an active lane — finish or reset it first`);
-          if (t.status === "done" || t.status === "skipped") throw new ToolError(`${t.id} is already ${t.status}`);
+          if (t.status === "active") refuse("route_wave.candidate_in_flight", `${t.id} has an active lane — finish or reset it first`);
+          if (t.status === "done" || t.status === "skipped") refuse("route_wave.candidate_closed", `${t.id} is already ${t.status}`);
           if (c.repo !== undefined) {
-            if (!multi(s)) throw new ToolError(`candidate ${i}: repo applies to a workspace run only`);
-            if (!repoIds(s).includes(c.repo)) throw new ToolError(`candidate ${i}: "${c.repo}" is not a repo of this run (${repoIds(s).join(", ")})`);
-            if (t.repo && t.repo !== c.repo) throw new ToolError(`${t.id} is bound to ${t.repo}; a task's repo does not change`);
+            if (!multi(s)) refuse("route_wave.candidate_repo_single", `candidate ${i}: repo applies to a workspace run only`);
+            if (!repoIds(s).includes(c.repo)) refuse("route_wave.candidate_repo_unknown", `candidate ${i}: "${c.repo}" is not a repo of this run (${repoIds(s).join(", ")})`);
+            if (t.repo && t.repo !== c.repo) refuse("route_wave.candidate_repo_fixed", `${t.id} is bound to ${t.repo}; a task's repo does not change`);
           } else if (multi(s) && !t.repo)
-            throw new ToolError(`${t.id} has no repo (its finding did not say where the fix goes): route it as {"task_id":"${t.id}","repo":"<alias>"} (repos: ${repoIds(s).join(", ")})`);
+            refuse("route_wave.candidate_repo_missing", `${t.id} has no repo (its finding did not say where the fix goes): route it as {"task_id":"${t.id}","repo":"<alias>"} (repos: ${repoIds(s).join(", ")})`);
           return { task: t, repo: c.repo };
         }
         const n = c.new;
-        if (!n || typeof n !== "object") throw new ToolError(`candidate ${i} needs task_id or new`);
+        if (!n || typeof n !== "object") refuse("route_wave.candidate_empty", `candidate ${i} needs task_id or new`);
         H.requireString(n.title, "new.title", { max: 300 });
         H.requireString(n.rationale, "new.rationale", { max: 4000 });
-        if (multi(s) && (typeof n.repo !== "string" || !repoIds(s).includes(n.repo))) throw new ToolError(`candidate ${i}: new.repo must name the repo the task changes (${repoIds(s).join(", ")})`);
-        if (!multi(s) && n.repo !== undefined) throw new ToolError(`candidate ${i}: new.repo applies to a workspace run only`);
-        if (!Array.isArray(n.ac_refs)) throw new ToolError("new.ac_refs must be an array of AC ids");
+        if (multi(s) && (typeof n.repo !== "string" || !repoIds(s).includes(n.repo))) refuse("route_wave.new_repo_missing", `candidate ${i}: new.repo must name the repo the task changes (${repoIds(s).join(", ")})`);
+        if (!multi(s) && n.repo !== undefined) refuse("route_wave.new_repo_single", `candidate ${i}: new.repo applies to a workspace run only`);
+        if (!Array.isArray(n.ac_refs)) refuse("route_wave.new_ac_refs_malformed", "new.ac_refs must be an array of AC ids");
         const known = new Set(s.acs.map((a) => a.ac));
-        for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
+        for (const r of n.ac_refs) if (!known.has(r)) refuse("route_wave.new_ac_unknown", `new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
         if (s.proposal_gate) {
           const prior = s.tasks.find((task) => isDeepStrictEqual(task.proposal, n));
           if (prior) {
             if (prior.status !== "pending" && prior.status !== "returned")
-              throw new ToolError(`candidate ${i}: this proposal already created ${prior.id} (${prior.status})`);
-            if (seen.has(prior.id)) throw new ToolError(`candidate ${prior.id} listed twice`);
+              refuse("route_wave.new_already_created", `candidate ${i}: this proposal already created ${prior.id} (${prior.status})`);
+            if (seen.has(prior.id)) refuse("route_wave.new_twice", `candidate ${prior.id} listed twice`);
             seen.add(prior.id);
             return { task: prior };
           }
         }
         if (n.depends_on !== undefined) {
-          if (!Array.isArray(n.depends_on) || n.depends_on.some((d) => typeof d !== "string")) throw new ToolError("new.depends_on must be an array of task ids");
+          if (!Array.isArray(n.depends_on) || n.depends_on.some((d) => typeof d !== "string")) refuse("route_wave.new_depends_malformed", "new.depends_on must be an array of task ids");
           for (const d of n.depends_on) {
             const dt = taskOf(s, d);
             if (!isClosed(dt)) continue;
             // a closed task holds nothing, so nothing can wait on it; say where its work went (the record, for the message)
             const r = dt.resolution;
             const now = r?.held_by;
-            throw new ToolError(
+            refuse("route_wave.new_depends_on_closed",
               `candidate ${i}: new.depends_on names ${d}, which is closed (${r?.kind ?? "skipped"}${r?.by_task ? ` ${r.by_task}` : ""}) and cannot be waited on — ${
                 now && now !== RUN && now !== WAIVED ? `depend on ${now}, which carries its work now` : "leave it out: nothing more will land for it"
               }`,
@@ -6673,11 +6676,11 @@ export function registerImplTools(tools, H) {
         const evidence = s.proposal_gate ? proposalEvidence(s, prev, n, i) : {};
         if (evidence.key) {
           if (proposalKeys.has(evidence.key) || s.tasks.some((task) => task.proposal_key === evidence.key))
-            throw new ToolError(`candidate ${i}: this proposal authorization already has a task`);
+            refuse("route_wave.new_authorization_used", `candidate ${i}: this proposal authorization already has a task`);
           proposalKeys.add(evidence.key);
         }
         if (s.proposal_gate && n.covers_findings?.length === 1 && supersedes.length)
-          throw new ToolError(`candidate ${i}: route existing repair ${supersedes[0].id} or bundle related Must Fixes`);
+          refuse("route_wave.new_has_repair", `candidate ${i}: route existing repair ${supersedes[0].id} or bundle related Must Fixes`);
         return { fresh: n, supersedes, evidence };
       });
       // one finding, one proposal: coversCheck ran against the state before any proposal exists, so two proposals
@@ -6687,14 +6690,14 @@ export function registerImplTools(tools, H) {
         for (const id of p.fresh?.covers_findings ?? []) {
           if (owner.has(id)) {
             const j = owner.get(id);
-            throw new ToolError(`finding ${id} is covered by two proposals in this call (candidate ${j} "${String(plan[j].fresh.title).slice(0, 60)}" and candidate ${i} "${String(p.fresh.title).slice(0, 60)}"): give it to one proposal`);
+            refuse("route_wave.finding_in_two_proposals", `finding ${id} is covered by two proposals in this call (candidate ${j} "${String(plan[j].fresh.title).slice(0, 60)}" and candidate ${i} "${String(p.fresh.title).slice(0, 60)}"): give it to one proposal`);
           }
           owner.set(id, i);
         }
       });
       // a task a bundle proposal takes over cannot also run as its own candidate
       const both = plan.flatMap((p) => p.supersedes ?? []).filter((t) => seen.has(t.id));
-      if (both.length) throw new ToolError(`${both.map((t) => t.id).join(", ")} would be superseded by a covers_findings proposal in the same call — list either the proposal or the task`);
+      if (both.length) refuse("route_wave.task_and_its_bundle", `${both.map((t) => t.id).join(", ")} would be superseded by a covers_findings proposal in the same call — list either the proposal or the task`);
       const cands = plan.map((p) => {
         if (p.task) {
           if (p.repo && !p.task.repo) {
@@ -7395,7 +7398,7 @@ export function registerImplTools(tools, H) {
   const assignedReproRows = (wave) => {
     const rows = wave.merge_assigned?.repro_rows;
     if (!Array.isArray(rows))
-      throw new ToolError(`wave ${wave.n} merge was assigned without a repro_rows snapshot (by a tracker from before it was kept), so the reproductions it must answer for are unknown: run assign_wave_merge again, launch its command, then record_wave_merge`);
+      refuse("merge.assignment_without_repros", `wave ${wave.n} merge was assigned without a repro_rows snapshot (by a tracker from before it was kept), so the reproductions it must answer for are unknown: run assign_wave_merge again, launch its command, then record_wave_merge`);
     return rows;
   };
   const missingReproChecks = (s, wave, r, resultIds) => {
@@ -7910,10 +7913,10 @@ export function registerImplTools(tools, H) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
       if (params.executor_timeout_sec !== undefined) {
         H.requireInt(params.executor_timeout_sec, "executor_timeout_sec", { min: 1 });
-        if (params.executor_timeout_sec > 86400) throw new ToolError("executor_timeout_sec must be <= 86400");
+        if (params.executor_timeout_sec > 86400) refuse("assign_lane_iteration.timeout_too_large", "executor_timeout_sec must be <= 86400");
         H.requireString(params.executor_timeout_reason, "executor_timeout_reason (required with executor_timeout_sec)", { max: 2000 });
       } else if (params.executor_timeout_reason !== undefined) {
-        throw new ToolError("executor_timeout_reason only applies with executor_timeout_sec");
+        refuse("assign_lane_iteration.timeout_reason_unused", "executor_timeout_reason only applies with executor_timeout_sec");
       }
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
@@ -7921,31 +7924,31 @@ export function registerImplTools(tools, H) {
       noPause(s);
       const task = taskOf(s, params.task_id);
       const heldLane = s.lanes.find((l) => l.task_id === task.id && l.status === "held");
-      if (heldLane) throw new ToolError(heldRefusal(heldLane));
+      if (heldLane) refuse("assign_lane_iteration.lane_held", heldRefusal(heldLane));
       if (params.review_rule !== undefined) {
         const rule = params.review_rule;
         for (const field of ["rule", "command", "fails_with", "passes_with"]) {
           H.requireString(rule?.[field], `review_rule.${field}`, { max: 2000 });
-          if (rule[field].includes("\n")) throw new ToolError(`review_rule.${field} must be one line`);
+          if (rule[field].includes("\n")) refuse("assign_lane_iteration.review_rule_multiline", `review_rule.${field} must be one line`);
         }
         const contract = { rule: rule.rule, command: rule.command, fails_with: rule.fails_with, passes_with: rule.passes_with };
-        if (contract.fails_with === contract.passes_with) throw new ToolError("the failing and passing observations must differ");
-        if (!task.local_checks.some((check) => check.cmd === contract.command && !isDelta(check))) throw new ToolError("review rule must select an approved local check");
-        if (task.review_rule && !isDeepStrictEqual(task.review_rule, contract)) throw new ToolError("this task already has an agreed review rule");
+        if (contract.fails_with === contract.passes_with) refuse("assign_lane_iteration.review_rule_same_observation", "the failing and passing observations must differ");
+        if (!task.local_checks.some((check) => check.cmd === contract.command && !isDelta(check))) refuse("assign_lane_iteration.review_rule_check_unknown", "review rule must select an approved local check");
+        if (task.review_rule && !isDeepStrictEqual(task.review_rule, contract)) refuse("assign_lane_iteration.review_rule_exists", "this task already has an agreed review rule");
         task.review_rule = contract;
       }
       const wave = needWave(s);
-      if (!wave.task_ids.includes(task.id)) throw new ToolError(`${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
-      if (wave.merge) throw new ToolError(`wave ${wave.n} is already merged — route_wave the next wave`);
+      if (!wave.task_ids.includes(task.id)) refuse("assign_lane_iteration.not_picked", `${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
+      if (wave.merge) refuse("assign_lane_iteration.wave_merged", `wave ${wave.n} is already merged — route_wave the next wave`);
       let lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
       if (lane) {
-        if (lane.status === "running") throw new ToolError(`lane ${lane.id}: iteration ${lane.current_iter} is in flight — record_lane_iteration when lane-iter exits, or reset_lane`);
-        if (lane.status === "attesting") throw new ToolError(`lane ${lane.id} awaits attestation — assign_lane_attest / record_lane_attest`);
-        if (lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
+        if (lane.status === "running") refuse("assign_lane_iteration.iteration_in_flight", `lane ${lane.id}: iteration ${lane.current_iter} is in flight — record_lane_iteration when lane-iter exits, or reset_lane`);
+        if (lane.status === "attesting") refuse("assign_lane_iteration.awaits_attestation", `lane ${lane.id} awaits attestation — assign_lane_attest / record_lane_attest`);
+        if (lane.iterations >= s.lane_iter_cap) refuse("assign_lane_iteration.iter_cap", `lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
       } else {
-        if (task.status !== "pending" && task.status !== "returned") throw new ToolError(`${task.id} is ${task.status}; only pending/returned tasks get a lane`);
+        if (task.status !== "pending" && task.status !== "returned") refuse("assign_lane_iteration.task_not_open", `${task.id} is ${task.status}; only pending/returned tasks get a lane`);
         const tr = taskRepo(s, task);
-        if (multi(s) && !tr) throw new ToolError(`${task.id} is not bound to a repo of this workspace run (repos: ${repoIds(s).join(", ")})`);
+        if (multi(s) && !tr) refuse("assign_lane_iteration.task_without_repo", `${task.id} is not bound to a repo of this workspace run (repos: ${repoIds(s).join(", ")})`);
         const wb = waveBase(s, wave, tr);
         const n = ++s.lane_seq;
         // a repair task's every lane merges its conflict branch, also one that continues a returned lane's branch: that branch
@@ -7987,7 +7990,7 @@ export function registerImplTools(tools, H) {
         wave.lanes.push(lane.id);
       }
       const exe = H.resolveCompanion(lane.executor);
-      if (!exe && !process.env.SPEC_RALPH_EXECUTOR_CMD) throw new ToolError(`no ${lane.executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
+      if (!exe && !process.env.SPEC_RALPH_EXECUTOR_CMD) refuse("assign_lane_iteration.no_companion", `no ${lane.executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
 
       // the run number: the lane's iterations so far plus one (an interrupted dispatch is re-dispatched under its own number)
       const k = lane.status === "interrupted" && lane.current_iter > lane.iterations ? lane.current_iter : lane.iterations + 1;
@@ -8005,7 +8008,7 @@ export function registerImplTools(tools, H) {
           if (lastResult?.iter !== previous || !Array.isArray(lastResult.checks) ||
               (entry && lastResult.head_sha !== entry.head_sha) ||
               (entry?.result_sha256 && sha256(JSON.stringify(lastResult)) !== entry.result_sha256)) {
-            throw new ToolError(`previous iteration result does not match recorded attempt ${entry?.attempt_id ?? previous}: ${file}`);
+            refuse("assign_lane_iteration.previous_result_mismatch", `previous iteration result does not match recorded attempt ${entry?.attempt_id ?? previous}: ${file}`);
           }
         } catch (err) {
           if (recorded) throw err;
@@ -8022,7 +8025,7 @@ export function registerImplTools(tools, H) {
         try {
           cappedFixed = ROUTER.capExecutorEffort({ ...configuredExe, vendor: lane.executor }, effortCeiling);
         } catch (err) {
-          throw new ToolError(`executor_effort: ${err.message}`);
+          refuse("assign_lane_iteration.effort_invalid", `executor_effort: ${err.message}`);
         }
       }
       const fixedExe = cappedFixed.choice;
@@ -8255,7 +8258,7 @@ export function registerImplTools(tools, H) {
     try {
       edits = await integrity.scoreTestEdits({ hunks, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null });
     } catch (err) {
-      throw new ToolError(`Jev test-edit review failed: ${err.message} — retry record_lane_iteration, or pass jev:false with jev_skip_reason to record without the TypeSafe pass (the heuristic test-edit check runs instead; the report lists the iteration and the reason)`);
+      refuse("record_lane_iteration.edit_review_failed", `Jev test-edit review failed: ${err.message} — retry record_lane_iteration, or pass jev:false with jev_skip_reason to record without the TypeSafe pass (the heuristic test-edit check runs instead; the report lists the iteration and the reason)`);
     }
     return { edits, model: edits.model, flags: integrity.integrityFlags(edits, integrity.INTEGRITY_POLICY) };
   }
@@ -8277,14 +8280,14 @@ export function registerImplTools(tools, H) {
       const pre = loadImpl(params.run_id);
       H.requireOpen(pre);
       const preLane = laneOf(pre, params.lane_id);
-      if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
+      if (preLane.status !== "running" && preLane.status !== "interrupted") refuse("record_lane_iteration.lane_not_running", `lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       if (preLane.checks_rerun?.pending) foldChecksRerun(pre, preLane);
       const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
       const receipt = validateIterationReceipt(pre, preLane, r);
-      if (!receipt.ok) throw new ToolError(receipt.recordReason ?? receipt.reason);
-      if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
+      if (!receipt.ok) refuse("record_lane_iteration.receipt_invalid", receipt.recordReason ?? receipt.reason);
+      if (params.jev !== undefined && typeof params.jev !== "boolean") refuse("record_lane_iteration.jev_not_boolean", "jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
-      else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
+      else if (params.jev_skip_reason !== undefined) refuse("record_lane_iteration.jev_reason_unused", "jev_skip_reason only applies with jev:false");
       const preTask = taskOf(pre, preLane.task_id);
       const preLr = laneRepo(pre, preLane);
       const preRepo = repoPath(pre, preLr);
@@ -8319,7 +8322,7 @@ export function registerImplTools(tools, H) {
           const { diffFacts } = await import("../bin/lane-iter.mjs");
           effResult = { ...r, ...diffFacts(preRepo, expectedDiffBase, r.head_sha, preTask.local_checks, laneTestPaths(pre, preLane)) };
         } catch (err) {
-          throw new ToolError(`lane ${preLane.id}: failed to compute authoritative git diff facts: ${err?.message ?? err}`);
+          refuse("record_lane_iteration.diff_facts_failed", `lane ${preLane.id}: failed to compute authoritative git diff facts: ${err?.message ?? err}`);
         }
       }
       const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
@@ -8332,7 +8335,7 @@ export function registerImplTools(tools, H) {
         : [];
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
-      if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
+      if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) refuse("record_lane_iteration.lane_changed", `lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
       // The task may have retired a reproduction while deployment or review was in flight.
       const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
@@ -8647,8 +8650,8 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const lane = laneOf(s, params.lane_id);
-      if (lane.status === "held") throw new ToolError(heldRefusal(lane));
-      if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
+      if (lane.status === "held") refuse("assign_lane_attest.lane_held", heldRefusal(lane));
+      if (lane.status !== "attesting") refuse("assign_lane_attest.not_attesting", `lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
       const task = taskOf(s, lane.task_id);
       const visualAttest = needsVisualAttest(s, task, lane);
       let attester = params.attester;
@@ -8668,10 +8671,10 @@ export function registerImplTools(tools, H) {
       } else if (visualAttest && s.visual_provider && H.laneBase(attester) === H.laneBase(s.visual_provider) && H.laneBase(lane.executor) !== H.laneBase(s.visual_provider)) {
         useVisualModel = true;
       }
-      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
-      if (H.laneBase(attester) === H.laneBase(lane.executor)) throw new ToolError(`attester ${attester} is the same vendor as executor ${lane.executor} — a different vendor must attest`);
+      if (!ATTESTERS.includes(attester)) refuse("assign_lane_attest.attester_unknown", `attester must be one of ${ATTESTERS.join("|")}`);
+      if (H.laneBase(attester) === H.laneBase(lane.executor)) refuse("assign_lane_attest.same_vendor", `attester ${attester} is the same vendor as executor ${lane.executor} — a different vendor must attest`);
       const exe = H.resolveCompanion(H.laneBase(attester));
-      if (!exe) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
+      if (!exe) refuse("assign_lane_attest.no_companion", `no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
       const wave = s.waves.find((w) => w.n === lane.wave) ?? needWave(s);
       const lr = laneRepo(s, lane);
       const wb = waveBase(s, wave, lr);
@@ -8686,7 +8689,7 @@ export function registerImplTools(tools, H) {
       const prev = lane.attest;
       // Compute the effective diff base directly from server-recorded wave base and lane head (never from unverified result.json).
       const staleIssue = divergentLaneIssue(s, lane);
-      if (staleIssue) throw new ToolError(staleIssue.reason);
+      if (staleIssue) refuse("assign_lane_attest.stale_base", staleIssue.reason);
       const attestBase = effectiveDiffBase(repoPath(s, lr), wb, lane.last_head_sha);
       const flags = attestFlags(lane, task);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
@@ -8894,18 +8897,18 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       const lane = laneOf(s, params.lane_id);
-      if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
-      if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
-      if (lane.attest.missing_plan_line) throw new ToolError(`lane ${lane.id}: the last attestation gave no PLAN line and was not recorded — assign_lane_attest again, then record that one`);
-      if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) throw new ToolError(`attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
-      if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
+      if (lane.status !== "attesting" || !lane.attest) refuse("record_lane_attest.none_in_flight", `lane ${lane.id} has no attestation in flight (status ${lane.status})`);
+      if (lane.attest.needs_reattest) refuse("record_lane_attest.flags_unanswered", `lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
+      if (lane.attest.missing_plan_line) refuse("record_lane_attest.plan_line_missing", `lane ${lane.id}: the last attestation gave no PLAN line and was not recorded — assign_lane_attest again, then record that one`);
+      if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) refuse("record_lane_attest.same_vendor", `attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
+      if (lane.attest.snapshot !== lane.last_head_sha) refuse("record_lane_attest.stale_head", `stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
       const staleIssue = divergentLaneIssue(s, lane, { checkAttest: true });
-      if (staleIssue) throw new ToolError(staleIssue.reason);
+      if (staleIssue) refuse("record_lane_attest.stale_base", staleIssue.reason);
       let text;
       try {
         text = fs.readFileSync(lane.attest.output_file, "utf8");
       } catch (err) {
-        throw new ToolError(`attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
+        refuse("record_lane_attest.output_missing", `attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
       }
       const finishedAt = fileFinishedAt(lane.attest.output_file);
       const attestRex = REX.readRexSidecar(lane.attest.output_file);
@@ -8919,7 +8922,7 @@ export function registerImplTools(tools, H) {
         const m = raw.trim().match(ATTEST_RE);
         if (m && m[1].toUpperCase() === task.id) hit = m;
       }
-      if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
+      if (!hit) refuse("record_lane_attest.no_verdict", `no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
       // one answer per test-integrity flag; the last line for an id wins
       const said = new Map();
       for (const raw of scan.split("\n")) {
@@ -9195,7 +9198,7 @@ export function registerImplTools(tools, H) {
       const attempt = { lane: lane.id, iter: lane.attest.iteration, attest_id: lane.attest.attempt_id, kind: "validate" };
       return runRepros(s, task, target, ro.stored, "validate", attempt, lane.out_dir).then((runs) => {
         if (loadImpl(params.run_id).revision !== s.revision)
-          throw new ToolError("lane changed while recording; retry record_lane_attest");
+          refuse("record_lane_attest.lane_changed", "lane changed while recording; retry record_lane_attest");
         for (const rep of ro.stored) {
           const run = runs.find((item) => item.id === rep.id);
           appendReproRun(rep, run);
@@ -9231,33 +9234,33 @@ export function registerImplTools(tools, H) {
       if (syncContractDrift(s)) H.saveRun(s);
       requireNoOpenContractChanges(s);
       const wave = needWave(s);
-      if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
+      if (wave.merge) refuse("assign_wave_merge.already_merged", `wave ${wave.n} merge is already recorded`);
       const busy = s.lanes.filter((l) => wave.lanes.includes(l.id) && !LANE_TERMINAL.has(l.status));
-      if (busy.length) throw new ToolError(`wave ${wave.n} lanes still active: ${busy.map((l) => `${l.id}(${l.status})`).join(", ")}`);
+      if (busy.length) refuse("assign_wave_merge.lanes_active", `wave ${wave.n} lanes still active: ${busy.map((l) => `${l.id}(${l.status})`).join(", ")}`);
       // a picked task resolved before it got a lane (resolve_task) needs none
       const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n) && taskOf(s, id).status !== "skipped" && taskOf(s, id).status !== "done");
-      if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
+      if (unassigned.length) refuse("assign_wave_merge.picks_without_lane", `picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
       const needsRerun = wave.task_ids.filter((id) => {
         const t = taskOf(s, id);
         const l = s.lanes.filter((x) => x.task_id === id && x.wave === wave.n).pop();
         return l?.status === "returned" && (l.retired_by === "reset_lane (stale_facts)" || l.retired_by === "reset_lane (ancestry)") && t.status === "returned";
       });
-      if (needsRerun.length) throw new ToolError(`task(s) reset for stale/invalid merge-base facts still need a rerun: ${needsRerun.join(", ")} — assign_lane_iteration (or resolve_task) first`);
+      if (needsRerun.length) refuse("assign_wave_merge.reset_needs_rerun", `task(s) reset for stale/invalid merge-base facts still need a rerun: ${needsRerun.join(", ")} — assign_lane_iteration (or resolve_task) first`);
       const held = heldBranches(s);
       const staleMerge = mergeable(s)
         .map((l) => ({ l, issue: divergentLaneIssue(s, l, { checkAttest: !l.accepted && Boolean(l.attest) }) }))
         .filter(({ issue }) => Boolean(issue));
       if (staleMerge.length) {
-        throw new ToolError(`cannot merge lane(s) with unverified or pre-upgrade divergent diff evidence: ${staleMerge.map(({ issue }) => issue.reason).join("; ")}`);
+        refuse("assign_wave_merge.stale_evidence", `cannot merge lane(s) with unverified or pre-upgrade divergent diff evidence: ${staleMerge.map(({ issue }) => issue.reason).join("; ")}`);
       }
       const moved = mergeable(s).filter((l) => l.accepted).map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) })).filter(({ l, tip }) => tip !== l.accepted_head);
-      if (moved.length) throw new ToolError(`accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
+      if (moved.length) refuse("assign_wave_merge.accepted_moved", `accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
       const drifted = H.git ? [] : mergeable(s)
         .filter((l) => !l.accepted && l.last_head_sha && HEX_SHA_RE.test(l.last_head_sha))
         .map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) }))
         .filter(({ l, tip }) => tip && tip !== l.last_head_sha);
       if (drifted.length) {
-        throw new ToolError(`lane branch(es) moved since their recorded head: ${drifted.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip}, recorded head ${l.last_head_sha}`).join("; ")} — reset the branch to its recorded head or reset_lane before merging`);
+        refuse("assign_wave_merge.branch_moved", `lane branch(es) moved since their recorded head: ${drifted.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip}, recorded head ${l.last_head_sha}`).join("; ")} — reset the branch to its recorded head or reset_lane before merging`);
       }
       const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
       const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
@@ -9357,12 +9360,12 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s); noPause(s);
       const wave = needWave(s);
-      if (!wave.merge) throw new ToolError("record the current merge first");
-      if ((wave.verification_attempts?.length ?? 0) >= 2) throw new ToolError("verification retry budget exhausted");
-      if (wave.merge.deterministic_failure) throw new ToolError("the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
+      if (!wave.merge) refuse("retry_wave_verification.not_merged", "record the current merge first");
+      if ((wave.verification_attempts?.length ?? 0) >= 2) refuse("retry_wave_verification.budget", "verification retry budget exhausted");
+      if (wave.merge.deterministic_failure) refuse("retry_wave_verification.deterministic", "the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
       if (s.gate_run_id && wave.gate_cycle) {
         const gate = H.loadRun(s.gate_run_id);
-        if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) throw new ToolError("gate reviews are in flight; finish recording them before verification retry");
+        if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) refuse("retry_wave_verification.reviews_in_flight", "gate reviews are in flight; finish recording them before verification retry");
         if (gate.cycle_cap < s.wave_cap * 3) { gate.cycle_cap = s.wave_cap * 3; H.saveRun(gate); }
       }
       (wave.verification_attempts ??= []).push({ merge: wave.merge, assignment: wave.merge_assigned, gate: wave.gate ?? null, gate_cycle: wave.gate_cycle ?? null, gate_scope: wave.gate_scope ?? null, at: H.nowIso() });
@@ -9413,18 +9416,18 @@ export function registerImplTools(tools, H) {
 
   function resultChangedPaths(result, manifest) {
     if (result.changed_paths === undefined) {
-      if (manifest.changed_since !== undefined) throw new ToolError("result.json lacks changed_paths");
+      if (manifest.changed_since !== undefined) refuse("merge.result_without_paths", "result.json lacks changed_paths");
       return null;
     }
     if (!Array.isArray(result.changed_paths) || !result.changed_paths.every((p) => typeof p === "string"))
-      throw new ToolError("malformed result.json (changed_paths must be an array of paths)");
+      refuse("merge.result_paths_malformed", "malformed result.json (changed_paths must be an array of paths)");
     return result.changed_paths;
   }
 
   function resultAssumptionRows(result) {
     if (result.assumption_checks === undefined) return null;
     if (!Array.isArray(result.assumption_checks) || !result.assumption_checks.every((row) => row && typeof row.assumption === "string" && typeof row.cmd === "string"))
-      throw new ToolError("malformed result.json (assumption_checks rows need a string assumption and cmd)");
+      refuse("merge.result_assumptions_malformed", "malformed result.json (assumption_checks rows need a string assumption and cmd)");
     return result.assumption_checks;
   }
 
@@ -9512,7 +9515,7 @@ export function registerImplTools(tools, H) {
       const pre = loadImpl(params.run_id);
       H.requireOpen(pre);
       const initialWave = needWave(pre);
-      if (!initialWave.merge_assigned) throw new ToolError("assign_wave_merge first");
+      if (!initialWave.merge_assigned) refuse("record_wave_merge.not_assigned", "assign_wave_merge first");
       const jobKey = `${params.run_id}:wave-${initialWave.n}:${initialWave.merge_assigned.attempt_id ?? "0"}`;
       const existing = mergeRecordJobs.get(jobKey);
       const defaultWait = Number(process.env.REVIEW_TRACKER_RECORD_MERGE_WAIT_SEC ?? 900);
@@ -9544,14 +9547,14 @@ export function registerImplTools(tools, H) {
       };
 
       if (existing) return settleJob(existing);
-      if (initialWave.merge) throw new ToolError(`wave ${initialWave.n} merge is already recorded`);
+      if (initialWave.merge) refuse("record_wave_merge.already_recorded", `wave ${initialWave.n} merge is already recorded`);
       assignedReproRows(initialWave);
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
-      if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
-      if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
+      if (r.wave !== initialWave.n) refuse("record_wave_merge.stale_result", `stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
+      if (r.error) refuse("record_wave_merge.worker_failed", `wave-merge failed: ${r.error}`);
       if (multi(pre)) {
         const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
-        if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
+        if (missing.length) refuse("record_wave_merge.head_missing", `wave-merge result has no head for repo(s) ${missing.join(", ")}`);
       }
       const changedPaths = resultChangedPaths(r, readJson(initialWave.merge_assigned.manifest_file, "merge manifest"));
       const assumptionRows = resultAssumptionRows(r);
@@ -9581,7 +9584,7 @@ export function registerImplTools(tools, H) {
         return null;
       };
       const preMergeProblem = mergeAssignmentProblem(pre, initialWave);
-      if (preMergeProblem) throw new ToolError(preMergeProblem);
+      if (preMergeProblem) refuse("record_wave_merge.assignment_broken", preMergeProblem);
 
       const executeRecord = async (onProgress) => {
       const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
@@ -9619,9 +9622,9 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       const wave = needWave(s);
       if (wave.n !== initialWave.n || wave.merge || wave.merge_assigned?.attempt_id !== initialWave.merge_assigned.attempt_id)
-        throw new ToolError("merge changed while recording; retry record_wave_merge");
+        refuse("record_wave_merge.merge_changed", "merge changed while recording; retry record_wave_merge");
       const postMergeProblem = mergeAssignmentProblem(s, wave);
-      if (postMergeProblem) throw new ToolError(postMergeProblem);
+      if (postMergeProblem) refuse("record_wave_merge.assignment_broken_after_checks", postMergeProblem);
       const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);
@@ -9930,8 +9933,8 @@ export function registerImplTools(tools, H) {
   // A gate lane's approved model rides with its effort (as in the review run's own lane tuning); the default roster has none.
   function gateModelCheck(g) {
     if (typeof g.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(g.model) || g.model === "default")
-      throw new ToolError(`gate_lanes: model for ${g.lane} must be an explicit model id`);
-    if (g.effort === undefined) throw new ToolError(`gate_lanes: model for ${g.lane} requires explicit effort`);
+      refuse("gate.lane_model_missing", `gate_lanes: model for ${g.lane} must be an explicit model id`);
+    if (g.effort === undefined) refuse("gate.lane_effort_missing", `gate_lanes: model for ${g.lane} requires explicit effort`);
   }
   // The gate facts the review router reads (model-routing plan step 8): {cycle, closing, landed_tasks, gate_scope, diffstat}. They are
   // written onto the gate run for each cycle before any lane of that cycle can be assigned. `closing` is true when no task is open at
@@ -10193,7 +10196,7 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const wave = needWave(s);
-      if (!wave.merge) throw new ToolError("record_wave_merge first");
+      if (!wave.merge) refuse("open_wave_gate.not_merged", "record_wave_merge first");
       const head = wave.merge.head_sha;
       const gateBase = od(s, "gate");
       const isSatOutInCycle = (gs, laneName) =>
@@ -10328,12 +10331,12 @@ export function registerImplTools(tools, H) {
         H.saveRun(s); // persist the id the moment it exists (F-001, F-009)
       }
       let gs = H.loadRun(s.gate_run_id);
-      if (gs.status !== "open") throw new ToolError(`gate run ${s.gate_run_id} is closed`);
+      if (gs.status !== "open") refuse("open_wave_gate.gate_run_closed", `gate run ${s.gate_run_id} is closed`);
       if (gs.cycle === expected - 1 && expected > 1) {
         await tools.next_cycle.run({ run_id: s.gate_run_id, snapshot: head });
         gs = H.loadRun(s.gate_run_id);
       }
-      if (gs.cycle !== expected) throw new ToolError(`gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
+      if (gs.cycle !== expected) refuse("open_wave_gate.cycle_mismatch", `gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
       // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone, while ensuring every visual wave
       // has an active visual reviewer (matching active verify lane on all-visual waves, else dedicated <visual_provider>-visual)
       const scope = gateScope(s, wave);
@@ -10436,7 +10439,7 @@ export function registerImplTools(tools, H) {
       }
       const activeVoting = Object.entries(gs.lanes).filter(([name, l]) => (l.role === "verify" || l.role === "discover") && !isSatOutInCycle(gs, name));
       if (activeVoting.length === 0) {
-        throw new ToolError(`wave ${wave.n} gate has no active voting lane (verify/discover) after sit-outs`);
+        refuse("open_wave_gate.no_voting_lane", `wave ${wave.n} gate has no active voting lane (verify/discover) after sit-outs`);
       }
       // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
       // assigned without them (a closing gate stays fixed)
@@ -10528,18 +10531,18 @@ export function registerImplTools(tools, H) {
       const wave = needWave(s);
       // open_wave_gate found nothing to review (gate_scope "none"): no cycle was opened for this wave
       const noReview = wave.gate_scope?.scope === "none";
-      if (!noReview && (!wave.gate_cycle || !s.gate_run_id)) throw new ToolError("open_wave_gate first");
+      if (!noReview && (!wave.gate_cycle || !s.gate_run_id)) refuse("record_wave_gate.not_opened", "open_wave_gate first");
       const rawChecks = params.finding_checks ?? {};
-      if (typeof rawChecks !== "object" || Array.isArray(rawChecks)) throw new ToolError("finding_checks must be an object of finding id -> command");
+      if (typeof rawChecks !== "object" || Array.isArray(rawChecks)) refuse("record_wave_gate.finding_checks_malformed", "finding_checks must be an object of finding id -> command");
       const findingRepos = params.finding_repos ?? {};
-      if (typeof findingRepos !== "object" || Array.isArray(findingRepos)) throw new ToolError('finding_repos must be an object of finding id -> repo alias');
-      if (Object.keys(findingRepos).length && !multi(s)) throw new ToolError("finding_repos applies to a workspace run only");
+      if (typeof findingRepos !== "object" || Array.isArray(findingRepos)) refuse("record_wave_gate.finding_repos_malformed", 'finding_repos must be an object of finding id -> repo alias');
+      if (Object.keys(findingRepos).length && !multi(s)) refuse("record_wave_gate.finding_repos_single", "finding_repos applies to a workspace run only");
       for (const [fid, a] of Object.entries(findingRepos)) {
-        if (!/^F-\d+$/.test(fid)) throw new ToolError(`finding_repos: "${fid}" is not a finding id (F-NNN)`);
-        if (!repoIds(s).includes(a)) throw new ToolError(`finding_repos.${fid}: "${a}" is not a repo of this run (${repoIds(s).join(", ")})`);
+        if (!/^F-\d+$/.test(fid)) refuse("record_wave_gate.finding_repos_id", `finding_repos: "${fid}" is not a finding id (F-NNN)`);
+        if (!repoIds(s).includes(a)) refuse("record_wave_gate.finding_repos_unknown", `finding_repos.${fid}: "${a}" is not a repo of this run (${repoIds(s).join(", ")})`);
       }
       for (const [i, b] of (Array.isArray(params.bundles) ? params.bundles : []).entries())
-        if (b?.repo !== undefined && (!multi(s) || !repoIds(s).includes(b.repo))) throw new ToolError(`bundles[${i}].repo: ${multi(s) ? `"${b.repo}" is not a repo of this run (${repoIds(s).join(", ")})` : "applies to a workspace run only"}`);
+        if (b?.repo !== undefined && (!multi(s) || !repoIds(s).includes(b.repo))) refuse("record_wave_gate.bundle_repo", `bundles[${i}].repo: ${multi(s) ? `"${b.repo}" is not a repo of this run (${repoIds(s).join(", ")})` : "applies to a workspace run only"}`);
       // The repo a finding's fix (and its finding check) belongs to in a workspace run: finding_repos, else its bundle's
       // repo, else the repo whose directory starts the finding's ref, else the run's only repo; null when none tells.
       const gsForRepo = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
@@ -10557,19 +10560,19 @@ export function registerImplTools(tools, H) {
       };
       const findingChecks = {};
       for (const [fid, cmd] of Object.entries(rawChecks)) {
-        if (!/^F-\d+$/.test(fid)) throw new ToolError(`finding_checks: "${fid}" is not a finding id (F-NNN)`);
+        if (!/^F-\d+$/.test(fid)) refuse("record_wave_gate.finding_check_id", `finding_checks: "${fid}" is not a finding id (F-NNN)`);
         if (typeof cmd === "string" && cmd.length > 2000)
-          throw new ToolError(`finding_checks.${fid}: ${cmd.length} characters, over the 2000 limit. Put the program in an executable file outside the repo's tracked tree (for example ${path.join(od(s), "finding-checks", `${fid}.sh`)}) and pass its absolute path, or \`bash <that file>\``);
+          refuse("record_wave_gate.finding_check_too_long", `finding_checks.${fid}: ${cmd.length} characters, over the 2000 limit. Put the program in an executable file outside the repo's tracked tree (for example ${path.join(od(s), "finding-checks", `${fid}.sh`)}) and pass its absolute path, or \`bash <that file>\``);
         H.requireString(cmd, `finding_checks.${fid}`, { max: 2000 });
         const fr = repoForFinding(fid);
-        if (multi(s) && !fr) throw new ToolError(`finding_checks.${fid}: say which repo the check runs in (finding_repos {"${fid}": "<alias>"}; repos: ${repoIds(s).join(", ")})`);
+        if (multi(s) && !fr) refuse("record_wave_gate.finding_check_repo_missing", `finding_checks.${fid}: say which repo the check runs in (finding_repos {"${fid}": "<alias>"}; repos: ${repoIds(s).join(", ")})`);
         const bare = checkRepo(cmd) ? cmd.replace(SR_REPO_RE, "") : cmd;
-        if (multi(s) && checkRepo(cmd) && checkRepo(cmd) !== fr) throw new ToolError(`finding_checks.${fid}: the command names repo ${checkRepo(cmd)}, but the finding's fix goes in ${fr}`);
+        if (multi(s) && checkRepo(cmd) && checkRepo(cmd) !== fr) refuse("record_wave_gate.finding_check_other_repo", `finding_checks.${fid}: the command names repo ${checkRepo(cmd)}, but the finding's fix goes in ${fr}`);
         const parsed = spawnSync("/bin/sh", ["-n", "-c", bare], { encoding: "utf8", timeout: 10000 });
-        if (parsed.status !== 0) throw new ToolError(`finding_checks.${fid}: \`${cmd}\` does not parse as /bin/sh (${String(parsed.stderr ?? parsed.error?.message ?? "").trim().split("\n")[0] || `exit ${parsed.status}`})`);
+        if (parsed.status !== 0) refuse("record_wave_gate.finding_check_syntax", `finding_checks.${fid}: \`${cmd}\` does not parse as /bin/sh (${String(parsed.stderr ?? parsed.error?.message ?? "").trim().split("\n")[0] || `exit ${parsed.status}`})`);
         const first = shellFirstProgram(bare);
         if (!(first && resolves(first, s.path_env, repoPath(s, fr))) && !resolves(bare, s.path_env, repoPath(s, fr)))
-          throw new ToolError(`finding_checks.${fid}: the first program of \`${cmd}\` (${first ?? "none"}) does not resolve on the run's path_env. A finding check runs with /bin/sh -c in the finding's repo: the first command it runs, after any leading VAR=value assignments (which may hold $(...)), must name a program on path_env or an executable file in the repo`);
+          refuse("record_wave_gate.finding_check_program", `finding_checks.${fid}: the first program of \`${cmd}\` (${first ?? "none"}) does not resolve on the run's path_env. A finding check runs with /bin/sh -c in the finding's repo: the first command it runs, after any leading VAR=value assignments (which may hold $(...)), must name a program on path_env or an executable file in the repo`);
         findingChecks[fid] = multi(s) ? withRepo(fr, bare) : cmd;
       }
       if (s.runtime && wave.merge.all_checks_passed && Object.keys(wave.merge.runtime_evidence ?? {}).length)
@@ -10586,35 +10589,35 @@ export function registerImplTools(tools, H) {
       // what it left unresolved still holds the gate, and the bookkeeping below (tasks for findings nobody owns
       // any more, reopening, auto-close) runs on the findings as they stand.
       const gs = H.loadRun(s.gate_run_id);
-      if (!noReview && gs.cycle !== wave.gate_cycle) throw new ToolError(`gate run is at cycle ${gs.cycle}, wave ${wave.n} expects ${wave.gate_cycle}`);
+      if (!noReview && gs.cycle !== wave.gate_cycle) refuse("record_wave_gate.cycle_mismatch", `gate run is at cycle ${gs.cycle}, wave ${wave.n} expects ${wave.gate_cycle}`);
       const bundles = params.bundles ?? [];
-      if (!Array.isArray(bundles)) throw new ToolError("bundles must be an array of {title, finding_ids, plan_step?, ac_refs?}");
+      if (!Array.isArray(bundles)) refuse("record_wave_gate.bundles_malformed", "bundles must be an array of {title, finding_ids, plan_step?, ac_refs?}");
       const knownAc = new Set(s.acs.map((a) => a.ac));
       const inBundle = new Map();
       bundles.forEach((b, i) => {
-        if (!b || typeof b !== "object") throw new ToolError(`bundles[${i}] must be an object`);
+        if (!b || typeof b !== "object") refuse("record_wave_gate.bundle_not_object", `bundles[${i}] must be an object`);
         H.requireString(b.title, `bundles[${i}].title`, { max: 300 });
-        if (!Array.isArray(b.finding_ids) || !b.finding_ids.length) throw new ToolError(`bundles[${i}].finding_ids must be a non-empty array of finding ids`);
+        if (!Array.isArray(b.finding_ids) || !b.finding_ids.length) refuse("record_wave_gate.bundle_without_findings", `bundles[${i}].finding_ids must be a non-empty array of finding ids`);
         for (const id of b.finding_ids) {
-          if (typeof id !== "string" || !/^F-\d+$/.test(id)) throw new ToolError(`bundles[${i}]: "${id}" is not a finding id (F-NNN)`);
-          if (!gs.findings.some((f) => f.id === id)) throw new ToolError(`bundles[${i}]: unknown finding ${id} in gate run ${s.gate_run_id}`);
-          if (inBundle.has(id)) throw new ToolError(`bundles: ${id} is in bundles[${inBundle.get(id)}] and bundles[${i}]; a finding goes in one bundle`);
+          if (typeof id !== "string" || !/^F-\d+$/.test(id)) refuse("record_wave_gate.bundle_finding_id", `bundles[${i}]: "${id}" is not a finding id (F-NNN)`);
+          if (!gs.findings.some((f) => f.id === id)) refuse("record_wave_gate.bundle_finding_unknown", `bundles[${i}]: unknown finding ${id} in gate run ${s.gate_run_id}`);
+          if (inBundle.has(id)) refuse("record_wave_gate.finding_in_two_bundles", `bundles: ${id} is in bundles[${inBundle.get(id)}] and bundles[${i}]; a finding goes in one bundle`);
           inBundle.set(id, i);
         }
         if (b.plan_step !== undefined) H.requireString(String(b.plan_step), `bundles[${i}].plan_step`, { max: 40 });
         if (b.ac_refs !== undefined && (!Array.isArray(b.ac_refs) || b.ac_refs.some((r) => !knownAc.has(r))))
-          throw new ToolError(`bundles[${i}].ac_refs must be known AC ids (${[...knownAc].join(", ")})`);
+          refuse("record_wave_gate.bundle_ac_unknown", `bundles[${i}].ac_refs must be known AC ids (${[...knownAc].join(", ")})`);
       });
       const g = H.computeGate(gs);
       const adopted = s.monotonic_gate === true
         ? GM.defectViews(gs).filter((d) => d.must_fix && d.disposition === "ADOPTED").map((d) => d.id)
         : gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR") && f.disposition === "ADOPTED").map((f) => f.id);
       const discoveryMap = params.discovery_findings ?? {};
-      if (!isObject(discoveryMap)) throw new ToolError("discovery_findings must map discovery ids to finding ids");
+      if (!isObject(discoveryMap)) refuse("record_wave_gate.discovery_findings_malformed", "discovery_findings must map discovery ids to finding ids");
       const pending = pendingDiscoveries(s);
       for (const discovery of pending) {
         const finding = GM.defectOf(gs, discoveryMap[discovery.id]);
-        if (!finding?.disposition) throw new ToolError(`triage discovery ${discovery.id} on the gate ledger before recording the wave`);
+        if (!finding?.disposition) refuse("record_wave_gate.discovery_untriaged", `triage discovery ${discovery.id} on the gate ledger before recording the wave`);
       }
       for (const discovery of pending) {
         const task = taskOf(s, discovery.task_id);
@@ -11030,7 +11033,7 @@ export function registerImplTools(tools, H) {
   }
   const modelParam = (v, name) => {
     if (v !== undefined && (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(v)))
-      throw new ToolError(`${name} must be a model id (letters, digits, . _ : / -; at most 100 characters)`);
+      refuse("routing.model_invalid", `${name} must be a model id (letters, digits, . _ : / -; at most 100 characters)`);
     return v;
   };
   // The routing settings of a create_impl_run call, in two steps so a menu is only ever checked against the vendors the run uses.
@@ -11043,10 +11046,10 @@ export function registerImplTools(tools, H) {
     try {
       resolved = ROUTER.resolveMode({ requested: params.routing, light: params.light === true });
     } catch (err) {
-      throw new ToolError(err.message);
+      refuse("routing.settings_invalid", err.message);
     }
     const c = params.routing_ceiling;
-    if (c !== undefined && c !== null && !ROUTER.TIERS.includes(c)) throw new ToolError(`routing_ceiling: ${JSON.stringify(c)} must be one of ${ROUTER.TIERS.join("|")}`);
+    if (c !== undefined && c !== null && !ROUTER.TIERS.includes(c)) refuse("routing.ceiling_unknown", `routing_ceiling: ${JSON.stringify(c)} must be one of ${ROUTER.TIERS.join("|")}`);
     // an explicit shadow or live with no usable TypeSafe keeps the requested mode (each decision then records its own fallback) and
     // stores why the requests will not be answered
     let reason = resolved.mode_reason;
@@ -11055,7 +11058,7 @@ export function registerImplTools(tools, H) {
       if (!av.available) reason = av.reason;
     }
     const requested = params.routing_policy;
-    if (requested !== undefined && !ROUTER.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
+    if (requested !== undefined && !ROUTER.policyFor(requested)) refuse("routing.policy_unknown", `routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
     return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
   const routingMenu = (given, vendors, executor, ceiling, modelBindings = []) => {
@@ -11066,7 +11069,7 @@ export function registerImplTools(tools, H) {
       vendors: reqVendors,
       modelBindings,
     });
-    if (!v.ok) throw new ToolError(v.error);
+    if (!v.ok) refuse("routing.menu_invalid", v.error);
     return v.menu;
   };
   // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
@@ -11110,9 +11113,9 @@ export function registerImplTools(tools, H) {
   // a resume keeps the saved routing and visual settings: a different menu, ceiling, policy, or visual target is refused
   const routingResumeCheck = (s, params, cfg) => {
     if (params.visual_provider !== undefined && cfg.visualProvider !== (s.visual_provider ?? null))
-      throw new ToolError("visual_provider cannot change on resume; start a new run to change visual verification settings");
+      refuse("resume.visual_provider_changed", "visual_provider cannot change on resume; start a new run to change visual verification settings");
     if (params.visual_model !== undefined && (cfg.visualModel ?? null) !== (s.visual_model ?? null))
-      throw new ToolError("visual_model cannot change on resume; start a new run to change visual verification settings");
+      refuse("resume.visual_model_changed", "visual_model cannot change on resume; start a new run to change visual verification settings");
     if (params.routing_menu !== undefined) {
       let given = null;
       try {
@@ -11124,12 +11127,12 @@ export function registerImplTools(tools, H) {
         }
       } catch {}
       if (!isDeepStrictEqual(given, s.routing?.menu))
-        throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
+        refuse("resume.routing_menu_changed", "routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
     }
     if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
-      throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+      refuse("resume.routing_ceiling_changed", "routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
     if (params.routing_policy !== undefined && params.routing_policy !== (s.routing?.policy_version ?? ROUTER.ROUTING_POLICY.version))
-      throw new ToolError("routing_policy cannot change on resume; the run keeps the policy it was created under (start a new run to change it)");
+      refuse("resume.routing_policy_changed", "routing_policy cannot change on resume; the run keeps the policy it was created under (start a new run to change it)");
   };
   // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
   const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
@@ -11414,7 +11417,7 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      if (typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
+      if (typeof params.unattended !== "boolean") refuse("set_unattended.not_boolean", "unattended must be a boolean");
       if (params.reason !== undefined) H.requireString(params.reason, "reason", { max: 2000 });
       s.unattended = params.unattended;
       s.unattended_note = { at: H.nowIso(), set: params.unattended, reason: params.reason?.trim() || null };
@@ -11440,7 +11443,7 @@ export function registerImplTools(tools, H) {
     },
     run(params) {
       const holdError = holdPolicyError({ hold_policy: params.hold_policy ?? null, hold_timeout_sec: params.hold_timeout_sec });
-      if (holdError) throw new ToolError(holdError);
+      if (holdError) refuse("set_hold_policy.invalid", holdError);
       H.requireString(params.by, "by", { max: 200 });
       H.requireString(params.reason, "reason", { max: 2000 });
       const s = loadImpl(params.run_id);
@@ -11495,13 +11498,13 @@ export function registerImplTools(tools, H) {
   function foldChecksRerun(s, lane) {
     const rr = lane.checks_rerun;
     const rerunPath = path.join(rr.dir, "result.json");
-    if (!fs.existsSync(rerunPath)) throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} has no result yet (${rerunPath}): run its command (impl_status or rerun_lane_checks gave it), then record`);
+    if (!fs.existsSync(rerunPath)) refuse("rerun.result_missing", `lane ${lane.id}: checks rerun ${rr.n} has no result yet (${rerunPath}): run its command (impl_status or rerun_lane_checks gave it), then record`);
     const re = readJson(rerunPath, `checks rerun ${rr.n} result`);
-    if (re.error) throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} failed in the runner: ${re.error}. Fix the cause and call rerun_lane_checks again, or record the spoiled iteration`);
+    if (re.error) refuse("rerun.failed", `lane ${lane.id}: checks rerun ${rr.n} failed in the runner: ${re.error}. Fix the cause and call rerun_lane_checks again, or record the spoiled iteration`);
     const resultPath = path.join(lane.out_dir, "result.json");
     const r = readJson(resultPath, `iteration ${lane.current_iter} result`);
     if (re.checks_only !== true || re.head_sha !== rr.head_sha || r.head_sha !== rr.head_sha || r.iter !== rr.iter || !Array.isArray(re.checks))
-      throw new ToolError(`lane ${lane.id}: checks rerun ${rr.n} does not match iteration ${rr.iter} on ${rr.head_sha}`);
+      refuse("rerun.result_mismatch", `lane ${lane.id}: checks rerun ${rr.n} does not match iteration ${rr.iter} on ${rr.head_sha}`);
     const spoiledPath = path.join(lane.out_dir, `result.spoiled-${rr.n}.json`);
     fs.copyFileSync(resultPath, spoiledPath);
     const reproRows = r.checks.filter((row) => row.repro);
@@ -11559,50 +11562,50 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s); noAbort(s); noPause(s);
       H.requireString(params.reason, "reason", { max: 2000 });
       if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
-      if (params.accept_unclassified !== undefined && typeof params.accept_unclassified !== "boolean") throw new ToolError("accept_unclassified must be a boolean");
+      if (params.accept_unclassified !== undefined && typeof params.accept_unclassified !== "boolean") refuse("rerun_lane_checks.accept_not_boolean", "accept_unclassified must be a boolean");
       const lane = laneOf(s, params.lane_id);
-      if (lane.conflict_branch) throw new ToolError(`lane ${lane.id} resolves a merge conflict: its checks are not rerun this way`);
+      if (lane.conflict_branch) refuse("rerun_lane_checks.merge_lane", `lane ${lane.id} resolves a merge conflict: its checks are not rerun this way`);
       // a moved head makes the result unusable too: say which it is
       if (lane.status === "running" && resultExists(lane)) {
         let pre = null;
         try { pre = readJson(path.join(lane.out_dir, "result.json"), "result"); } catch {}
         const now = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
-        if (pre?.head_sha && now !== pre.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${now ?? "(unreadable)"} is not the iteration's head ${pre.head_sha}: the head moved`);
+        if (pre?.head_sha && now !== pre.head_sha) refuse("rerun_lane_checks.head_moved_before", `lane ${lane.id}: the worktree head ${now ?? "(unreadable)"} is not the iteration's head ${pre.head_sha}: the head moved`);
       }
-      if (!laneFinishedUnrecorded(s, lane)) throw new ToolError(`lane ${lane.id} is ${lane.status}${lane.status === "running" ? " with no usable result.json" : ""}: only a finished, unrecorded iteration's checks can be rerun (record_lane_iteration records a finished one)`);
+      if (!laneFinishedUnrecorded(s, lane)) refuse("rerun_lane_checks.nothing_finished", `lane ${lane.id} is ${lane.status}${lane.status === "running" ? " with no usable result.json" : ""}: only a finished, unrecorded iteration's checks can be rerun (record_lane_iteration records a finished one)`);
       // a pending rerun that finished and was spoiled again (the database died twice) is replaced by a new one, judged on
       // the pending rerun's own rows; one still running (no result yet) is not
       const prior = lane.checks_rerun?.pending ? lane.checks_rerun : null;
       const priorPath = prior ? path.join(prior.dir, "result.json") : null;
-      if (prior && !fs.existsSync(priorPath)) throw new ToolError(`lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
+      if (prior && !fs.existsSync(priorPath)) refuse("rerun_lane_checks.pending", `lane ${lane.id} already has rerun ${prior.n} pending with no result yet: run its command, then record_lane_iteration (or call this again once it has finished)`);
       const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
       let r = original;
       let supersededCounterexamples = [];
       if (prior) {
         const re = readJson(priorPath, `checks rerun ${prior.n} result`);
-        if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
+        if (re.error || !Array.isArray(re.checks)) refuse("rerun_lane_checks.previous_failed", `lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
         supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
       }
       const noCommit = executorRunFailure(r, lane);
-      if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
+      if (noCommit) refuse("rerun_lane_checks.no_commit", `lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
       const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
-      if (!head || head !== r.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);
+      if (!head || head !== r.head_sha) refuse("rerun_lane_checks.head_moved", `lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);
       const failing = (r.checks ?? []).filter((row) => !checkOk(row));
-      if (!failing.length) throw new ToolError(`lane ${lane.id}: no check failed in iteration ${r.iter}; record it`);
+      if (!failing.length) refuse("rerun_lane_checks.nothing_failed", `lane ${lane.id}: no check failed in iteration ${r.iter}; record it`);
       const repros = failing.filter((row) => row.repro);
-      if (repros.length) throw new ToolError(`lane ${lane.id}: failing reproduction row(s) ${repros.map((row) => row.repro).join(", ")} are not rerun by this tool`);
+      if (repros.length) refuse("rerun_lane_checks.repro_failed", `lane ${lane.id}: failing reproduction row(s) ${repros.map((row) => row.repro).join(", ")} are not rerun by this tool`);
       const judged = failing.map((row) => ({ ac: row.ac ?? null, cmd: row.cmd, log: row.log ?? null, ...infraSpoiledRow(row) }));
       const unclassified = judged.filter((j) => !j.infra);
       if (unclassified.length && params.accept_unclassified !== true)
-        throw new ToolError(`lane ${lane.id}: ${unclassified.map((j) => `\`${String(j.cmd).slice(0, 80)}\`: ${j.why}`).join("; ")}. Not rerun: the failure may be the code's. Pass accept_unclassified: true to rerun anyway (recorded with the reason)`);
+        refuse("rerun_lane_checks.unclassified", `lane ${lane.id}: ${unclassified.map((j) => `\`${String(j.cmd).slice(0, 80)}\`: ${j.why}`).join("; ")}. Not rerun: the failure may be the code's. Pass accept_unclassified: true to rerun anyway (recorded with the reason)`);
       const n = Math.max((lane.checks_reruns ?? []).length, prior?.n ?? 0) + 1;
       const superseded = prior ? [...(prior.superseded ?? []), { n: prior.n, dir: prior.dir, reason: prior.reason, at: prior.at }] : [];
       const dir = path.join(lane.out_dir, `rerun-${n}`);
       fs.mkdirSync(dir, { recursive: true });
       const drop = new Set(["--baseline", "--repros-file", "--place-file", "--out-dir"]);
       const base = lane.launch_spec?.args ?? [];
-      if (!base.length) throw new ToolError(`lane ${lane.id} has no recorded launch arguments to rerun from`);
+      if (!base.length) refuse("rerun_lane_checks.no_launch_args", `lane ${lane.id} has no recorded launch arguments to rerun from`);
       const args = [];
       for (let i = 0; i < base.length; i++) { if (drop.has(base[i])) { i++; continue; } args.push(base[i]); }
       args.push("--out-dir", dir, "--checks-only", "1", "--expect-head", head);
@@ -11638,8 +11641,8 @@ export function registerImplTools(tools, H) {
       H.requireString(params.reason, "reason", { max: 2000 });
       if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
       const to = params.wave_cap;
-      if (!Number.isInteger(to) || to < 1 || to > 50) throw new ToolError("wave_cap must be an integer from 1 through 50");
-      if (to < s.wave) throw new ToolError(`wave_cap ${to} is below the current wave ${s.wave}: a cap can be lowered to ${s.wave} at most`);
+      if (!Number.isInteger(to) || to < 1 || to > 50) refuse("set_wave_cap.invalid", "wave_cap must be an integer from 1 through 50");
+      if (to < s.wave) refuse("set_wave_cap.below_current", `wave_cap ${to} is below the current wave ${s.wave}: a cap can be lowered to ${s.wave} at most`);
       const from = s.wave_cap;
       if (to === from) return { run_id: s.run_id, wave_cap: from, wave: s.wave, changed: false };
       const change = { at: H.nowIso(), by: params.by ?? "operator", reason: params.reason, from, to };
@@ -11682,35 +11685,35 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       H.requireString(params.reason, "reason", { max: 2000 });
-      if (params.repin_lanes !== undefined && typeof params.repin_lanes !== "boolean") throw new ToolError("repin_lanes must be true or false");
+      if (params.repin_lanes !== undefined && typeof params.repin_lanes !== "boolean") refuse("set_run_executor.repin_not_boolean", "repin_lanes must be true or false");
       if (params.by !== undefined) H.requireString(params.by, "by", { max: 200 });
       const executor = params.executor;
-      if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
+      if (!EXECUTORS.includes(executor)) refuse("set_run_executor.executor_unknown", `executor must be one of ${EXECUTORS.join("|")}`);
       const sameExecutor = executor === s.executor;
       const roles = resolveStageRoleDefaults();
       const executorModel = modelParam(params.executor_model, "executor_model") ?? (sameExecutor
         ? (s.executor_model ?? null)
         : (roles.ralph.executor?.explicit_model && executor === roles.ralph.executor.provider ? roles.ralph.executor.model : null));
       const executorEffort = params.executor_effort !== undefined ? params.executor_effort : (sameExecutor ? (s.executor_effort ?? null) : (buildEffortFor(executor) ?? null));
-      if (executorEffort !== null && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
+      if (executorEffort !== null && effortError(executor, executorEffort)) refuse("set_run_executor.executor_effort_invalid", `executor_effort: ${effortError(executor, executorEffort)}`);
       let advisor;
       if (params.executor_advisor_model !== undefined) {
         advisor = params.executor_advisor_model === null ? null : modelParam(params.executor_advisor_model, "executor_advisor_model");
-        if (advisor !== null && executor !== "claude") throw new ToolError("executor_advisor_model applies only to a claude executor");
+        if (advisor !== null && executor !== "claude") refuse("set_run_executor.advisor_not_supported", "executor_advisor_model applies only to a claude executor");
       } else {
         advisor = sameExecutor ? (s.executor_advisor_model ?? null) : (executor === "claude" ? advisorModelFor("claude") : null);
       }
       const attester = params.attester ?? s.attester;
-      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      if (!ATTESTERS.includes(attester)) refuse("set_run_executor.attester_unknown", `attester must be one of ${ATTESTERS.join("|")}`);
       if (H.laneBase(attester) === H.laneBase(executor))
-        throw new ToolError(`attester ${attester} is the same vendor as executor ${executor}: a different vendor must attest (pass attester)`);
+        refuse("set_run_executor.same_vendor", `attester ${attester} is the same vendor as executor ${executor}: a different vendor must attest (pass attester)`);
       const sameAttester = attester === s.attester;
       const attesterModel = modelParam(params.attester_model, "attester_model") ?? (sameAttester ? (s.attester_model ?? null) : null);
       const attesterEffort = params.attester_effort !== undefined ? params.attester_effort : (sameAttester ? (s.attester_effort ?? null) : (buildEffortFor(attester) ?? null));
-      if (attesterEffort !== null && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (attesterEffort !== null && effortError(attester, attesterEffort)) refuse("set_run_executor.attester_effort_invalid", `attester_effort: ${effortError(attester, attesterEffort)}`);
       if (!H.resolveCompanion(executor) && !process.env.SPEC_RALPH_EXECUTOR_CMD)
-        throw new ToolError(`no ${executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
-      if (!H.resolveCompanion(H.laneBase(attester))) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
+        refuse("set_run_executor.no_executor_companion", `no ${executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
+      if (!H.resolveCompanion(H.laneBase(attester))) refuse("set_run_executor.no_attester_companion", `no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
       // the saved menu must still serve the run: a tier list for every vendor it can reach, efforts the bound models take
       if (s.routing?.menu) {
         const bindings = [
@@ -11721,7 +11724,7 @@ export function registerImplTools(tools, H) {
         const v = ROUTER.isLegacyMenu(s.routing.menu)
           ? ROUTER.validateLegacyMenu(s.routing.menu, { effortError, vendors: [attester], executor, ceiling: s.routing.ceiling ?? null })
           : ROUTER.validateMenu(s.routing.menu, { effortError, vendors: [executor, attester, s.visual_provider].filter(Boolean), ceiling: s.routing.ceiling ?? null, modelBindings: bindings });
-        if (!v.ok) throw new ToolError(`the run's saved routing menu does not fit the new settings: ${v.error}`);
+        if (!v.ok) refuse("set_run_executor.menu_misfit", `the run's saved routing menu does not fit the new settings: ${v.error}`);
       }
       const executorHigh = executorHighOf(params, executor, sameExecutor && executorModel === (s.executor_model ?? null) ? (s.executor_high ?? null) : null);
       const to = { executor, executor_model: executorModel, executor_effort: executorEffort, executor_advisor_model: advisor, ...(executorHigh ? { executor_high: executorHigh } : {}), attester, attester_model: attesterModel, attester_effort: attesterEffort };
@@ -11731,7 +11734,7 @@ export function registerImplTools(tools, H) {
         try {
           ROUTER.capExecutorEffort({ ...fixed, vendor: executor }, executorEffort);
         } catch (err) {
-          throw new ToolError(`executor_effort: ${err.message}`);
+          refuse("set_run_executor.effort_invalid", `executor_effort: ${err.message}`);
         }
       }
       const from = executorSettingsOf(s);
@@ -11820,7 +11823,7 @@ export function registerImplTools(tools, H) {
       const s0 = loadImpl(params.run_id);
       H.requireOpen(s0);
       const l0 = laneOf(s0, params.lane_id);
-      if (l0.status === "held") throw new ToolError(heldRefusal(l0));
+      if (l0.status === "held") refuse("reset_lane.lane_held", heldRefusal(l0));
       const doneStaleIssue = l0.status === "done" && !l0.merged
         ? divergentLaneIssue(s0, l0, { checkAttest: !l0.accepted && Boolean(l0.attest) })
         : null;
@@ -11870,10 +11873,10 @@ export function registerImplTools(tools, H) {
         H.saveRun(s0);
         return { lane_id: l0.id, status: "returned", task_id: task.id, task_status: task.status, killed: 0, note: `no iteration was in flight: ${task.id} is back in routing with the lane's branch kept — resolve_task it, or assign_lane_iteration / route_wave it again (the new lane continues from ${l0.branch})` };
       }
-      if (l0.status !== "running" && l0.status !== "interrupted") throw new ToolError(`lane ${l0.id} is ${l0.status}; only a running, interrupted, checking or attesting lane is reset`);
+      if (l0.status !== "running" && l0.status !== "interrupted") refuse("reset_lane.not_resettable", `lane ${l0.id} is ${l0.status}; only a running, interrupted, checking or attesting lane is reset`);
       // a result that only says the runner failed is not a finished iteration: record_lane_iteration refuses it, so
       // resetting must be possible (the lane would otherwise be stuck between the two refusals)
-      if (resultExists(l0) && !resultUnusable(s0, l0)) throw new ToolError(`lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
+      if (resultExists(l0) && !resultUnusable(s0, l0)) refuse("reset_lane.result_waiting", `lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
       const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
       const s = loadImpl(params.run_id); // reload: state may have moved during the wait
       const lane = laneOf(s, params.lane_id);
@@ -11919,10 +11922,10 @@ export function registerImplTools(tools, H) {
     const task = taskOf(s, params.task_id);
     const existing = already(task, s);
     if (existing) return { existing };
-    if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
+    if (s.revision !== params.expected_revision) refuse("operator.revision_changed", "tracker revision changed; reload impl_status");
     const wave = curWave(s);
     if (((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) && !relax?.(task, s)) {
-      throw new ToolError("finish the active wave before changing this task's checks or write permissions");
+      refuse("operator.wave_active", "finish the active wave before changing this task's checks or write permissions");
     }
     return { s, task };
   }
@@ -11941,13 +11944,13 @@ export function registerImplTools(tools, H) {
       const { s, task, existing } = decisionTask(params, sameDecision, reproRetirementOpen);
       if (existing) return { repro_id: existing.id, retirement: existing.retirement };
       const repro = task.repros?.find((r) => r.id === params.repro_id);
-      if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");
+      if (!repro || !["proposed", "verified"].includes(repro.status)) refuse("disposition_repro.not_active", "retirement requires an active reproduction");
       const successor = params.successor_id ? task.repros.find((r) => r.id === params.successor_id) : null;
       if (params.successor_id) {
         const problem = reproSuccessorProblem(repro, successor);
-        if (problem) throw new ToolError(problem);
+        if (problem) refuse("disposition_repro.successor_unfit", problem);
         const bytes = fs.readFileSync(successor.content_file);
-        if (sha256(bytes) !== successor.content_sha256) throw new ToolError("successor's stored source does not match its digest");
+        if (sha256(bytes) !== successor.content_sha256) refuse("disposition_repro.successor_changed", "successor's stored source does not match its digest");
       }
       repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref,
         ...(successor ? { successor_id: successor.id } : {}), at: H.nowIso() };
@@ -11970,17 +11973,17 @@ export function registerImplTools(tools, H) {
       const file = params.path;
       if (typeof file !== "string" || !file || file.includes(String.fromCharCode(92)) || file.includes("\0") ||
           file.split("/").some((part) => !part || part === "." || part === ".." || part === ".git")) {
-        throw new ToolError("path must be an exact repo-relative file path");
+        refuse("approve_protected_edit.path_invalid", "path must be an exact repo-relative file path");
       }
       const sameDecision = (task) => task.protected_edits?.find((edit) => edit.path === file &&
         edit.base_sha === params.base_sha && edit.decision_ref === params.decision_ref && edit.reason === params.reason);
       const { s, task, existing } = decisionTask(params, sameDecision);
       if (existing) return existing;
       const repo = taskRepo(s, task);
-      if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
-      if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
+      if (!["pending", "returned"].includes(task.status)) refuse("approve_protected_edit.task_not_waiting", "protected edit approval requires a pending or returned task");
+      if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) refuse("approve_protected_edit.base_mismatch", "protected edit approval must name the current integration base");
       if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file)) && !frozenReferencePaths(s).has(file)) {
-        throw new ToolError("path is outside the run's protected paths");
+        refuse("approve_protected_edit.not_protected", "path is outside the run's protected paths");
       }
       const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
       (task.protected_edits ??= []).push(edit);
@@ -12014,16 +12017,16 @@ export function registerImplTools(tools, H) {
       },
     },
     run(params) {
-      if (params.auto === true) throw new ToolError("a plan hold is answered by the operator, never under --auto");
-      if (params.timed_out !== undefined && typeof params.timed_out !== "boolean") throw new ToolError("timed_out must be a boolean");
+      if (params.auto === true) refuse("answer_plan_hold.auto", "a plan hold is answered by the operator, never under --auto");
+      if (params.timed_out !== undefined && typeof params.timed_out !== "boolean") refuse("answer_plan_hold.timed_out_not_boolean", "timed_out must be a boolean");
       if (params.timed_out === true) return answerTimedOutHold(params);
       H.requireString(params.reason, "reason", { max: 2000 });
       H.requireString(params.decision_ref, "decision_ref", { max: 500 });
-      if (!PLAN_HOLD_ANSWERS.includes(params.answer)) throw new ToolError(`answer must be one of ${PLAN_HOLD_ANSWERS.join("|")}`);
+      if (!PLAN_HOLD_ANSWERS.includes(params.answer)) refuse("answer_plan_hold.answer_unknown", `answer must be one of ${PLAN_HOLD_ANSWERS.join("|")}`);
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       const lane = laneOf(s, params.lane_id);
-      if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
+      if (lane.status !== "held" || !lane.plan_hold) refuse("answer_plan_hold.not_held", `lane ${lane.id} is not held`);
       const task = taskOf(s, lane.task_id);
       const out = applyPlanHoldAnswer(s, lane, task, params.answer, { reason: params.reason, decision_ref: params.decision_ref });
       H.saveRun(s);
@@ -12044,16 +12047,16 @@ export function registerImplTools(tools, H) {
 
   // hold_policy ask_timeout: nobody answered in time, so the recommended answer is taken. The tracker measures the time itself.
   function answerTimedOutHold(params) {
-    for (const k of ["answer", "reason", "decision_ref"]) if (params[k] !== undefined) throw new ToolError(`timed_out takes no ${k}: it always sends the lane back to the plan`);
+    for (const k of ["answer", "reason", "decision_ref"]) if (params[k] !== undefined) refuse("answer_plan_hold.timed_out_with_answer", `timed_out takes no ${k}: it always sends the lane back to the plan`);
     const s = loadImpl(params.run_id);
     H.requireOpen(s);
     const seconds = holdTimeoutOf(s);
-    if (seconds === null) throw new ToolError(`timed_out needs hold_policy ask_timeout: this run has ${holdPolicyOf(s)}`);
+    if (seconds === null) refuse("answer_plan_hold.timeout_policy_off", `timed_out needs hold_policy ask_timeout: this run has ${holdPolicyOf(s)}`);
     const lane = laneOf(s, params.lane_id);
-    if (lane.status !== "held" || !lane.plan_hold) throw new ToolError(`lane ${lane.id} is not held`);
-    if (s.pause) throw new ToolError(`the run is paused: a plan hold does not time out on a paused run (unpause_impl_run first)`);
+    if (lane.status !== "held" || !lane.plan_hold) refuse("answer_plan_hold.timed_out_not_held", `lane ${lane.id} is not held`);
+    if (s.pause) refuse("answer_plan_hold.timed_out_paused", `the run is paused: a plan hold does not time out on a paused run (unpause_impl_run first)`);
     const left = Math.ceil((Date.parse(lane.plan_hold.at) + seconds * 1000 - Date.parse(H.nowIso())) / 1000);
-    if (left > 0) throw new ToolError(`lane ${lane.id}: the operator has ${left} s left to answer (hold_timeout_sec ${seconds})`);
+    if (left > 0) refuse("answer_plan_hold.time_left", `lane ${lane.id}: the operator has ${left} s left to answer (hold_timeout_sec ${seconds})`);
     const hold = { ...lane.plan_hold };
     const decision_ref = `hold_policy ask_timeout, no operator answer in ${seconds} s`;
     const out = applyPlanHoldAnswer(s, lane, taskOf(s, lane.task_id), "back_to_plan", { reason: backToPlanReason(hold), decision_ref }, { policy: "ask_timeout", rule: 1 });
@@ -12200,15 +12203,15 @@ export function registerImplTools(tools, H) {
       },
     },
     run(params) {
-      if (params.auto === true) throw new ToolError("a contract change is approved by the operator, never under --auto");
+      if (params.auto === true) refuse("approve_contract_change.auto", "a contract change is approved by the operator, never under --auto");
       H.requireString(params.change_id, "change_id", { max: 100 });
       H.requireString(params.reason, "reason", { max: 2000 });
       H.requireString(params.decision_ref, "decision_ref", { max: 500 });
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       const change = (s.contract_changes ?? []).find((c) => c.id === params.change_id);
-      if (!change) throw new ToolError(`unknown contract change ${params.change_id}`);
-      if (change.status !== "held") throw new ToolError(`contract change ${change.id} is ${change.status}, not held`);
+      if (!change) refuse("approve_contract_change.unknown", `unknown contract change ${params.change_id}`);
+      if (change.status !== "held") refuse("approve_contract_change.not_held", `contract change ${change.id} is ${change.status}, not held`);
       const at = H.nowIso();
       fire("contract_change", change, "approved");
       change.reason = params.reason.trim();
@@ -12286,11 +12289,11 @@ export function registerImplTools(tools, H) {
           saved.fixed_receipt === params.fixed_receipt && saved.reason === params.reason && saved.decision_ref === params.decision_ref ? saved : null;
       }, laneIdle);
       if (existing) return existing;
-      if (!s.runtime || !s.gate_run_id) throw new ToolError("a runtime gate run is required");
+      if (!s.runtime || !s.gate_run_id) refuse("replace_finding_check.no_gate_run", "a runtime gate run is required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
       if (!view || view.disposition !== "ADOPTED" || findingOwner(s, view.id)?.id !== task.id) {
-        throw new ToolError("name an adopted finding owned by this task");
+        refuse("replace_finding_check.not_the_tasks", "name an adopted finding owned by this task");
       }
       const previous = s.finding_check_replacements?.[view.id];
       const receiptOf = (id) => H.runtimeStore.evidence(gate.run_id, id) ?? H.runtimeStore.evidence(s.run_id, id);
@@ -12298,7 +12301,7 @@ export function registerImplTools(tools, H) {
       const baseline = receiptOf(params.baseline_receipt);
       const fixed = receiptOf(params.fixed_receipt);
       const wave = curWave(s);
-      if (wave?.merge_assigned && !wave.merge) throw new ToolError("a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones); if this finding's check fails in that merge, replace_finding_check and retry_wave_verification");
+      if (wave?.merge_assigned && !wave.merge) refuse("replace_finding_check.merge_assigned", "a wave merge is assigned and not recorded: record_wave_merge first (the checks it runs would be the old ones); if this finding's check fails in that merge, replace_finding_check and retry_wave_verification");
       const gateOpened = Boolean(wave?.gate || wave?.gate_cycle != null || wave?.gate_scope != null);
       const settled = Boolean(wave?.merge && wave.gate);
       const deferredKeys = new Set((wave?.merge?.deferred_merge_checks ?? []).map((d) => `${d.ac ?? ""}\0${d.cmd}`));
@@ -12314,14 +12317,14 @@ export function registerImplTools(tools, H) {
       const adoptionShape = settled && findingCheckReplacementMatches(original, baseline, fixed, source);
       const baseProblem = adoptionShape ? null : baseReplacementProblem(s, task, baseline, fixed, mergedHeadAllowed ? source : null, { currentMergedSource: source, mergedRefusal });
       if ((!adoptionShape && baseProblem) || fixed?.claim !== view.id) {
-        throw new ToolError(`replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the settled merged source, or a baseline on the original base (via start_deployment with base_sha and task_id ${task.id}) and a receipt on the current merged head (settled gate, or a recorded failed merge whose gate has not opened where ${view.id}'s check failed — then retry_wave_verification) or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
+        refuse("replace_finding_check.not_distinguishing", `replacement must demonstrate distinct observations on the original defective source and the fixed source: either a baseline on the adoption source and a receipt on the settled merged source, or a baseline on the original base (via start_deployment with base_sha and task_id ${task.id}) and a receipt on the current merged head (settled gate, or a recorded failed merge whose gate has not opened where ${view.id}'s check failed — then retry_wave_verification) or this task's lane head (${fixed && fixed.claim !== view.id ? `${fixed.evidence_id} checks ${fixed.claim}, not ${view.id}` : baseProblem})`);
       }
       const env = s.rules === 2 ? requiredEnvironment(s) : null;
-      if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
+      if (env && (env.problem || fixed.environment_sha256 !== env.hash)) refuse("replace_finding_check.environment_unapproved", "replacement receipt uses an unapproved environment");
       const { service, argv, expected, observation, level } = fixed;
       const definition = { service, argv, expected, observation, ...(level ? { level } : {}) };
       const problem = Orb.claimCheckProblem({ ...definition, claim: view.id }, Orb.claimCheckCeiling(s));
-      if (problem) throw new ToolError(problem);
+      if (problem) refuse("replace_finding_check.receipt_problem", problem);
       const shellCommand = argv.map(H.shq).join(" ");
       const cmd = withRepo(multi(s) ? taskRepo(s, task) : null,
         `out=$(${shellCommand}); status=$?; printf '%s\n' "$out"; test "$status" -eq 0 && printf '%s\n' "$out" | grep -Fx -- ${H.shq(expected)}`);
@@ -12394,22 +12397,22 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
-      if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) throw new ToolError("a gate finding and a KI-n id are required");
+      if (s.revision !== params.expected_revision) refuse("record_build_known_issue.revision_changed", "tracker revision changed; reload impl_status");
+      if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) refuse("record_build_known_issue.ids_missing", "a gate finding and a KI-n id are required");
       const gate = H.loadRun(s.gate_run_id, { kind: "review" });
       const view = GM.defectOf(gate, params.finding_id);
       if (!knownIssueEligible(s, gate)(view)) {
-        throw new ToolError(`only an adopted non-required finding can be linked as a known issue (${params.finding_id}: ${view?.disposition ?? "not adopted"}${view?.must_fix ? ", must-fix" : ""})`);
+        refuse("record_build_known_issue.finding_required", `only an adopted non-required finding can be linked as a known issue (${params.finding_id}: ${view?.disposition ?? "not adopted"}${view?.must_fix ? ", must-fix" : ""})`);
       }
       const repo = multi(s) ? params.repo : SOLO;
-      if (!repoIds(s).includes(repo)) throw new ToolError("name the repo that holds the known issue");
+      if (!repoIds(s).includes(repo)) refuse("record_build_known_issue.repo_missing", "name the repo that holds the known issue");
       const file = s.proposal_gate
         ? path.join(path.dirname(s.plan_path), `${s.slug}.known-issues.md`)
         : `.claude/specs/${s.slug}.known-issues.md`;
       if (s.proposal_gate) {
         const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
         if (!knownIssuePresent(text, params.known_issue_id))
-          throw new ToolError(`write ${params.known_issue_id} to ${file} before linking it`);
+          refuse("record_build_known_issue.not_written", `write ${params.known_issue_id} to ${file} before linking it`);
       }
       const entry = { repo, file, finding_id: view.id, known_issue_id: params.known_issue_id,
         ...(s.proposal_gate ? { signal: H.requireString(params.signal ?? "unknown", "signal", { max: 2000 }) } : {}),
@@ -12420,7 +12423,7 @@ export function registerImplTools(tools, H) {
       if (existing) {
         const { at, ...prior } = existing;
         if (isDeepStrictEqual(prior, entry)) return existing;
-        throw new ToolError("this finding already has a known-issue decision");
+        refuse("record_build_known_issue.already_linked", "this finding already has a known-issue decision");
       }
       issues.push({ ...entry, at: H.nowIso() });
       H.pushEvent(s, `${entry.finding_id} recorded as known issue ${entry.known_issue_id}`);
@@ -12441,33 +12444,33 @@ export function registerImplTools(tools, H) {
   const hostFailure = (c) => (c.non_run ? `ran no tests (${c.non_run})` : c.acceptance_valid === false ? c.acceptance_reason ?? "not accepted" : `exit ${c.exit}`);
 
   function acceptTask(s, task, reason) {
-    if (task.status === "done" || task.status === "skipped") throw new ToolError(`${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
+    if (task.status === "done" || task.status === "skipped") refuse("accept.already_closed", `${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
     const busy = s.lanes.find((l) => l.task_id === task.id && ["running", "checking", "attesting"].includes(l.status));
-    if (busy) throw new ToolError(`${task.id} has lane ${busy.id} in flight (${busy.status}) — reset_lane ${busy.id} first, then resolve_task accepted`);
+    if (busy) refuse("accept.lane_in_flight", `${task.id} has lane ${busy.id} in flight (${busy.status}) — reset_lane ${busy.id} first, then resolve_task accepted`);
     const lane = acceptedLane(s, task);
     const row = lane?.history.findLast((h) => h.head_sha) ?? null;
-    if (!lane || !row) throw new ToolError(`${task.id} has no lane iteration to accept (accepted needs a returned task, or an active one whose lane is interrupted, with a recorded iteration)`);
-    if (row.head_sha !== lane.last_head_sha) throw new ToolError(`lane ${lane.id}: the recorded iteration's head ${row.head_sha} is not the lane's last head ${lane.last_head_sha}`);
+    if (!lane || !row) refuse("accept.no_iteration", `${task.id} has no lane iteration to accept (accepted needs a returned task, or an active one whose lane is interrupted, with a recorded iteration)`);
+    if (row.head_sha !== lane.last_head_sha) refuse("accept.head_mismatch", `lane ${lane.id}: the recorded iteration's head ${row.head_sha} is not the lane's last head ${lane.last_head_sha}`);
     let result;
     try { result = JSON.parse(fs.readFileSync(row.result_path, "utf8")); }
-    catch (err) { throw new ToolError(`lane ${lane.id}: the recorded result ${row.result_path} cannot be read (${err.message}); re-run the lane`); }
-    if (sha256(JSON.stringify(result)) !== row.result_sha256) throw new ToolError(`lane ${lane.id}: ${row.result_path} does not match the recorded result_sha256 ${row.result_sha256}; re-run the lane`);
+    catch (err) { refuse("accept.result_unreadable", `lane ${lane.id}: the recorded result ${row.result_path} cannot be read (${err.message}); re-run the lane`); }
+    if (sha256(JSON.stringify(result)) !== row.result_sha256) refuse("accept.result_changed", `lane ${lane.id}: ${row.result_path} does not match the recorded result_sha256 ${row.result_sha256}; re-run the lane`);
     const tip = git(repoPath(s, laneRepo(s, lane) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${lane.branch}^{commit}`], { allowFail: true });
-    if (tip !== lane.last_head_sha) throw new ToolError(`lane ${lane.id}: branch ${lane.branch} is at ${tip ?? "(missing)"}, not the recorded head ${lane.last_head_sha}; re-run the lane`);
+    if (tip !== lane.last_head_sha) refuse("accept.branch_moved", `lane ${lane.id}: branch ${lane.branch} is at ${tip ?? "(missing)"}, not the recorded head ${lane.last_head_sha}; re-run the lane`);
     const checks = Array.isArray(result.checks) ? result.checks : [];
     const red = checks.find((c) => !c.repro && !checkOk(c));
-    if (red) throw new ToolError(`lane ${lane.id}: the recorded iteration's check \`${red.cmd}\`${red.ac ? ` (${red.ac})` : ""} failed: ${hostFailure(red)}`);
+    if (red) refuse("accept.check_failed", `lane ${lane.id}: the recorded iteration's check \`${red.cmd}\`${red.ac ? ` (${red.ac})` : ""} failed: ${hostFailure(red)}`);
     const tamper = (row.failing ?? []).find((f) => f.path);
-    if (tamper) throw new ToolError(`lane ${lane.id}: the recorded iteration changed ${tamper.path} (${tamper.reason ?? "tamper stop"})`);
+    if (tamper) refuse("accept.tamper", `lane ${lane.id}: the recorded iteration changed ${tamper.path} (${tamper.reason ?? "tamper stop"})`);
     const staleDivergent = divergentLaneIssue(s, lane);
-    if (staleDivergent) throw new ToolError(staleDivergent.reason);
+    if (staleDivergent) refuse("accept.stale_base", staleDivergent.reason);
     const reproIds = new Set((task.repros ?? []).map((r) => r.id));
     const containerFailed = new Set((row.container_failures ?? []).map((f) => f.claim));
     const foreign = [...containerFailed].find((claim) => !reproIds.has(claim));
-    if (foreign) throw new ToolError(`lane ${lane.id}: the recorded iteration failed ${foreign} in the container`);
+    if (foreign) refuse("accept.container_failed", `lane ${lane.id}: the recorded iteration failed ${foreign} in the container`);
     const hostRedRepro = checks.find((c) => c.repro && !checkOk(c) && !hostReproSkipped(s, c));
     if (s.runtime && hostRedRepro)
-      throw new ToolError(`lane ${lane.id}: reproduction ${hostRedRepro.repro} failed on the host in the recorded iteration (${hostFailure(hostRedRepro)}), so its container checks never ran; re-run the lane`);
+      refuse("accept.repro_failed", `lane ${lane.id}: reproduction ${hostRedRepro.repro} failed on the host in the recorded iteration (${hostFailure(hostRedRepro)}), so its container checks never ran; re-run the lane`);
     const receiptOk = (claim) => {
       const id = row.runtime_evidence?.[claim];
       const receipt = id ? H.runtimeStore.evidence(s.run_id, id) : null;
@@ -12485,7 +12488,7 @@ export function registerImplTools(tools, H) {
       const gone = new Set(converting.map((r) => r.id));
       const view = { ...task, repros: (task.repros ?? []).map((r) => (gone.has(r.id) ? { ...r, status: "retired" } : r)) };
       const unproven = needsReceipt(s, withoutFinalManual(s, laneRuntimeClaims(s, view, checks))).filter((claim) => !receiptOk(claim));
-      if (unproven.length) throw new ToolError(`lane ${lane.id}: the recorded iteration holds no verified container receipt for ${unproven.join(", ")}; re-run the lane`);
+      if (unproven.length) refuse("accept.receipts_missing", `lane ${lane.id}: the recorded iteration holds no verified container receipt for ${unproven.join(", ")}; re-run the lane`);
     }
 
     const at = H.nowIso();
@@ -12544,34 +12547,34 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       const task = taskOf(s, params.task_id);
       const heldLane = s.lanes.find((l) => l.task_id === task.id && l.status === "held");
-      if (heldLane) throw new ToolError(heldRefusal(heldLane));
+      if (heldLane) refuse("resolve_task.lane_held", heldRefusal(heldLane));
       const kind = params.resolution;
       if (kind === ACCEPTED) {
-        if (typeof params.reason !== "string" || !params.reason.trim()) throw new ToolError("accepted needs a reason: the operator's ruling, in words (reason is empty)");
-        if (params.by_task !== undefined) throw new ToolError("by_task does not apply to accepted");
+        if (typeof params.reason !== "string" || !params.reason.trim()) refuse("resolve_task.accepted_without_reason", "accepted needs a reason: the operator's ruling, in words (reason is empty)");
+        if (params.by_task !== undefined) refuse("resolve_task.accepted_with_receiver", "by_task does not apply to accepted");
         return acceptTask(s, task, H.requireString(params.reason.trim(), "reason", { max: 2000 }));
       }
-      if (!RESOLUTIONS.includes(kind)) throw new ToolError(`resolution must be one of ${[...RESOLUTIONS, ACCEPTED].join("|")}`);
+      if (!RESOLUTIONS.includes(kind)) refuse("resolve_task.resolution_unknown", `resolution must be one of ${[...RESOLUTIONS, ACCEPTED].join("|")}`);
       const reason = H.requireString(params.reason, "reason", { max: 2000 });
       let by = null;
       if (kind === "landed_by" || kind === "superseded_by") {
-        if (params.by_task === undefined) throw new ToolError(`${kind} needs by_task: the task that ${kind === "landed_by" ? "delivered" : "replaces"} ${task.id}`);
+        if (params.by_task === undefined) refuse("resolve_task.receiver_missing", `${kind} needs by_task: the task that ${kind === "landed_by" ? "delivered" : "replaces"} ${task.id}`);
         by = taskOf(s, params.by_task);
-        if (by.id === task.id) throw new ToolError(`${task.id} cannot be ${kind} itself`);
+        if (by.id === task.id) refuse("resolve_task.stands_for_itself", `${task.id} cannot be ${kind} itself`);
         if (kind === "landed_by" && by.status !== "done")
-          throw new ToolError(`by_task ${by.id} is ${by.status}; landed_by needs a done task (${isClosed(by) ? "it is closed itself: name the task that carries its work now" : "use superseded_by for one still open"})`);
-      } else if (params.by_task !== undefined) throw new ToolError(`by_task only applies to landed_by / superseded_by`);
+          refuse("resolve_task.receiver_not_done", `by_task ${by.id} is ${by.status}; landed_by needs a done task (${isClosed(by) ? "it is closed itself: name the task that carries its work now" : "use superseded_by for one still open"})`);
+      } else if (params.by_task !== undefined) refuse("resolve_task.receiver_unused", `by_task only applies to landed_by / superseded_by`);
       // a hand-over moves checks a lane runs in its own worktree: across repos they would run in the wrong one
       if (by && multi(s) && taskRepo(s, by) && taskRepo(s, task) && taskRepo(s, by) !== taskRepo(s, task))
-        throw new ToolError(`${task.id} (${taskRepo(s, task)}) cannot be ${kind} ${by.id} (${taskRepo(s, by)}): a workspace run hands work over only within one repo — resolve ${task.id} on_base or waived, or name a task of ${taskRepo(s, task)}`);
-      if (task.status === "done" || task.status === "skipped") throw new ToolError(`${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
+        refuse("resolve_task.receiver_other_repo", `${task.id} (${taskRepo(s, task)}) cannot be ${kind} ${by.id} (${taskRepo(s, by)}): a workspace run hands work over only within one repo — resolve ${task.id} on_base or waived, or name a task of ${taskRepo(s, task)}`);
+      if (task.status === "done" || task.status === "skipped") refuse("resolve_task.already_closed", `${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
       const lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
       // Only an interrupted lane is retired with its task. One that is running, between iterations or awaiting
       // attestation is work in flight: resolving under it would throw away a result nobody looked at. reset_lane
       // is the explicit step out (running -> interrupted; checking / attesting -> lane and task returned).
       if (lane && lane.status !== "interrupted")
-        throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
-      if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
+        refuse("resolve_task.lane_in_flight", `${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
+      if (task.status === "active" && !lane) refuse("resolve_task.active_without_lane", `${task.id} is active with no live lane — impl_status, then reset_lane`);
       // every obligation the task holds changes hands here, or the call is refused with nothing written
       const done = closeTask(s, task, { kind, by, reason, lane, wave: s.wave });
       note(task, s.wave, `resolved ${kind}${by ? ` ${by.id}` : ""}: ${reason}`);
@@ -12851,7 +12854,7 @@ export function registerImplTools(tools, H) {
     async run(params) {
       const s0 = loadImpl(params.run_id);
       H.requireOpen(s0);
-      if (!OUTCOMES.includes(params.outcome)) throw new ToolError(`outcome must be one of ${OUTCOMES.join("|")}`);
+      if (!OUTCOMES.includes(params.outcome)) refuse("close_impl_run.outcome_unknown", `outcome must be one of ${OUTCOMES.join("|")}`);
       if (params.reason !== undefined) H.requireString(params.reason, "reason");
       if (syncContractDrift(s0)) H.saveRun(s0);
       const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
@@ -12861,10 +12864,10 @@ export function registerImplTools(tools, H) {
         const blockers = withCallScope(() => completeBlockers(s0));
         const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
         if (contractLine && blockers[0] !== contractLine) blockers[0] = `${blockers[0]}; ${contractLine}`;
-        if (blockers.length) throw new ToolError(`complete refused: ${blockers[0]}`);
+        if (blockers.length) refuse("close_impl_run.blocked", `complete refused: ${blockers[0]}`);
       } else if (params.outcome === "wave_cap") {
-        if (s0.wave < s0.wave_cap) throw new ToolError(`wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
-        if (inFlight.length) throw new ToolError(`wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
+        if (s0.wave < s0.wave_cap) refuse("close_impl_run.cap_not_reached", `wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
+        if (inFlight.length) refuse("close_impl_run.lanes_in_flight", `wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
       }
       let killed = 0;
       if (params.outcome === "aborted") killed = await killRecs(s0.lanes.filter((l) => l.status === "running").flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
