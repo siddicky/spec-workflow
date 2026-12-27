@@ -193,3 +193,34 @@ test("P-6.2 a wrapper's prefix does not hide a Vitest row or a count", () => {
   const passing = ["      Tests  1 passed (1)", "  0 failing", "Total: 5 Failed: 0", '{"msg":"Tests  1 failed (1)"}', "the sweep ran 26 failures"];
   assert.deepEqual(failureLines(wrappers.flatMap((prefix) => passing.map((row) => prefix + row))), []);
 });
+
+test("P-6.2 a failure line that a runner prints in a form of its own is a failure", () => {
+  const rows = [
+    "***Test Failed*** 2 failures and 1 skipped test.",
+    "1 success / 1 failure / 0 errors / 0 pending : 0.1 seconds",
+    "2 successes / 2 failures / 1 error / 1 pending : 0.000123 seconds",
+    "There was 1 failure:",
+    "There were 2 failures:",
+    "  Failed Tests: There was 1 failure",
+    "1..3 # 1 failed",
+    "Finished in 0.1s: 1 failed",
+    "Tests: 5, Assertions: 5, Failures: 1, PHPUnit Deprecations: 1.",
+    "Tests: 1, Assertions: 1, Failures: 1. Time: 00:01",
+    "Time: 00:01, Tests: 1, Assertions: 1, Failures: 1.",
+    "!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!",
+    "!!!!!!!!!! xdist.dsession.Interrupted: stopping after 2 failures !!!!!!!!!!",
+    "FAILED (expected failures=1, unexpected successes=1)",
+    "0 rules passed, 1 failed, 0 skipped",
+    "  Snapshots  1 failed",
+    "Type Errors  1 failed",
+    "::notice title=🎭 Playwright Run Summary::  1 failed%0A    [chromium] › a.spec.ts:3:5 › adds ─────",
+    '*** 1 failure is detected in the test module "suite"',
+    '*** 2 failures detected in test suite "Master Test Suite"',
+    'Completed "main": 2 passes, 1 failure, 0 exceptions in 1ms.',
+    "Test Summary: 2 successful, 1 failure, 0 skipped",
+    "Overall Summary: 3 test cases | 0 errors | 1 failures | 0 flaky | 0 skipped | 0 orphans |",
+    "Tasks: 2 completed, 1 failed",
+  ];
+  const printed = [...rows, ...rows.map((row) => `web | ${row}`)];
+  assert.deepEqual(failureLines(printed), printed);
+});

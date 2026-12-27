@@ -1372,7 +1372,7 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
 const JSON_LINE = /^\s*(?:["{]|\[\s*\{)/;
 const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
-const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
+const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|success|successes|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
 const TESTS = String.raw`(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)`;
 const END_OF_SCRIPT_NAME = String.raw`(?<![\s:]${OUTCOME}):`;
 const WRAPPER_NAMES = [
@@ -1388,13 +1388,24 @@ const WRAPPER_NAMES = [
 ];
 const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:${WRAPPER_NAMES.join("|")})[ \t]+)*`, "iu");
 const VITEST_FAILURE_ROW = /(?<![\p{L}\p{N}_])(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))/u;
-const RUNNER_FAILURE_SUMMARY = /^(?:(?:#|ℹ) fail +[1-9]\d*\s*$|FAILED \((?:[^()]*,\s*)?(?:failures|errors)=0*[1-9]\d*\s*[,)])/;
+const PHPUNIT_TIME = String.raw`Time: \d\d:\d\d(?:[.:]\d+)*`;
+const RUNNER_FAILURE_SUMMARY = new RegExp(`^(?:${[
+  String.raw`(?:#|ℹ) fail +[1-9]\d*\s*$`,
+  String.raw`FAILED \((?:[^()]*,\s*)?(?:(?:expected )?failures|errors)=0*[1-9]\d*\s*[,)]`,
+  String.raw`(?:${PHPUNIT_TIME}(?:, Memory: [\d.]+ \w+)?,?[ \t]+)?Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*(?![\w%]|\.\d)`,
+  String.raw`There (?:was|were) [1-9]\d* failures?:\s*$`,
+  String.raw`Failed Tests:\s+There (?:was|were) [1-9]\d* failures?\s*$`,
+  String.raw`!+ (?:[\w.]*Interrupted: )?stopping after [1-9]\d* failures !+\s*$`,
+  String.raw`\*{3} [1-9]\d* failures? (?:(?:is|are) )?detected(?!\S)`,
+  String.raw`::notice title=[^:]*Playwright Run Summary::\s*[1-9]\d* failed(?:%0A|\s*$)`,
+].join("|")})`);
 const PHPUNIT_COUNTS = /Tests:\s*\d+,\s*Assertions:\s*\d+/;
 
 const FAILURE_WORD = /^(?:fail|failed|failing|failures?)(?:\(s\))?$/i;
 const OUTCOME_WORD = new RegExp(String.raw`^${OUTCOME}(?:\(s\))?$`, "i");
 const TESTS_WORD = new RegExp(String.raw`^${TESTS}(?:\(s\))?$`, "i");
-const FEATURES_WORD = /^features?$/i;
+const FEATURES_OR_RULES_WORD = /^(?:features?|rules?)$/i;
+const TEST_CASES = /^tests? cases?$/i;
 const EXPECTED_FAILURE = /^expected (?:fail|failures?)$/i;
 
 const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*(?:[.\-][\p{L}\p{N}_]+)*(?:\(s\))?`;
@@ -1415,9 +1426,15 @@ const COUNT_LINE_PART = new RegExp([
   String.raw`(?<text>${NAME}(?:\s*=\s*\S+)?)`,
 ].join("|"), "giu");
 const WORDS_BEHIND = new RegExp(String.raw`(?<first>\s+${KIND_OF_TESTS}(?<firstWord>${NAME}))(?<second>[ \t]+(?<secondWord>${NAME}))?`, "iuy");
-const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?:\s+(?<unit>\p{L}+)(?!\p{L}|\s*[:=]))?)?/uy;
+const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?!\.?\d)(?:\s+(?<unit>\p{L}+)(?!\p{L}|\s*[:=]))?)?/uy;
 
-const ROW_NAME = /^[^\p{L}\p{N}]*(?:(?:Test Files|Test Suites|Tests|Suites|FAIL|FAILED)(?=\s)|(?:Tests?|Test Files|Test Suites|Suites|Test results?|Results?|Summary|Totals?|Finished|FAIL|FAILED|Failed|Error):(?=\s))/u;
+const ROW_NAME = new RegExp(String.raw`^(?:1\.\.\d+[ \t]+#(?=\s)|[^\p{L}\p{N}]*(?:${[
+  String.raw`(?:Test Files|Test Suites|Tests|Suites|Snapshots|Type Errors|FAIL|FAILED)(?=\s)`,
+  String.raw`(?:Tests?|Test Files|Test Suites|Suites|Tasks|Test results?|Results?|(?:Test |Overall )?Summary|Totals?|Finished|FAIL|FAILED|Failed|Error):(?=\s)`,
+  String.raw`Finished in \d+(?:\.\d+)?\s?${TIME_UNIT}:(?=\s)`,
+  String.raw`Completed "[^"]*":(?=\s)`,
+  String.raw`(?<=\*{3})Test Failed(?=\*{3}\s)`,
+].join("|")}))`, "u");
 const CLOSING_REMARK = /\((?!\s*\d)[^()]*\)\s*$/;
 const CONNECTING_WORDS = /(?<!\p{L})(?:and|with|in|of)(?!\p{L})/gu;
 const NAMES_BEFORE_NUMBERS = new RegExp(String.raw`^(?:${NAME}\s+${NUMBER}(?:\s*[,;|]\s*|\s+|$)){2,}$`, "iu");
@@ -1428,15 +1445,16 @@ const execAt = (pattern, line, at) => {
 };
 
 function unitBehind(line, at) {
-  const words = execAt(WORDS_BEHIND, line, at);
-  if (!words) return null;
-  const { first, firstWord, second, secondWord } = words;
+  const behind = execAt(WORDS_BEHIND, line, at);
+  if (!behind) return null;
+  const { first, firstWord, second, secondWord } = behind;
   const firstEnd = at + first.length;
   const single = { owner: [firstWord], end: firstEnd, next: execAt(NUMBER_BEHIND, line, firstEnd) };
   if (!secondWord) return single;
   const pairEnd = firstEnd + second.length;
-  const testsWithOutcome = ((TESTS_WORD.test(firstWord) || FEATURES_WORD.test(firstWord)) && OUTCOME_WORD.test(secondWord)) || (OUTCOME_WORD.test(firstWord) && TESTS_WORD.test(secondWord));
-  const isPair = (testsWithOutcome || EXPECTED_FAILURE.test(`${firstWord} ${secondWord}`)) && !execAt(NUMBER_BEHIND, line, pairEnd)?.number;
+  const testsWithOutcome = ((TESTS_WORD.test(firstWord) || FEATURES_OR_RULES_WORD.test(firstWord)) && OUTCOME_WORD.test(secondWord)) || (OUTCOME_WORD.test(firstWord) && TESTS_WORD.test(secondWord));
+  const words = `${firstWord} ${secondWord}`;
+  const isPair = (testsWithOutcome || TEST_CASES.test(words) || EXPECTED_FAILURE.test(words)) && !execAt(NUMBER_BEHIND, line, pairEnd)?.number;
   return isPair ? { ...single, owner: [firstWord, secondWord], end: pairEnd } : single;
 }
 
