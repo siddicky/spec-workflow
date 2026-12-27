@@ -1369,19 +1369,68 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
-const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
+const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
+const LINE_PREFIX = String.raw`(?:[ \t]*(?:\[[^\]\n]*\]|[^\s|]+[ \t]*\||${TIME_STAMP})[ \t]+)*`;
+const LEADING_PREFIX = new RegExp(`^${LINE_PREFIX}`);
+const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
+const RUNNER_FAILURE_SUMMARY = new RegExp([
+  String.raw`^${LINE_PREFIX}(?:#|ℹ) fail [1-9]\d*\s*$`,
+  String.raw`^${LINE_PREFIX}FAILED \([^\n]*(?:failures|errors)=[1-9]\d*`,
+  String.raw`(?<![\w.-])Failed:\s*[1-9]\d*\b`,
+  String.raw`^${LINE_PREFIX}[ \t]*(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))`,
+  String.raw`^${LINE_PREFIX}Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*\b`,
+].join("|"), "m");
+const PHPUNIT_COUNTS = /Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*/g;
 
-// A runner can report a failure even when a shell wrapper exits zero.
+const FAILED_WORD = "failed|failing|failures?";
+const OUTCOME_WORD = `${FAILED_WORD}|errors?|ok|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed`;
+const IS_FAILED_WORD = new RegExp(`^(?:${FAILED_WORD})$`, "i");
+const OUT_OF = String.raw`(?:/\d+|[ \t]+of[ \t]+\d+)?`;
+const LABELLED_OR_PLAIN_COUNT = new RegExp(String.raw`(?:(?<!\w)([a-z]\w*)\s*([:=])\s*|(?<![\w.-]))(\d+(?:\.\d+)?)${OUT_OF}(?=(?:[ \t]+(${OUTCOME_WORD})\b)?)`, "gi");
+const COUNT_OF_TESTS = new RegExp([
+  String.raw`(?<![\w.-])\d+[ \t]+(?:(?:[a-z]+[ \t]+){0,2}(?:passed|passing)|tests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)\b`,
+  String.raw`(?<!\w)(?:passed|passing|tests?(?:[ \t]+run)?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)\s*[:=]\s*\d`,
+].join("|"), "i");
+const DURATION = /(?:\b(?:in|after)[ \t]+)?(?<![\w.])(?:\d+(?:\.\d+)?[ \t]?(?:ms|s|m|h|secs?|seconds?|mins?|minutes?)\b|\d+(?::\d\d)+(?:\.\d+)?)/gi;
+const TOTAL_IN_BRACKETS = /\(\d+\)/g;
+const ONE_COUNT = String.raw`(?:\d+${OUT_OF}[ \t]+[a-z]+|(?:${OUTCOME_WORD})\s*[:=]\s*\d+)`;
+const ONLY_COUNTS = new RegExp(String.raw`^[^\p{L}\p{N}]*${ONE_COUNT}(?:[^\p{L}\p{N}]+(?:and[ \t]+)?${ONE_COUNT})*[^\p{L}\p{N}]*$`, "iu");
+
+const holdsOnlyCounts = (line) => ONLY_COUNTS.test(line.replace(LEADING_PREFIX, "").replace(DURATION, "").replace(TOTAL_IN_BRACKETS, ""));
+
+function hasFailureCount(line) {
+  const counts = [...line.matchAll(LABELLED_OR_PLAIN_COUNT)];
+  let next = null;
+  for (const count of counts.reverse()) {
+    const [whole, label, separator, number, word] = count;
+    const wordLabelsNext = Boolean(next?.labelled) && !line.slice(count.index + whole.length, next.index).trim();
+    const labelled = Boolean(label) && (separator === "=" || !word || wordLabelsNext);
+    const owner = labelled ? label : wordLabelsNext || number.includes(".") ? "" : word;
+    if (IS_FAILED_WORD.test(owner ?? "") && /[1-9]/.test(number)) return true;
+    next = { labelled, index: count.index };
+  }
+  return false;
+}
+
+function reportsFailureCount(line) {
+  if (!/fail/i.test(line)) return false;
+  const counts = line.replace(PHPUNIT_COUNTS, "");
+  return hasFailureCount(counts) && (COUNT_OF_TESTS.test(counts) || holdsOnlyCounts(counts));
+}
+
+/**
+ * Whether a runner's output reports a failed test, also when a shell wrapper exits zero.
+ *
+ * A passing result line ("✔ title", "ok 1 - title", "ok title") is never read. In any other line a failure count above
+ * zero counts when the line is a known runner's summary, holds only counts, or also gives a number of tests, assertions
+ * or the like: "passed=200 failed=5" is a failure, "emails_run claimed=1 failures=1" is a script's own text.
+ * A number between two words belongs to the label before it ("passed=205 failed=0" has no failure), unless the word after
+ * it is no label of its own ("Tests: 2 failed: 0 skipped" has two).
+ */
 export function reportedTestFailure(output) {
-  // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
-  // "✔ P-4.3 failed startup ..." does not report 3 failures. A count must not continue a version-like token either.
-  // In a list of labelled counts the number before "failed" belongs to the label before it: "passed=205 failed=0" reports
-  // no failure. Only a zero count is let through; "passed=200 failed=5" is still a failure, and so is "Tests: 2 failed: 0
-  // skipped", where the zero belongs to the word after it.
-  const labelledZero = /(?:(?<==\s*)[1-9]\d* (?:failed|failing|failures?)\s*=\s*0(?![\d.])|(?<=:\s*)[1-9]\d* (?:failed|failing|failures?)\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))/;
-  const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
-  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b|${PHPUNIT_FAILURES}`, "m");
-  if (failedSummary.test(text)) return true;
+  const lines = stripAnsi(String(output ?? "")).split(/\r\n?|\n/).filter((line) => !PASSING_RESULT_LINE.test(line));
+  const text = lines.join("\n");
+  if (RUNNER_FAILURE_SUMMARY.test(text) || lines.some(reportsFailureCount)) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
     try {

@@ -1,0 +1,129 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { setupTestEnv } from "./helpers/env.mjs";
+import { installFakeDocker, write } from "./helpers/realign.mjs";
+
+const env = setupTestEnv("rt-printed-counts-");
+const testPath = process.env.PATH;
+after(() => { process.env.PATH = testPath; env.cleanup(); });
+
+const { checkResult, reportedTestFailure } = await import("../bin/check-delta.mjs");
+const { deploymentStore } = await import("../server/orbstack.mjs");
+
+const RUN = "i-00000000-0000-0000-0000-000000000001";
+const DEPLOYMENT = "a".repeat(32);
+const EXPECTED = "AC-6: ok";
+const model = { services: { web: { image: "node" } } };
+const docker = installFakeDocker(env.root);
+const deployment = path.join(env.stateDir, "orbstack", RUN, DEPLOYMENT);
+write(path.join(deployment, "deployment.json"), { deployment_id: DEPLOYMENT, project: "specwf-test", status: "ready", environment_sha256: "e".repeat(64) });
+write(path.join(deployment, "compose.json"), model);
+write(path.join(deployment, "source", "package.json"), {});
+
+const lines = (...rows) => `${rows.join("\n")}\n`;
+const passingRunWith = (...rows) => lines("TAP version 13", "ok 1 - works", "1..1", ...rows, "# tests 1", "# pass 1", "# fail 0");
+
+const onHost = (output) => {
+  const { acceptance_valid, acceptance_reason } = checkResult({ ac: "AC-6", cmd: "npm test", check_kind: "behavioral_test" }, { exit: 0 }, { output });
+  return { accepted: acceptance_valid, reason: acceptance_reason };
+};
+const inContainer = async (output) => {
+  docker.setControl({ model, exec: [{ when: "web npm test", status: 0, stdout: `${output}${EXPECTED}\n` }] });
+  const { outcome, reason } = await deploymentStore(env.stateDir).check(RUN, {
+    deployment_id: DEPLOYMENT, claim: "AC-6", service: "web", argv: ["npm", "test"], expected: EXPECTED, observation: "the run passes",
+  });
+  return { accepted: outcome === "verified", reason };
+};
+
+const assertAccepted = async (output) => {
+  assert.deepEqual(onHost(output), { accepted: true, reason: undefined });
+  assert.deepEqual(await inContainer(output), { accepted: true, reason: undefined });
+};
+const assertRefusedForTheFailure = async (output) => {
+  assert.deepEqual(onHost(output), { accepted: false, reason: "runner reported a test failure despite the command exiting zero" });
+  assert.deepEqual(await inContainer(output), { accepted: false, reason: "runner reported a test failure" });
+};
+
+for (const line of [
+  "ok   the sweep ran 26 failures",
+  "ok   each of the 3 failures is logged once",
+  "osa.takedown_sync_run marked=0 hidden=0 restored=1 failed=1",
+  "osa.emails_run claimed=1 failures=1",
+]) {
+  test(`P-6.1 a passing run that prints "${line}" is accepted`, () => assertAccepted(passingRunWith(line)));
+}
+
+test("P-6.2 the run without an added line is accepted", () => assertAccepted(passingRunWith()));
+
+for (const rows of [
+  ["passed=200 failed=5"],
+  ["failed=5 passed=200"],
+  ["503 assertions, 2 failures"],
+  ["Tests: 2 failed, 3 passed, 5 total"],
+  ["3 failures"],
+  ["  1 failed"],
+  ["1 failed, 2 skipped in 0.02s"],
+  ["12 examples, 2 failures"],
+  ["# fail 1"],
+  ["FAILED (failures=1)"],
+  ["Tests: 1, Assertions: 1, Failures: 1."],
+  ["Failed: 1"],
+  ["web | 1 failed in 0.02s"],
+  ["api_1  |   1 failing"],
+  ["[1] 3 failures"],
+  [" Test Files  1 failed (1)", "      Tests  1 failed (1)"],
+  [" Test Files  1 failed (1)", "      Tests  3 failed | 1 skipped (4)"],
+]) {
+  test(`P-6.2 a run that exits 0 and reports "${rows.map((row) => row.trim()).join(" / ")}" is refused`, () => assertRefusedForTheFailure(passingRunWith(...rows)));
+}
+
+test("P-6.2 a JSON report with a failed test is refused with exit 0", async () => {
+  await assertRefusedForTheFailure(lines(JSON.stringify({ numTotalTests: 2, numPassedTests: 1, numFailedTests: 1, success: false })));
+});
+
+const failureLines = (rows) => rows.filter((row) => reportedTestFailure(`${row}\n`));
+
+test("P-6.1 every passing result mark leaves its line out", () => {
+  assert.deepEqual(failureLines(["✔ 2 tests with 1 failed", "✓ 2 tests with 1 failed", "√ 2 tests with 1 failed", "ok 2 tests with 1 failed", "ok 7 - 2 tests with 1 failed"]), []);
+});
+
+test("P-6.1 a zero count is no failure in any place", () => {
+  assert.deepEqual(failureLines([
+    "passed=200 failed=0", "failed: 0 passed: 200", "passed: 200 failed: 0", "Tests: 0 failed: 5 passed", "0 failures",
+    "web | 0 failed, 3 passed in 0.02s", "      Tests  4 passed (4)",
+  ]), []);
+});
+
+test("P-6.1 a count inside a sentence is no failure, also behind a prefix", () => {
+  const sentences = ["the sweep ran 26 failures", "1 failed request in 0.02s", "Tests 3 failed logins", "the log says Tests: 1, Assertions: 1, Failures: 1."];
+  assert.deepEqual(failureLines([...sentences, ...sentences.map((row) => `web | ${row}`)]), []);
+});
+
+test("P-6.2 a time stamp does not hide a count, a Vitest row or PHPUnit's closing line", () => {
+  const rows = ["3 failures", "      Tests  1 failed (1)", "Tests: 1, Assertions: 1, Failures: 1."]
+    .flatMap((row) => ["2026-12-26T10:00:00Z", "2026-12-26 10:00:00,123", "[10:00:00]", "10:00:00.5"].map((stamp) => `${stamp} ${row}`));
+  assert.deepEqual(failureLines(rows), rows);
+});
+
+test("P-6.2 the failed line of other runners' summaries is a failure", () => {
+  const rows = [
+    "=================== 1 failed, 1 error in 65.32s (0:01:05) ===================",
+    "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    "Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5",
+    "  failed: 1",
+    "3 scenarios (1 failed, 2 passed)",
+    "0 features passed, 1 failed, 0 skipped",
+    "Tests run: 5, Failures: 1, Errors: 0, Skipped: 0",
+    "Executed 5 tests, with 1 failure (0 unexpected) in 0.010 (0.012) seconds",
+    "50 unit tests passed, 2 failed",
+    "ok=5 failed=1",
+    "✖ 2 failed",
+    "  1/2 failed (3s)",
+  ];
+  assert.deepEqual(failureLines(rows), rows);
+});
+
+test("P-6.2 a count on a line that ends in a carriage return is read", () => {
+  assert.equal(reportedTestFailure("1 passed\r\n  1 failed\r\n"), true);
+});
