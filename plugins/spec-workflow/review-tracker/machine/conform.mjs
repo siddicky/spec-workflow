@@ -85,10 +85,11 @@ export async function walk(cfg, actions, { checkHints = true, log = null, params
         const mine = hints(m.state, cfg), awaited = mine.some((h) => h.wait), told = new Set(mine.filter((h) => !h.wait).map((h) => (h.do === "propose_task" ? "route_wave" : h.do ?? "(words)")));
         if ([...told].some((x) => !theirs.flat().includes(x)) || (!awaited && theirs.some((t) => !t.some((x) => told.has(x))))) found.push(`next: model ${[...told].join(", ") || "(wait)"}, tracker ${next.join(" | ").slice(0, 400)}`);
       }
-      log?.(`${found.length ? "DIFF" : "same"} ${m.ok ? "" : "[refused] "}${text}${found.map((x) => `\n       ${x}`).join("")}`);
+      log?.(`${found.length ? "DIFF" : "same"} ${m.ok ? "" : "[refused] "}${text}${r.ok ? "" : `\n       tracker: ${r.why.slice(0, 300)}`}${found.map((x) => `\n       ${x}`).join("")}`);
       s = m.state;
       if (found.length) { mismatches.push({ after: [...path], found }); break; }
     }
+    if (log && s.run === "open") log(`impl_status.next: ${(await b.call("impl_status")).next.join(" | ").slice(0, 600)}`);
   } finally { b.dispose(); }
   return { steps, edges, mismatches, unrealized, end: s.run };
 }

@@ -37,7 +37,7 @@ export function abstractState(run, { gateRun = null, keepAll = false } = {}) {
     return {
       id: l.id, st: l.status, it: Number(l.iterations) || 0, res: null, green: h && !list0(h.failing).length ? 1 : 0,
       att: l.status !== "attesting" || !a ? null : reassign(a) ? "again" : a.stance === null || a.stance === undefined ? "assigned" : null,
-      miss: 0, would: l.plan_hold?.would ?? null, by: l.accepted ? "operator" : l.status === "held" || (l.status === "done" && (a?.stance || l.plan_answer)) ? "attester" : null,
+      miss: 0, would: l.plan_hold?.would ?? null, by: l.accepted ? "operator" : l.status === "held" || (l.status === "done" && (a?.stance || l.plan_answer)) || (l.status === "superseded" && (a?.stance === "FIXED" || list(l.history).some((x) => x.stance === "FIXED" || x.attest === "FIXED"))) ? "attester" : null,
       cur: wave && l.wave === wave.n ? 1 : 0, merged: l.merged === true || (l.status === "superseded" && t.status === "done") ? 1 : 0, inHead: 0, moved: 0, acc: l.accepted ? 1 : 0,
     };
   };
@@ -54,7 +54,7 @@ export function abstractState(run, { gateRun = null, keepAll = false } = {}) {
       if (!SRC[t.source ?? "plan"]) undecidable.push(`task ${t.id}: source ${t.source}`);
       return {
         id: t.id, st: t.status, src: SRC[t.source ?? "plan"] ?? "operator", deps: list0(t.depends_on).filter((d) => at.has(d)).map((d) => at.get(d)),
-        conf: o === undefined || t.status === "skipped" ? null : o, ac: t.status !== "skipped" && own.length ? 1 : 0, fo: t.status !== "skipped" && findingsOf(t).some(live) ? 1 : 0, lane: l ? lane(l, t) : null,
+        conf: o === undefined || t.status === "skipped" ? null : o, ac: t.status !== "skipped" && own.length ? 1 : 0, fo: t.status !== "skipped" && findingsOf(t).some(live) ? 1 : 0, lane: l ? lane(l, t) : null, ...(t.gate_closed ? { byGate: 1 } : {}),
       };
     }),
     bad: 0, dirty: 0, runChecks: list0(run.run_checks).length ? 1 : 0, unowned: 0, review: null, w: null, seq: { task: rows.length, lane: lanes.length },
