@@ -14,6 +14,7 @@ for (let seed = Number(from); seed <= Number(to); seed++) {
   let r;
   try { r = trial(api, env, seed, only); } catch (e) { add(`HARNESS ${e.stack.slice(0, 300)}`, seed); continue; }
   add(`${r.end}${r.at ? `:${r.at}: ${norm(r.message)}` : ["livelock", "stuck"].includes(r.end) ? `:${r.phase}: ${norm(r.message)}` : ""}${r.solved ? ` | solver ${r.solved.open ? "OPEN" : r.solved.cap ? "cap" : `NO ${norm(r.solved.why)}`}` : ""}`, seed, { cfg: r.cfg, message: r.message, step: r.step, why: r.solved?.why });
+  if (r.carried) add(`  carried on: ${r.carried.end}${r.carried.at ? `:${r.carried.at}: ${norm(r.carried.message)}` : ["livelock", "stuck", "held", "cap"].includes(r.carried.end) ? `: ${norm(r.carried.message ?? r.carried.gate?.reasons)}` : ""}`, seed);
   for (const b of r.broken) add(`UNLISTED ${b.entity} ${b.from} -> ${b.to} by ${b.tool}`, seed);
   for (const c of r.crashes) add(`CRASH ${c.tool} ${norm(c.error)}`, seed);
   for (const [g, n] of Object.entries(r.guards)) guards[g] = (guards[g] ?? 0) + n;

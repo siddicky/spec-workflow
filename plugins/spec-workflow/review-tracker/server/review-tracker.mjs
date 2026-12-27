@@ -1012,7 +1012,7 @@ const findingTitle = (f) => oneLine(String(f.description ?? "").split("\n")[0], 
 
 // The defect views a run's decisions read (gate-model.mjs): one per live root; campaign mode sees the variant under review.
 function defectsInScope(state) {
-  return G.defectViews(state).filter((d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant);
+  return G.defectViews(state).filter((d) => G.inScope(state, d));
 }
 
 // Resolve a finding id to its live root (merged findings resolve to the finding that carries them). Every ledger
@@ -1115,7 +1115,7 @@ function retargetCycleDiff(state) {
 
 // The propose strategy's applied fixes: ADOPTED must-fixes whose expert-authored proposal landed in the plan this cycle.
 function appliedProposalDefects(state) {
-  return defectsInScope(state).filter((d) => d.must_fix && d.disposition === "ADOPTED" && d.root.proposal && d.fix && d.fix.cycle === state.cycle);
+  return defectsInScope(state).filter((d) => d.must_fix && d.disposition === "ADOPTED" && d.root.proposal && d.fix && d.fix.recorded === state.cycle);
 }
 const appliedProposals = (state) => appliedProposalDefects(state).map((d) => d.id).sort();
 
@@ -4085,6 +4085,7 @@ tools.ledger_add = {
         ...reportKinds,
         blind,
         scope: params.scope ?? null,
+        ...(state.cycle_scope === "variant" ? { variant_id: state.current_variant } : {}),
         ts: nowIso(),
         ...(orig.id !== params.duplicate_of ? { reported_against: params.duplicate_of } : {}),
       });
@@ -4593,7 +4594,7 @@ function nextActionsCore(state) {
       const applied = Boolean(prop && d.fix && (Number.isFinite(prop.seq) ? d.fix.seq > prop.seq : d.fix.cycle === cycle));
       if (d.fix_landed && !d.fix_attestation && (!prop || applied)) {
         // a landed fix waiting for its FIXED attestation; this cycle's applied proposals wait for the recorded revision
-        if (d.fix.cycle === cycle && gateNeeded) continue;
+        if (d.fix.recorded === cycle && gateNeeded) continue;
         const by = pickAttester(d, Object.keys(state.lanes).filter((n) => usable(n) && !d.authors.includes(n) && n !== prop?.lane));
         if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), d.id]);
         else noAttester.push(d);
@@ -4704,7 +4705,7 @@ function nextActionsCore(state) {
     // spec-ralph's gate: the next waves fix what this cycle adopted (record_wave_gate turns it into tasks).
     // Only carried findings (landed by an earlier wave, adjudicated with this cycle) are attested here.
     const carriedBy = new Map();
-    for (const d of adopted.filter((x) => x.fix && x.fix.cycle === cycle && !x.resolved)) {
+    for (const d of adopted.filter((x) => x.fix && x.fix.recorded === cycle && !x.resolved)) {
       const lane = Object.keys(state.lanes).find((n) => n !== d.root.lane && !d.authors.includes(n) && usable(n));
       if (lane) carriedBy.set(lane, [...(carriedBy.get(lane) ?? []), d.id]);
     }
@@ -4722,7 +4723,7 @@ function nextActionsCore(state) {
   // advisory runs have no gate: a revised plan needs no FIXED attestation, the next attack round reviews it
   for (const d of state.mode === "advisory" ? [] : adopted.filter((x) => x.fix_landed)) {
     const att = d.fix_attestation;
-    const stale = d.resolved && d.fix.cycle === cycle && gated && (att.snapshot ?? null) !== gated && d.severity === "CRITICAL";
+    const stale = d.resolved && d.fix.recorded === cycle && gated && (att.snapshot ?? null) !== gated && d.severity === "CRITICAL";
     if (d.resolved && !stale) continue;
     if (att && att.stance !== "FIXED") {
       // attested PARTIAL / NOT-FIXED: another attestation of the same fix changes nothing, the fix does
