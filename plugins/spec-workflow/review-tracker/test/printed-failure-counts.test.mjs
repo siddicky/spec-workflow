@@ -187,10 +187,10 @@ test("P-6.2 a wrapper's prefix does not hide a Vitest row or a count", () => {
     "api:test: ", "@scope/api:test:unit: ", "//:test: ", "packages/api test: ", ". test: ", "@scope/api: ", "[@scope/api]: ",
     "#11 0.532 ", "build\tRun tests\t2025-12-27T15:00:00.1234567Z ",
   ];
-  const rows = [" Test Files  1 failed (1)", "      Tests  1 failed (1)", "      Tests  3 failed | 1 skipped (4)", "  3 failing"];
+  const rows = [" Test Files  1 failed (1)", "      Tests  1 failed (1)", "      Tests  3 failed | 1 skipped (4)", "  3 failing", '{"msg":"Tests  1 failed (1)"}'];
   const wrapped = [...wrappers.flatMap((prefix) => rows.map((row) => prefix + row)), "api:   3 failing", "api test:   3 failing"];
   assert.deepEqual(failureLines(wrapped), wrapped);
-  const passing = ["      Tests  1 passed (1)", "  0 failing", "Total: 5 Failed: 0", '{"msg":"Tests  1 failed (1)"}', "the sweep ran 26 failures"];
+  const passing = ["      Tests  1 passed (1)", "  0 failing", "Total: 5 Failed: 0", '{"msg":"previous run: failed=2 passed=3"}', "the sweep ran 26 failures"];
   assert.deepEqual(failureLines(wrappers.flatMap((prefix) => passing.map((row) => prefix + row))), []);
 });
 
