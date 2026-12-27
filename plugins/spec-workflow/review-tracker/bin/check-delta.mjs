@@ -1371,22 +1371,63 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 
 const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
 const JSON_LINE = /^\s*(?:["{]|\[\s*\{)/;
-const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
+const CLOCK = String.raw`\d\d:\d\d:\d\d(?:[.,]\d+)?`;
+const UTC_OFFSET = String.raw`[+-]\d\d:?\d\d`;
+const WEEKDAY = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?`;
+const MONTH_AND_DAY = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d?\d`;
+const TIME_STAMP = String.raw`(?:${WEEKDAY} \d{4}-\d\d-\d\d ${CLOCK} (?:[A-Z]{2,5}|[+-]\d\d(?:\d\d)?)|(?:(?:${WEEKDAY} )?${MONTH_AND_DAY} |\d{4}[-/]\d\d[-/]\d\d[T ])?${CLOCK}(?:Z|${UTC_OFFSET})?)`;
+const SYSLOG_TIME_STAMP = String.raw`(?:${MONTH_AND_DAY} ${CLOCK}|\d{4}-\d\d-\d\dT${CLOCK}${UTC_OFFSET})`;
 const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|success|successes|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
 const TESTS = String.raw`(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)`;
 const END_OF_SCRIPT_NAME = String.raw`(?<![\s:]${OUTCOME}):`;
-const WRAPPER_NAMES = [
-  String.raw`\[[^\]]*\]:?`,
-  String.raw`(?![^\s|]*[:=]\d+[ \t]*\|)[^\s|]+[ \t]*\|`,
-  String.raw`${TIME_STAMP}(?!\S)`,
-  String.raw`(?://|[@\p{L}][^\s:|]*)(?::[\p{L}_][^\s:|]*)+${END_OF_SCRIPT_NAME}`,
-  String.raw`(?:\.|[\p{L}._@][^\s:|/]*/[^\s:|]*) [\p{L}_][^\s|]*${END_OF_SCRIPT_NAME}`,
-  String.raw`@[^\s:|/]+/[^\s:|]+:`,
-  String.raw`[^\s:=|]+(?: [^\s:=|]+)?${END_OF_SCRIPT_NAME}(?=(?:[ \t]{2,}|[ \t]=+[ \t]+)\d+ (?:failing|failed)(?![ \t]*[:=]))`,
-  String.raw`#\d+ \d+\.\d+`,
-  String.raw`[^\t]+\t[^\t]+(?=\t${TIME_STAMP}(?!\S))`,
-];
-const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:${WRAPPER_NAMES.join("|")})[ \t]+)*`, "iu");
+const TEST_COUNT = String.raw`\d+ (?:${OUTCOME}|${TESTS})(?![\p{L}\p{N}_])`;
+const RUNNER_LINE = [
+  String.raw`(?:[ \t]{2,}|[ \t]=+[ \t]+)\d+ (?:failing|failed|FAILED)(?![ \t]*[:=])`,
+  String.raw`[ \t]{2,}failed: +\d`,
+  String.raw`[ \t]+\d+ failed[^:=]* in \d+\.\d+s`,
+  String.raw`[ \t]+There (?:was|were) \d+ failures?:`,
+  String.raw`[ \t]+\*{3} \d+ failures?`,
+  String.raw`[ \t]+!+ [^!]*stopping after \d+ failures`,
+].join("|");
+const TEST_COUNT_LIST = [
+  String.raw`[ \t]+(?:Failed|Tasks|Finished in \S+): +\d`,
+  String.raw`[ \t]+${TEST_COUNT}[ \t]*[,;|/][ \t]*${TEST_COUNT}`,
+  String.raw`[ \t]+(?:\d+ \p{L}+[ \t]*[,;|/][ \t]*)*\d+ ${TESTS}(?![\p{L}\p{N}_])`,
+].join("|");
+const KUBERNETES_NAME = String.raw`[a-z\d](?:[a-z\d.-]*[a-z\d])?`;
+const KUBERNETES_POD_SUFFIX = String.raw`-(?:[bcdfghjklmnpqrstvwxz2456789]{5}|\d+)`;
+const WRAPPER_PREFIXES = [
+  String.raw`\[[^\]]*\]:?[ \t]+`,
+  String.raw`(?![^\s|│]*[:=]\d+[ \t]*[|│])(?:\d+\|)?[^\s|│]+[ \t]*[|│][ \t]+`,
+  String.raw`[|│][ \t]+`,
+  String.raw`[^\s>]+(?: \(post\))?>[ \t]+`,
+  String.raw`(?![^\t]*:[ \t]*\d*\t)[^\t]+\t`,
+  String.raw`[^\t]+\t[^\t]+\t(?=${TIME_STAMP}(?!\S))`,
+  String.raw`${TIME_STAMP}:?[ \t]+`,
+  String.raw`(?:\d{10}|\d+\.\d+)[ \t]+`,
+  String.raw`#\d+ \d+\.\d*[ \t]+`,
+  String.raw`[\da-f]{2}[OE][+ ]`,
+  String.raw`(?:<\d+>)?${SYSLOG_TIME_STAMP} (?![A-Z][a-z]+ )[\w.-]+ [^\s:=|[\]]+:[ \t]+`,
+  String.raw`<\d+>${SYSLOG_TIME_STAMP} [^\s:=|[\]]+:[ \t]+`,
+  String.raw`(?:[\w.-]+ )?[^\s:=|[\]]+\[[^\s\]]+\](?: <\w+>)?:[ \t]+`,
+  String.raw`[^\s:=|[\]]+\[[^\s\]]+\] [a-z]{3} \[\w+\][ \t]*`,
+  String.raw`##\[[a-z]+\][ \t]*`,
+  String.raw`\x1b_[^\x07]*\x07`,
+  String.raw`Step #\d+(?: - "[^"]*")?:[ \t]+`,
+  String.raw`➤(?: YN\d{4}:)?[ \t]+`,
+  String.raw`[\w.-]+ #[ \t]+(?=\[)`,
+  String.raw`\S*(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})[ \t]+`,
+  String.raw`(?:${KUBERNETES_NAME} )?${KUBERNETES_NAME}${KUBERNETES_POD_SUFFIX} ${KUBERNETES_NAME}[ \t]+`,
+  String.raw`(?:${KUBERNETES_NAME} )?(${KUBERNETES_NAME}) \1[ \t]+`,
+  String.raw`${KUBERNETES_NAME} ${KUBERNETES_NAME}(?=${RUNNER_LINE}|${TEST_COUNT_LIST})[ \t]+`,
+  String.raw`${KUBERNETES_NAME} ${KUBERNETES_NAME} ${KUBERNETES_NAME}(?=${RUNNER_LINE})[ \t]+`,
+  String.raw`(?://|[@\p{L}][^\s:|]*)(?::[\p{L}_][^\s:|]*)+${END_OF_SCRIPT_NAME}[ \t]+`,
+  String.raw`(?:\.|[\p{L}._@][^\s:|/]*/[^\s:|]*) [\p{L}_][^\s|]*${END_OF_SCRIPT_NAME}[ \t]+`,
+  String.raw`@[^\s:|/]+/[^\s:|]+:[ \t]+`,
+  String.raw`[^\s:=|]+ [^\s:=|]+ :[ \t]{2,}`,
+  String.raw`[^\s:=|]+(?: [^\s:=|]+)?${END_OF_SCRIPT_NAME}(?=${RUNNER_LINE}|${TEST_COUNT_LIST})[ \t]+`,
+].map((prefix) => new RegExp(`^${prefix}`, "u"));
+const MAX_NESTED_WRAPPERS = 8;
 const VITEST_FAILURE_ROW = /(?<![\p{L}\p{N}_])(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))/u;
 const PHPUNIT_TIME = String.raw`Time: \d\d:\d\d(?:[.:]\d+)*`;
 const RUNNER_FAILURE_SUMMARY = new RegExp(`^(?:${[
@@ -1507,11 +1548,19 @@ function isFailureSummary({ counts, onlyCounts }) {
   return counts.some(({ isField }) => !isField) || counts.filter(({ owner }) => OUTCOME_WORD.test(owner.at(-1))).length > 1;
 }
 
-function reportsFailureCount(outputLine) {
-  if (!/fail/i.test(outputLine) || JSON_LINE.test(outputLine)) return false;
-  const withoutPrefix = outputLine.replace(LINE_PREFIX, "");
-  if (JSON_LINE.test(withoutPrefix)) return false;
-  if (VITEST_FAILURE_ROW.test(outputLine) || RUNNER_FAILURE_SUMMARY.test(withoutPrefix)) return true;
+function readingsBehindPrefixes(outputLine) {
+  let latest = [outputLine.trimStart()];
+  const readings = new Set(latest);
+  for (let depth = 0; depth < MAX_NESTED_WRAPPERS; depth++) {
+    const shorter = latest.flatMap((reading) => WRAPPER_PREFIXES.map((prefix) => reading.replace(prefix, "").trimStart()));
+    latest = [...new Set(shorter)].filter((reading) => !readings.has(reading));
+    for (const reading of latest) readings.add(reading);
+  }
+  return [...readings];
+}
+
+function isFailureLine(withoutPrefix) {
+  if (RUNNER_FAILURE_SUMMARY.test(withoutPrefix)) return true;
   const line = withLabelledNumbers(withoutPrefix);
   const hasPhpunitCounts = PHPUNIT_COUNTS.test(line);
   const { counts, onlyCounts } = readCounts(line);
@@ -1521,6 +1570,13 @@ function reportsFailureCount(outputLine) {
   if (!failures.length) return false;
   const isPhpunitQuotation = hasPhpunitCounts && failures.every(({ owner }) => owner[0] === "Failures");
   return !isPhpunitQuotation && counts.some(({ owner }) => owner.some((word) => TESTS_WORD.test(word)));
+}
+
+function reportsFailureCount(outputLine) {
+  if (!/fail/i.test(outputLine) || JSON_LINE.test(outputLine)) return false;
+  const readings = readingsBehindPrefixes(outputLine);
+  if (readings.some((reading) => JSON_LINE.test(reading))) return false;
+  return VITEST_FAILURE_ROW.test(outputLine) || readings.some(isFailureLine);
 }
 
 /**
@@ -1534,6 +1590,8 @@ function reportsFailureCount(outputLine) {
  * failed=0" has no failure), unless an outcome stands directly behind it: "Tests: 2 failed: 0 skipped" has two failures.
  * Text in front of a count stays text ("Email dispatch failed: 1", "emails_run: 1 failure"), unless it is a heading or label
  * made of test words ("Test Suites: 1 failed", "Failed tests: 1") or the prefix of a wrapper ("api:test:   3 failing").
+ * A log wrapper's prefix ("Dec 27 09:00:00 ", "web | ", "api<TAB>") hides nothing: a line is a failure when it is one with
+ * or without the prefixes in front of it.
  * A name is read whole: "mail.delivery.failed=1" is a script's own field. A line of only "label=N" counts is a summary
  * when two labels are outcomes: "ok=5 failed=1", but not "restored=1 failed=1".
  */

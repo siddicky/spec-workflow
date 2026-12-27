@@ -224,3 +224,35 @@ test("P-6.2 a failure line that a runner prints in a form of its own is a failur
   const printed = [...rows, ...rows.map((row) => `web | ${row}`)];
   assert.deepEqual(failureLines(printed), printed);
 });
+
+test("P-6.2 the prefix of a log wrapper hides no failure and makes none", () => {
+  const wrappers = {
+    "ts %F %T": "2025-12-27 09:00:00 ", "ts %.s": "1766826000.123456 ", "ts -s %.s": "0.123456 ",
+    "GNU Parallel --tag with two arguments": "packages/api unit\t", "Nix post-build hook": "example-1.0 (post)> ",
+    "NixOS test with the kernel console": "machine # [   12.345678] tests[123]: ",
+    "syslog": "Dec  7 09:00:00 host name[123]: ", "syslog without a pid": "Dec 27 09:00:00 host tests: ", "logger -s": "<13>Dec 27 09:00:00 user: ",
+    "journalctl short-iso": "2025-12-27T09:00:00+01:00 host sh[123]: ", "journalctl short-precise": "Dec 27 09:00:00.123456 host sh[123]: ",
+    "journalctl short-full": "Sat 2025-12-27 09:00:00 CET host sh[123]: ", "journalctl short-monotonic": "[ 1234.567890] host sh[123]: ",
+    "docker build's failure excerpt": "12.34 ", "kubectl logs --prefix --timestamps": "[pod/web-0/app] 2025-12-27T09:00:00.123456789Z ",
+    "stern": "web-6c9f7d8b5-x7k2p app ", "stern with a bare pod": "tests runner ", "foreman": "09:00:00 web.1  | ",
+    "Lerna, Nx and Turborepo without a scope": "api: ", "Bun --filter": "api test: ", "pnpm -r in a terminal": "│ ", "Yarn 3 workspaces foreach": "➤ YN0000: [@scope/api]: ",
+    "Buildkite's raw log": "\x1b_bk;t=1766826000000\x07", "a GitHub Actions notice": "2025-12-27T09:00:00.1234567Z ##[notice]",
+    "GitLab with timestamps": "2025-12-27T09:00:00.123456Z 00O ", "GitLab with timestamps, a continued line": "2025-12-27T09:00:00.123456Z 00O+",
+    "Heroku": "2025-12-27T09:00:00.123456+00:00 app[web.1]: ", "Fly": "2025-12-27T09:00:00Z app[17811953c92e89] ams [info]",
+    "Cloud Build": 'Step #1 - "test": ', "Lage": "api test :  ", "PM2": "0|api  | 2025-12-27T09:00:00: ", "act": "[CI/test]   | ",
+    "aws logs tail": "2025-12-27T09:00:00.123000+00:00 test/test/0123456789abcdef0123456789abcdef ",
+    "ts around docker compose": "Dec 27 09:00:00 web-1  | ", "docker compose around ts": "web-1  | Dec 27 09:00:00 ", "GitHub Actions around ts": "2025-12-27T09:00:00.1234567Z Dec 27 09:00:00 ",
+  };
+  const summaries = [
+    "=================== 1 failed in 0.02s ===================", "  1 failing", "Tests:       1 failed, 2 passed, 3 total", "There was 1 failure:",
+    "1 failed in 0.02s", "12 examples, 2 failures", "     Failed: 1",
+  ];
+  const passing = [
+    "osa.takedown_sync_run marked=0 hidden=0 restored=1 failed=1", "osa.emails_run claimed=1 failures=1", "the sweep ran 26 failures",
+    "0 failed, 3 passed in 0.02s", "Total: 5 Failed: 0",
+  ];
+  const behind = (rows) => Object.entries(wrappers).flatMap(([name, prefix]) => rows.map((row) => ({ name, printed: prefix + row })));
+  const isFailure = ({ printed }) => reportedTestFailure(`${printed}\n`);
+  assert.deepEqual(behind(summaries).filter((line) => !isFailure(line)), []);
+  assert.deepEqual(behind(passing).filter(isFailure), []);
+});
