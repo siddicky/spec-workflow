@@ -141,3 +141,34 @@ export const TRANSITIONS = [
   T("review_gate", "evaluate", STATES.review_gate.values, "HELD", ["gate_status"], ["review_gate_reasons"]),
   T("review_gate", "evaluate", STATES.review_gate.values, "N/A", ["gate_status"], [], { note: "advisory runs have no gate" }),
 ];
+
+// ---------- observing a run ----------
+
+// Every entity of a run and the state it is in: { "review_lane claude": "returned", "defect F-001": "fixed", ... }
+export function statesOf(state) {
+  const out = { "review_run ": state.status, "review_cycle ": cycleOf(state), "review_gate ": gateOf(state) };
+  for (const [n, l] of Object.entries(state.lanes ?? {})) out[`review_lane ${n}`] = l.status;
+  for (const f of state.findings ?? []) { out[`finding ${f.id}`] = findingOf(f); out[`defect ${f.id}`] = defectOf({ state, id: f.id }); }
+  return out;
+}
+
+// What changes by itself when a cycle opens or a lane moves: derived, no edge of its own.
+const FOLLOWS = { review_cycle: () => true, review_gate: (to) => to === "unevaluated" };
+
+// The changes between two states of a run that no path of edges of `tool` explains -> [{ entity, id, from, to, tool }]
+export function unlistedChanges(before, after, tool) {
+  const a = before ? statesOf(before) : {};
+  const b = statesOf(after);
+  const out = [];
+  for (const [key, to] of Object.entries(b)) {
+    const from = a[key] ?? null;
+    if (from === to) continue;
+    const [entity, id] = key.split(" ");
+    if (FOLLOWS[entity]?.(to)) continue;
+    const edges = TRANSITIONS.filter((t) => t.entity === entity && t.tools.includes(tool));
+    const seen = new Set([from]);
+    for (const x of seen) for (const t of edges) if (t.from.includes(x)) seen.add(t.to);
+    if (!seen.has(to)) out.push({ entity, id, from, to, tool });
+  }
+  return out;
+}

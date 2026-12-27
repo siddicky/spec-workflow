@@ -3047,7 +3047,7 @@ function applyAttestation(state, laneName, att, source, force) {
       }
     }
   }
-  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
+  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle && !a.superseded);
   if (dup && !force) refuse("attest.twice", `${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
   if (dup) {
     dup.superseded = true;
@@ -3925,7 +3925,7 @@ tools.next_cycle = {
         .map((d) => d.id);
       let keptDiscover = false;
       for (const [name, l] of Object.entries(state.lanes)) {
-        if (l.role === "verify") continue;
+        if (l.role === "verify" || l.replaced_by) continue; // a failed-over lane is out already: its backup is the reviewer
         if (l.role === "discover" && !keptDiscover) {
           keptDiscover = true;
           continue;
@@ -4457,6 +4457,11 @@ function nextActions(state) {
     });
   };
   for (const action of res.now) {
+    // a pin is read off the plan as it is gated: an edited plan has none until gate_status records it
+    if (state.runtime && action.edit && action.then?.tool === "adjudicate" && state.artifact_path && !state.gate_for) Object.assign(action, {
+      record: { tool: "gate_status", args: { run_id: state.run_id, artifact_path: state.artifact_path }, needs: "snapshot = the edited plan's sha256" },
+      needs: "Edit the plan, make the `record` call, then the `then` call. Its runtime_obligation is a pin of the edited plan that states the fixed behavior (a finding already bound to one keeps it); without a pin, FIXED needs a contradicted receipt on the reviewed source.",
+    });
     if (state.runtime && action.tool === "adjudicate") {
       action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
       action.runtime_obligation_pins = [...(planMemo.pins ??= gatedPlanPins(state))];

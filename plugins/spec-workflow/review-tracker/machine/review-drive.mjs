@@ -4,8 +4,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { validateArgs } from "../server/schema.mjs";
 import * as G from "../server/gate-model.mjs";
+import { unlistedChanges, gateClean } from "./review-table.mjs";
 
 export const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 export function rng(seed) {
@@ -31,6 +33,29 @@ export function restoreFiles(root, saved) {
   for (const [p, b] of saved) if (!now.get(p)?.equals(b)) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, b); }
 }
 
+// Stand-in deployment evidence: receipts as run_claim_check writes them, on the run's current target and source. A review of
+// a plan changes no code, so a check of existing behaviour reads the same before and after a plan edit: a fix of the
+// plan is shown by a pin, never by a receipt.
+class Receipts {
+  constructor(root, stateDir) {
+    this.dir = stateDir; this.repo = path.join(root, "code");
+    fs.mkdirSync(this.repo, { recursive: true });
+    fs.writeFileSync(path.join(this.repo, "app.mjs"), "export const ok = true;\n");
+    const git = (...a) => execFileSync("git", ["-C", this.repo, "-c", "commit.gpgsign=false", "-c", "user.name=t", "-c", "user.email=t@localhost", ...a], { stdio: "ignore" });
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base");
+  }
+  receipt(w, claim, outcome) {
+    const s = w.state();
+    const id = `E-${sha(`${w.run} ${claim} ${outcome} ${w.log.length}`).slice(0, 32)}`;
+    const dir = path.join(this.dir, "orbstack", w.run);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ evidence_id: id, run_id: w.run, target: `review:${s.cycle}:${G.gatedSnapshotOf(s) ?? "-"}`, source: s.runtime_baseline.baseline, claim, service: "app",
+      argv: ["node", "check.mjs", claim], expected: outcome === "verified" ? "broken" : "right", observation: "ran it", outcome, exit_code: 0, finished_at: new Date().toISOString() }));
+    return `observed, receipt ${id}`;
+  }
+  pinned(w, d) { return Boolean(d.root.runtime_obligation) && w.planText().includes(`- ${d.root.runtime_obligation} `); }
+}
+
 export class World {
   // api: { tools, ToolError, nextActions, computeGate }; root: a fresh directory under the test's root
   constructor(api, root, cfg, rnd) {
@@ -40,11 +65,14 @@ export class World {
     this.truth = new Map(); // finding id -> issue key
     this.seq = 0;
     this.crashes = [];
+    this.broken = []; // a change no edge of the table explains, or an OPEN gate without its evidence
     this.base = path.join(root, "proj");
     fs.mkdirSync(this.base, { recursive: true });
     this.plan = path.join(this.base, "plan.md");
     this.writePlan();
+    if (cfg.runtime) this.runtime = new Receipts(root, process.env.REVIEW_TRACKER_STATE_DIR);
   }
+  planText() { return fs.readFileSync(this.plan, "utf8"); }
   // ---- the plan and its defects
   writePlan() {
     const lines = ["# Plan", "", "## Steps", "1. Do it", "", "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | step 1 | `true` |", "", "## Pins", "- P-1.1 the thing holds", ""];
@@ -74,10 +102,16 @@ export class World {
     const problems = validateArgs(this.api.tools[name].schema, args);
     const rec = { tool: name, args };
     this.log.push(rec);
+    const before = this.run && this.cfg.observe !== false ? this.state() : null;
     if (problems.length) { rec.refused = `invalid arguments for ${name}: ${problems.join("; ")}`; rec.schema = true; return { ok: false, message: rec.refused, schema: true }; }
     try {
       const out = this.api.tools[name].run(structuredClone(args));
       rec.ok = true;
+      if (this.cfg.observe !== false && (this.run || name === "create_run")) {
+        const after = this.state();
+        if (JSON.stringify(after) !== JSON.stringify(before)) this.broken.push(...unlistedChanges(before, after, name));
+        if (name === "gate_status" && out.gate === "OPEN" && !gateClean(after)) this.broken.push({ entity: "review_gate", to: "OPEN", tool: name });
+      }
       return { ok: true, out };
     } catch (err) {
       if (!(err instanceof this.api.ToolError)) { this.crashes.push({ tool: name, args, error: err.stack }); rec.crash = err.message; return { ok: false, message: err.message, crash: true }; }
@@ -93,6 +127,7 @@ export class World {
       name: "sim", lanes: c.lanes, mode: c.mode ?? "adversary", base_dir: this.base, cycle_cap: c.cycle_cap ?? 3, gate_rule: c.gate_rule ?? "consensus",
       ...(c.confirmation_scope ? { confirmation_scope: c.confirmation_scope } : {}),
       ...(withSnap ? { snapshot: this.planSha(), artifact_path: this.plan } : {}),
+      ...(c.runtime ? { runtime: {}, runtime_repo: this.runtime.repo } : {}),
       ...(c.flags ?? {}), ...extra,
     });
     if (!res.ok) throw new Error(`create_run refused: ${res.message}`);
@@ -149,7 +184,7 @@ export class World {
     if (d.disposition === "ADOPTED") return this.isPresent(d) ? "NOT-FIXED" : "FIXED";
     return this.isReal(d) ? "CONFIRM" : "REFUTE";
   }
-  evidenceFor(claim, outcome, d) { return this.runtime ? this.runtime.receipt(this, claim, outcome, d) : `checked ${claim}: plan.md:1`; }
+  evidenceFor(claim, outcome, d) { return this.runtime && d && this.runtime.pinned(this, d) ? `read plan:1 for ${claim}` : this.runtime ? this.runtime.receipt(this, claim, outcome, d) : `checked ${claim}: plan.md:1`; }
   attestText(ids) {
     const s = this.state(); const views = this.views(s);
     return ids.map((id) => { const d = views.find((v) => v.members.includes(id)); const st = this.stance(d); return `ATTEST ${id}: ${st} — ${this.evidenceFor(d.id, ["FIXED", "REFUTE"].includes(st) ? "contradicted" : "verified", d)}`; }).join("\n") + "\n";
@@ -219,7 +254,7 @@ export class World {
     if (a.edit) {
       const d = this.views(s).find((v) => v.members.includes(a.then.args.finding_id));
       this.fixDefect(d, works);
-      return this.step({ ...a.then, from_edit: true });
+      return this.step({ ...a.then, needs: a.needs, record: a.record, from_edit: true });
     }
     const args = { ...a.args };
     if (a.tool === "reconcile_review") return this.reconcile(args);
@@ -230,14 +265,17 @@ export class World {
     if (a.tool === "add_lane") args.lane = this.freeLane(s);
     if (a.tool === "approve_review_scope") args.evidence = "the operator took it into scope";
     if (a.tool === "adjudicate" && args.disposition === undefined) this.decide(args, s);
-    else if (a.tool === "adjudicate" && this.runtime) args.evidence ??= this.runtime.adoption(this, args.finding_id);
+    if (a.record) { const g = this.step(a.record); if (!g.ok) return g; }
+    if (/runtime_obligation/.test(a.needs ?? "") && a.from_edit) args.runtime_obligation = "P-1.1";
     return this.call(a.tool, args);
   }
   decide(args, s) {
     const d = this.views(s).find((v) => v.members.includes(args.finding_id));
     args.disposition = this.isReal(d) ? "ADOPTED" : "ADJUDICATED-INVALID";
     args.note = "decided on what the plan says; answers every lane that rated it lower";
-    args.evidence = this.evidenceFor(d.id, args.disposition === "ADOPTED" ? "verified" : "contradicted", d);
+    args.evidence = this.evidenceFor(d.id, args.disposition === "ADOPTED" ? "verified" : "contradicted", args.disposition === "ADOPTED" ? d : null);
+    // a real defect of the plan is about behaviour the build will add: bound to a pin of the gated plan where one is on file
+    if (this.runtime && args.disposition === "ADOPTED" && s.artifact_path && G.gatedSnapshotOf(s) === this.planSha() && this.rnd.chance(0.7)) { args.runtime_obligation = "P-1.1"; delete args.evidence; }
     if (args.disposition === "ADOPTED" && s.review_contract_version === 1 && d.root.claim?.scope_kind === "new_scope" && !d.root.scope_approval) this.call("approve_review_scope", { run_id: this.run, finding_id: d.id, evidence: "the operator took it into scope" });
   }
   record(args, how = {}) {
@@ -319,7 +357,9 @@ export function solve(w, { cycles = 6 } = {}) {
       if (!real && (d.disposition === null ? true : d.disposition === "STALE" || (d.disposition === "ADOPTED" && !d.resolved))) { w.decide(args, w.state()); w.call("adjudicate", args); }
       else if (real && (!(d.disposition === "ADOPTED") || !d.fix_landed || (d.fix_attestation && d.fix_attestation.stance !== "FIXED") || w.isPresent(d))) {
         w.decide(args, w.state());
-        w.fixDefect(d); w.call("adjudicate", { ...args, cycle_fixed: w.state().cycle });
+        w.fixDefect(d);
+        if (w.runtime) { tryCall("gate_status", { snapshot: w.planSha(), artifact_path: w.plan }); delete args.evidence; args.runtime_obligation = "P-1.1"; }
+        w.call("adjudicate", { ...args, cycle_fixed: w.state().cycle });
       }
     }
     tryCall("gate_status", { snapshot: w.planSha(), artifact_path: w.plan });
@@ -371,7 +411,7 @@ export function deviate(w) {
     },
     adjudicate: () => { const disposition = r.pick(["ADOPTED", "ADOPTED", "ADJUDICATED-INVALID", "STALE"]); return w.call("adjudicate", { ...run, finding_id: fid, disposition, ...ev, ...(r.chance(0.8) ? { note: "because" } : {}), ...(r.chance(0.4) ? { cycle_fixed: 1 + r.int(s.cycle + 1) } : {}), ...force }); },
     ruling: () => w.call("adjudicate", { ...run, finding_id: fid, disposition: "ADJUDICATED-INVALID", user_decision: "ruled out", note: "ruled", ...force }),
-    fix: () => { if (d) w.fixDefect(d, r.chance(0.7)); return w.call("adjudicate", { ...run, finding_id: fid, disposition: "ADOPTED", cycle_fixed: s.cycle, note: "fix landed", ...ev, force: true }); },
+    fix: () => { if (d) w.fixDefect(d, r.chance(0.7)); if (w.runtime && r.chance(0.8)) w.call("gate_status", { ...run, snapshot: w.planSha(), artifact_path: w.plan }); return w.call("adjudicate", { ...run, finding_id: fid, disposition: "ADOPTED", cycle_fixed: s.cycle, note: "fix landed", ...ev, ...(w.runtime && r.chance(0.7) ? { runtime_obligation: "P-1.1" } : {}), force: true }); },
     accept: () => w.call("accept_fix", { ...run, finding_id: fid, operator_decision: "accept" }),
     attest: () => w.call("attest", { ...run, lane, attestations: [{ finding_id: fid, stance: r.pick(["CONFIRM", "REFUTE", "CANNOT-VERIFY", "FIXED", "PARTIAL", "NOT-FIXED"]), ...ev }], ...force }),
     consensus: () => w.call("apply_consensus", { ...run }),
@@ -415,9 +455,32 @@ export function randomConfig(r) {
     ...(r.chance(0.3) ? { require_skeleton: true } : {}),
     ...(r.chance(0.1) ? { review_contract_version: 0 } : {}),
   };
+  const runtime = r.chance(0.25) && !flags.review_contract_version;
   const role = (n) => (mode === "advisory" ? "attack" : n === 0 ? "verify" : n === 1 ? r.pick(["discover", "verify"]) : mode === "combo" ? "attack" : "discover");
   const count = mode === "combo" ? 3 : 1 + r.int(3);
   const approved = r.chance(0.3);
   const lanes = Array.from({ length: count }, (_, n) => ({ lane: CLI[n], role: role(n), ...(approved ? { model: "stand-in", effort: "high" } : {}), ...(!approved && r.chance(0.2) ? { backup: `${CLI[n]}-b` } : {}) }));
-  return { mode, gate_rule, confirmation_scope: diffOk && r.chance(0.75) ? "diff" : "full", snapshot: r.chance(0.9), cycle_cap: 1 + r.int(4), flags, lanes, maxIssues: 2 + r.int(4) };
+  return { mode, gate_rule, confirmation_scope: diffOk && r.chance(0.75) ? "diff" : "full", snapshot: runtime || r.chance(0.9), ...(runtime ? { runtime } : {}), cycle_cap: 1 + r.int(4), flags, lanes, maxIssues: 2 + r.int(4) };
+}
+
+// One seeded trial: a run set up at random, wandered in, then driven to its end by next_action alone; where that does not end
+// in an OPEN gate, the same state is handed to the solver.
+// -> { seed, cfg, end, at?, message?, solved?, broken, crashes, guards }
+export function trial(api, env, seed, { config } = {}) {
+  const r = rng(seed * 7919); const cfg = { ...randomConfig(r), ...config };
+  const root = path.join(env.root, `w${seed}`); const w = new World(api, root, cfg, r);
+  const index = path.join(env.stateDir, "runs-index.json");
+  try {
+    for (let i = r.int(4); i > 0; i--) w.addIssue();
+    w.create();
+    wander(w, { steps: r.int(40), p: r.pick([0, 0.1, 0.3, 0.6]) });
+    const saved = snapFiles(w.base); const mem = structuredClone({ issues: w.issues, truth: w.truth, seq: w.seq }); const idx = fs.readFileSync(index);
+    const out = follow(w);
+    if (!["OPEN", "N/A"].includes(out.end)) {
+      restoreFiles(w.base, saved); Object.assign(w, mem); fs.writeFileSync(index, idx);
+      out.solved = solve(w);
+    }
+    const guards = {}; for (const c of w.log) if (c.guard) guards[c.guard] = (guards[c.guard] ?? 0) + 1;
+    return { seed, cfg, ...out, broken: w.broken, crashes: w.crashes, guards };
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

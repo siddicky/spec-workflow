@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setupTestEnv } from "./helpers/env.mjs";
+import { setupTestEnv, initGitRepo } from "./helpers/env.mjs";
 
 process.env.REVIEW_TRACKER_NO_FSYNC = "1";
 const env = setupTestEnv("rt-hints-");
@@ -14,12 +14,12 @@ const call = (name, args) => tools[name].run(args);
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
 let n = 0;
-async function start(extra = {}) {
+async function start(extra = {}, text = "# Plan\n") {
   const dir = path.join(env.root, `run-${++n}`);
   fs.mkdirSync(dir, { recursive: true });
   const plan = path.join(dir, "plan.md");
-  fs.writeFileSync(plan, "# Plan\n");
-  const { run_id } = await call("create_run", { name: `hints-${n}`, mode: "adversary", gate_rule: "consensus", confirmation_scope: "full", lanes: ["claude", "codex"], base_dir: dir, snapshot: sha("# Plan\n"), artifact_path: plan, ...extra });
+  fs.writeFileSync(plan, text);
+  const { run_id } = await call("create_run", { name: `hints-${n}`, mode: "adversary", gate_rule: "consensus", confirmation_scope: "full", lanes: ["claude", "codex"], base_dir: dir, snapshot: sha(text), artifact_path: plan, ...extra });
   const review = async (lane, findings = []) => {
     const prompt = path.join(dir, `${lane}.md`);
     fs.writeFileSync(prompt, "review");
@@ -70,4 +70,50 @@ test("combo run: an attack lane's must-fix dismissed as STALE is offered for a n
   assert.equal(step.args.finding_id, entry.id);
   await call("adjudicate", { ...step.args, disposition: "ADJUDICATED-INVALID", note: "refuted at plan.md:1" });
   assert.equal((await r.next()).gate.gate, "OPEN");
+});
+
+const enter = async (r, lane, id = "D1") => {
+  const entry = await call("ledger_add", { run_id: r.run_id, lane, severity: "MAJOR", description: `defect ${id}`, scope_kind: "requirement", scope_ref: "AC-1", trigger: "routine input", consequence: "wrong output", evidence: "plan.md:1" });
+  await call("reconcile_review", { run_id: r.run_id, lane, resolutions: [{ local_id: id, disposition: "new", finding_id: entry.id, evidence: "plan.md:1" }] });
+  return entry.id;
+};
+
+test("runtime run: the fix step of a finding bound to a pin records the edited plan first, so its adjudicate is accepted", async () => {
+  const code = initGitRepo(path.join(env.root, "code")).dir;
+  const r = await start({ runtime: {}, runtime_repo: code }, "# Plan\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | step 1 | `true` |\n\n## Pins\n- P-1.1 the thing holds\n");
+  await r.review("claude", [finding("D1", { gate_defect: true })]);
+  await r.review("codex");
+  const id = await enter(r, "claude");
+  await call("adjudicate", { run_id: r.run_id, finding_id: id, disposition: "ADOPTED", runtime_obligation: "P-1.1" });
+  const [step] = (await r.next()).now;
+  assert.match(step.edit, new RegExp(`fix ${id}`));
+  fs.appendFileSync(r.plan, "\nfixed\n");
+  if (step.record) await call(step.record.tool, { ...step.record.args, snapshot: sha(fs.readFileSync(r.plan)) });
+  assert.equal((await call("adjudicate", step.then.args)).cycle_fixed, 1);
+});
+
+test("propose cycle: a failed-over discover lane does not count as the reviewer that stays, so one still reviews", async () => {
+  const r = await start({ lanes: [{ lane: "claude", role: "discover", backup: "muse" }, { lane: "codex", role: "discover" }], cycle_cap: 4 });
+  const fail = async (lane) => { const prompt = path.join(r.dir, "p.md"); fs.writeFileSync(prompt, "review"); await call("assign_task", { run_id: r.run_id, lane, prompt_file: prompt }); return call("record_result", { run_id: r.run_id, lane, exit_code: 1 }); };
+  await fail("claude"); await fail("claude");
+  const adopt = async (id) => call("adjudicate", { run_id: r.run_id, finding_id: await enter(r, "codex", id), disposition: "ADOPTED", evidence: "plan.md:1", cycle_fixed: 1 });
+  await r.review("muse"); await r.review("codex", [finding("D1")]); await adopt("D1");
+  await call("next_cycle", { run_id: r.run_id, snapshot: sha(fs.readFileSync(r.plan)) });
+  await r.review("muse"); await r.review("codex", [finding("D2")]); await adopt("D2");
+  const next = await call("next_cycle", { run_id: r.run_id, snapshot: sha(fs.readFileSync(r.plan)) });
+  assert.equal(next.strategy, "propose");
+  const { lanes } = await call("get_run", { run_id: r.run_id });
+  assert.deepEqual(Object.keys(lanes).filter((n) => lanes[n].status === "unassigned"), ["codex"]);
+});
+
+test("attest twice with force: only the lane's last verdict of the cycle counts", async () => {
+  const r = await start();
+  await r.review("claude", [finding("D1")]);
+  await r.review("codex");
+  const id = await enter(r, "claude");
+  const attest = (stance) => call("attest", { run_id: r.run_id, lane: "codex", force: true, attestations: [{ finding_id: id, stance, evidence: "plan.md:1" }] });
+  await attest("CONFIRM"); await attest("REFUTE");
+  const { consensus } = (await attest("CONFIRM")).applied[0];
+  assert.deepEqual(consensus.refuted_by, []);
+  assert.deepEqual((await call("apply_consensus", { run_id: r.run_id })).adopted, [id]);
 });
