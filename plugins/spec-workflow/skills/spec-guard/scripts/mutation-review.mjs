@@ -26,8 +26,8 @@ const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const MOST_FAILURE_CHARACTERS = 600;
 const DEFAULT_EFFORT = "high";
 
-/** With these the companion takes the pane, the pid file and the approved settings of the build lane that started this command. */
-const VARIABLES_OF_A_LANE = ["SPEC_LANE_META", "SPEC_RALPH_CHILD_PIDFILE", "SPEC_APPROVED_MODEL", "SPEC_APPROVED_EFFORT"];
+/** With these the reviewer takes the pane, the pid file, the approved settings and the review hand-in of the lane that started this command. */
+const VARIABLES_OF_A_LANE = ["SPEC_LANE_CONFIG", "SPEC_LANE_META", "SPEC_RALPH_CHILD_PIDFILE", "SPEC_APPROVED_MODEL", "SPEC_APPROVED_EFFORT"];
 
 const EXAMPLE = "CHANGE Example.tla:example@7:3: HARMLESS — src/example.mjs:12: if (amount > left) return false; BECAUSE the code refuses such an amount before the changed value is read";
 
@@ -91,7 +91,7 @@ ${EXAMPLE}
 
 <file>:<id> is the text of "change". A program checks a HARMLESS line, and the change stays open when one of these is not so:
 - <file>:<line> is one line that shows why the change is harmless: of the model, of a configuration, or of the covered code at the commit. Write <file> exactly as it is given above, a code file with its whole path, and one line number, no range.
-- <text of that line> is copied exactly as the line stands in the file, without the number that is put before it above. Copy the whole line, or an unbroken part of it with at least ${LEAST_CHARACTERS_OF_PART} characters. Do not cite an empty line.
+- <text of that line> is copied exactly as the line stands in the file, without the number that is put before it above, with the blanks inside the line as they are. Copy the whole line, or an unbroken part of it with at least ${LEAST_CHARACTERS_OF_PART} characters. Do not cite an empty line.
 - BECAUSE stands in capitals, and <reason> says in at least ${LEAST_WORDS_OF_REASON} words what that line does and why the change therefore cannot matter. It does not contain AFFECTS or NOT SURE in capitals.
 - The id of a change stands in its own line only, and once. Name no other change in a line; write "the other change" instead.
 Say NOT SURE when you cannot show it. A change without a line stays open.`;

@@ -107,7 +107,6 @@ export function lineOfDecision({ isComplete, reason, counts }) {
 
 const withoutMarkdown = (text) => text.replace(MARKDOWN, "");
 const nameOf = ({ file, id }) => withoutMarkdown(`${file}:${id}`);
-const withSingleBlanks = (text) => text.trim().replace(/\s+/g, " ");
 
 /** The lines of an answer that begin in one of the asked forms, each `{name, verdict, evidence}`. */
 function readVerdicts(answer) {
@@ -136,9 +135,9 @@ export function citedLines(answer, texts) {
 
 /** Whether `copy` is the whole `line` or a part of it that is long enough. One pair of backticks around the copy may be Markdown. */
 function isCopyOf(line, copy) {
-  const original = withSingleBlanks(line);
+  const original = line.trim();
   const [, inBackticks = ""] = /^`(.*)`$/.exec(copy.trim()) ?? [];
-  return [copy, inBackticks].map(withSingleBlanks).some((text) =>
+  return [copy, inBackticks].map((text) => text.trim()).some((text) =>
     text !== "" && (text === original || ([...text].length >= LEAST_CHARACTERS_OF_PART && original.includes(text))));
 }
 
@@ -154,14 +153,18 @@ function isEvidence(evidence, cited) {
 /**
  * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when the answer
  * names it exactly once, and that is at the head of a `HARMLESS` line whose evidence copies a line of `cited`. An id without a file,
- * or behind one that no change of the result has, names every change with that id. Whether the reason is right is not decided here.
+ * or behind one that no change of the result has, names every change with that id, and one without its last part every change
+ * that begins with it. Whether the reason is right is not decided here.
  */
 export function withReview(changes, { answer, cited = {} }) {
   const verdicts = readVerdicts(answer ?? "");
   const mentions = [...withoutMarkdown(answer ?? "").toLowerCase().matchAll(NAMED_CHANGE)].map(([, file, id]) => ({ file, id }));
   const fileOf = ({ file }) => withoutMarkdown(file).toLowerCase();
   const files = new Set(changes.map(fileOf));
-  const isNamedBy = (change) => ({ file, id }) => id.endsWith(change.id) && (file === fileOf(change) || !files.has(file));
+  const isNamedBy = (change) => {
+    const names = [change.id, change.id.replace(/\.\d+$/, "")];
+    return ({ file, id }) => names.some((name) => id.endsWith(name)) && (file === fileOf(change) || !files.has(file));
+  };
 
   return changes.map((change) => {
     if (!UNSETTLED.includes(change.outcome) || mentions.filter(isNamedBy(change)).length !== 1) return change;
