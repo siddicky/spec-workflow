@@ -3372,7 +3372,7 @@ function monotonicNewMapping(state, lane, f, reported, effective, view) {
   const blockingEntry = isBlockingSeverity(reported.severity) || isBlockingSeverity(effective);
   const blockingFinding = isBlockingSeverity(f.severity) || isProtected(f);
   const protectedDefect = isProtected(reported) || viewIsStakes(view) || viewIsGateDefect(view);
-  if (f.test_hardening === true && (blockingEntry || protectedDefect))
+  if (f.test_hardening === true && (blockingEntry || protectedDefect) && !(!blockingEntry && f.scope_kind === "stakes" && isStakesEntry(reported) && !viewIsGateDefect(view)))
     throw ownEntryRefusal(`${id} is test_hardening: it cannot become ${reported.id}, a ${protectedDefect ? (reported.gate_defect === true || viewIsGateDefect(view) ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
   if (f.test_hardening !== true && blockingFinding && reported.test_hardening === true)
     throw ownEntryRefusal(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
@@ -4533,6 +4533,8 @@ function lastResort(state, g) {
   return [{ tool: "close_run", args: { run_id: run, reason: `cycle cap ${state.cycle_cap} reached, gate ${g.gate}; residue: ${residue.join(", ") || g.reasons.join("; ").slice(0, 200)}` }, why: `${blocked} — no further cycle: the run closes with the residue` }];
 }
 
+// The plan file against the gated revision: close_run refuses one that changed since, so the gate is evaluated again first.
+const editedSinceGated = (state) => { const gated = gatedSnapshot(state); if (!state.artifact_path || !gated) return null; let now = null; try { now = crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex"); } catch {} return now === gated ? null : now ? { tool: "gate_status", args: { run_id: state.run_id, snapshot: now, artifact_path: state.artifact_path }, why: `the plan changed since the gated revision ${gated}: gate the current one before closing` } : { edit: `restore ${state.artifact_path}: the gated plan cannot be read`, then: { tool: "next_action", args: { run_id: state.run_id } } }; };
 function nextActionsCore(state) {
   const now = [];
   const waiting = [];
@@ -4690,7 +4692,7 @@ function nextActionsCore(state) {
 
   // 5. fixes: land them, then a FIXED attestation by a lane that did not author the fix
   const g = computeGate(state);
-  const gated = gatedSnapshot(state);
+  const gated = gatedSnapshot(state); for (const d of defects.filter((x) => (g.combo_insufficient ?? []).some((e) => e.startsWith(`${x.id}(`)))) now.push({ tool: "adjudicate", args: { run_id: run, finding_id: d.id, force: true }, why: `${d.id} was dismissed as ${d.disposition}: a must-fix of an attack lane is adopted or refuted`, needs: "disposition = ADOPTED (with evidence) or ADJUDICATED-INVALID, and a note" });
   if (state.gate_for) {
     // spec-ralph's gate: the next waves fix what this cycle adopted (record_wave_gate turns it into tasks).
     // Only carried findings (landed by an earlier wave, adjudicated with this cycle) are attested here.
@@ -4738,7 +4740,7 @@ function nextActionsCore(state) {
     return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: fresh.length ? `advisory: cap reached; unreviewed residue: ${fresh.join(", ")}` : `advisory: cycle ${cycle} adopted no CRITICAL/MAJOR` } }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
   }
   const lateIds = new Set(g.late_findings.map((f) => f.id));
-  if (g.gate === "OPEN") {
+  if (g.gate === "OPEN") { const edited = editedSinceGated(state); if (edited) return { phase: "gate", strategy, now: [edited], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
     const late = g.late_findings.length ? `; late findings (outside the reviewed diff, fixed and attested FIXED): ${g.late_findings.map((f) => `${f.id} ${f.severity} ${f.title}`).join("; ")}` : "";
     return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: `gate OPEN at cycle ${cycle}${late}`, ...(state.artifact_path && gatedSnapshot(state) ? { expected_snapshot: gatedSnapshot(state), expected_gate: g.gate } : {}) }, why: `gate OPEN: finalize the reviewed revision before writing approval metadata${late ? "; list the late findings at approval" : ""}` }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings } };
   }
