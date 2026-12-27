@@ -312,12 +312,14 @@ test("a run is complete only with a caught change and with none that is open or 
   assert.equal(lineOf("caught", "timed out"), "open: 1 caught, 0 equivalent, 0 harmless by review, 0 not judged, 1 timed out, 0 open");
   assert.equal(lineOf("caught", "open"), "open: 1 caught, 0 equivalent, 0 harmless by review, 0 not judged, 0 timed out, 1 open");
   assert.equal(lineOf("equivalent"), "open: nothing was caught; 0 caught, 1 equivalent, 0 harmless by review, 0 not judged, 0 timed out, 0 open");
+  assert.equal(lineOf("timed out"), "open: nothing was caught; 0 caught, 0 equivalent, 0 harmless by review, 0 not judged, 1 timed out, 0 open");
   assert.equal(decideMutation([]).isComplete, false);
   assert.throws(() => decideMutation(changes("caught", undefined)), /number@1:1 of Budget\.tla has no outcome/);
 });
 
 test("a run of the checker may take five times as long as on the unchanged model, and at least 60 s", () => {
   assert.deepEqual(limitsOf([{ run: "rule", seconds: 2 }, { run: "Broken.cfg", seconds: 20 }]), { rule: 60, "Broken.cfg": 100 });
+  assert.deepEqual(limitsOf([{ run: "rule", seconds: 12.3456 }]), { rule: 62 });
 });
 
 test("the witness and what only it reads are not changed, and what something else reads too is", () => {
@@ -441,6 +443,7 @@ test("P-8.5 every change of the small guard but those of the witness has exactly
   assert.deepEqual(lines.slice(-1 - open.length, -1).map((line) => line.split(":").slice(0, 3).join(":")), open.map(({ file, line }) => `open: ${file}:${line}`));
   const spendsNothing = 'open: Budget.tla:9: "Amounts == 1..3" changed to "Amounts == 0..3": Normal.cfg: only the changed model can take Spend(0): left = 4,';
   assert.ok(lines.some((line) => line.startsWith(spendsNothing)), stdout);
+  assert.ok(lines.some((line) => line.startsWith('open: Rules.tla:5: "                  /\\ refills # 9" changed to "                  /\\ refills # 8": ')), stdout);
 });
 
 test("a change that nothing notices is equivalent only when no rule reads it", async () => {

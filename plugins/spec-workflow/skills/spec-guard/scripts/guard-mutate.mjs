@@ -5,13 +5,21 @@
  * as `<id>.json` and `<id>.runs.jsonl`; the guard, its conformance folder and the repo are only read.
  *
  *   node guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <1 to 8>]
+ *                         [--review <id> --author <model> --go "<the operator's words>"]
  *
  * The arguments are those of guard-replay.mjs; --jobs is how many changes are judged at the same time, by default 4. A line is
- * printed for every change that is open or timed out. The last line and the exit code say the same:
+ * printed for every change that is open or timed out.
+ *
+ * With --review nothing is changed or run. One paid, read-only call asks Codex about the open and timed-out changes of the result
+ * `<id>`, and `<id>.review.json` keeps the operator's words and the answer. A result gets one call, also when it fails. --author is
+ * the model that wrote the guard. Each change that the answer settles is printed too, with its evidence and reason. Without
+ * --review no model is called.
+ *
+ * The last line and the exit code say the same:
  *   0  complete: <the number of every outcome>
  *   1  open: <the number of every outcome>
- *   2  no result: <reason>, and nothing was written
- *   3  refused: <reason>, on stderr: the driver was not started and nothing was written
+ *   2  no result: <reason>, and nothing was written but the review, without an answer, when its call had begun
+ *   3  refused: <reason>, on stderr: the driver was not started, no model was called and nothing was written
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -22,20 +30,24 @@ import { fileURLToPath } from "node:url";
 import { Refusal, oneLine, orRefuse, readConfig, readRequest, refuse, takeDigests } from "./guard-replay.mjs";
 import { compareModels, selfCheck, touchesRule } from "./model-compare.mjs";
 import { judgeChange, judgeOriginal, withCopies } from "./mutation-judge.mjs";
-import { addMutation, changesOf, decideMutation, lineOfDecision, mutationFolder } from "./mutation-results.mjs";
+import { UNSETTLED, addMutation, changesOf, decideMutation, lineOfDecision, mutationFolder } from "./mutation-results.mjs";
+import { NEW_RUN_NEEDED, removeTemporary, reviewChanges } from "./mutation-review.mjs";
 import { runDriver } from "./replay-driver.mjs";
 import { REPO_VARIABLES, differingParts, modelAndCode } from "./replay-results.mjs";
 import { modelShape, readModel } from "./replay-trace.mjs";
 import { driverFilesOf } from "./replay-verdict.mjs";
 
-const USAGE = "usage: guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <1 to 8>]";
+const USAGE = "usage: guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <1 to 8>] [--review <id> --author <model> --go \"<the operator's words>\"]";
 const EXIT = { complete: 0, open: 1, noResult: 2, refused: 3 };
 const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 const FIRST_OPTION = 4;
+const OWN_OPTIONS = ["--jobs", "--review", "--author", "--go"];
 const DEFAULT_JOBS = 4;
 const TIMES_THE_ORIGINAL = 5;
 const LEAST_LIMIT_SEC = 60;
+/** What a person reads by hand: what is not settled, and what only the reason of a reviewer settles. */
+const SHOWN = [...UNSETTLED, "harmless, reviewed"];
 
 const SELF = fileURLToPath(import.meta.url);
 const JUDGE = "--judge";
@@ -43,9 +55,9 @@ const JUDGE = "--judge";
 class NoResult extends Error {}
 const noResult = (why) => { throw new NoResult(why); };
 
-/** How long each run of the checker may take, from how long the same run took on the unchanged model. */
+/** How many whole seconds each run of the checker may take, from how long the same run took on the unchanged model. */
 export const limitsOf = (checks) =>
-  Object.fromEntries(checks.map(({ run, seconds }) => [run, Math.max(LEAST_LIMIT_SEC, TIMES_THE_ORIGINAL * seconds)]));
+  Object.fromEntries(checks.map(({ run, seconds }) => [run, Math.ceil(Math.max(LEAST_LIMIT_SEC, TIMES_THE_ORIGINAL * seconds))]));
 
 function describeDifference({ config, only, step, after }) {
   const before = after.length ? `, after ${after.join("; ")}` : "";
@@ -92,7 +104,7 @@ function serve() {
 }
 
 /** What has to be gone when this command ends, however it ends. Without a `place` nothing can be judged. */
-const held = { place: null, judges: new Set() };
+const held = { place: null, judges: new Set(), reviewer: null };
 
 function expectPlace() {
   if (held.place === null) throw new Error("the command is about to end");
@@ -110,12 +122,8 @@ function letGo() {
   const { place, judges } = held;
   Object.assign(held, { place: null, judges: new Set() });
   for (const judge of judges) endJudge(judge);
-  if (place === null) return;
-  try {
-    fs.rmSync(place, { recursive: true, force: true, maxRetries: 10 });
-  } catch (err) {
-    console.error(`guard-mutate: the temporary folder ${place} could not be removed; delete it: ${oneLine(err.message)}`);
-  }
+  held.reviewer?.kill("SIGTERM");
+  if (place !== null) removeTemporary(place);
 }
 
 /**
@@ -139,12 +147,24 @@ async function inOwnProcess(task, options) {
   return answer ?? { failure: `the process that judges ended early: ${oneLine(problem ?? judge.signalCode ?? `exit ${judge.exitCode}`)}` };
 }
 
-function takeJobs(argv) {
-  const at = argv.findIndex((word, n) => n >= FIRST_OPTION && (n - FIRST_OPTION) % 2 === 0 && word === "--jobs");
-  if (at < 0) return { jobs: DEFAULT_JOBS, others: argv };
-  const [, count = ""] = argv.slice(at, at + 2);
-  if (!/^[1-8]$/.test(count)) refuse(`--jobs is not a number from 1 to 8: ${count || "there is none"}`);
-  return { jobs: Number(count), others: argv.toSpliced(at, 2) };
+function takeOptions(argv) {
+  const own = {};
+  const others = argv.slice(0, FIRST_OPTION);
+  for (let at = FIRST_OPTION; at < argv.length; at += 2) {
+    const [name, value = ""] = argv.slice(at, at + 2);
+    if (OWN_OPTIONS.includes(name) && !Object.hasOwn(own, name)) own[name] = value;
+    else others.push(...argv.slice(at, at + 2));
+  }
+  return { own, others };
+}
+
+function readJobs(count = String(DEFAULT_JOBS)) {
+  return /^[1-8]$/.test(count) ? Number(count) : refuse(`--jobs is not a number from 1 to 8: ${count || "there is none"}`);
+}
+
+function readReview({ "--review": id, "--author": author, "--go": go }) {
+  if (id !== undefined) return { id, author, go };
+  return author === undefined && go === undefined ? null : refuse("--author and --go belong to a --review");
 }
 
 /** Copies the model as it is now, so that every change is made to what the digests stand for. */
@@ -158,7 +178,8 @@ function copyModel(modelDir) {
 }
 
 function readStart(argv) {
-  const { jobs, others } = takeJobs(argv);
+  const { own, others } = takeOptions(argv);
+  const [jobs, review] = [readJobs(own["--jobs"]), readReview(own)];
   const [, slug, id] = argv;
   if (slug === "guard-integrity" && id === "KI-69") refuse("KI-69 of guard-integrity is compared with the code by a harness of its own, which makes no logs");
   const request = readRequest(others, USAGE);
@@ -166,7 +187,7 @@ function readStart(argv) {
   const digests = takeDigests({ ...request, modelDir });
   const { state, text } = modelAndCode({ ...request, digests });
   if (state !== "agrees") refuse(`the model has to agree with the code first: ${text}`);
-  return { request, jobs, modelDir, digests, config: readConfig(request.folder) };
+  return { request, jobs, review, modelDir, digests, config: readConfig(request.folder) };
 }
 
 async function driveOnce({ repo, commit, folder }, config) {
@@ -216,11 +237,27 @@ function store({ specsDir, slug, id, repo, commit }, { digests, runs, refused, c
   }
 }
 
-const describeChange = ({ file, line, before, after, outcome, detail }) =>
-  oneLine(`${outcome}: ${file}:${line}: "${before.trim()}" changed to "${after.trim()}": ${detail}`);
+const withoutBreaks = (text) => text.replace(/[\p{Cc}\u2028\u2029]/gu, " ");
 
-async function mutate(argv) {
-  const { request, jobs, modelDir, digests, config } = readStart(argv);
+const describeChange = ({ file, line, before, after, outcome, detail }) =>
+  `${outcome}: ${file}:${line}: "${withoutBreaks(before)}" changed to "${withoutBreaks(after)}": ${oneLine(detail)}`;
+
+function conclude(changes, decision) {
+  for (const change of changes) if (SHOWN.includes(change.outcome)) console.log(describeChange(change));
+  console.log(lineOfDecision(decision));
+  return decision.isComplete ? EXIT.complete : EXIT.open;
+}
+
+async function review({ request, review: { id, author, go }, modelDir, digests }) {
+  const folder = mutationFolder(request.specsDir, request.slug, request.id);
+  const onStart = (reviewer) => { held.reviewer = reviewer; };
+  const { file, changes, problem } = await reviewChanges({ folder, id, author, go, request, modelDir, digests, temporaryDir: held.place, onStart });
+  console.log(`review: ${file}`);
+  if (problem !== null) console.log(`${problem}; every change stays open, and ${NEW_RUN_NEEDED}`);
+  return conclude(changes, decideMutation(changes));
+}
+
+async function mutate({ request, jobs, modelDir, digests, config }) {
   const { view } = config;
   const runs = await driveOnce(request, config);
 
@@ -238,13 +275,11 @@ async function mutate(argv) {
 
   const decision = decideMutation(judged);
   store(request, { digests, runs, refused: countRefusals(modelDir, runs), changes: judged });
-  for (const change of judged) if (["open", "timed out"].includes(change.outcome)) console.log(describeChange(change));
-  console.log(lineOfDecision(decision));
-  return decision.isComplete ? EXIT.complete : EXIT.open;
+  return conclude(judged, decision);
 }
 
 function endWithout(reason) {
-  console.log(`no result: ${oneLine(reason)}`);
+  console.log(`no result: ${oneLine(reason)}${held.reviewer === null ? "" : `; ${NEW_RUN_NEEDED}`}`);
   return EXIT.noResult;
 }
 
@@ -286,7 +321,8 @@ async function main(argv) {
     });
   }
   try {
-    const code = await mutate(argv);
+    const start = readStart(argv);
+    const code = await (start.review === null ? mutate(start) : review(start));
     await end(() => code);
   } catch (err) {
     await end(() => (err instanceof Refusal ? refusal(err) : failed(err)));

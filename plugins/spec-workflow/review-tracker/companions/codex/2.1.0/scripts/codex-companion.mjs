@@ -53,9 +53,10 @@ function usage() {
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
-    "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
+    "  task [--read-only [--require-read-only]|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
     "       [-c <key=value>]... [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Codex run.",
+    "      --require-read-only ends with an error when the read-only profile is unavailable, instead of full access.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
     "Effort levels: " + EFFORTS.join("|") + (MODEL_ALIASES.size ? ". Model aliases: " + [...MODEL_ALIASES.entries()].map(([k, v]) => `${k} -> ${v}`).join(", ") + "." : "."),
@@ -107,6 +108,7 @@ function parseArgs(argv, { allowTaskFlags }) {
     effort: null,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     readOnly: false,
+    requireReadOnly: false,
     fullAccess: false,
     configs: [],
     resumeLast: false,
@@ -163,6 +165,10 @@ function parseArgs(argv, { allowTaskFlags }) {
       case "--full-access":
         if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
         opts.fullAccess = true;
+        break;
+      case "--require-read-only":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.requireReadOnly = true;
         break;
       case "--read-only":
       case "--resume-last":
@@ -256,39 +262,44 @@ export function consumeCodexEvent(line, capture) {
 // spec-ralph: the detached child's "<pid> <pgid> <start-time>" (start-time = `ps -o lstart=`, which
 // guards against pid reuse), written right after spawn so a supervisor can kill the whole group.
 
-// Whether the installed codex accepts the read-only profile: `codex sandbox <profile> -- true` makes no model call and
-// fails on a CLI that rejects it. Checked once per process. When it fails, a read-only lane runs with full access (the
-// operator's call, 2026-12-21: a lane that cannot read the network is worse than one without a file guard), keeps the
-// read-only lane rule in its prompt, and says so on stderr once.
-let profileCheck = null;
-function profileUsable() {
-  if (profileCheck) return profileCheck;
-  const r = spawnSync(CODEX_BIN, ["sandbox", ...READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["-c", c]), "--", "true"], {
-    encoding: "utf8", timeout: 15000, env: process.env, stdio: ["ignore", "ignore", "pipe"],
+// Why the installed codex does not accept the read-only profile, or null: `codex sandbox <profile> -- true` makes no model
+// call and fails on a CLI that rejects it.
+export function whyNoReadOnlyProfile({ cwd = process.cwd(), env = process.env } = {}) {
+  const r = spawnSync(env.CODEX_BIN || "codex", ["sandbox", ...READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["-c", c]), "--", "true"], {
+    encoding: "utf8", timeout: 15000, cwd, env, stdio: ["ignore", "ignore", "pipe"],
   });
-  if (r.status === 0 && !r.error) profileCheck = { ok: true };
-  else {
-    const error = r.error ? r.error.message : (String(r.stderr ?? "").split("\n").map((l) => l.trim()).find(Boolean) || `exit ${r.status}`);
-    profileCheck = { ok: false, error };
-    process.stderr.write(`codex-companion: permission profile unavailable (${error}); running this read-only lane with full access\n`);
+  if (r.status === 0 && !r.error) return null;
+  return r.error ? r.error.message : (String(r.stderr ?? "").split("\n").map((l) => l.trim()).find(Boolean) || `exit ${r.status}`);
+}
+
+// Checked once per process. When the check fails, a read-only lane runs with full access (the operator's call, 2026-12-21: a
+// lane that cannot read the network is worse than one without a file guard), keeps the read-only lane rule in its prompt, and
+// says so on stderr once. With --require-read-only the companion ends here instead, before codex is started for the task.
+let profileCheck = null;
+function profileUsable({ requireReadOnly }) {
+  if (!profileCheck) {
+    const error = whyNoReadOnlyProfile();
+    profileCheck = { ok: error === null, error };
+    if (error !== null && !requireReadOnly) process.stderr.write(`codex-companion: permission profile unavailable (${error}); running this read-only lane with full access\n`);
   }
+  if (requireReadOnly && !profileCheck.ok) die(`permission profile unavailable (${profileCheck.error}); --require-read-only starts no lane without it`);
   return profileCheck;
 }
 
 // The sandbox arguments of a run. `flag`: fresh `codex exec` takes --sandbox; exec resume and the TUI take sandbox_mode.
-function sandboxArgs({ readOnly, fullAccess, flag }) {
-  if (readOnly && profileUsable().ok) return READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["--config", c]);
+function sandboxArgs({ readOnly, requireReadOnly, fullAccess, flag }) {
+  if (readOnly && profileUsable({ requireReadOnly }).ok) return READ_ONLY_PROFILE_CONFIGS.flatMap((c) => ["--config", c]);
   const sandbox = readOnly || fullAccess ? "danger-full-access" : "workspace-write";
   return flag ? ["--sandbox", sandbox] : ["--config", `sandbox_mode="${sandbox}"`];
 }
 
-function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
+function runCodex({ prompt, model, effort, readOnly, requireReadOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const args = resumeThreadId ? ["exec", "resume", resumeThreadId] : ["exec"];
     args.push("--json", "--skip-git-repo-check");
     // `codex exec resume` does not accept -s/--sandbox or --color (verified on
     // codex-cli 0.160); the config override carries the sandbox there instead.
-    args.push(...sandboxArgs({ readOnly, fullAccess, flag: !resumeThreadId }));
+    args.push(...sandboxArgs({ readOnly, requireReadOnly, fullAccess, flag: !resumeThreadId }));
     const useModel = model || DEFAULT_MODEL;
     if (useModel) args.push("--model", useModel);
     if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
@@ -507,13 +518,13 @@ export function readRollout(file, sinceMs = 0, { tailBytes = 0 } = {}) {
   return out;
 }
 
-async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
+async function runCodexRex(ctx, { prompt, model, effort, readOnly, requireReadOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const cwd = process.cwd();
   // same settings as the headless run; approvals never (nothing may wait on a person), the lane's folder trusted for
   // this run only, and notify reporting the end of each turn
   const args = resumeThreadId ? ["resume", resumeThreadId] : [];
-  args.push(...sandboxArgs({ readOnly, fullAccess, flag: false }), "--ask-for-approval", "never");
+  args.push(...sandboxArgs({ readOnly, requireReadOnly, fullAccess, flag: false }), "--ask-for-approval", "never");
   const useModel = model || DEFAULT_MODEL;
   if (useModel) args.push("--model", useModel);
   if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
@@ -642,6 +653,7 @@ async function main() {
   if (sub === "task") {
     const opts = parseArgs(argv, { allowTaskFlags: true });
     if (opts.fullAccess && opts.readOnly) die("--full-access and --read-only are mutually exclusive");
+    if (opts.requireReadOnly && !opts.readOnly) die("--require-read-only needs --read-only");
     if (opts.resumeLast && opts.fresh)
       die("--resume-last and --fresh are mutually exclusive");
     const text = opts.positional.join(" ").trim();
@@ -653,7 +665,7 @@ async function main() {
       if (!resumeThreadId) die(`no previous codex-companion session to resume for ${repo}`);
     }
     process.stderr.write(
-      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? (profileUsable().ok ? "read-only (profile: no file writes, network on)" : "read-only (fallback: full access)") : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? (profileUsable(opts).ok ? "read-only (profile: no file writes, network on)" : "read-only (fallback: full access)") : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const basePrompt = text || "Continue from the previous session's state.";
@@ -663,6 +675,7 @@ async function main() {
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,
+      requireReadOnly: opts.requireReadOnly,
       fullAccess: opts.fullAccess,
       configs: opts.configs,
       resumeThreadId,

@@ -14,6 +14,21 @@ const RECORD_FIELD = /(?<=[[,]\s*)\w+(?=\s*(?:\|->|:(?![>:=])))|(?<=(?<!\.)\.\s+
 /** `RECURSIVE Sum(_)` says that a definition follows; it does not read it. */
 const ANNOUNCEMENT = /^RECURSIVE\b/;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
+const RESULT_ID = /^\d{8}T\d{6}Z-\d{3,}$/;
+
+const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+const MARKDOWN = /[*_`\\]/g;
+/** What stands before the dash behind the first verdict of a line, and what stands behind that dash. */
+const AROUND_DASH = /^(.*?(?:HARMLESS|AFFECTS|NOT SURE)[*_`\s]*)[—–-](?:[*_`]+(?=\s))?(.*)$/;
+/** The part before the dash in one of the forms that the reviewer is asked for, also as an entry of a list. */
+const VERDICT_HEAD = /^\s*(?:(?:[-+]|\d+[.)])\s+)?CHANGE\s+([^\s:]+:[a-z]+@\d+:\d+(?:\.\d+)?):\s*(HARMLESS|AFFECTS|NOT SURE)\s*$/;
+/** The id of a change anywhere in a text in small letters, with the file before it. */
+const NAMED_CHANGE = /(?:([\w./-]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/g;
+const CITATION = /^(.+?:[1-9]\d*):(.*)$/;
+const BEFORE_REASON = " BECAUSE ";
+const OTHER_ANSWER = /AFFECTS|NOT\s+SURE/;
+export const LEAST_CHARACTERS_OF_PART = 20;
+export const LEAST_WORDS_OF_REASON = 4;
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
 const OUTCOME_NAMES = new Map([
@@ -24,6 +39,9 @@ const OUTCOME_NAMES = new Map([
   ["timed out", "timed out"],
   ["open", "open"],
 ]);
+
+/** The outcomes that keep a result from being complete and that a review can settle. */
+export const UNSETTLED = ["open", "timed out"];
 
 const namesReadBy = ({ code }) => (ANNOUNCEMENT.test(code) ? [] : [...namesOf(code.replace(RECORD_FIELD, ""))]);
 
@@ -69,7 +87,7 @@ export function changesOf(modelDir, view) {
 
 /**
  * What the outcomes of all changes of a guard say: `{isComplete, reason, counts}`, with the number of changes per outcome. It is
- * complete when no change is open or timed out and at least one was caught. `reason` says why it is not when no change does.
+ * complete when no change is open or timed out and at least one was caught. `reason` says why it is not when no open change does.
  */
 export function decideMutation(changes) {
   const counts = Object.fromEntries([...OUTCOME_NAMES.keys()].map((outcome) => [outcome, 0]));
@@ -77,14 +95,81 @@ export function decideMutation(changes) {
     if (!OUTCOME_NAMES.has(outcome)) throw new Error(`the change ${id} of ${file} has no outcome that is known: ${outcome}`);
     counts[outcome] += 1;
   }
-  const isUnsettled = counts.open + counts["timed out"] > 0;
-  return { isComplete: !isUnsettled && counts.caught > 0, reason: isUnsettled || counts.caught > 0 ? null : "nothing was caught", counts };
+  const isSettled = UNSETTLED.every((outcome) => counts[outcome] === 0);
+  return { isComplete: isSettled && counts.caught > 0, reason: counts.open + counts.caught === 0 ? "nothing was caught" : null, counts };
 }
 
 /** The last line of a run: `complete: ...` or `open: ...` with the number of every outcome. */
 export function lineOfDecision({ isComplete, reason, counts }) {
   const numbers = [...OUTCOME_NAMES].map(([outcome, name]) => `${counts[outcome]} ${name}`).join(", ");
   return `${isComplete ? "complete" : "open"}: ${reason === null ? "" : `${reason}; `}${numbers}`;
+}
+
+const withoutMarkdown = (text) => text.replace(MARKDOWN, "");
+const nameOf = ({ file, id }) => withoutMarkdown(`${file}:${id}`);
+const withSingleBlanks = (text) => text.trim().replace(/\s+/g, " ");
+
+/** The lines of an answer that begin in one of the asked forms, each `{name, verdict, evidence}`. */
+function readVerdicts(answer) {
+  return answer.split(LINE_END).flatMap((line) => {
+    const [, head = "", evidence] = AROUND_DASH.exec(line) ?? [];
+    const [, name, verdict] = VERDICT_HEAD.exec(withoutMarkdown(head)) ?? [];
+    return name === undefined ? [] : [{ name, verdict, evidence: evidence.trim() }];
+  });
+}
+
+/** Whether a line of the answer has one of the forms that the reviewer is asked for. */
+export const hasVerdict = (answer) => readVerdicts(answer).length > 0;
+
+/**
+ * The lines that an answer cites and that are there, by their `<file>:<line>`. `texts` is a map from every file that may be cited,
+ * as the reviewer has to write it, to its lines.
+ */
+export function citedLines(answer, texts) {
+  return Object.fromEntries(readVerdicts(answer).flatMap(({ evidence }) => {
+    const [, place = ""] = CITATION.exec(evidence) ?? [];
+    const colon = place.lastIndexOf(":");
+    const line = texts.get(place.slice(0, colon))?.[Number(place.slice(colon + 1)) - 1];
+    return line === undefined ? [] : [[place, line]];
+  }));
+}
+
+/** Whether `copy` is the whole `line` or a part of it that is long enough. One pair of backticks around the copy may be Markdown. */
+function isCopyOf(line, copy) {
+  const original = withSingleBlanks(line);
+  const [, inBackticks = ""] = /^`(.*)`$/.exec(copy.trim()) ?? [];
+  return [copy, inBackticks].map(withSingleBlanks).some((text) =>
+    text !== "" && (text === original || ([...text].length >= LEAST_CHARACTERS_OF_PART && original.includes(text))));
+}
+
+/** Whether evidence has the form `<file>:<line>: <text of that line> BECAUSE <reason>` with the text that `cited` has for the line. */
+function isEvidence(evidence, cited) {
+  const [, place, rest = ""] = CITATION.exec(evidence) ?? [];
+  const end = rest.indexOf(BEFORE_REASON);
+  if (end === -1 || !Object.hasOwn(cited, place) || !isCopyOf(cited[place], rest.slice(0, end))) return false;
+  const reason = withoutMarkdown(rest.slice(end + BEFORE_REASON.length)).trim();
+  return reason.split(/\s+/).length >= LEAST_WORDS_OF_REASON && !OTHER_ANSWER.test(reason);
+}
+
+/**
+ * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when the answer
+ * names it exactly once, and that is at the head of a `HARMLESS` line whose evidence copies a line of `cited`. An id without a file,
+ * or behind one that no change of the result has, names every change with that id. Whether the reason is right is not decided here.
+ */
+export function withReview(changes, { answer, cited = {} }) {
+  const verdicts = readVerdicts(answer ?? "");
+  const mentions = [...withoutMarkdown(answer ?? "").toLowerCase().matchAll(NAMED_CHANGE)].map(([, file, id]) => ({ file, id }));
+  const fileOf = ({ file }) => withoutMarkdown(file).toLowerCase();
+  const files = new Set(changes.map(fileOf));
+  const isNamedBy = (change) => ({ file, id }) => id.endsWith(change.id) && (file === fileOf(change) || !files.has(file));
+
+  return changes.map((change) => {
+    if (!UNSETTLED.includes(change.outcome) || mentions.filter(isNamedBy(change)).length !== 1) return change;
+    const { verdict, evidence } = verdicts.find(({ name }) => name === nameOf(change)) ?? {};
+    const isOnlyOne = changes.filter((other) => nameOf(other) === nameOf(change)).length === 1;
+    if (verdict !== "HARMLESS" || !isOnlyOne || !isEvidence(evidence, cited)) return change;
+    return { ...change, outcome: "harmless, reviewed", by: "review", detail: evidence };
+  });
 }
 
 /** An id that comes after that of every file in the folder, also when the clock was set back. */
@@ -133,4 +218,52 @@ export function addMutation(folder, result, runs) {
     throw err;
   }
   return id;
+}
+
+export function readMutation(folder, id) {
+  if (!RESULT_ID.test(id)) throw new Error(`not the id of a result: ${id || "there is none"}`);
+  const file = path.join(folder, `${id}.json`);
+  let result;
+  try {
+    result = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`the result ${file} cannot be read: ${err.message}`, { cause: err });
+  }
+  if (!Array.isArray(result?.changes)) throw new Error(`the result ${file} has no list of changes`);
+  return result;
+}
+
+const reviewFile = (folder, id) => path.join(folder, `${id}.review.json`);
+const reviewText = (review) => `${JSON.stringify(review, null, 2)}\n`;
+
+/** Stores the first and only review of the result `id` and returns its file, or null when there is one or another is being stored. */
+export function addReview(folder, id, review) {
+  const file = reviewFile(folder, id);
+  const temporary = `${file}.tmp`;
+  try {
+    fs.closeSync(fs.openSync(temporary, "wx"));
+  } catch (err) {
+    if (err.code === "EEXIST") return null;
+    throw err;
+  }
+  try {
+    if (fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined) return null;
+    fs.writeFileSync(temporary, reviewText(review));
+    fs.renameSync(temporary, file);
+    return file;
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+/** Puts the review with its answer in the place of the one that `addReview` stored. */
+export function answerReview(folder, id, review) {
+  const file = reviewFile(folder, id);
+  const temporary = `${file}.answer.tmp`;
+  try {
+    fs.writeFileSync(temporary, reviewText(review));
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
 }
