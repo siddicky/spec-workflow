@@ -270,7 +270,7 @@ export function renderReport(rep, { limit = 6 } = {}) {
   L.push("Answers");
   const done = runs.filter((r) => r.items.some((x) => x.check === "still_complete"));
   const stuck = runs.filter((r) => r.items.some((x) => /_is_stuck$/.test(x.code)));
-  L.push(`  Completed runs that become stuck: ${with_("completed_run_is_stuck")} of ${done.length} (${with_("complete_under_new_rules")} still complete, ${with_("not_complete_under_new_rules")} would need more steps, ${done.filter((r) => worst(r, "still_complete", V) === "undecidable").length} undecidable${with_("world_moved") ? `, ${with_("world_moved")} of these only because the repository or the tools on this computer are not as they were` : ""}). Runs without a next step in all: ${stuck.length}.`);
+  L.push(`  Completed runs that become stuck: ${with_("completed_run_is_stuck")} of ${done.length} (${with_("complete_under_new_rules") + with_("complete_as_of_its_close")} still complete${with_("complete_as_of_its_close") ? `, ${with_("complete_as_of_its_close")} of them as of their close: the tools or approvals on this computer have changed since or could not be compared` : ""}, ${with_("not_complete_under_new_rules")} would need more steps, ${done.filter((r) => worst(r, "still_complete", V) === "undecidable").length} undecidable${with_("world_moved") ? `, ${with_("world_moved")} of these because a repository or commit is no longer here` : ""}). Runs without a next step in all: ${stuck.length}.`);
   const refused = sum(runs, t, "refused_new") + sum(runs, b, "refused_new");
   L.push(`  Recorded calls accepted then and refused now: ${refused}, each with its reason in the report. Rebuilt calls refused now: ${sum(runs, s, "refused_new")}.`);
   if (with_("state_format")) L.push(`  ${with_("state_format")} run(s) cannot be opened as saved: another version wrote their files and the tracker reads only its own format. All other checks of them ran on a copy carrying the current format mark.`);
@@ -376,9 +376,10 @@ async function main(argv) {
         job.calls = path.join(dir, "calls.json");
         fs.writeFileSync(job.calls, JSON.stringify({ calls, writes: found.writes.filter((w) => text.includes(JSON.stringify(path.basename(w.path)).slice(1, -1))) }));
       }
-      for (const id of [e.run_id, saved?.gate_run_id, saved?.gate_for]) { // container receipts the state names
-        const from = id && e.stateDir ? path.join(e.stateDir, "orbstack", id) : null;
-        if (from && fs.existsSync(from)) for (const f of walkFiles(from, (p, n) => n.endsWith(".json"))) { const to = path.join(dir, "state", "orbstack", id, path.relative(from, f)); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(f, to); }
+      // the container receipts the state names, and the approvals of the recipes they were made with
+      for (const rel of [...[e.run_id, saved?.gate_run_id, saved?.gate_for].filter(Boolean).map((id) => path.join("orbstack", id)), "environments"]) {
+        const from = e.stateDir ? path.join(e.stateDir, rel) : null;
+        if (from && fs.existsSync(from)) for (const f of walkFiles(from, (p, n) => n.endsWith(".json"))) { const to = path.join(dir, "state", rel, path.relative(from, f)); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(f, to); }
       }
       fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
       const r = await runWorker(job, barrier);

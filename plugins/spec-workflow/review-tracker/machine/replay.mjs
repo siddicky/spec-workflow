@@ -171,8 +171,10 @@ export function eventMoves(s, events) {
   });
 }
 
-// Edges the tracker takes without a log line of their own: a logged step may go through them.
-const SILENT = new Set(["lane.created", "lane.attested_held", "lane.landed_by_repair", "lane.landed_by_repair_unread", "lane.retired_branch", "lane.retired_branch_legacy", "lane.retired_with_task", "lane.run_closed",
+// Edges the tracker takes without a log line of their own: a logged step may go through SILENT ones, and an object may be
+// left at the end of a LAST one.
+const LAST = new Set(["lane.landed_by_repair", "lane.landed_by_repair_unread", "lane.retired_branch", "lane.retired_branch_legacy", "lane.retired_with_task", "lane.run_closed"]);
+const SILENT = new Set(["lane.created", "lane.attested_held", "lane.landed_by_repair", "lane.retired_branch",
   "task.created", "task.bundled", "task.closed_with_repair", "task.gate_landed", "task.gate_reopened", "task.normalised", "wave_merge.retried", "wave_merge.unassigned", "wave_gate.dropped", "wave_gate.unopened"]);
 
 export function tableIndex(...mods) {
@@ -187,7 +189,7 @@ function edgesOf(table, entity, build) {
 const goes = (t, from) => (t.to === "same" ? from : t.to);
 
 // "edge": a listed edge. "silent": through listed edges the log has no line for. "path": only through logged ones. null: none.
-export function edgeKind(rows, from, to) {
+export function edgeKind(rows, from, to, tool = null) {
   if (rows.some((t) => t.from.includes(from) && goes(t, from) === to)) return "edge";
   const reach = (allowed) => {
     const seen = new Set([from]);
@@ -195,7 +197,7 @@ export function edgeKind(rows, from, to) {
       const next = [];
       for (const x of front) for (const t of rows) if (t.from.includes(x)) {
         const y = goes(t, x);
-        if (y === to) return true; // the last step is the logged one
+        if (y === to && (!tool || list(t.tools).includes(tool))) return true; // the last step is the logged one
         if (allowed(t) && !seen.has(y)) { seen.add(y); next.push(y); }
       }
       front = next;
@@ -237,7 +239,7 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
     if (from === null && !complete) { out.push(item(check, "undecidable", "start_state_unknown", `${k} -> ${to}`, where)); return; }
     if (from === null && entity === "task") from = t.def.initial; // a task's creation has no line
     if (t.def.values && !t.def.values.includes(to)) { out.push(item(check, "mismatch", "status_not_in_table", `${k} -> ${to}`, where)); return; }
-    const kind = edgeKind(t.rows, from, to);
+    const kind = edgeKind(t.rows, from, to, e.tool);
     if (kind === "edge") {
       const named = t.rows.filter((x) => x.from.includes(from) && goes(x, from) === to);
       if (e.tool && !named.some((x) => list(x.tools).includes(e.tool))) out.push(item(check, "mismatch", "edge_by_unlisted_tool", `${k}: ${from ?? "new"} -> ${to} by ${e.tool}; the table lists ${[...new Set(named.flatMap((x) => list(x.tools)))].join(", ")}`, where));
@@ -275,7 +277,7 @@ function finalStates(s, now, { complete, build, table }) {
     const logged = now.get(`lane ${l.id}`) ?? null;
     if (logged === l.status) continue;
     const t = edgesOf(table, "lane", build);
-    if (logged && ["superseded", "interrupted", "returned"].includes(l.status) && t?.rows.some((x) => SILENT.has(x.id) && x.id !== "lane.created" && x.from.includes(logged) && goes(x, logged) === l.status)) {
+    if (logged && ["superseded", "interrupted", "returned"].includes(l.status) && t?.rows.some((x) => LAST.has(x.id) && x.from.includes(logged) && goes(x, logged) === l.status)) {
       if (l.status !== "interrupted" || s.status === "closed") continue;
     }
     differ("lane", l.id, logged, l.status);
@@ -324,7 +326,7 @@ export function walkSnapshots(states, { table = null } = {}) {
 // ---------- the real tracker on a sandbox copy ----------
 
 // Reasons that depend on the world as it is now (a moved branch, an installed tool, a stopped container), not on the rules.
-const WORLD = [/verification environment changed/, /receipt is stale: integration revision changed/, /ENOENT|not a git repository|no such file/i];
+const WORLD = [/environment recipe is not approved/, /verification environment changed/, /receipt is stale: integration revision changed/, /ENOENT|not a git repository|no such file/i];
 const isRefusal = (err, ToolError) => err instanceof ToolError || err?.constructor?.name === "ToolError";
 export const FORMAT_REFUSAL = /was written by state format/;
 
@@ -380,7 +382,8 @@ export async function auditLive(raw, ctx) {
     const actions = list(st.value.next_actions);
     const next = actions.map((a) => a.tool).join(", ");
     if (completed && !blockers.length) add(item(check, "pass", "complete_under_new_rules"));
-    else if (completed && !rules.length) add(item(check, "undecidable", "world_moved", `${blockers.join("; ")}${lost.length ? `; not readable here: ${lost[0]}` : "; no rule of the tracker stands against it"}`));
+    else if (completed && !lost.length && !rules.length) add(item(check, "pass", "complete_as_of_its_close", `only today's state of this computer speaks against it: ${[...new Set(blockers)].join("; ")}`));
+    else if (completed && !rules.length) add(item(check, "undecidable", "world_moved", `${blockers.join("; ")}; not readable here: ${lost.join(", ")}`));
     else if (completed && actions.length) add(item(check, "refused", "not_complete_under_new_rules", `${rules.join("; ")}; next: ${next}`));
     else if (completed) add(item(check, "mismatch", "completed_run_is_stuck", rules.join("; ")));
     else if (list(st.value.next).length) add(item(check, "pass", "open_run_has_next_step", next));
@@ -391,9 +394,12 @@ export async function auditLive(raw, ctx) {
   if (!g.ok) { add(failed(check, "gate_status", g)); return out; }
   const n = await call("next_action", { run_id: runId });
   if (!n.ok) { add(failed(check, "next_action", n)); return out; }
-  const steps = [...list(n.value.now), ...list(n.value.waiting)];
+  const all = [...list(n.value.now), ...list(n.value.waiting)];
+  const steps = completed ? all.filter((x) => x.tool !== "close_run") : all; // giving up is no way to complete
   const why = list(g.value.reasons).join("; ");
   if (completed && g.value.gate === "OPEN") add(item(check, "pass", "complete_under_new_rules"));
+  else if (completed && list(g.value.reasons).length && list(g.value.reasons).every((t) => /not covered by a review of the gated revision/.test(t)) && laneRows(raw).flatMap((l) => list(l.results)).every((r) => !r.target))
+    add(item(check, "undecidable", "record_predates_rule", `${why}. The server of this run did not record which revision a review read, so the saved state cannot show it; the replay of its calls does`));
   else if (completed) add(item(check, steps.length ? "refused" : "mismatch", steps.length ? "not_complete_under_new_rules" : "completed_run_is_stuck", why));
   else if (g.value.gate === "OPEN" && recorded === "HELD") add(item(check, "mismatch", "held_gate_now_opens", `recorded HELD: ${list(lastGate(raw)?.reasons).join("; ")}`));
   else if (g.value.gate !== "OPEN" && !steps.length) add(item(check, "mismatch", "run_is_stuck", why));
@@ -604,7 +610,7 @@ export function reconstructCalls(s, { spill = [] } = {}) {
 // rebuilt from the saved state and put in by time.
 export function withBuildCalls(calls, s) {
   if (!isGateRun(s) || calls.some((c) => c.tool === "create_run")) return calls;
-  const made = reconstructCalls(s).calls.filter((c) => c.tool === "create_run" || (c.tool === "next_cycle" && !calls.some((x) => x.tool === "next_cycle")));
+  const made = reconstructCalls(s).calls.filter((c) => ["create_run", "next_cycle", "gate_status", "close_run"].includes(c.tool) && !calls.some((x) => x.tool === c.tool));
   return [...made, ...calls].sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
 }
 export const isGateRun = (s) => Boolean(s?.gate_for) || String(s?.name ?? "").startsWith("spec-ralph-gate-");
@@ -893,7 +899,7 @@ export function judgeBuildCalls(calls, { tools, validateArgs, saved = null, walk
     if (bad.has(hit.i)) return say("undecidable", "transition_in_question", "the log line of this call is reported under events");
     cov.matched_to_log++;
   });
-  if (cov.matched_to_log) out.push(item("build_calls", "pass", "transitions_listed", `${cov.matched_to_log} call(s): arguments valid now and the recorded change is a listed transition; their git, worker and container evidence was not checked`));
+  if (cov.matched_to_log) out.push(item("build_calls", "undecidable", "checked_on_paper_only", `${cov.matched_to_log} call(s) have arguments that are valid now and a recorded change the table lists; whether the tracker would accept them again needs their repositories, workers and containers, so they were not run`));
   return { items: out, coverage: cov };
 }
 
