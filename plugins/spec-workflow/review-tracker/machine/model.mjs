@@ -43,7 +43,16 @@ export const DEFAULTS = {
   races: false, // reset_lane and close_impl_run aborted wait for the killed workers, and other calls are served meanwhile
   stragglers: false, // offer an iteration for a lane while the merge of its wave already runs (the tracker accepts it)
  
-  fix: ["merge-container", "retry-first", "retry-due", "gate-current", "accept-landed", "reset-race", "abort-race"], drop: [],
+  fix: ["merge-container", "retry-first", "retry-due", "gate-current", "accept-landed", "reset-race", "abort-race", "hint-reassign", "hint-reviewer"], drop: [],
+};
+// One guard taken out each: what the checks must then reject.
+export const DROPS = {
+  "attest-verdict": "record_lane_attest closes the task whatever the verdict",
+  "gate-verdict": "record_wave_gate opens the gate whatever the review said",
+  "gate-finding": "record_wave_gate asks only for the shipping review, not whether a finding is still open",
+  "close-unverified": "close_impl_run complete ignores changes no merge ran with",
+  "close-stale": "close_impl_run complete ignores that the merged head moved",
+  "route-unfinished": "route_wave opens a wave before the last one is merged and gated",
 };
 // Changes of the tracker made because of this model or beside it. All are in; config({ ..., fix: [...] }) without one shows the
 // tracker before it (and is how the checks are shown to be able to fail).
@@ -54,6 +63,8 @@ export const FIXES = {
   "gate-current": "a wave found to have nothing to review is reviewed after all when that no longer holds",
   "accept-landed": "resolve_task accepted refuses a lane that already landed",
   "reset-race": "reset_lane reads the lane again after it waited for the killed workers",
+  "hint-reassign": "impl_status.next names assign_wave_merge when a lane of the unrecorded merge assignment was closed",
+  "hint-reviewer": "impl_status.next names the gate run's next_action while a reviewer of an earlier wave is out, before open_wave_gate",
   "abort-race": "close_impl_run aborted reads the run again after it waited for the killed workers",
 };
 const CORE = { tasks: [[]], extra: 1, lane: ["pass", "fail", "crash"], resolve: ["waived", "on_base"], mergeCrash: false };
@@ -433,7 +444,7 @@ const CALLS = {
     need(!outdated(s, cfg), "there is something to review now: open_wave_gate opens a cycle");
     if (w.sc === "none" && s.review === null) { w.gate = "OPEN"; return; } // nothing was ever reviewed: nothing to hold it
     if (s.review === "ship") { for (const t of s.tasks) if (t.st === "done") t.fo = 0; if (s.unowned === "on_base") s.unowned = 0; }
-    w.gate = cfg.drop.includes("gate-verdict") || (s.review === "ship" && !findingOpen(s)) ? "OPEN" : "HELD";
+    w.gate = cfg.drop.includes("gate-verdict") || (s.review === "ship" && (!findingOpen(s) || cfg.drop.includes("gate-finding"))) ? "OPEN" : "HELD";
     // a finding nobody answers for gets a task; the done owner of one that is not fixed gets its work back
     const orphan = s.unowned === "waived" || (s.review === "notfixed" && s.unowned === "on_base") || (s.review === "finding" && !findingOpen(s));
     if (s.review === "notfixed") { for (const t of s.tasks) if (t.fo && t.st === "done") t.st = "returned"; s.review = "finding"; }
@@ -446,7 +457,7 @@ const CALLS = {
   set_wave_cap(s) { need(s.cap > 0 && s.raises > 0, "the cap is at its maximum"); s.cap++; s.raises--; },
   close_impl_run(s, { outcome }, cfg) {
     sync(s);
-    if (outcome === "complete") { const b = blockers(s).filter((x) => !(cfg.drop.includes("close-stale") && /stale/.test(x))); need(!b.length, `complete refused: ${b[0]}`); }
+    if (outcome === "complete") { const b = blockers(s).filter((x) => !(cfg.drop.includes("close-stale") && /stale/.test(x)) && !(cfg.drop.includes("close-unverified") && /not been verified/.test(x))); need(!b.length, `complete refused: ${b[0]}`); }
     if (outcome === "wave_cap") { need(capped(s), "the wave cap is not reached"); need(!inFlight(s), "lanes are still in flight"); }
     s.run = outcome;
   },
@@ -632,8 +643,8 @@ function baseHints(s, cfg) {
     if (!w.mg.same && (w.att < 2 || w.mg.ok)) return [tool("retry_wave_verification")];
   }
   if (!w.asg && !w.mg) return [tool("assign_wave_merge")];
-  if (!w.mg) return [w.asg.out === "crash" ? tool("assign_wave_merge") : w.asg.out ? tool("record_wave_merge") : { wait: "the merge runner" }];
-  if (!w.sc || (outdated(s, cfg) && (!w.gate || (w.gate === "HELD" && !openTasks(s).length)))) return [tool("open_wave_gate")];
+  if (!w.mg) return [w.asg.out === "crash" || (w.asg.gone && cfg.fix.includes("hint-reassign")) ? tool("assign_wave_merge") : w.asg.out ? tool("record_wave_merge") : { wait: "the merge runner" }];
+  if (!w.sc || (outdated(s, cfg) && (!w.gate || (w.gate === "HELD" && !openTasks(s).length)))) return [s.review === "busy" && cfg.fix.includes("hint-reviewer") ? { wait: "the gate reviews" } : tool("open_wave_gate")];
   if (!w.gate) return [w.sc === "cycle" && ["open", "busy"].includes(s.review) ? { wait: "the gate reviews" } : tool("record_wave_gate")];
   const b = blockers(s), retry = mergeable(s).length > 0;
   if (!b.length && !retry) return [tool("close_impl_run", { outcome: "complete" })];
