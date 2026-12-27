@@ -100,6 +100,27 @@ test("P-6.1 a count inside a sentence is no failure, also behind a prefix", () =
   assert.deepEqual(failureLines([...sentences, ...sentences.map((row) => `web | ${row}`)]), []);
 });
 
+test("P-6.1 a word that is only a part of a field name labels no count", () => {
+  assert.deepEqual(failureLines([
+    "mail.delivery.passed=7 mail.delivery.failed=1", "mail-delivery-passed=7 mail-delivery-failed=1",
+    "mail.passed=7 failed=1", "tests=7 mail.failed=1", "sent=7 tests.mail=1 failed=1", "tests=7 sent=1 failed-logins=0",
+  ]), []);
+});
+
+test("P-6.1 Failed: with a number inside a sentence or on the next line is no failure", () => {
+  assert.deepEqual(failureLines(["Delivery metrics: Claimed: 7, Failed: 1", "web | the import said Failed: 1", "Failed:\n1 address was rejected"]), []);
+});
+
+test("P-6.2 Failed: on a line of its own is a failure, also behind a prefix or with a share", () => {
+  const rows = ["     Failed: 1", "web | Failed: 1", "2026-12-26T10:00:00Z Failed: 1", "Failed: 1 (10%)", "Failed: 1 of 10"];
+  assert.deepEqual(failureLines(rows), rows);
+});
+
+test("P-6.2 a count of failed subtests is a failure when no other count is", () => {
+  const rows = ["1 subtests failed in 0.02s", "2 passed, 3 subtests passed, 1 subtests failed in 0.02s"];
+  assert.deepEqual(failureLines([...rows, "2 passed, 3 subtests passed in 0.02s", "200 subtests failed=0 passed=200"]), rows);
+});
+
 test("P-6.2 a time stamp does not hide a count, a Vitest row or PHPUnit's closing line", () => {
   const rows = ["3 failures", "      Tests  1 failed (1)", "Tests: 1, Assertions: 1, Failures: 1."]
     .flatMap((row) => ["2026-12-26T10:00:00Z", "2026-12-26 10:00:00,123", "[10:00:00]", "10:00:00.5"].map((stamp) => `${stamp} ${row}`));
