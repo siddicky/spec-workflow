@@ -13092,7 +13092,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", ...TW.twinReportSection(s, approvedPins(s)), "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, approvedPins(s)), ...MU.mutationReportSection(s), "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));

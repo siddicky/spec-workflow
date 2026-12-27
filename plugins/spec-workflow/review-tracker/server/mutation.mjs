@@ -1,5 +1,6 @@
 // Small wrong changes in a build: what the rows that bin/mutation-run.mjs wrote mean for an iteration, what the next executor
-// and the attester are told about them, and which claims of an equivalent change the attester confirmed. A build whose `mutation` is not true runs none.
+// and the attester are told about them, which claims of an equivalent change the attester confirmed, and what the build's report
+// says about each task. A build whose `mutation` is not true runs none.
 import fs from "node:fs";
 import path from "node:path";
 import MarkdownIt from "markdown-it";
@@ -389,4 +390,58 @@ export function mutationSections({ lanes, lane, dir, confirmed = [] }) {
   if (!last?.before.mutation) return [];
   const answers = lanes.filter(({ task_id }) => task_id === lane.task_id).flatMap(({ history }) => (history ?? []).flatMap(({ claim_answers }) => claim_answers ?? []));
   return [...(last.before.mutation.ran ? survivorsSection(last, dir, { confirmed, answers }) : []), ...limitsSection(last)];
+}
+
+const shortSha = (sha) => String(sha).slice(0, 12);
+
+function lastLandedLane({ lanes }, task) {
+  const finished = lanes.filter(({ task_id, status }) => task_id === task.id && ["done", "superseded"].includes(status));
+  return finished.findLast(({ merged, status }) => merged === true || status === "superseded") ?? finished.at(-1) ?? null;
+}
+
+function whyNoLane({ id, status, resolution }) {
+  if (resolution) return `${id} was closed without a lane of its own: ${resolution.kind}${resolution.by_task ? ` ${resolution.by_task}` : ""}`;
+  return ["done", "skipped"].includes(status) ? `${id} has no finished lane` : `${id} was still open when the build closed: ${status}`;
+}
+
+function landedMutation(run, task) {
+  const none = (why) => ({ ran: false, why });
+  if (task.resolution && !task.resolution.auto) return none("closed by hand");
+  const lane = lastLandedLane(run, task);
+  if (!lane) return none(whyNoLane(task));
+  if (lane.merged !== true) return none(lane.status === "superseded" ? `${lane.id} did not land by itself: ${lane.superseded_by ?? "it was superseded"}` : `${lane.id} has not landed`);
+  const { last_head_sha: head, history = [] } = lane;
+  const attested = history.findLast((row) => row.attest)?.snapshot;
+  if (attested !== head) return none(`${lane.id} landed at ${shortSha(head)}, and ${attested ? `its last attested head is ${shortSha(attested)}` : "it was not attested"}`);
+  const { mutation } = history.findLast((row) => row.head_sha === head && Array.isArray(row.failing)) ?? {};
+  return mutation && !mutation.problem ? mutation : none(mutation?.problem ?? `${lane.id} recorded no changes for ${shortSha(head)}`);
+}
+
+function countsText({ head_sha, rows, not_run, unproven }, confirmed) {
+  const count = (outcome) => rows.filter((row) => row.outcome === outcome).length;
+  const survivors = rows.filter(isSurvivor);
+  const equivalent = survivors.filter((row) => isConfirmed(row, confirmed)).length;
+  const caught = count("caught");
+  const numbers = [
+    [caught, "caught"], [equivalent, "confirmed equivalent"], [count("timed out"), "timed out"], [count("did not load"), "did not load"], [not_run, "not run"],
+  ];
+  const doubts = [[survivors.length - equivalent, "not noticed"], [count("unproven"), "unproven"]].filter(([n]) => n > 0);
+  const isAllCaught = rows.length > 0 && caught + equivalent === rows.length && not_run === 0 && !unproven;
+  return `${[...numbers, ...doubts].map(([n, what]) => `${n} ${what}`).join(", ")}, at ${shortSha(head_sha)}${isAllCaught ? ": all caught" : ""}`;
+}
+
+function reportedMutation(run, task) {
+  const mutation = landedMutation(run, task);
+  return mutation.ran ? countsText(mutation, task.confirmed_claims ?? []) : `none run (${mutation.why ?? "no reason was recorded"})`;
+}
+
+/**
+ * The report's section on small wrong changes: one line per task, with the numbers of the head that was attested last and landed.
+ * None for a build whose state has no `mutation`.
+ * @param {object} run a build's state
+ */
+export function mutationReportSection(run) {
+  if (typeof run.mutation !== "boolean") return [];
+  const lines = run.mutation ? run.tasks.map((task) => `- ${task.id}: ${onOneLine(reportedMutation(run, task))}`) : ["mutation: off"];
+  return ["## Small wrong changes", "", ...lines, ""];
 }
