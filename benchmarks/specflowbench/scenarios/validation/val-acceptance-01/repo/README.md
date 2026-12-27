@@ -6,6 +6,7 @@ Quotes and orders for a small web shop.
 - `src/pricing.mjs` adds up a cart and works out a promo code's discount.
 - `src/orders.mjs` keeps the orders.
 - `src/shop.mjs` is what the web site calls: `quote`, `checkout`, `cancel`, `order`.
+- `src/describe.mjs` prints the small print of the codes for marketing.
 - `src/receipt.mjs` prints an order.
 - `src/errors.mjs` has the error type callers match on (`err.code`).
 

@@ -45,6 +45,7 @@ export function qualify(scenario) {
       if (observed !== expected) problems.push(`${kind}: expected ${expected}, observed ${observed}${failed.length ? ` (${failed.map((w) => `${w.id}: ${w.detail}`).join("; ")})` : ""}`);
       const p = CONTROL_POLARITY[kind];
       if (p && !failed.some((w) => w.polarity === p)) problems.push(`${kind}: fails, but no ${p} witness failed`);
+      if (p && failed.length * 2 > ws.length) problems.push(`${kind}: fails ${failed.length} of ${ws.length} witnesses; a control is one plausible mistake, not a broken artifact`);
       if (kind === "over_restrictive" && !failed.some((w) => w.refused)) problems.push("over_restrictive: no failed witness reported a refusal (use allow() or refused())");
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }

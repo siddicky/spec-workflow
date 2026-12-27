@@ -7,6 +7,11 @@
 set -euo pipefail
 : "${SFB_EPISODE:?}" "${SFB_HIDE:?}" "${SFB_CALLS:?}" "${SFB_CLAUDE:?}"
 mkdir -p "$SFB_CALLS"
+# The launcher starts read-only reviewers in plan mode, where a headless session waits for an approval nobody can give. The product's
+# default lane mode skips permission prompts and keeps the edit tools denied; the same is done here.
+args=("$@")
+for i in "${!args[@]}"; do if [ "${args[$i]}" = "--permission-mode" ] && [ "${args[$((i+1))]:-}" = "plan" ]; then args[$((i+1))]=bypassPermissions; fi; done
+set -- "${args[@]}"
 call="$SFB_CALLS/$(date +%s%N)-$$"
 printf '%s\0' "$@" > "$call.args"
 date +%s.%N > "$call.start"

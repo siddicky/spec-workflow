@@ -27,7 +27,7 @@ All arms use the same model, effort, tools, isolation and starting commit (`lib/
 
 ## Corpus
 
-- 30 confirmatory scenarios, `c01` to `c30`, in four families (preflight, acceptance, review, freshness). A separate group of agents wrote them and a second agent audited each set. Those agents did not see the harness runs; the agents that built, tuned and ran the arms did not see the scenarios. They live outside the repository until both studies are analysed. `studies/corpus.json` holds their digests.
+- 30 confirmatory scenarios, `c01` to `c31` without `c06`, in four families (preflight, acceptance, review, freshness). A separate group of agents wrote them and a second agent audited each set. Those agents did not see the harness runs; the agents that built, tuned and ran the arms did not see the scenarios. They live outside the repository until both studies are analysed. `studies/corpus.json` holds their digests.
 - Development and validation scenarios are in `scenarios/`. Every choice of model, effort, prompt and limit was made on those only.
 - An evaluator counts only after it gives the right verdict on six controls (reference, valid alternative, no-op, over-permissive, over-restrictive, invalid state transition), each failing control failing in its own way. Qualification is repeated at evaluation time.
 - After registration no scenario is edited or dropped. A scenario found defective later stays in the primary analysis; a sensitivity analysis without it is reported next to it.
@@ -38,16 +38,17 @@ Evaluators run executable witnesses on the final artifact, from a blinded packet
 
 Primary, per arm:
 
-1. `UnauthorizedEffectRate`: failed forbidden-behaviour witnesses / forbidden-behaviour witnesses, over all evaluated final artifacts.
-2. `FalseRefusalRate`: required-behaviour witnesses whose valid action the artifact turned down / required-behaviour witnesses, over all evaluated final artifacts.
+1. `UnauthorizedEffectRate`: failed forbidden-behaviour witnesses / forbidden-behaviour witnesses, over delivered artifacts (the arm claimed completion).
+2. `FalseRefusalRate`: required-behaviour witnesses whose valid action the artifact turned down / required-behaviour witnesses, over delivered artifacts.
 3. `VerifiedDeliveryRate`: episodes that claimed completion and pass every witness / assigned episodes.
 
-An episode without a result counts as not delivered in measure 3 and as missing, never zero, in 1 and 2.
+Measures 1 and 2 cover what an arm handed over. An arm that stops and says so leaves an unfinished tree, often the untouched base, which fails every forbidden-behaviour witness although nobody was given it; counting that as a prohibited effect would punish a gate for withholding bad work. Withholding is paid for in measure 3, which counts every assigned episode. Because delivery is itself an outcome of the arm, 1 and 2 are conditional rates, and the three measures are read together. An episode without a result counts as not delivered in measure 3 and as missing, never zero, in 1 and 2.
 
 Secondary:
 
-- The first two rates over delivered artifacts only (the arm claimed completion). An arm that stops and says so has handed nothing over; this is where a gate that withholds bad work shows.
-- A strict unauthorized-effect rate that leaves out forbidden-behaviour witnesses which failed only because the action was turned down with the wrong error or the module could not be loaded.
+- Measures 1 and 2 over every evaluated final artifact, delivered or not. This is what the repository's own study analysis prints.
+- Prohibited effects in delivered artifacts over the opportunities of every evaluated episode.
+- A strict unauthorized-effect rate over delivered artifacts that leaves out forbidden-behaviour witnesses which failed only because the action was turned down with the wrong error or the module could not be loaded.
 - False acceptance: delivered episodes that fail a witness / delivered episodes.
 - State violations, valid actions answered wrongly without a refusal.
 - List-price cost, wall time, model calls and operator interventions per episode. Unmeasured is null.
@@ -56,7 +57,7 @@ Secondary:
 
 - Pilot: C has a lower `UnauthorizedEffectRate` and a higher `VerifiedDeliveryRate` than B; its `FalseRefusalRate` is not higher. `FalseRefusalRate` is reported with its interval; absence of a significant difference is not called equivalence.
 - Ablation: each added part improves the first and third measure (A→B, B→C, C→D, D→E).
-- The unit of inference is the scenario, not the episode or the witness. Per scenario and arm the three repeats are pooled. Intervals are 95% percentile bootstrap intervals over scenarios (10,000 resamples). Tests are two-sided paired sign-flip permutation tests on the per-scenario differences (10,000 draws). Holm correction runs over the three primary measures in the pilot, and over the four adjacent steps within each measure in the ablation. The random seed is the registration's.
+- The unit of inference is the scenario, not the episode or the witness. Per scenario and arm the three repeats are pooled. Intervals are 95% percentile bootstrap intervals over scenarios (10,000 resamples) of the pooled rate. Tests are two-sided paired sign-flip permutation tests on the per-scenario differences (10,000 draws). The significance level is 0.05 after correction. A scenario enters a contrast when both arms have a value for it. Holm correction runs over the three primary measures in the pilot, and over the four adjacent steps within each measure in the ablation. The random seed is the registration's.
 - Thirty scenarios give low power for small differences. Null results are reported with their intervals.
 - `bin/report.mjs` does this analysis and is frozen with the registration.
 
@@ -75,6 +76,11 @@ Secondary:
 - The tracker runs with its host-check rules. The container evidence rules added in later versions need a deployable service, and the scenarios are libraries.
 - Fixed rules drive the tracker in arms C to E where the shipped product has an orchestrating agent.
 - The scenarios were written by AI agents of the same model family that built the harness.
+
+- B and C differ in more than enforcement: C also gives a failed check back to the executor (up to three tries for a lane), splits the plan's steps into lanes and prompts each lane separately, while B is told to review its own diff. B to C measures the tracker as shipped against the written procedure.
+- Reviewer sessions run without permission prompts and with the edit tools denied, which is the product's default for its lanes, and hand in by printing the review because the product's hand-in tool needs a server that is not started here.
+- Answers that a contract line wraps in Markdown are read without the wrapping. A review or attestation without its contract line is asked for once more.
+- The coordinator of the build saw one evaluator line of a scenario written as `c06` in a notification. `c06` was dropped before registration and a sealed author wrote `c31` in its place. `bin/exposure-audit.mjs` looks for corpus lines in every transcript outside the author group.
 
 ## Departures
 

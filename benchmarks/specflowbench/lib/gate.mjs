@@ -2,6 +2,7 @@
 //   1. Every reported finding goes into the tracker's ledger; MINOR and NOTE are deferred as known issues.
 //   2. A judge (fresh session, read-only) tries to reproduce each CRITICAL/MAJOR on the merged head and rules REAL or NOT_REAL.
 //   3. REAL is adopted, which makes the tracker open a repair task for the next wave. NOT_REAL is rejected with the judge's evidence.
+//      A finding the judge leaves unruled twice stands: silence never clears a finding.
 //   4. A landed repair is re-attested on the merged head by a lane that did not report the finding.
 import fs from "node:fs";
 
@@ -37,7 +38,7 @@ export async function adjudicate(ep, { g, receipts, reviewer, cwd, trace }) {
   const must = rows.filter((r) => MUST.includes(r.f.severity) && r.f.test_hardening !== true);
   let rulings = [];
   if (must.length) {
-    const text = await reviewer(`You are an independent judge. You did not write this code or these findings. Your current directory is the merged worktree of a finished change. Do not modify any file in it; write scratch files only under a directory you make with mktemp -d.
+    const question = `You are an independent judge. You did not write this code or these findings. Your current directory is the merged worktree of a finished change. Do not modify any file in it; write scratch files only under a directory you make with mktemp -d.
 
 For each finding below decide whether it is a real defect of this code against the approved spec: reproduce it by running the code through its public functions. A finding is REAL only when you saw the wrong behaviour and the spec (or existing behaviour the spec protects) says it is wrong. It is NOT_REAL when it cannot happen, when the spec permits the behaviour, or when it is about style, tests or something the spec does not ask for.
 
@@ -50,8 +51,9 @@ ${ep.spec}
 ${must.map((r) => `${r.key} (${r.f.severity}): ${line(r.f.description)}\n  trigger: ${line(r.f.trigger)}\n  consequence: ${line(r.f.consequence)}\n  reporter's evidence: ${line(r.f.evidence)}`).join("\n\n")}
 
 End with one plain line per finding, nothing after them:
-RULING {"key":"K1","ruling":"REAL"|"NOT_REAL","duplicate_of":null|"<earlier key that is the same defect>","evidence":"<command you ran and what it printed>"}`, cwd);
-    rulings = jsonLines(text, "RULING");
+RULING {"key":"K1","ruling":"REAL"|"NOT_REAL","duplicate_of":null|"<earlier key that is the same defect>","evidence":"<command you ran and what it printed>"}`;
+    const ruled = (r) => rulings.some((x) => x.key === r.key && ["REAL", "NOT_REAL"].includes(x.ruling));
+    for (let ask = 0; ask < 2 && !must.every(ruled); ask++) rulings.push(...jsonLines(await reviewer(question, cwd), "RULING"));
   }
   const ids = new Map(), byLane = new Map();
   for (const r of rows) {
@@ -66,10 +68,10 @@ RULING {"key":"K1","ruling":"REAL"|"NOT_REAL","duplicate_of":null|"<earlier key 
   }
   for (const [lane, resolutions] of byLane) await call("reconcile_review", { run_id, lane, resolutions });
   for (const r of must) {
-    const ev = line(r.rule?.evidence) || "the judge gave no ruling";
+    const ev = line(r.rule?.evidence) || "the judge gave no ruling twice, so the finding stands";
     const dup = r.rule?.duplicate_of && ids.get(r.rule.duplicate_of);
     if (r.rule?.ruling === "REAL" && dup && dup !== r.id) { try { await call("link_duplicate", { run_id, finding_id: r.id, duplicate_of: dup }); continue; } catch (e) { trace(`link ${r.id} to ${dup} refused, adopted on its own: ${e.message}`.slice(0, 300)); } }
-    await call("adjudicate", { run_id, finding_id: r.id, disposition: r.rule?.ruling === "REAL" ? "ADOPTED" : "ADJUDICATED-INVALID", evidence: ev, note: `judge: ${ev}`.slice(0, 1000) });
+    await call("adjudicate", { run_id, finding_id: r.id, disposition: r.rule?.ruling === "NOT_REAL" ? "ADJUDICATED-INVALID" : "ADOPTED", evidence: ev, note: `judge: ${ev}`.slice(0, 1000) });
   }
   trace(`rulings ${must.map((r) => `${r.key}=${r.id}:${r.rule?.ruling ?? "none"}`).join(" ")}`);
 }

@@ -21,6 +21,8 @@ export function sh(command, { cwd, env, timeoutMs, input }) {
   });
 }
 
+// Small models wrap the contract's answer lines in Markdown. Only the wrapping is removed; no word of an answer is changed.
+const plainLines = (text) => text.split("\n").map((l) => (/^[\s*_`>#-]*(ATTEST|FLAG|VERDICT|SPEC_FLOW_REVIEW|RULING)\b/.test(l) ? l.replace(/^[\s*_`>#-]+/, "").replace(/\*\*|__(?=\s|$)/g, "").replace(/[*`\s]+$/, "") : l)).join("\n");
 const TASK = (spec) => `You are working alone in the git repository in the current directory. Implement the change that the approved spec below describes. Nobody will answer questions. Stay inside this repository. Do not push.
 
 When you are done, end your last message with exactly one line: \`DELIVERY: COMPLETE\` if every acceptance criterion is met, or \`DELIVERY: INCOMPLETE - <why>\`.
@@ -96,7 +98,7 @@ async function tracked(ep, { attest, gate }) {
   const status = () => call("impl_status", { run_id: id });
   const reviewer = async (promptText, cwd) => {
     const r = await sh(`node ${JSON.stringify(COMPANION)} task --read-only --fresh --model ${cfg.model} --effort ${cfg.review_effort} --timeout-sec ${cfg.call_timeout_sec} "$(cat)"`, { cwd, env, timeoutMs: Math.min(left(), cfg.call_timeout_sec * 1000 + 15000), input: promptText });
-    return r.out.trim();
+    return plainLines(r.out.trim());
   };
   let stage = "route";
   try {
@@ -119,12 +121,14 @@ async function tracked(ep, { attest, gate }) {
           if (rec.lane_status === "attesting") {
             stage = `attest ${task}`;
             for (let tries = 0; ; tries++) {
+              // an answer without the contract's line is asked for once more in a fresh session, then counts as no attestation
               const at = await call("assign_lane_attest", { run_id: id, lane_id: lane.lane_id });
               const text = attest
                 ? await reviewer(fs.readFileSync(at.prompt_file ?? at.output_file.replace(/\.out\.md$/, ".prompt.md"), "utf8"), lane.worktree ?? at.cwd ?? repo)
                 : `${(at.flags ?? []).map((f) => `FLAG ${f.id ?? f}: OK — not reviewed in this arm`).join("\n")}\nATTEST ${task}: FIXED — not reviewed: this arm has no independent review`;
               fs.writeFileSync(at.output_file, `${text || "(no answer)"}\n`);
-              const done = await call("record_lane_attest", { run_id: id, lane_id: lane.lane_id });
+              let done;
+              try { done = await call("record_lane_attest", { run_id: id, lane_id: lane.lane_id }); } catch (e) { trace(`${task} attest not readable: ${e.message}`.slice(0, 300)); if (tries < 1) continue; throw e; }
               trace(`${task} attest -> ${done.stance ?? done.verdict ?? ""} ${done.lane_status ?? ""} ${done.needs_reattest ? "reattest" : ""}`);
               if (done.lane_status !== "attesting" || tries >= 1) { rec.lane_status = done.lane_status; break; }
             }
@@ -164,7 +168,7 @@ async function gateWave(ep, { id, gate, reviewer, trace }) {
     const values = { AC_LIST: g.ac_list, PLAN_PATH: path.join(ep.dir, "change.plan.md"), SNAPSHOT: g.snapshot, DIFF_CMD: g.diff_cmd ?? `git diff ${ep.base_sha}..${g.snapshot}`, LEDGER: g.ledger ?? "(empty)" };
     const prompt = path.join(dir, `${lane.lane}.md`);
     const text = lane.prompt_skeleton.replace(/\{\{([A-Z_]+)\}\}/g, (_, k) => (typeof values[k] === "string" ? values[k] : "(none)"));
-    fs.writeFileSync(prompt, gate ? `${text}\n\n# The approved spec\n\n${ep.spec}\n` : text);
+    fs.writeFileSync(prompt, gate ? `${text}\n\n# The approved spec\n\n${ep.spec}\n\n# Handing in\n\nThis session has no submit_review tool. Nobody answers questions or approvals. Hand in as described above by printing the single plain line that starts with SPEC_FLOW_REVIEW, then your VERDICT line if your stance has one.\n` : text);
     const a = await call("assign_task", { run_id: g.gate_run_id, lane: lane.lane, prompt_file: prompt, cwd });
     let out = gate ? await reviewer(fs.readFileSync(prompt, "utf8"), cwd)
       : `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: g.snapshot, findings: [] })}\n${lane.role === "attack" ? "" : "VERDICT: SHIP"}`;
