@@ -179,12 +179,13 @@ function testCallParentheses(code, at, pairAt) {
   return null;
 }
 
-// A function that is given to one of these runs while the test's body waits for it, and is the only one with a frame when it fails.
-const AWAITED_CALL = /(?<![\w$])(?:waitFor|then)\s*$/;
+// Vitest calls the function that `waitFor` is given from a timer, so its error has no frame of the body that waits for it.
+const WAIT_FOR = /(?<![\w$])waitFor\s*$/;
 
 /**
- * Whether an offset of a source lies in the body of a test that Vitest's own `test` or `it` registers. A function inside that body does
- * not belong to it: it can be a cleanup that runs after the body, under any name. Never true for a source whose brackets do not match.
+ * Whether an offset of a source stands directly in the body of a test that Vitest's own `test` or `it` registers, or in a `waitFor`
+ * callback that does. Any other function inside that body can be a cleanup that runs after it. Never true for a source whose brackets do
+ * not match.
  */
 function testBodies(script) {
   const { code } = script;
@@ -195,14 +196,13 @@ function testBodies(script) {
   const functions = functionsIn(code, pairs);
   const calls = [...code.matchAll(new RegExp(String.raw`(?<![\w$.])(?:${names})(?![\w$])`, "g"))]
     .map(({ 0: name, index }) => testCallParentheses(code, index + name.length, pairAt)).filter(Boolean);
-  const callbacks = new Set(calls.map((call) => functions.find(({ within }) => within === call)));
-  const isInBody = (offset) => {
-    const own = functions.findLast(({ start, end }) => start <= offset && offset < end);
-    if (!own || callbacks.has(own)) return Boolean(own);
-    const { open } = own.within ?? {};
-    return code[open] === "(" && AWAITED_CALL.test(code.slice(Math.max(0, open - 20), open)) && isInBody(own.at);
+  const bodies = new Set(calls.map((call) => functions.find(({ within }) => within === call)).filter(Boolean));
+  const functionAround = (offset) => functions.findLast(({ start, end }) => start <= offset && offset < end);
+  const isWaitedFor = ({ within }) => code[within?.open] === "(" && WAIT_FOR.test(code.slice(Math.max(0, within.open - 20), within.open));
+  return (offset) => {
+    const own = functionAround(offset);
+    return bodies.has(own) || Boolean(own && isWaitedFor(own) && bodies.has(functionAround(own.at)));
   };
-  return isInBody;
 }
 
 function offsetAt(source, { line, column }) {
@@ -245,16 +245,18 @@ function vitestProblem({ script, file, vitestReport, mustFail }) {
   const candidates = failed.filter(({ fails }) => fails === false);
   if (!candidates.length) return `the Vitest report has no failed test, apart from tests that are expected to fail, ${NOTHING_PROVES_IT}`;
   if (!script.source) return `the test's source is not known, ${NOTHING_PROVES_IT}`;
-  const [, silent] = /(\.\s*extend|\baroundEach|\baroundAll)\b/.exec(script.code) ?? [];
+  const [, silent] = /(\.\s*extend|\b(?:aroundEach|aroundAll|onTestFinished|onTestFailed))\b/.exec(script.code) ?? [];
   if (silent) return `the test's source uses ${silent.replace(/\s/g, "")}, whose failure Vitest does not tell from one of the body, ${NOTHING_PROVES_IT}`;
   const isInBody = testBodies(script);
-  const failedInBody = ({ errors = [] }) => errors.some(({ message, frames }) => !VITEST_TIMEOUT.test(message)
-    && frames.some(({ path, ...place }) => path === file && isInBody(offsetAt(script.source, place))));
+  const failedInBody = ({ errors = [] }) => errors.some(({ message, frames }) => {
+    const outermost = frames.findLast(({ path }) => path === file);
+    return outermost && !VITEST_TIMEOUT.test(message) && isInBody(offsetAt(script.source, outermost));
+  });
   if (candidates.some((entry) => !unfinishedHook(entry) && failedInBody(entry))) return null;
   const { title, hooks } = candidates[0];
   const hook = unfinishedHook({ hooks });
   return hook ? `the test "${title}" failed in its ${hook} hook, not in its body`
-    : `no error of the failed test "${title}" has a frame in the body of a test that Vitest's own test or it registers in ${file}, ${NOTHING_PROVES_IT}`;
+    : `no error of the failed test "${title}" has its outermost frame in ${file} in the body of a test that Vitest's own test or it registers, ${NOTHING_PROVES_IT}`;
 }
 
 const pathParts = (file) => file.replace(/^(?:\.\/)+/, "").split("/");
@@ -305,20 +307,6 @@ function functionAt({ lines, file }, number) {
   return (file.endsWith(".py") ? pythonFunctionAt : phpFunctionAt)(lines, number - 1);
 }
 
-const PHP_CLOSURE = /\b(function|fn)\s*&?\s*\(/g;
-const count = (text, character) => text.split(character).length - 1;
-
-/** Whether a line of PHP has code of a function without a name, which can be a cleanup that runs after the body around it. */
-function hasClosure({ lines }, number) {
-  if (lines[number - 1].search(PHP_CLOSURE) >= 0) return true;
-  const headAt = lines.findLastIndex((text, i) => i < number && text.search(PHP_HEAD) >= 0);
-  const before = lines.slice(headAt, number - 1).join("\n");
-  return [...before.matchAll(PHP_CLOSURE)].some(({ 1: keyword, index }) => {
-    const since = before.slice(index);
-    return keyword === "fn" ? !since.includes(";") : count(since, "{") > count(since, "}");
-  });
-}
-
 /**
  * The failed tests in an output of pytest or PHPUnit: the name in the heading, and the frames under it. A frame without a heading
  * (`--tb=line`) is left out. Only the list of failures is read: the lists of expected failures, risky and incomplete tests look the same,
@@ -347,6 +335,10 @@ function reportedFailures(output) {
   return failures;
 }
 
+// PHPUnit prints the outermost frame last and none of its own, so the last one stands in the method that PHPUnit called. On PHP 7 one more
+// follows, of the script by which Composer starts PHPUnit.
+const COMPOSER_LAUNCHER = "phpvfscomposer://";
+
 function frameProblem({ cmd, text, source, file }) {
   const isOfFile = (path) => {
     if (path.startsWith("/")) return path === file;
@@ -354,12 +346,12 @@ function frameProblem({ cmd, text, source, file }) {
     return parts.length <= mostRelativeParts(cmd, file) && isEndOf(parts, file);
   };
   const script = { lines: String(source ?? "").split(/\r?\n/), file };
-  const isInBody = ({ title, frames }) => {
-    const own = frames.filter(({ path, number }) => isOfFile(path) && functionAt(script, number) === title);
-    if (file.endsWith(".py")) return own.some(({ code }) => code === title);
-    // PHPUnit prints the outermost frame last, and none of its own: a closure that the body itself calls ends in the body
-    return own.some(({ number }) => !hasClosure(script, number) || own.includes(frames.at(-1)));
-  };
+  const isOfTest = ({ path, number }, title) => isOfFile(path) && functionAt(script, number) === title;
+  const isInBody = file?.endsWith(".py") ? ({ title, frames }) => frames.some((frame) => frame.code === title && isOfTest(frame, title))
+    : ({ title, frames }) => {
+      const outermost = frames.findLast(({ path }) => !path.startsWith(COMPOSER_LAUNCHER));
+      return Boolean(outermost) && isOfTest(outermost, title);
+    };
   if (source && file && reportedFailures(text).some(isInBody)) return null;
   return `no failed test has a printed frame in its own function in ${file ?? "the reviewer's file"}: it failed before or after its body, as in setUp or a cleanup, or the output shows no frames, ${NOTHING_PROVES_IT}`;
 }

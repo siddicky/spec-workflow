@@ -58,9 +58,7 @@ async function vitestReport(tests, via = "onTestRunEnd") {
     type: "suite", filepath: file, meta,
     tasks: [{ type: "suite", name: "a suite", tasks: [{ type: "test", name: title, mode: "run", fails, result: { state, errors, ...(hooks && { hooks }) } }] }],
   }));
-  const instance = new Reporter();
-  if (via === "onTestRunEnd") instance.onTestRunEnd(files.map((task) => ({ task })), [], "failed");
-  instance.onFinished(files, []);
+  new Reporter()[via](via === "onTestRunEnd" ? files.map((task) => ({ task })) : files, []);
   return fs.readFileSync(report, "utf8");
 }
 
@@ -83,10 +81,12 @@ test("P-2.1 a Vitest test that failed in a hook is not confirmed, and the reason
   assertUnproven(await vitestRun([{ hooks: { beforeEach: "pass", afterEach: "run" } }]), /afterEach hook/);
 });
 
-test("P-2.1 a failed Vitest test is not confirmed when its source can fail before the body without a sign in the hook states", async () => {
+test("P-2.1 a failed Vitest test is not confirmed when its source can fail outside the body without a sign in the hook states", async () => {
   for (const [source, reason] of [
     ['import { test as base } from "vitest";\nconst test = base.extend<{ db: Db }>({ db: open });\ntest("body", () => {});\n', /\.extend/],
     ['import { aroundEach, test } from "vitest";\naroundEach(async (run) => run());\ntest("body", () => {});\n', /aroundEach/],
+    ['import { onTestFinished as later, test } from "vitest";\ntest("body", () => { later(() => {}); });\n', /onTestFinished/],
+    ['import { test } from "vitest";\ntest("body", ({ onTestFailed }) => { onTestFailed(() => {}); });\n', /onTestFailed/],
     ['import { expect } from "vitest";\nimport { test } from "./fixtures";\ntest("body", () => {});\n', /Vitest's own test/],
     ['import { expect, test } from "vitest";\nimport { dbTest } from "./fixtures";\ntest("other", () => {});\ndbTest("body", () => {});\n', /Vitest's own test/],
   ]) assertUnproven(await vitestRun([{ errors: [errorAt(source, "})")] }], { source }), reason);
@@ -101,13 +101,19 @@ test("P-2.1 a failed type test is not confirmed, because Vitest never runs its b
   assertUnproven(await vitestRun([{ meta: { typecheck: true } }]), /holds no test of/);
 });
 
-const RECORDED_SOURCE = `import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
+const RECORDED_SOURCE = `import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { dbTest } from "./fixtures";
 interface Row {
   id: number;
 }
 const check = (row: Row) => expect(row.id).toBe(2);
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const fail = () => { throw new Error("db down"); };
+let close: () => unknown;
+beforeEach(() => {
+  close = () => {};
+  return () => close();
+});
 test("body", () => {
   const row: Row = { id: 1 };
   expect(row.id).toBe(2);
@@ -119,28 +125,31 @@ test("after an await", async () => {
   await wait(1);
   expect(1).toBe(2);
 });
+test("waitFor", async () => {
+  await vi.waitFor(() => check({ id: 1 }), { timeout: 60, interval: 20 });
+});
 test.each([[1]])("each %i", (id: number) => {
   expect(id).toBe(2);
 });
 describe("hooks", () => {
   beforeEach(({ task }) => {
     if (["beforeEach", "expected failure in a hook"].includes(task.name)) throw new Error("db down");
-    return () => {
-      if (task.name === "beforeEach cleanup") throw new Error("db down");
-    };
   });
   afterEach(({ task }) => {
     if (task.name === "afterEach") throw new Error("db down");
   });
-  test.each(["beforeEach", "beforeEach cleanup", "afterEach"])("%s", () => {});
+  test.each(["beforeEach", "afterEach"])("%s", () => {});
   test.fails("expected failure in a hook", () => {});
 });
-test("onTestFinished", () => {
-  const close = () => { throw new Error("db down"); };
-  onTestFinished(close);
+test("cleanup", () => {
+  close = () => fail();
 });
-test("onTestFinished timeout", () => {
-  onTestFinished(() => wait(60), 20);
+test("cleanup with a default argument", () => {
+  close = (status = fail()) => status;
+});
+test("cleanup that waits for a promise", () => {
+  const closed = Promise.resolve().then(() => { throw new Error("db down"); });
+  close = () => closed;
 });
 test("timeout", () => wait(60), 20);
 test.fails("expected failure in the body", () => expect(1).toBe(2));
@@ -150,26 +159,28 @@ test("shared aroundEach", () => {});
 test("passes", () => {});
 `;
 // What the shipped reporter wrote for each test of that source with Vitest 5.1.2, with the checkout's path shortened. 4.1.11 wrote the
-// same, 3.2.4 too apart from aroundEach, which it does not have, and 2.1.9 wrote no frames for the two timeouts.
+// same, 3.2.4 too apart from aroundEach, which it does not have, and 2.1.9 also named afterEach for every test and wrote no frame for the
+// timeout.
 const RECORDED_TESTS = [
-  ["body", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:10:18"] }],
-  ["helper", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:6:44", "/repo/test/bug.test.ts:13:3"] }],
-  ["after an await", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:17:13"] }],
-  ["each 1", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:20:14"] }],
-  ["beforeEach", "fail", { hooks: { beforeEach: "run", afterEach: "pass" }, message: "db down", frames: ["/repo/test/bug.test.ts:24:81"] }],
-  ["beforeEach cleanup", "fail", { message: "db down", frames: ["/repo/test/bug.test.ts:26:53"] }],
-  ["afterEach", "fail", { hooks: { beforeEach: "pass", afterEach: "run" }, message: "db down", frames: ["/repo/test/bug.test.ts:30:42"] }],
+  ["body", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:16:18"] }],
+  ["helper", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:6:44", "/repo/test/bug.test.ts:19:3"] }],
+  ["after an await", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:23:13"] }],
+  ["waitFor", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:6:44", "/repo/test/bug.test.ts:26:26"] }],
+  ["each 1", "fail", { message: "expected 1 to be 2 // Object.is equality", frames: ["/repo/test/bug.test.ts:29:14"] }],
+  ["beforeEach", "fail", { hooks: { beforeEach: "run", afterEach: "pass" }, message: "db down", frames: ["/repo/test/bug.test.ts:33:81"] }],
+  ["afterEach", "fail", { hooks: { beforeEach: "pass", afterEach: "run" }, message: "db down", frames: ["/repo/test/bug.test.ts:36:42"] }],
   ["expected failure in a hook", "pass", { hooks: { beforeEach: "run", afterEach: "pass" }, fails: true }],
-  ["onTestFinished", "fail", { message: "db down", frames: ["/repo/test/bug.test.ts:36:31"] }],
-  ["onTestFinished timeout", "fail", { message: "Hook timed out in 20ms.", frames: ["/repo/test/bug.test.ts:40:3"] }],
-  ["timeout", "fail", { message: "Test timed out in 20ms.", frames: ["/repo/test/bug.test.ts:42:1"] }],
+  ["cleanup", "fail", { message: "db down", frames: ["/repo/test/bug.test.ts:8:28", "/repo/test/bug.test.ts:42:17", "/repo/test/bug.test.ts:12:16"] }],
+  ["cleanup with a default argument", "fail", { message: "db down", frames: ["/repo/test/bug.test.ts:8:28", "/repo/test/bug.test.ts:45:21", "/repo/test/bug.test.ts:12:16"] }],
+  ["cleanup that waits for a promise", "fail", { message: "db down", frames: ["/repo/test/bug.test.ts:48:55"] }],
+  ["timeout", "fail", { message: "Test timed out in 20ms.", frames: ["/repo/test/bug.test.ts:51:1"] }],
   ["expected failure in the body", "pass", { fails: true }],
   ["expected failure that passes", "fail", { fails: true, message: "Expect test to fail" }],
-  ["fixture", "fail", { message: "fixture down", frames: ["/repo/test/fixtures.ts:3:80"] }],
-  ["shared aroundEach", "fail", { hooks: {}, message: "setup db down", frames: ["/repo/setup.ts:7:48"] }],
+  ["fixture", "fail", { message: "fixture down", frames: ["/repo/test/fixtures.ts:3:84"] }],
+  ["shared aroundEach", "fail", { message: "setup db down", frames: ["/repo/setup.ts:7:48"] }],
   ["passes", "pass", {}],
 ];
-const recordedReport = ([title, state, { hooks = { beforeEach: "pass", afterEach: "pass" }, fails = false, message, frames = [] }]) => {
+const recordedReport = ([title, state, { hooks = { beforeEach: "pass" }, fails = false, message, frames = [] }]) => {
   const places = frames.map((frame) => /^(.+):(\d+):(\d+)$/.exec(frame)).map(([, path, line, column]) => ({ path, line: Number(line), column: Number(column) }));
   return lines(JSON.stringify({ file: VITEST_FILE, title, state, hooks, fails, errors: message ? [{ message, frames: places }] : [] }), '{"end":true}');
 };
@@ -177,25 +188,24 @@ const judgeRecorded = (entry) => {
   const [phase, answer] = entry[1] === "fail" ? ["validate", FAILS] : ["fix", PASSES];
   return classifyRun({ cmd: VITEST, file: VITEST_FILE, source: RECORDED_SOURCE, vitestReport: recordedReport(entry), phase, exit: answer.status, text: answer.stdout });
 };
-const FAILING_BODIES = ["body", "helper", "after an await", "each 1"];
+const FAILING_BODIES = ["body", "helper", "after an await", "waitFor", "each 1"];
 
 test("P-2.1 Vitest's real reports of a failure in a hook, a cleanup, a fixture, a timeout and an expected failure prove nothing", () => {
   for (const entry of RECORDED_TESTS.filter(([title]) => ![...FAILING_BODIES, "passes"].includes(title)))
     assert.deepEqual(creditOf(judgeRecorded(entry)), NOT_CREDITED, entry[0]);
 });
 
-test("P-2.2 Vitest's real reports of a failing body are confirmed, directly, through a helper, after an await and with test.each", () => {
+test("P-2.2 Vitest's real reports of a failing body are confirmed, directly, through a helper, after an await, in waitFor and with test.each", () => {
   for (const entry of RECORDED_TESTS.filter(([title]) => FAILING_BODIES.includes(title)))
     assert.deepEqual(judgeRecorded(entry), { class: "confirmed", executed: 1 }, entry[0]);
 });
 
 test("P-2.1 an error in a function that the body only hands on as a cleanup is not confirmed", async () => {
-  const inBody = (code) => `import { onTestFinished, test } from "vitest";\ntest("body", () => {\n${code}\n});\n`;
+  const inBody = (code) => `import { test } from "vitest";\nimport { later } from "./cleanups";\ntest("body", () => {\n${code}\n});\n`;
   for (const source of [
-    inBody("  const cleanups = [];\n  onTestFinished(() => cleanups.forEach((run) => run()));\n  cleanups.push(() => fails());"),
-    inBody("  const db = {\n    close(): Promise<{ a: string }> {\n      fails();\n    },\n  };\n  onTestFinished(db.close);"),
-    inBody("  onTestFinished(() => closed().then(() => { fails(); }));"),
-  ]) assertUnproven(await vitestRun([{ errors: [errorAt(source, "fails(")] }], { source }), /no error of the failed test "body" has a frame in the body/);
+    inBody("  later(() => fails());"),
+    inBody("  const db = {\n    close(): Promise<{ a: string }> {\n      fails();\n    },\n  };\n  later(db.close);"),
+  ]) assertUnproven(await vitestRun([{ errors: [errorAt(source, "fails(")] }], { source }), /no error of the failed test "body" has its outermost frame in \S+ in the body/);
 });
 
 test("P-2.1 a script whose Vitest prints only TAP is unresolved for want of a report, because the source imports from vitest", () => {
@@ -357,6 +367,12 @@ const closureFailure = (test, ...frames) => lines("There was 1 failure:", "", `1
 
 test("P-3.2 a closure of the body that tearDown runs does not confirm a PHPUnit test", () => {
   assertUnproven({ ...CLOSURES, text: closureFailure("testCleanup", "/t/CTest.php:14", "/t/CTest.php:8") }, NO_FRAME);
+});
+
+test("P-3.3 the frame of Composer's launcher on PHP 7 does not change how a PHPUnit failure is judged", () => {
+  const launcher = "phpvfscomposer:///app/vendor/phpunit/phpunit/phpunit:106";
+  assertConfirmed({ ...CLOSURES, text: closureFailure("testMapped", "/t/RowChecks.php:6", "/t/CTest.php:21", launcher) }, 1);
+  assertUnproven({ ...CLOSURES, text: closureFailure("testCleanup", "/t/CTest.php:14", "/t/CTest.php:8", launcher) }, NO_FRAME);
 });
 
 test("P-3.3 a failing assertion with a lambda or an arrow function in it is confirmed", () => {
