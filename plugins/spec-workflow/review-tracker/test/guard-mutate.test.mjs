@@ -44,13 +44,18 @@ function run(script, args, extraEnv = {}, onStart = () => {}) {
   });
 }
 
-/** The small guard with bounds on `left` and `refills`, so that no change makes its model endless, and a rule with a second, idle part. */
+/**
+ * The small guard with bounds on `left` and `refills`, so that no change makes its model endless, a rule with a second, idle
+ * part, and a driver that also tries `Done`, which changes nothing, where it is refused.
+ */
 function createGuard() {
   const small = createMutationGuard(path.join(env.root, "repo"));
   const budget = path.join(small.modelDir, "Budget.tla");
   replaceIn(budget, "Spend(amount) == /\\ left >= 0", "Balances == 0..Limit\n\nSpend(amount) == /\\ left \\in Balances");
   replaceIn(budget, "Refill == /\\ left # Limit", "Counts == 0..5\n\nRefill == /\\ refills \\in Counts\n          /\\ left # Limit");
   replaceIn(path.join(small.modelDir, "Rules.tla"), "NeverOverdrawn == ~Overdrawn", "NeverOverdrawn == /\\ ~Overdrawn\n                  /\\ refills # 9");
+  const init = '  print({ run, action: "Init", inputs: {}, state: state() });';
+  replaceIn(path.join(small.conformanceDir, "driver.mjs"), init, `${init}\n${init.replace("Init", "Done").replace("state()", "state(), refused: true")}`);
   small.repo.git("commit", "-qam", "Bound the model");
   return { ...small, commit: small.repo.head() };
 }
@@ -336,6 +341,37 @@ Witness == /\\ Both
   assert.deepEqual([...linesOf("Rules.tla")], [first, "/\\ (refills # 9 \\/ Few)", "Few == refills < 3"]);
 });
 
+test("which changes are those of the witness follows from who reads whom, however the definitions are written down", () => {
+  const dir = path.join(env.root, "layouts");
+  fs.cpSync(modelDir, dir, { recursive: true });
+  const rules = path.join(dir, "Rules.tla");
+  const given = read(rules);
+  const changesWith = (lines) => {
+    fs.writeFileSync(rules, given.replace("Witness == left = 0 /\\ refills > 0", () => lines));
+    return changesOf(dir, guard.view).filter(({ file }) => file === "Rules.tla").map(({ line, column, original, replacement }) => `${line}:${column} ${original} ${replacement}`);
+  };
+  const ofTheRule = changesWith("Witness == TRUE");
+  assert.ok(ofTheRule.length > 0);
+  for (const [what, lines] of [
+    ["indented", "  Few == refills < 3\n  Witness == Few"],
+    ["after a comment of two lines", "(* what is\n   left *) Few == refills < 3\nWitness == Few"],
+    ["on one line with the witness", "Witness == Few  Few == refills < 3"],
+    ["through an indented one", "Few == refills < 3\n  Often == Few\nWitness == Often"],
+    ["with a LET", "  Few == LET most == 3\n         IN refills < most\nWitness == Few"],
+    ["with lines that end in CR LF", "  Few == refills < 3\r\n(* read *) Often == left < 3\r\nWitness == Few /\\ Often"],
+    ["recursive", "RECURSIVE Sum(_)\n  Sum(n) == IF n = 0 THEN 0 ELSE 1 + Sum(n - 1)\nWitness == Sum(left) = 2"],
+    ["as the name of a field after a gap", "Few == refills < 3\nFlag == Level . Few\nWitness == Few"],
+  ]) assert.deepEqual(changesWith(lines), ofTheRule, what);
+
+  for (const [what, lines, place] of [
+    ["read by an indented definition", "  Few == refills < 3\n  Rarely == ~Few\nWitness == Few", "7:18 < <="],
+    ["read by an assumption", "Few == MaxRefills < 9\nASSUME Few\nWitness == Few", "7:19 < <="],
+    ["read by a LET of another definition", "Few == refills < 3\nRarely == LET no == ~Few IN no\nWitness == Few", "7:16 < <="],
+    ["a statement behind the witness on its line", "Witness == left = 0  ASSUME MaxRefills < 9", "7:40 < <="],
+    ["a definition behind the witness on its line", "Witness == left = 0  Rarely == refills < 3", "7:40 < <="],
+  ]) assert.ok(changesWith(lines).includes(place), what);
+});
+
 test("a comment, a string, the name of a field and a model value are no use of a definition that only the witness reads", () => {
   const dir = path.join(env.root, "mentions");
   fs.cpSync(modelDir, dir, { recursive: true });
@@ -425,7 +461,7 @@ test("the result says what was judged and holds the logs of the code", async () 
   const lines = logs.trimEnd().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(lines, guard.drive(120).flat());
   const refused = (action) => lines.filter((line) => line.action === action && line.refused).length;
-  assert.deepEqual(result.refused, { Spend: refused("Spend"), Refill: refused("Refill") });
+  assert.deepEqual(result.refused, { Spend: refused("Spend"), Refill: refused("Refill"), Done: 120 });
   assert.ok(result.refused.Spend > 0);
 });
 

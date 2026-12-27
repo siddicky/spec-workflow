@@ -91,8 +91,12 @@ function serve() {
   });
 }
 
-/** What has to be gone when this command ends, however it ends. */
+/** What has to be gone when this command ends, however it ends. Without a `place` nothing can be judged. */
 const held = { place: null, judges: new Set() };
+
+function expectPlace() {
+  if (held.place === null) throw new Error("the command is about to end");
+}
 
 function endJudge(judge) {
   try {
@@ -103,12 +107,14 @@ function endJudge(judge) {
 }
 
 function letGo() {
-  for (const judge of held.judges) endJudge(judge);
-  if (held.place === null) return;
+  const { place, judges } = held;
+  Object.assign(held, { place: null, judges: new Set() });
+  for (const judge of judges) endJudge(judge);
+  if (place === null) return;
   try {
-    fs.rmSync(held.place, { recursive: true, force: true, maxRetries: 10 });
+    fs.rmSync(place, { recursive: true, force: true, maxRetries: 10 });
   } catch (err) {
-    console.error(`guard-mutate: the temporary folder ${held.place} could not be removed; delete it: ${oneLine(err.message)}`);
+    console.error(`guard-mutate: the temporary folder ${place} could not be removed; delete it: ${oneLine(err.message)}`);
   }
 }
 
@@ -117,6 +123,7 @@ function letGo() {
  * looking at signals and the comparison may need more memory than there is. Resolves to the answer, or to `{failure}`.
  */
 async function inOwnProcess(task, options) {
+  expectPlace();
   const folder = fs.mkdtempSync(path.join(held.place, "judge-"));
   const judge = fork(SELF, [JUDGE], { detached: true, env: { ...process.env, TMPDIR: folder }, stdio: ["ignore", "ignore", "ignore", "ipc"] });
   if (judge.pid !== undefined) held.judges.add(judge);
@@ -126,6 +133,7 @@ async function inOwnProcess(task, options) {
   const ended = Promise.all([once(judge, "exit"), once(judge, "disconnect")]).catch((err) => { problem = err.message; });
   judge.send({ task, ...options }, () => {});
   await ended;
+  expectPlace();
   if (held.judges.delete(judge)) endJudge(judge);
   fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
   return answer ?? { failure: `the process that judges ended early: ${oneLine(problem ?? judge.signalCode ?? `exit ${judge.exitCode}`)}` };
@@ -191,10 +199,11 @@ async function judgeAll(changes, jobs, options) {
   return changes.map(({ file, id, line, before, after }, n) => ({ file, id, line, before, after, ...answers[n] }));
 }
 
+/** How often each action of the model was refused in the logs, also one that changes nothing. */
 function countRefusals(modelDir, runs) {
-  const { actions } = modelShape(readModel(modelDir), fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
+  const { actions, idle } = modelShape(readModel(modelDir), fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
   const refused = runs.flat().filter((line) => line.refused).map(({ action }) => action);
-  return Object.fromEntries(actions.map((name) => [name, refused.filter((action) => action === name).length]));
+  return Object.fromEntries([...actions, ...idle].map((name) => [name, refused.filter((action) => action === name).length]));
 }
 
 function store({ specsDir, slug, id, repo, commit }, { digests, runs, refused, changes }) {
@@ -241,21 +250,50 @@ function endWithout(reason) {
 
 const failed = (err) => endWithout(err instanceof NoResult ? err.message : `the run failed: ${err?.message ?? err}`);
 
+function refusal(err) {
+  console.error(`refused: ${oneLine(err.message)}`);
+  return EXIT.refused;
+}
+
+/** Resolves when all that was printed to the stream is written out, or when it has no reader any more. */
+const writtenOut = (stream) => new Promise((resolve) => {
+  stream.once("error", resolve);
+  stream.write("", () => resolve());
+});
+
+let isEnding = false;
+
+/** Ends the command with what `finish` prints and returns, when it does not end already. What still runs is ended first. */
+async function end(finish) {
+  if (isEnding) return;
+  isEnding = true;
+  process.exitCode = finish();
+  letGo();
+  await Promise.all([process.stdout, process.stderr].map(writtenOut));
+  process.exit();
+}
+
 async function main(argv) {
   for (const name of REPO_VARIABLES) delete process.env[name];
   process.on("exit", letGo);
-  process.on("uncaughtException", (err) => process.exit(failed(err)));
-  for (const signal of END_SIGNALS) process.on(signal, () => process.exit(endWithout(`the command was stopped by ${signal}`)));
+  process.on("uncaughtException", (err) => end(() => failed(err)));
+  let signals = 0;
+  for (const signal of END_SIGNALS) {
+    process.on(signal, () => {
+      signals += 1;
+      if (signals > 1) process.exit();
+      end(() => endWithout(`the command was stopped by ${signal}`));
+    });
+  }
   try {
-    return await mutate(argv);
+    const code = await mutate(argv);
+    await end(() => code);
   } catch (err) {
-    if (!(err instanceof Refusal)) return failed(err);
-    console.error(`refused: ${oneLine(err.message)}`);
-    return EXIT.refused;
+    await end(() => (err instanceof Refusal ? refusal(err) : failed(err)));
   }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF)) {
   if (process.argv[2] === JUDGE && process.send) serve();
-  else process.exit(await main(process.argv.slice(2)));
+  else await main(process.argv.slice(2));
 }

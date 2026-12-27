@@ -9,8 +9,10 @@ import { languageOf, mutationsOf } from "../../../review-tracker/server/mutation
 import { namesOf, namesReadByConfig, readModel } from "./replay-trace.mjs";
 
 const WITNESS = "Witness";
-/** The name of a field where a record or a set of records is written, as in `[left |-> 4]` and `[left : 0..4]`. */
-const RECORD_FIELD = /(?<=[[,]\s*)\w+(?=\s*(?:\|->|:(?![>:=])))/g;
+/** The name of a field in `[left |-> 4]`, in `[left : 0..4]` and after a dot that has a gap behind it. */
+const RECORD_FIELD = /(?<=[[,]\s*)\w+(?=\s*(?:\|->|:(?![>:=])))|(?<=(?<!\.)\.\s+)\w+/g;
+/** `RECURSIVE Sum(_)` says that a definition follows; it does not read it. */
+const ANNOUNCEMENT = /^RECURSIVE\b/;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
@@ -23,32 +25,32 @@ const OUTCOME_NAMES = new Map([
   ["open", "open"],
 ]);
 
-const namesReadBy = ({ code }) => namesOf(code.replace(RECORD_FIELD, ""));
+const namesReadBy = ({ code }) => (ANNOUNCEMENT.test(code) ? [] : [...namesOf(code.replace(RECORD_FIELD, ""))]);
 
 export const mutationFolder = (specsDir, slug, id) => path.join(specsDir, `${slug}.mutation`, id);
 
-/** The definitions that `names` lead to, themselves included, without going through the witness. */
-function definitionsReadFrom(model, names) {
+/** The names of the definitions that `names` lead to, themselves included, without going through the witness. */
+function definitionsReadFrom(definitions, names) {
   const read = new Set();
   const todo = [...names];
   while (todo.length) {
     const name = todo.pop();
-    if (read.has(name) || name === WITNESS || !model.defs.has(name)) continue;
+    if (read.has(name) || name === WITNESS || !definitions.has(name)) continue;
     read.add(name);
-    todo.push(...namesReadBy(model.defs.get(name)));
+    todo.push(...definitions.get(name).flatMap(namesReadBy));
   }
   return read;
 }
 
-/** The witness and the definitions that nothing else reads: no other definition, no configuration and not the view. */
-function definitionsOfWitness(model, modelDir, view) {
-  if (!model.defs.has(WITNESS)) return [];
-  const ofWitness = definitionsReadFrom(model, namesReadBy(model.defs.get(WITNESS)));
-  const others = [...model.defs.keys()].filter((name) => !ofWitness.has(name));
+/** The parts of a model that define the witness and what nothing else reads: no other part, no configuration and not the view. */
+function partsOfWitness(parts, modelDir, view) {
+  const definitions = Map.groupBy(parts.filter(({ name }) => name !== null), ({ name }) => name);
+  const ofWitness = definitionsReadFrom(definitions, (definitions.get(WITNESS) ?? []).flatMap(namesReadBy));
+  const others = parts.filter(({ name }) => name !== WITNESS && !ofWitness.has(name));
   const configured = fs.readdirSync(modelDir).filter((name) => name.endsWith(".cfg"))
     .flatMap((name) => namesReadByConfig(fs.readFileSync(path.join(modelDir, name), "utf8")));
-  const readByOthers = definitionsReadFrom(model, [...others, ...configured, ...view]);
-  return [WITNESS, ...[...ofWitness].filter((name) => !readByOthers.has(name))].map((name) => model.defs.get(name));
+  const readByOthers = definitionsReadFrom(definitions, [...others.flatMap(namesReadBy), ...configured, ...view]);
+  return new Set(parts.filter(({ name }) => name === WITNESS || (ofWitness.has(name) && !readByOthers.has(name))));
 }
 
 /**
@@ -56,10 +58,13 @@ function definitionsOfWitness(model, modelDir, view) {
  * `file`, by file and place. The witness and what only it reads are not changed. `view` is that of the guard's `replay.json`.
  */
 export function changesOf(modelDir, view) {
-  const left = definitionsOfWitness(readModel(modelDir), modelDir, view);
-  const isLeft = (file, line) => left.some((def) => def.file === file && line >= def.line && line < def.line + def.text.trimEnd().split("\n").length);
+  const { parts } = readModel(modelDir);
+  const ofWitness = partsOfWitness(parts, modelDir, view);
+  const partWith = ({ file, line, column }) =>
+    parts.findLast((part) => part.file === file && (part.line < line || (part.line === line && part.column <= column)));
   return fs.readdirSync(modelDir).filter((file) => languageOf(file) === "tla").sort().flatMap((file) =>
-    mutationsOf(fs.readFileSync(path.join(modelDir, file), "utf8"), "tla").filter(({ line }) => !isLeft(file, line)).map((change) => ({ file, ...change })));
+    mutationsOf(fs.readFileSync(path.join(modelDir, file), "utf8"), "tla").map((change) => ({ file, ...change })))
+    .filter((change) => !ofWitness.has(partWith(change)));
 }
 
 /**
