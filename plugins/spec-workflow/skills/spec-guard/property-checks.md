@@ -145,6 +145,7 @@ The edit that removes the guard, `edit.json`, is a list of exact replacements: `
 - **An input is written from what the driver did before the call, never from the call's result.** An input that the driver cannot bring about on the real code is left out of the scenarios. An input chosen to fit the result can make a wrong model agree.
 - Read every value in `state` from what the code left (its state file, its database), never from the driver's own bookkeeping. A driver that works out the state itself can agree with any code.
 - Log refused steps too, with `"refused": true`: make the call and see the code refuse it. Its `state` is what the code shows after the call, as for any other step. The replay disagrees when the model could take that step with those inputs, which is how a model that allows too much can be noticed.
+- **One call can stand for two actions of the model.** Then log the action that the code took, and the other one as refused, when the call's own answer says which one it took. The refused line stands before the line of the step, with the inputs that the driver gave and the state from before the call. KI-20 is the example: `record_lane_attest` either records an answer (`Record`) or asks for it again (`FirstMiss`). When the tool's answer has `needs_reattest`, KI-20's driver logs `Record` as refused; when the tool recorded an answer without a `FLAG` line, the driver logs `FirstMiss` as refused. When the code refuses a call before it reads the answer, the refusal holds for both actions, and the driver logs both as refused.
 - Go on from the state you find. When the code ends a scenario earlier than you expected, end the run there.
 - A driver has to make the same runs for the same number: a replay that gets to its end runs it three times, once with `runs` and twice with `control_runs`, without and with the edit. One that is decided earlier stops earlier. No random choice, no clock.
 - It runs in a throwaway copy of the commit, which is its working directory, with a home, temp, state, config, cache and data folder of its own and none of the caller's variables. Load the code by a path relative to the working directory. A driver can reach any file whose absolute path it names, and nothing on the disk stops it: it must use only the folders it is given.
@@ -190,6 +191,30 @@ Never change a model to accept a run that breaks the rule: that run is a defect 
 ### Guards with and without a driver
 
 A guard without a driver has no `replay.json` in `<slug>.conformance/<KI id>/`, and its section says `model not compared with the code`. A guard with a driver shows the same line until it is recorded after a replay, so look for the file. In this repo KI-2, KI-14 and KI-20 of `monotonic-gate-convergence` have a driver and are the examples to read. KI-69 of `guard-integrity` has a harness of its own.
+
+## Mutation: change the model and see what notices
+
+A guard that also passes with a mistake in its model shows little. `guard-mutate.mjs` makes every small change that fixed rules give to the model, one at a time and in a copy, such as `<` to `<=` or a dropped condition. A change is caught by the rule, by the logs of the driver, by the witness or by a broken configuration. One that none of them catches is compared with the original, exactly and under every configuration, and is `equivalent` when both models allow the same steps. It needs a guard whose replay agrees. It runs the repo's own code once: run it only after the operator's Go.
+
+`node ${CLAUDE_SKILL_DIR}/scripts/guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] [--jobs <1 to 8>]`
+
+- `complete` means that no change is open or timed out and at least one was caught: every change that the checker could read was caught, is equivalent or was settled by the review. It holds only for the model, driver, view, edit and covered code that were judged.
+- `open` means that at least one change was noticed by nothing or ran into the time limit, or that nothing was caught at all: a mistake like that in the model could go unseen.
+- `not run` means that there is no result that can be relied on: no run has stored one, or its files cannot be read or do not fit the model. `not run on this version: <what> changed since <id>` means that the model, the driver, the view, the edit or the code is another one now, so the command has to run again.
+
+Never weaken a rule or remove a driver's step to get `complete`. A change that stays open shows what the guard cannot see. The line names the step that only one of the two models can take:
+
+- Only the changed model can take it: the model could allow too much and nobody would notice. Let the driver ask the real code for that step and log that it was refused.
+- Only the original can take it: no scenario shows the step. Add one that does.
+- The difference shows only in a value that the view does not have. Add the variable or definition to the view when the code decides it too.
+
+After a change of the driver or the view, run the replay again, record the entry, and run the command again.
+
+What still stays open can get one review: one paid call to Codex for all open and timed-out changes of a result, only after the operator's Go, with the operator's own words in `--go` and the model that wrote the guard in `--author`:
+
+`node ${CLAUDE_SKILL_DIR}/scripts/guard-mutate.mjs <specs dir> <slug> <KI> <model dir> --commit <40-hex> [--repo <path>] --review <id> --author <model> --go "<the operator's words>"`
+
+It settles a change only with a copied line of the model, a configuration or the covered code as evidence and a reason. A result gets one call, also when it fails. SKILL.md has the exit codes, the outcomes and what to do after a run.
 
 ## Bounds and assumptions
 
