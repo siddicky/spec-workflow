@@ -16,11 +16,21 @@ const ANNOUNCEMENT = /^RECURSIVE\b/;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
 const RESULT_ID = /^\d{8}T\d{6}Z-\d{3,}$/;
 
-/** Every place in a reviewer's answer that begins to say something of a change, also one that does not have the asked form. */
-const LINE_OF_CHANGE = /\bCHANGE\W+([^\s:]+:[a-z]+@\d+:\d+(?:\.\d+)?)/gi;
-const HARMLESS_LINE = /^\s*(?:[-*]\s+)?CHANGE (\S+): HARMLESS\s*[—–-]\s*(.+)$/;
+/** A line in one of the forms that the reviewer is asked for, also with a bullet, bold or backticks around its parts. */
+const VERDICT_LINE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?[*_`]*CHANGE[*_`]*\s+[*`]*([^\s:*`]+:[a-z]+@\d+:\d+(?:\.\d+)?)[*_`]*:[*_`]*\s*[*_`]*(HARMLESS|AFFECTS|NOT SURE)[*_`]*\s*[—–-][*_`]*\s*(.*\p{L}.*)$/u;
+const SECOND_VERDICT = /@\d+:\d+(?:\.\d+)?\W+(?:HARMLESS|AFFECTS|NOT SURE)\b/;
 const OTHER_ANSWER = /\b(?:AFFECTS|NOT SURE)\b/;
-const NAMED_PLACE = /([^\s:`'"()<>,;*]+)(?::(\d+))?/g;
+/** The id of a change anywhere in a line, with what stands before its colon. */
+const NAMED_CHANGE = /(?:([^\s:]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/gi;
+const MARKS = /[*`\\]/g;
+const SPECIAL_IN_PATTERNS = /[\\^$.*+?()[\]{}|]/g;
+
+/** What may stand directly before and after a place that evidence names: nothing that makes it another path or another number. */
+const BEFORE_PLACE = "(?<=(?:^|[\\s,;—–])[(\\[{<\"'`*“‘«]*)";
+const AFTER_PLACE = "(?![\\p{L}\\p{N}_@/\\\\#%+=~$-]|[.:][\\p{L}\\p{N}_]|–\\p{N})";
+/** Words that only point to a place or join two of them. */
+const POINTING_WORDS = new Set(["see", "and", "or", "also", "cf", "line", "lines"]);
+const LEAST_WORDS_OF_REASON = 2;
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
 const OUTCOME_NAMES = new Map([
@@ -97,30 +107,61 @@ export function lineOfDecision({ isComplete, reason, counts }) {
   return `${isComplete ? "complete" : "open"}: ${reason === null ? "" : `${reason}; `}${numbers}`;
 }
 
-export const hasLineOfChange = (answer) => answer.match(LINE_OF_CHANGE) !== null;
+const nameOf = ({ file, id }) => `${file}:${id}`;
 
-/** Whether the evidence names a configuration, or a line that is there of the model or of the covered code. */
-function namesPlace(evidence, { configurations, lines }) {
-  return [...evidence.matchAll(NAMED_PLACE)].some(([, word, line]) => {
-    const name = word.replace(/^\[(?!.*\])/, "").replace(/\.+$/, "");
-    const isNameOf = (file) => name === file || file.endsWith(`/${name}`) || name.endsWith(`/${file}`);
-    return configurations.some(isNameOf) || Object.entries(lines).some(([file, count]) => isNameOf(file) && line >= 1 && line <= count);
+/** The lines of an answer, each with its verdict, `{name, answer, reason}`, or null when it does not have exactly one. */
+function readAnswer(answer) {
+  return answer.split(/\r\n?|\n/).map((text) => {
+    const [, name, given, reason] = VERDICT_LINE.exec(text) ?? [];
+    const verdict = name === undefined || SECOND_VERDICT.test(reason) ? null : { name, answer: given, reason: reason.trim() };
+    return { text, verdict };
   });
 }
 
+/** Whether a line of the answer has one of the forms that the reviewer is asked for. */
+export const hasVerdict = (answer) => readAnswer(answer).some(({ verdict }) => verdict !== null);
+
+/** Whether a text names the change, with its file or by the id alone. The same id with another module before it is another change. */
+function namesChange(text, { file, id }) {
+  return [...text.replace(MARKS, "").toLowerCase().matchAll(NAMED_CHANGE)].some(([, before = "", named]) => {
+    if (named !== id.toLowerCase()) return false;
+    const isItsFile = before.endsWith(file.toLowerCase()) && !/[a-z0-9]_?$/.test(before.slice(0, -file.length));
+    return isItsFile || !before.endsWith(".tla");
+  });
+}
+
+/** The evidence without the places in it that are there: a line of a file in `lines`, the first one of a range, or a configuration. */
+function withoutPlaces(evidence, { configurations, lines }) {
+  const pattern = (file, line) => new RegExp(`${BEFORE_PLACE}${file.replace(SPECIAL_IN_PATTERNS, "\\$&")}${line}${AFTER_PLACE}`, "gu");
+  const withoutLines = Object.entries(lines).reduce((text, [file, count]) =>
+    text.replace(pattern(file, ":(\\d+)(?:[-–]\\d+)?"), (place, line) => (line >= 1 && line <= count ? " " : place)), evidence);
+  return configurations.reduce((text, file) => text.replace(pattern(file, ""), " "), withoutLines);
+}
+
+/** Whether a text is a reason together with a place that is there. */
+function isEvidence(text, places) {
+  const rest = withoutPlaces(text, places);
+  const words = rest.split(/[\s—–,;()]+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
+    .filter((word) => /^\p{L}[\p{L}\p{N}_'’-]*$/u.test(word) && !POINTING_WORDS.has(word.toLowerCase()));
+  return rest !== text && words.length >= LEAST_WORDS_OF_REASON;
+}
+
 /**
- * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only by the one line of
- * the answer about it, when that says `HARMLESS` and gives evidence that names one of the review's `places`. Everything else stays.
+ * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when a single line
+ * of the answer is about it, and that line says `HARMLESS` with a reason and one of the review's `places`. Every line that names the
+ * change is about it, but for the one verdict on another change of the result. Everything else stays.
  */
 export function withReview(changes, { answer, places }) {
-  const text = answer ?? "";
-  const mentions = Map.groupBy([...text.matchAll(LINE_OF_CHANGE)], ([, name]) => name);
-  const harmless = new Map(text.split(/\r\n?|\n/).map((line) => HARMLESS_LINE.exec(line))
-    .filter((line) => line !== null && !OTHER_ANSWER.test(line[2]) && namesPlace(line[2], places)).map(([, name, evidence]) => [name, evidence.trim()]));
+  const lines = readAnswer(answer ?? "");
+  const names = new Set(changes.map(nameOf));
   return changes.map((change) => {
-    const name = `${change.file}:${change.id}`;
-    if (!UNSETTLED.includes(change.outcome) || mentions.get(name)?.length !== 1 || !harmless.has(name)) return change;
-    return { ...change, outcome: "harmless, reviewed", by: "review", detail: harmless.get(name) };
+    if (!UNSETTLED.includes(change.outcome)) return change;
+    const name = nameOf(change);
+    const about = lines.filter(({ text, verdict }) => (names.has(verdict?.name) ? verdict.name === name : namesChange(text, change)));
+    const verdict = about.length === 1 ? about[0].verdict : null;
+    if (verdict?.name !== name || verdict.answer !== "HARMLESS") return change;
+    if (OTHER_ANSWER.test(verdict.reason) || !isEvidence(verdict.reason, places)) return change;
+    return { ...change, outcome: "harmless, reviewed", by: "review", detail: verdict.reason };
   });
 }
 

@@ -16,7 +16,7 @@ const codex = path.join(env.root, "codex");
 fs.writeFileSync(codex, `#!${process.execPath}
 const fs = require("node:fs");
 const [command, ...args] = process.argv.slice(2);
-if (command === "sandbox") process.exit(0);
+if (command === "sandbox") process.exit(process.env.STAND_IN_HAS_NO_PROFILE ? 1 : 0);
 const ofLane = Object.keys(process.env).filter((name) => /^SPEC_(LANE|APPROVED)_|PIDFILE$/.test(name));
 fs.appendFileSync(process.env.STAND_IN_CALLS, JSON.stringify({ command, args, ofLane, pid: process.pid, cwd: process.cwd(), prompt: fs.readFileSync(0, "utf8") }) + "\\n");
 if (process.env.STAND_IN_ANSWER === undefined) setInterval(() => {}, 1000);
@@ -27,7 +27,7 @@ delete process.env.CODEX_COMPANION_MODEL;
 
 const SCRIPTS = path.join(PLUGIN_ROOT, "skills/spec-guard/scripts");
 const { takeDigests } = await import(path.join(SCRIPTS, "guard-replay.mjs"));
-const { addMutation, changesOf, decideMutation, mutationFolder } = await import(path.join(SCRIPTS, "mutation-results.mjs"));
+const { addMutation, changesOf, decideMutation, mutationFolder, withReview } = await import(path.join(SCRIPTS, "mutation-results.mjs"));
 const { reviewChanges } = await import(path.join(SCRIPTS, "mutation-review.mjs"));
 
 const GO = 'Go: "one call" for KI-1';
@@ -35,7 +35,7 @@ const AUTHOR = "claude-opus-5-6";
 const read = (file) => fs.readFileSync(file, "utf8");
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const keyOf = ({ file, id }) => `${file}:${id}`;
-const buildModel = JSON.parse(execFileSync(process.execPath, [path.join(TRACKER_ROOT, "bin/model-config.mjs"), "build", "codex"], { encoding: "utf8", env: cleanChildEnv() })).model;
+const { model: buildModel, effort: buildEffort } = JSON.parse(execFileSync(process.execPath, [path.join(TRACKER_ROOT, "bin/model-config.mjs"), "build", "codex"], { encoding: "utf8", env: cleanChildEnv() }));
 
 const guard = createMutationGuard(path.join(env.root, "repo"));
 const { specsDir, slug, id: ki, modelDir, conformanceDir } = guard;
@@ -56,8 +56,8 @@ function storeResult(others = [[first, "open"]]) {
 /** Has a result reviewed by a stand-in that gives `answer`, and tells what it was asked. */
 async function review(id, answer, options = {}) {
   const calls = [];
-  const ask = async ({ prompt, model }) => {
-    calls.push({ prompt, model, stored: JSON.parse(read(reviewFileOf(id))) });
+  const ask = async ({ prompt, model, effort }) => {
+    calls.push({ prompt, model, effort, stored: JSON.parse(read(reviewFileOf(id))) });
     return typeof answer === "string" ? { answer } : answer;
   };
   const reviewed = reviewChanges({ folder, id, author: AUTHOR, go: GO, request, modelDir, digests, ask, ...options });
@@ -66,7 +66,7 @@ async function review(id, answer, options = {}) {
 
 async function assertRefused(id, reason, options) {
   const before = fs.readdirSync(folder);
-  const { calls, refusal } = await review(id, `CHANGE ${keyOf(first)}: HARMLESS — Budget.tla:9`, options);
+  const { calls, refusal } = await review(id, `CHANGE ${keyOf(first)}: HARMLESS — Budget.tla:9 is not read`, options);
   assert.match(refusal ?? "not refused", reason);
   assert.deepEqual(calls, []);
   assert.deepEqual(fs.readdirSync(folder), before);
@@ -82,7 +82,10 @@ test("P-9.4 one HARMLESS line whose evidence names a line of the model, a config
     "Budget.tla:9 is never read with this value",
     "Broken.cfg is the only place where it differs",
     "src/spend.mjs:2 refuses the amount before",
-    "the branch at `spend.mjs:2` refuses it",
+    "the branch at `src/spend.mjs:2` refuses it",
+    `${request.repo}/src/spend.mjs:2 refuses the amount before`,
+    "Budget.tla:9-12 never reads it",
+    "never reached (Normal.cfg:1)",
   ]) {
     const answer = `What I found:\nCHANGE ${keyOf(first)}: HARMLESS — ${evidence}\n`;
     assert.deepEqual(await outcomeAfter(answer), { outcome: "harmless, reviewed", isComplete: true }, evidence);
@@ -101,6 +104,14 @@ test("P-9.4 every other answer leaves the change open, and the result is not com
     ["line 0 of the code", `${line}HARMLESS — see src/spend.mjs:0`],
     ["a configuration that is not there", `${line}HARMLESS — see Broken.Other.cfg`],
     ["a file that is not covered", `${line}HARMLESS — see src/other.mjs:2`],
+    ["a covered file without its folder", `${line}HARMLESS — the branch at spend.mjs:2 refuses it`],
+    ["a path elsewhere that ends in the covered one", `${line}HARMLESS — /elsewhere/src/spend.mjs:2 refuses the amount`],
+    ["a model file by its full path", `${line}HARMLESS — ${modelDir}/Budget.tla:9 is not read`],
+    ["a line of a configuration that is not there", `${line}HARMLESS — Normal.cfg:900 does not reach it`],
+    ["a range that ends in no number", `${line}HARMLESS — Budget.tla:9-12x is not read`],
+    ["the id of the change as the only place", `${line}HARMLESS — ${keyOf(first)} is not read`],
+    ["one word beside the place", `${line}HARMLESS — unused: Budget.tla:9`],
+    ["places that are only joined", `${line}HARMLESS — see Budget.tla:9 and Normal.cfg`],
     ["evidence on the next line", `${line}HARMLESS —\nBudget.tla:9 is not read`],
     ["AFFECTS", `${line}AFFECTS — Budget.tla:9 allows more`],
     ["NOT SURE", `${line}NOT SURE — Budget.tla:9 may be read`],
@@ -108,13 +119,34 @@ test("P-9.4 every other answer leaves the change open, and the result is not com
     ["a line about another change", `CHANGE ${keyOf(first)}.7: HARMLESS — Budget.tla:9 is not read`],
     ["the same line twice", `${harmless}\n${harmless}`],
     ["a second line that says otherwise", `${harmless}\n${line}AFFECTS — I was wrong`],
+    ["prose that names it without CHANGE", `${harmless}\nOn second thought __${keyOf(first)}__ matters.`],
+    ["prose that names it by its id", `${harmless}\nOn second thought ${first.id} matters.`],
+    ["a verdict on it inside the line of another change", `${harmless}\nCHANGE ${keyOf(caught)}: NOT SURE — no idea; CHANGE ${keyOf(first)}: AFFECTS — the rule`],
     ["a second line in another form", `${harmless}\n**Change \`${keyOf(first)}\`**: affects the rule`],
   ]) assert.deepEqual(await outcomeAfter(answer), { outcome: "open", isComplete: false }, what);
 });
 
+test("P-9.4 plain Markdown around the one HARMLESS line does not change what it says", async () => {
+  const name = keyOf(first);
+  for (const answer of [
+    `- CHANGE ${name}: HARMLESS — Budget.tla:9 is not read`,
+    `1. CHANGE \`${name}\`: HARMLESS — Budget.tla:9 is not read`,
+    `**CHANGE ${name}: HARMLESS** — \`Budget.tla:9\` is not read`,
+    `* **CHANGE \`${name}\`:** HARMLESS — Budget.tla:9 is not read`,
+    `**CHANGE ${name}: HARMLESS — not read at Budget.tla:9**`,
+  ]) assert.deepEqual(await outcomeAfter(answer), { outcome: "harmless, reviewed", isComplete: true }, answer);
+});
+
+test("P-9.4 the CHANGE line of another change may mention a change without being about it", () => {
+  const open = [first, second].map(({ file, id }) => ({ file, id, outcome: "open" }));
+  const places = { configurations: ["Normal.cfg"], lines: {} };
+  const answer = `CHANGE ${keyOf(first)}: HARMLESS — Normal.cfg never reaches it\nCHANGE ${keyOf(second)}: AFFECTS — unlike ${keyOf(first)}, it is read`;
+  assert.deepEqual(withReview(open, { answer, places }).map(({ outcome }) => outcome), ["harmless, reviewed", "open"]);
+});
+
 test("P-9.4 a review settles open and timed-out changes only", async () => {
   const id = storeResult([[first, "timed out"], [second, "open"], [third, "not judged"]]);
-  const { changes } = await review(id, [caught, first, third].map((change) => `CHANGE ${keyOf(change)}: HARMLESS — Normal.cfg`).join("\n"));
+  const { changes } = await review(id, [caught, first, third].map((change) => `CHANGE ${keyOf(change)}: HARMLESS — Normal.cfg does not reach it`).join("\n"));
   assert.deepEqual(changes.map(({ outcome }) => outcome), ["caught", "harmless, reviewed", "open", "not judged"]);
 });
 
@@ -132,8 +164,8 @@ test("P-9.5 one call asks about all open and timed-out changes, and the review w
   const answer = `CHANGE ${keyOf(first)}: NOT SURE — no idea\nand more text`;
   const { calls, file } = await review(id, answer);
   assert.equal(calls.length, 1);
-  const [{ prompt, model, stored }] = calls;
-  assert.equal(model, buildModel);
+  const [{ prompt, model, effort, stored }] = calls;
+  assert.deepEqual([model, effort], [buildModel, buildEffort ?? "high"]);
   assert.deepEqual([stored.go, stored.author, stored.model, stored.prompt_sha256, stored.answer], [GO, AUTHOR, buildModel, sha256(prompt), null]);
   assert.equal(file, reviewFileOf(id));
   assert.deepEqual(JSON.parse(read(file)), { ...stored, answer });
@@ -164,9 +196,11 @@ test("P-9.5 no operator's words, a change since, nothing open and an unknown res
 
 test("P-9.5 a failed call and an answer without a CHANGE line leave every change open, and the result gets no second call", async () => {
   const useless = "All of them are harmless, see Budget.tla:9.";
+  const prose = `I could not assess the change ${keyOf(first)} because the logs were inconclusive.`;
   for (const [answer, stored, problem] of [
     [{ failure: "exit 1: no credit" }, null, /^the call failed: exit 1: no credit$/],
     [useless, useless, /no CHANGE line/],
+    [prose, prose, /no CHANGE line/],
   ]) {
     const id = storeResult([[first, "open"], [second, "timed out"]]);
     const reviewed = await review(id, answer);
@@ -248,6 +282,10 @@ test("P-9.5 a run with open changes calls no model, and the command asks Codex o
     assert.deepEqual([refused.exit, refused.stdout], [3, ""]);
     assert.match(refused.stderr, reason);
   }
+  const unprotected = await runCommand("guard-mutate.mjs", [...asked, "--go", GO], { STAND_IN_ANSWER: "", STAND_IN_HAS_NO_PROFILE: "1" });
+  assert.deepEqual([unprotected.exit, unprotected.stdout], [3, ""]);
+  assert.match(unprotected.stderr, /^refused: the installed Codex does not take the read-only profile: exit 1$/m);
+  assert.equal(fs.existsSync(reviewFileOf(id)), false);
   assert.deepEqual(callsMade(), []);
 
   const open = JSON.parse(read(path.join(folder, `${id}.json`))).changes.filter(({ outcome }) => outcome === "open");
@@ -267,7 +305,7 @@ test("P-9.5 a run with open changes calls no model, and the command asks Codex o
   assert.deepEqual([command, cwd, seen], ["exec", guard.repo.dir, []]);
   assert.equal(args[args.indexOf("--model") + 1], buildModel);
   const settings = args.filter((_, n) => args[n - 1] === "--config");
-  for (const setting of ["daybreak=false", 'sandbox_mode="read-only"']) assert.ok(settings.includes(setting), setting);
+  for (const setting of ["daybreak=false", 'sandbox_mode="read-only"', `model_reasoning_effort="${buildEffort ?? "high"}"`]) assert.ok(settings.includes(setting), setting);
   assert.equal(args.join(" ").includes("danger-full-access"), false);
   assert.ok(open.every((change) => prompt.includes(`"change":"${keyOf(change)}"`)));
   const stored = JSON.parse(read(reviewFileOf(id)));

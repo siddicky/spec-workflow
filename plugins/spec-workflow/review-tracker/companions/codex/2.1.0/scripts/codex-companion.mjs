@@ -27,7 +27,7 @@ const SCOPES = ["auto", "working-tree", "branch"];
 // Never pass --sandbox with the profile: the CLI flag overrides it (network blocked again). workspace-write (task default)
 // only makes the workspace writable; --full-access is danger-full-access.
 const READ_ONLY_PROFILE = "spec-lane-read";
-const READ_ONLY_PROFILE_CONFIGS = [
+export const READ_ONLY_PROFILE_CONFIGS = [
   'sandbox_mode="read-only"',
   `permissions.${READ_ONLY_PROFILE}.filesystem={":root"="read"}`,
   `permissions.${READ_ONLY_PROFILE}.network.enabled=true`,
