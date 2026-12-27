@@ -57,6 +57,28 @@ test("P-4.1 closing lines that disagree are not credited when every one of them 
   ]) for (const other of others) for (const exit of [0, 1]) assertNotCreditedInAnyOrder(runner, exit, `${other}\n`, `${pass}\n`);
 });
 
+test("P-4.1 closing lines that differ in the count of any one outcome are not credited, whichever of them has a prefix", () => {
+  for (const [runner, exit, prefix, line, others] of [
+    [pytest, 0, "web | ", "1 passed in 0.03s", ["skipped", "deselected", "xfailed", "xpassed", "rerun", "subtests passed", "error"]
+      .map((outcome) => `1 passed, 1 ${outcome} in 0.03s`)],
+    [pytest, 0, "web | ", "1 passed, 1 skipped in 0.03s", ["1 passed, 2 skipped in 0.03s", "1 passed, 1 xfailed in 0.03s"]],
+    [pytest, 1, "web | ", "1 failed in 0.02s", ["1 failed, 1 skipped in 0.02s", "1 failed, 1 error in 0.02s"]],
+    [phpunit, 0, "[2/2] ", "OK (1 test, 1 assertion)", ["Skipped", "Incomplete", "Risky", "Errors"]
+      .map((outcome) => `Tests: 2, Assertions: 1, ${outcome}: 1.`)],
+    [phpunit, 1, "[2/2] ", "Tests: 1, Assertions: 1, Failures: 1.", ["Tests: 2, Assertions: 1, Failures: 1, Skipped: 1.",
+      "Tests: 2, Assertions: 1, Errors: 1, Failures: 1."]],
+  ]) for (const other of others) for (const [one, two] of [["", ""], [prefix, ""], ["", prefix], [prefix, prefix]])
+    assertNotCreditedInAnyOrder(runner, exit, `${one}${line}\n`, `${two}${other}\n`);
+});
+
+test("P-4.2 closing lines that differ only in what is no outcome of a test leave the credit", () => {
+  for (const [runner, prefixed, line] of [
+    [pytest, "web | === 1 passed, 2 warnings in 90061.00s (1 day, 1:01:01) ===", "1 passed in 0.03s"],
+    [phpunit, "[2/2] Tests: 1, Assertions: 3, Failures: 0, Deprecations: 1, PHPUnit Notices: 2.", "OK (1 test, 1 assertion)"],
+  ]) for (const rows of [[prefixed, line], [line, prefixed]])
+    assert.deepEqual(judge(runner, "fix", 0, lines(...rows)), ["passed", 1], rows.join(" / "));
+});
+
 for (const [name, runner, prefixed] of [
   ["pytest", pytest, "web | 1 passed in 0.03s\n"],
   ["PHPUnit", phpunit, "[2/2] OK (1 test, 1 assertion)\n"],

@@ -373,31 +373,42 @@ function isJestRun(cmd, output) {
     || (text.includes("numTotalTests") && text.includes("numRuntimeErrorTestSuites"));
 }
 
-const labelledCount = (line, label) => Number(line.match(new RegExp(String.raw`(\d+) ${label}(?=,| in )`))?.[1] ?? 0);
-
-function phpunitCounts(line) {
-  const { Tests, Assertions, Failures = 0, ...others } = Object.fromEntries(
-    [...line.matchAll(/([A-Z][A-Za-z ]*): (\d+)/g)].map(([, label, count]) => [label, Number(count)]));
-  const notPassed = Object.entries(others).reduce((sum, [label, count]) => sum + (/(?:Deprecations|Notices)$/.test(label) ? 0 : count), Failures);
-  return { passed: Math.max(0, Tests - notPassed), failed: Failures, red: Failures > 0 || others.Errors > 0 };
+function phpunitOutcomes(line) {
+  const { tests, assertions, failures = 0, ...others } = Object.fromEntries(
+    [...line.matchAll(/([A-Z][A-Za-z ]*): (\d+)/g)].map(([, label, count]) => [label.toLowerCase(), Number(count)]));
+  const outcomes = Object.fromEntries(Object.entries(others).filter(([label]) => !/(?:deprecations|notices)$/.test(label)));
+  const notPassed = Object.values(outcomes).reduce((sum, count) => sum + count, failures);
+  return { ...outcomes, failed: failures, passed: tests - notPassed };
 }
 
-function closingLineCounts(line) {
-  if (/^Tests: \d+, Assertions: /.test(line)) return phpunitCounts(line);
-  if (line.startsWith("OK (")) return { passed: Number(line.match(/\d+/)[0]), failed: 0, red: false };
-  const failed = labelledCount(line, "failed");
-  return { passed: labelledCount(line, "passed"), failed, red: failed + labelledCount(line, "errors?") > 0 };
+function pytestOutcomes(line) {
+  const beforeDuration = line.slice(0, line.lastIndexOf(" in "));
+  const { warning, warnings, error = 0, errors = error, ...outcomes } = Object.fromEntries(
+    [...beforeDuration.matchAll(/(\d+) ([a-z]+(?: [a-z]+)*)/g)].map(([, count, label]) => [label, Number(count)]));
+  return { ...outcomes, errors };
+}
+
+// Every outcome that a closing line states, under pytest's name for it. Zero counts are left out: a line that does not name an
+// outcome says the same as one that counts it as zero. PHPUnit takes a test with a warning from the passed ones, so there a
+// warning is an outcome.
+function closingLineOutcomes(line) {
+  const outcomes = /^Tests: \d+, Assertions: /.test(line) ? phpunitOutcomes(line)
+    : line.startsWith("OK (") ? { passed: Number(line.match(/\d+/)[0]) }
+    : line === "No tests executed!" ? {}
+    : pytestOutcomes(line);
+  return Object.fromEntries(Object.entries(outcomes).filter(([, count]) => count !== 0));
 }
 
 // What a pytest or PHPUnit output says of its run: the tests that passed, the ones that failed, and whether it reports any
-// failure or error. Each closing line is judged alone, and all must say the same, with or without a
-// prefix (`[2/2] `, `web | `, a time stamp); else no test is counted. Null when they agree and none stands without a prefix,
-// or when there is no such line.
+// failure or error. All closing lines, with or without a prefix (`[2/2] `, `web | `, a time stamp), must state the same count
+// of every outcome; else no test is counted. Null when they agree and none stands without a prefix, or when there is no such line.
 function reportedCounts(output) {
   const closings = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(({ groups }) => groups);
-  const runs = closings.map(({ closing }) => closingLineCounts(closing));
-  if (!runs.every((run) => isDeepStrictEqual(run, runs[0]))) return { passed: 0, failed: 0, red: true };
-  return closings.every(({ prefix }) => prefix) ? null : runs[0];
+  const [first, ...rest] = closings.map(({ closing }) => closingLineOutcomes(closing));
+  if (!rest.every((outcomes) => isDeepStrictEqual(outcomes, first))) return { passed: 0, failed: 0, red: true };
+  if (closings.every(({ prefix }) => prefix)) return null;
+  const { passed = 0, failed = 0, errors = 0 } = first;
+  return { passed: Math.max(0, passed), failed, red: failed + errors > 0 };
 }
 
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it
