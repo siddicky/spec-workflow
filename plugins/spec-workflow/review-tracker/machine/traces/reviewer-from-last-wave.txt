@@ -1,0 +1,25 @@
+# A gate reviewer of the last cycle still runs when the next wave is merged.
+route_wave [T-1]
+assign_lane_iteration T-1
+lane_finishes T-1 pass
+record_lane_iteration T-1
+assign_lane_attest T-1
+attester_answers T-1 fixed
+record_lane_attest T-1
+assign_wave_merge
+merge_finishes checks ok
+record_wave_merge
+open_wave_gate
+record_wave_gate
+gate_lane_starts
+propose_task
+assign_lane_iteration T-2
+lane_finishes T-2 pass
+record_lane_iteration T-2
+assign_lane_attest T-2
+attester_answers T-2 fixed
+record_lane_attest T-2
+assign_wave_merge
+merge_finishes checks ok
+record_wave_merge
+open_wave_gate
