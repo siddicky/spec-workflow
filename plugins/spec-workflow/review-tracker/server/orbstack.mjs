@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose, MOUNTED_SECRET_LIMIT } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
 import { classifyRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
+import { vitestReportFlags } from "./vitest-reporter.mjs";
 import { gitAbsent, GIT_ABSENT_REASON, COMPARATOR_VERSION } from "../bin/check-delta.mjs";
 import {
   parseDecomposableCheck,
@@ -1912,7 +1913,7 @@ export function deploymentStore(stateDir) {
   const blockedRepro = (run, input) => writeRepro(run, input, { class: "unresolved", reason: input.reason, executed: 0,
     ...(input.monotonic_gate === true && input.unresolved_kind ? { unresolved_kind: input.unresolved_kind } : {}) });
   const runRepro = async (run, input, ceiling = 120) => {
-    const { deployment_id, oracle, service, cmd, phase, log_file } = input;
+    const { deployment_id, oracle, service, cmd, phase, log_file, source } = input;
     const dir = location(run, deployment_id);
     const info = metadata(dir);
     const model = composeModel(dir);
@@ -1928,10 +1929,16 @@ export function deploymentStore(stateDir) {
       return stdout.trim().split(/\s+/)[0] === oracle.sha256;
     };
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle digest mismatch");
+    const resolved = await containerExec(dir, info, service, ["readlink", "-f", "--", oracle.path], 20).catch(() => null);
+    const file = resolved?.stdout.replace(/\r?\n$/, "");
+    if (!file?.startsWith("/")) return blocked("the absolute path of the test could not be read in the container");
     const timeout = Math.max(1, Math.min(input.timeout_sec ?? ceiling, ceiling));
     // the command runs as `sh -c cmd` with Node asked for its machine-readable report (nodeReportContainerScript), read back
-    // by its own exec: a Node run is classified from that report only, never from the command's output
-    const asked = nodeReportContainerScript(cmd, `/tmp/sr-node-report-${crypto.randomUUID()}`);
+    // by its own exec: a Node run is classified from that report only, never from the command's output. A command that starts
+    // Vitest gets the tracker's own reporter too, and its report is read back in the same way.
+    const reportDir = `/tmp/sr-node-report-${crypto.randomUUID()}`;
+    const vitest = vitestReportFlags(cmd, reportDir);
+    const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files);
     let output, exit = 0, killed = false, report = null, reportReadError = false;
     try { output = await containerExec(dir, info, service, ["sh", "-c", asked.script], timeout); }
     catch (err) {
@@ -1945,11 +1952,12 @@ export function deploymentStore(stateDir) {
       const absent = new RegExp(`^cat: (?:${quoted}|can't open '${quoted}'): No such file or directory$`);
       reportReadError = Boolean(err.killed) || err.code !== 1 || !absent.test(String(err.stderr ?? "").trim());
     }
+    const vitestReport = vitest && await containerExec(dir, info, service, ["cat", "--", vitest.report], 20).then(({ stdout }) => stdout, () => null);
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate });
+    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate, source, file, vitestReport });
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit);
   };
