@@ -173,7 +173,7 @@ const PLUGIN_CACHE = process.env.REVIEW_TRACKER_COMPANION_ROOT
 // under the same name.
 //
 // A tool refuses with `refuse("tool.slug", message, nextAction?)`.
-import { ToolError, refuse, guardError, registerGuards } from "../machine/guards.mjs"; import { REVIEW_GUARDS } from "../machine/review-guards.mjs"; registerGuards(REVIEW_GUARDS);
+import { ToolError, refuse, guardError, registerGuards } from "../machine/guards.mjs"; import { REVIEW_GUARDS } from "../machine/review-guards.mjs"; registerGuards(REVIEW_GUARDS); import { create, fire, registerMachine } from "../machine/machine.mjs"; import * as REVIEW_TABLE from "../machine/review-table.mjs"; registerMachine(REVIEW_TABLE);
 
 const nowIso = () => new Date().toISOString();
 const logErr = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");
@@ -349,7 +349,7 @@ function migrateState(state) {
     delete f.reopened;
     if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
       f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
-      f.disposition = null;
+      fire("finding", f, "clear", { write: () => { f.disposition = null; } });
       f.disposition_note = "(invalid disposition cleared by migration)";
       f.cycle_fixed = null;
     }
@@ -996,7 +996,7 @@ function requireInt(v, what, { min = -Infinity } = {}) {
 function sitOutLane(state, name, why) {
   const l = state.lanes[name];
   l.results.push({ cycle: state.cycle, abandoned: true, sat_out: true, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: why, output_file: null, task: null, returned_at: nowIso() });
-  l.status = "dead";
+  fire("review_lane", l, "sit_out");
   l.task = null;
 }
 
@@ -1307,15 +1307,14 @@ function advanceCycle(state, params) {
     .reduce((n, r) => n + (r && Number.isInteger(r.must_fix) ? r.must_fix : 0), 0);
   state.convergence.push({ cycle: leaving, new_must_fix_findings: newMustFix, ...(outsideDiff ? { outside_diff_must_fix: outsideDiff } : {}), declared_must_fix_total: declared });
   const prev = state.convergence.length >= 2 ? state.convergence[state.convergence.length - 2] : null;
-  state.cycle += 1;
+  fire("review_cycle", state, "next", { forced: params.force === true, capped: params.lanes_only !== true, write: () => { state.cycle += 1; for (const l of Object.values(state.lanes)) fire("review_lane", l, "new_cycle"); } });
   if (params.snapshot !== undefined) state.snapshots[String(state.cycle)] = params.snapshot;
   for (const l of Object.values(state.lanes)) {
-    l.status = "unassigned";
     l.task = null;
     if (l.replaced_by) {
       // a failed-over lane stays retired: its backup holds the lens from here on
       l.results.push({ cycle: state.cycle, abandoned: true, failed_over_to: l.replaced_by, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: `retired: ${l.replaced_by} holds this lens`, output_file: null, task: null, returned_at: nowIso() });
-      l.status = "dead";
+      fire("review_lane", l, "retire");
     }
   }
   declareCycleTarget(state); // next_cycle declares it again once the cycle's plan diff is known
@@ -1697,7 +1696,7 @@ tools.create_run = {
         ...tuning,
         ...(backup ? { backup } : {}),
         companion: resolveCompanion(laneBase(lane)),
-        status: "unassigned",
+        status: create("review_lane", "add"),
         task: null,
         results: [],
         aux_tasks: [],
@@ -1900,7 +1899,7 @@ tools.create_run = {
         base_dir: baseDir,
         tracker_file: trackerFile,
         created_at: nowIso(),
-        status: "open",
+        status: create("review_run", "create"),
         server_version: SERVER_VERSION,
         tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
@@ -2124,7 +2123,7 @@ function failOver(state, name) {
     lens: primary.lens,
     ...tuning,
     companion: resolveCompanion(laneBase(backupName)),
-    status: "unassigned",
+    status: create("review_lane", "add"),
     task: null,
     results: [],
     aux_tasks: [],
@@ -2147,7 +2146,7 @@ function failOver(state, name) {
     task: null,
     returned_at: nowIso(),
   });
-  primary.status = "dead";
+  fire("review_lane", primary, "fail_over");
   pushEvent(state, `lane ${name} failed twice in cycle ${state.cycle}: failed over to backup ${backupName} (${primary.role}${primary.lens ? `: ${primary.lens}` : ""})`);
   return backupName;
 }
@@ -2964,7 +2963,7 @@ tools.assign_task = {
       delete lane.task_submit_pending;
     }
     lane.task = { attempt_id: attemptId, command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target, submit, ...(ran ? { ran } : {}) };
-    lane.status = "assigned";
+    fire("review_lane", lane, "assign", { cycle: state.cycle });
     pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
     saveRun(state);
     return {
@@ -3740,7 +3739,7 @@ tools.record_result = {
       target: lane.task?.target ?? null,
       returned_at: nowIso(),
     });
-    lane.status = dead ? "dead" : contractViolation ? "violated" : "returned";
+    fire("review_lane", lane, "result", { to: dead ? "dead" : contractViolation ? "violated" : "returned" });
     pushEvent(
       state,
       `lane ${params.lane} ${lane.status}: exit=${exitCode} verdict=${verdict ?? "none"} (${verdictSource})`,
@@ -3820,7 +3819,7 @@ tools.abandon_lane = {
       task: lane.task ? { attempt_id: lane.task.attempt_id, command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file, assigned_at: lane.task.assigned_at } : null,
       returned_at: nowIso(),
     });
-    lane.status = "dead";
+    fire("review_lane", lane, "abandon");
     lane.task = null;
     pushEvent(state, `lane ${params.lane} abandoned in-session${params.note ? `: ${params.note}` : ""} — lens coverage moves to the operator`);
     saveRun(state);
@@ -4109,7 +4108,7 @@ tools.ledger_add = {
     }
     state.finding_seq += 1;
     const id = `F-${String(state.finding_seq).padStart(3, "0")}`;
-    const finding = G.newFinding(state, {
+    create("finding", "report"); const finding = G.newFinding(state, {
       id,
       cycle_added: cycleAdded,
       scope: params.scope ?? null,
@@ -4295,7 +4294,7 @@ tools.adjudicate = {
     // every adjudication resets cycle_fixed unless explicitly (re)supplied — ADJUDICATED-INVALID must not look fixed.
     // It is an event in the ledger order: it answers the reports on record now (a later report re-opens a dismissed
     // defect), and a cycle_fixed is a fix event (a later report says that fix did not hold).
-    G.recordAdjudication(state, f, params.disposition, params.cycle_fixed !== undefined ? params.cycle_fixed : null);
+    fire("finding", f, "adjudicate", { to: params.disposition, history: true, write: () => G.recordAdjudication(state, f, params.disposition, params.cycle_fixed !== undefined ? params.cycle_fixed : null) });
     f.disposition_note = params.note ?? null;
     pushEvent(state, `adjudicate ${f.id} -> ${f.disposition}${f.id !== params.finding_id ? ` (via ${params.finding_id}, merged into it)` : ""}`);
     saveRun(state);
@@ -4407,7 +4406,7 @@ tools.gate_status = {
         JSON.stringify(last.reasons) === JSON.stringify(g.reasons) &&
         JSON.stringify(last.warnings ?? []) === JSON.stringify(g.warnings);
       if (!identical) {
-        state.gate_evaluations.push({
+        fire("review_gate", state, "evaluate", { to: g.gate, gate: g, write: () => state.gate_evaluations.push({
           ts: nowIso(),
           cycle: state.cycle,
           gate: g.gate,
@@ -4416,7 +4415,7 @@ tools.gate_status = {
           denominator: g.voting.denominator,
           reasons: g.reasons,
           warnings: g.warnings,
-        });
+        }) });
         if (state.gate_evaluations.length > 100) state.gate_evaluations.splice(0, state.gate_evaluations.length - 100);
         pushEvent(state, `gate evaluated: ${g.gate} (cycle ${state.cycle})`);
         saveRun(state);
@@ -5080,7 +5079,7 @@ tools.apply_consensus = {
       // an adjudication is an event in the ledger order; one that replaces an earlier adjudication keeps it in the history
       const settle = (f, disposition, note) => {
         if (f.disposition) f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
-        G.recordAdjudication(state, f, disposition, null);
+        fire("finding", f, "adjudicate", { to: disposition, history: true, write: () => G.recordAdjudication(state, f, disposition, null) });
         f.disposition_note = note;
       };
       for (const f of adopted) settle(f, "ADOPTED", `consensus: ${basis.get(f.id)}`);
@@ -5129,7 +5128,7 @@ tools.add_lane = {
       lens,
       ...laneTuning(params, lane),
       companion: resolveCompanion(laneBase(lane)),
-      status: "unassigned",
+      status: create("review_lane", "add"),
       task: null,
       results: [],
       aux_tasks: [],
@@ -5335,7 +5334,7 @@ tools.link_duplicate = {
       o.attestations.push({ ...a, via: f.id });
       carried.push(`${a.lane}:${a.stance}`);
     }
-    G.recordMerge(state, f, o);
+    fire("finding", f, "merge", { into: o, write: () => G.recordMerge(state, f, o) });
     if (reportKind.endsWith("counts as corroboration") && !findingConsensus(o, state).independent_by.includes(f.lane))
       reportKind = `independent report — ${f.lane} rates ${o.id} lower, so it does not corroborate it`;
     pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
@@ -5755,7 +5754,7 @@ tools.close_run = {
       refuse("close_run.gate-changed", `The gate changed to ${g.gate}. Run gate_status and review the updated reasons before finalizing.`);
     }
     if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
-    state.status = "closed";
+    fire("review_run", state, "close", { reason });
     state.close_reason = reason;
     const rexTabs = REX.closeRunTabs(rexTabsRoot(state));
     if (rexTabs.length) pushEvent(state, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
@@ -6125,7 +6124,7 @@ tools.register_variant = {
     if (previous && previous.status === "shipped" && previous.outcomes.length === 0)
       warnings.push(`previous variant ${previous.id} shipped but has no recorded outcome — record_outcome before composing the next variant`);
     if (previous) {
-      advanceCycle(state, params); // one fresh review cycle per variant (lanes reset, convergence recorded)
+      advanceCycle(state, { ...params, lanes_only: true }); // one fresh review cycle per variant (lanes reset, convergence recorded)
     } else {
       // pre-variant findings of the opening cycle belong to the first variant
       for (const fd of state.findings) if (fd.variant_id == null && fd.cycle_added === state.cycle) fd.variant_id = id;
