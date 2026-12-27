@@ -9,7 +9,7 @@
 //   P3   closed is final
 // and prints the shortest path to a violation of each. explore() and analyse() are pure and run in a browser.
 //
-//   node machine/check.mjs [--config tiny|small|faults|capped|medium|large|all] [--fix a,b] [--drop a,b] [--no-symmetry] [--json file]
+//   node machine/check.mjs [--config tiny|small|faults|capped|medium|large|all] [--fix a,b|none] [--drop a,b] [--no-symmetry] [--json file]
 //   exit 0: every property holds; 1: a violation; 2: usage or the state limit
 import { config, configs, initial, step, calls, events, hints, canon, encode, checkProps, atCap, describe, props } from "./model.mjs";
 
@@ -39,7 +39,7 @@ export function explore(cfg, { symmetry = true, limit = 5e6, onProgress = null }
     const s = states[i];
     states[i] = null; // only the parent chain is needed later: a path is replayed from the start
     if (onProgress && i % 100000 === 0) onProgress(i, parent.length);
-    if (s.run !== "open") continue;
+    if (s.run !== "open") { if (!viol.has("P3") && calls(s, cfg).some((a) => step(s, a, cfg).ok)) viol.set("P3", i); continue; }
     const named = hints(s, cfg);
     let truth = named.some((h) => h.wait);
     const hinted = new Set();
@@ -103,7 +103,7 @@ export function analyse(g) {
   put("P1h", "... following only impl_status.next", unreachable(g, goals, (f) => f & 2));
   put("P1b", "every open state names a call that is accepted, or a worker to wait for", g.hintless);
   for (const p of props) put(p.id, p.says, g.viol.has(p.id) ? [g.viol.get(p.id)] : []);
-  put("P3", "a closed build accepts nothing", g.closed.filter((i) => { const { state } = i < 50 ? pathTo(g, i) : { state: null }; return state && [...calls(state, g.cfg)].some((a) => step(state, a, g.cfg).ok); }));
+  put("P3", "a closed build accepts nothing", g.viol.has("P3") ? [g.viol.get("P3")] : []);
   return verdicts;
 }
 
@@ -115,13 +115,13 @@ export function check(name, over = {}, opts = {}) {
 
 async function main(argv) {
   const arg = (n) => { const i = argv.indexOf(n); return i < 0 ? null : argv[i + 1]; };
-  const list = (n) => (arg(n) ? arg(n).split(",") : []);
+  const list = (n) => (argv.includes(n) ? { [n.slice(2)]: arg(n).split(",").filter((x) => x && x !== "none") } : {});
   const which = arg("--config") ?? "small", all = which === "all" ? Object.keys(configs) : [which];
   const reports = [];
   let bad = false;
   for (const name of all) {
     const t0 = Date.now();
-    const r = check(name, { fix: list("--fix"), drop: list("--drop") }, { symmetry: !argv.includes("--no-symmetry"), limit: Number(arg("--limit") ?? 5e6) });
+    const r = check(name, { ...list("--fix"), ...list("--drop") }, { symmetry: !argv.includes("--no-symmetry"), limit: Number(arg("--limit") ?? 5e6) });
     delete r.graph;
     r.seconds = (Date.now() - t0) / 1000;
     reports.push(r);
