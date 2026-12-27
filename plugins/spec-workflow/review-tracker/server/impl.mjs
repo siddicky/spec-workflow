@@ -42,7 +42,7 @@ import * as REX from "./rex.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
-import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
+import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -198,7 +198,7 @@ function stripListMarker(line) {
 // ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
 // One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
 // inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
-// the host; review F-015); only the oracle section's reader also gets indented code, to refuse a declaration in it.
+// the host; review F-015); only the oracle parser also gets the hidden lines, to refuse a declaration in them.
 // Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
 // html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
 const MD = new MarkdownIt({ html: true });
@@ -213,8 +213,9 @@ const LONE_CR = "";
 // hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
 // order are kept, so a line index means the same line in both.
 const REF_DEFS = Symbol("references");
+const H2_HEADINGS = Symbol("h2Headings");
 const RAW_LINES = Symbol("rawLines");
-const LINES_WITH_INDENTED_CODE = Symbol("linesWithIndentedCode");
+const ORACLE_LINES = Symbol("oracleLines");
 function markdownOf(lines) {
   const src = (lines ?? []).map((l) => String(l ?? ""));
   const env = {};
@@ -222,6 +223,7 @@ function markdownOf(lines) {
   const visible = [...src];
   const raw = [...src];
   const indentedCode = new Set();
+  const scannedForOracles = new Map();
   const shift = new Array(src.length).fill(0);
   // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
   const find = (str, from, end) => {
@@ -233,12 +235,17 @@ function markdownOf(lines) {
   };
   let row = null; // a table cell's inline token has no map of its own: it lies on its row's line
   for (const t of tokens) {
-    if (t.type === "tr_open") row = t.map;
+    if (t.type === "tr_open") {
+      row = t.map;
+      scannedForOracles.set(row[0], []);
+    }
     if (HIDDEN_BLOCKS.has(t.type) && t.map) {
+      const scanned = t.type === "html_block" ? scannedLines(t.content.replaceAll(LONE_CR, "\r"), { openCommentHides: true }) : [];
       for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) {
         visible[i] = "";
         raw[i] = "";
         if (t.type === "code_block") indentedCode.add(i);
+        scannedForOracles.set(i, t.type === "code_block" ? scannedLines(src[i])[0] : scanned[i - t.map[0]] ?? []);
       }
       continue;
     }
@@ -306,8 +313,22 @@ function markdownOf(lines) {
       }
     }
   }
-  const withIndentedCode = visible.map((line, i) => (indentedCode.has(i) ? src[i] : line));
-  return { tokens, visible, raw, withIndentedCode, references: env.references ?? {} };
+  for (const t of tokens) {
+    if (t.type !== "inline" || !t.map) continue;
+    // markdown-it trims the block's text, so a first line of only Unicode spaces is in the map and not in the text
+    const text = t.content.replaceAll(LONE_CR, "\r");
+    const firstLine = text.split("\n", 1)[0];
+    const start = t.map[0] + Math.max(0, src.slice(...t.map).findIndex((line) => line.includes(firstLine)));
+    for (const [i, texts] of scannedLines(text, { markdown: true, visible: visible.slice(start, t.map[1]) }).entries()) {
+      scannedForOracles.set(start + i, texts);
+    }
+  }
+  const oracleLines = src.map((source, i) => ({
+    source,
+    read: indentedCode.has(i) ? source : visible[i],
+    scan: scannedForOracles.get(i) ?? scannedLines(source, { markdown: true, visible: [visible[i]] })[0],
+  }));
+  return { tokens, visible, raw, oracleLines, references: env.references ?? {} };
 }
 // The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
 // not split into sections (the spec's AC texts).
@@ -498,9 +519,11 @@ const tail = (text, lines = 60, chars = 4000) => {
 // Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
   const lines = String(text ?? "").split(LINE_END_RE);
-  const { tokens, visible, raw, withIndentedCode, references } = markdownOf(lines);
-  const heads = [];
-  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
+  const { tokens, visible, raw, oracleLines, references } = markdownOf(lines);
+  const nameAt = (i) => tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase();
+  const h2s = [];
+  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0) h2s.push(i); });
+  const heads = h2s.filter((i) => tokens[i].markup === "##");
   const out = {};
   heads.forEach((i, k) => {
     const next = heads[k + 1];
@@ -509,9 +532,11 @@ function sections(text) {
     const sec = visible.slice(from, to);
     Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     Object.defineProperty(sec, RAW_LINES, { value: raw.slice(from, to) });
-    Object.defineProperty(sec, LINES_WITH_INDENTED_CODE, { value: withIndentedCode.slice(from, to) });
-    out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
+    Object.defineProperty(sec, ORACLE_LINES, { value: oracleLines.slice(from, to) });
+    out[nameAt(i)] = sec;
   });
+  Object.defineProperty(out, H2_HEADINGS, { value: h2s.map((i) => ({ name: nameAt(i), line: lines[tokens[i].map[0]].trim() })) });
+  Object.defineProperty(out, ORACLE_LINES, { value: oracleLines });
   Object.defineProperty(out, REF_DEFS, { value: references });
   return out;
 }
@@ -1443,12 +1468,15 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
   }
-  const oracleSection = sectionByPrefix(secs, (k) => k.startsWith("reference oracles"));
-  const referenceOracles = [];
+  const isOracleHeading = (name) => name.startsWith("reference oracles");
+  const oracleHeadings = secs[H2_HEADINGS].filter((h) => isOracleHeading(h.name));
+  if (oracleHeadings.length > 1) {
+    problems.push(`reference oracles: ${oracleHeadings.length} headings start with "Reference oracles" (${oracleHeadings.map((h) => `"${h.line}"`).join(", ")}): keep one`);
+  }
+  const oracleSection = sectionByPrefix(secs, isOracleHeading);
+  const { entries: referenceOracles, problems: oracleProblems } = parsePlanOracles(secs[ORACLE_LINES], oracleSection?.[ORACLE_LINES] ?? []);
+  problems.push(...oracleProblems);
   if (oracleSection) {
-    const parsedOracles = parseReferenceOracleSection(oracleSection[LINES_WITH_INDENTED_CODE].join("\n"));
-    referenceOracles.push(...parsedOracles.entries);
-    problems.push(...parsedOracles.problems);
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
     problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
   }
@@ -2342,13 +2370,16 @@ function buildContractObligations(contracts, { tasks = [], mergeChecks = [], pin
   });
 }
 
-function commandNamesFile(cmd, normFile) {
+function commandNamesFile(cmd, normFile, workspace) {
   if (!cmd || !normFile) return false;
-  if (commandRunsFile) return commandRunsFile(cmd, normFile);
+  if (commandRunsFile) return commandRunsFile(cmd, normFile, workspace);
+  const startsInOtherRepo = workspace && path.posix.relative(workspace.folder, workspace.repo).split("/")[0] === "..";
+  const unquoted = workspace ? [cmd.replace(/\\\n?|["']/g, "")] : [];
+  if (startsInOtherRepo && ![cmd, ...unquoted].some((text) => /SPEC_RALPH_WS|(?<!\.)\.\.(?![\w.])/.test(text))) return false;
   const pieces = (text) => String(text).replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
   const beforeSelectors = (piece) => Array.from(piece.matchAll(/:(?=:|\d+(?::\d+)?$)/g), ({ index }) => piece.slice(0, index));
   const wanted = pieces(path.posix.basename(normFile));
-  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " ")].some((reading) => {
+  return [cmd, String(cmd).replace(/\\[abefnrtv]/g, " "), ...unquoted].some((reading) => {
     const named = pieces(reading);
     return named.some((_, start) => wanted.every((wantedPiece, i) => {
       const piece = named[start + i] ?? "";
@@ -3377,6 +3408,12 @@ export function registerImplTools(tools, H) {
       for (const a of s.acs ?? []) if (refs.has(a.ac) && a.check?.cmd) add(a.check.cmd);
       return cmds;
     };
+    const runningChecks = (s) => [...(s.tasks ?? []).flatMap((t) => t.local_checks ?? []), ...(s.run_checks ?? []), ...(s.merge_checks ?? [])].filter((c) => c.cmd);
+    const acsCheckedBy = (s, checks) => {
+      const cmds = new Set(checks.map((c) => c.cmd));
+      const sharingCommand = liveAcs(s).filter((a) => cmds.has(a.check?.cmd));
+      return [...checks, ...sharingCommand].map((c) => c.ac).filter(Boolean);
+    };
     const obligationAcs = (def) => {
       const acs = new Set();
       if (def.acceptance_criterion) acs.add(def.acceptance_criterion);
@@ -3419,17 +3456,25 @@ export function registerImplTools(tools, H) {
         if (!openFlags.length) continue;
 
         const flagRepo = taskRepo(s, sourceTask);
+        const checkNamesFile = (cmd, file) => {
+          if (!multi(s)) return commandNamesFile(cmd, file);
+          const alias = checkRepo(cmd);
+          const folder = alias ? repoOf(s, alias).rel : ".";
+          return commandNamesFile(cmd.replace(SR_REPO_RE, ""), file, { folder, repo: repoOf(s, flagRepo).rel });
+        };
         for (const flag of openFlags) {
           const normFile = flag.file ? path.posix.normalize(flag.file) : null;
           const affectedAcs = new Set();
           for (const t of s.tasks ?? []) {
-            if (multi(s) && taskRepo(s, t) !== flagRepo) continue;
             const matches = t.id === sourceTask.id
-              || (normFile && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
-              || (normFile && taskAcCommands(s, t).some((cmd) => commandNamesFile(cmd, normFile)));
+              || (normFile && taskRepo(s, t) === flagRepo && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
+              || (normFile && taskAcCommands(s, t).some((cmd) => checkNamesFile(cmd, normFile)));
             if (matches) {
               for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
             }
+          }
+          if (multi(s) && normFile) {
+            for (const ac of acsCheckedBy(s, runningChecks(s).filter((c) => checkNamesFile(c.cmd, normFile)))) affectedAcs.add(ac);
           }
           if (!affectedAcs.size) continue;
           const holdText = `${flag.id} ${flag.file}: ${flag.kind}`;

@@ -753,6 +753,20 @@ const PARTS_WITH_UNKNOWN_FOLDER = new Set(["CmdSubst", "ProcSubst", "ParamExp"])
 const scriptPieces = (text) => text.replace(/\\\n?/g, "").split(/[\s"'`;&|()<>=]+/).filter(Boolean);
 const SELECTOR_START = /:(?=:|\d+(?::\d+)?$)/g;
 const selectorStarts = (text) => Array.from(text.matchAll(SELECTOR_START), ({ index }) => index);
+const WORKSPACE_ROOT = "$SPEC_RALPH_WS";
+const WORKSPACE_ROOT_USE = /\$SPEC_RALPH_WS\b|\$\{SPEC_RALPH_WS\}/g;
+const REPO_EXIT = /SPEC_RALPH_WS|(?<!\.)\.\.(?![\w.])/;
+const PLAIN_PATH = /^(?!-)(?![^]*[^/\s.]\.\.\/)(?:\$SPEC_RALPH_WS(?![^/]))?[^$:,=*?[{~"'`\\;&|()<>]*(?::\d+(?::\d+)?|::[^$/]*)?$/;
+const OPTION_NAME = /^[\w-]+=/;
+const OPTION_WITHOUT_VALUE = /^--[\w-]*$/;
+const withoutQuoting = (text) => text.replace(/\\\n?|["']/g, "");
+const withoutEndSlash = (folder) => folder.replace(/(?<=.)\/$/, "");
+const isOutside = (folder) => folder === ".." || folder.startsWith("../");
+const foldersHolding = (file) => {
+  const folders = [REPO_ROOT];
+  for (let end = file.indexOf("/"); end !== -1; end = file.indexOf("/", end + 1)) folders.push(file.slice(0, end));
+  return folders;
+};
 const pathReadings = (text) => [text, ...selectorStarts(text).map((end) => text.slice(0, end))];
 // `printf` and `$'..'` turn an escape such as \n into whitespace, so the text is also read with those escapes as spaces.
 function scriptNames(text, name) {
@@ -774,20 +788,36 @@ function scriptNames(text, name) {
 // A path may carry a test selector: `::` and anything after it, or `:line` or `:line:column` at its end.
 // An operand of a known test runner that is such a path is never read as a script.
 // A command that runs the file without naming it (a glob, a directory, a package script) is not found.
-export function commandRunsFile(cmd, file) {
+//
+// `workspace` is for a build of several repos: { folder, repo }, both relative to the workspace root. The line then starts in
+// `folder`, `file` is a path of `repo`, folders are followed up to the workspace root, and `$SPEC_RALPH_WS` is that root.
+// A line that starts in another repo names the file only when its text, read without quoting, holds `SPEC_RALPH_WS` or a `..`
+// path part. Any word with the file's name then counts, unless every part that can leave the repo is a plain path that leads
+// neither to the file nor to a folder that holds it.
+export function commandRunsFile(cmd, file, workspace) {
   const src = String(cmd ?? "");
-  const wanted = path.posix.normalize(String(file ?? ""));
+  const readings = workspace ? [src, withoutQuoting(src)] : [src];
+  const place = workspace ? {
+    folder: path.posix.normalize(workspace.folder),
+    repo: path.posix.normalize(workspace.repo),
+    rootIsKnown: readings.at(-1).split("SPEC_RALPH_WS").length === src.split(WORKSPACE_ROOT_USE).length,
+  } : null;
+  const inRepo = path.posix.normalize(String(file ?? ""));
+  const wanted = place ? path.posix.join(place.repo, inRepo) : inRepo;
   const name = lastSegment(wanted);
+  if (place && isOutside(path.posix.relative(place.folder, place.repo)) && !readings.some((text) => REPO_EXIT.test(text))) return false;
+  const nameStands = () => readings.some((text) => scriptNames(text, name));
   const syntax = getShellSyntax();
-  if (!syntax || shellInputOverBudget(src)) return scriptNames(src, name);
+  if (!syntax || shellInputOverBudget(src)) return nameStands();
   try {
-    return treeNamesFile(syntax, src, wanted, name);
+    const { named, mayReachFile } = treeNamesFile(syntax, src, wanted, name, place);
+    return named || (mayReachFile && nameStands());
   } catch {
-    return scriptNames(src, name);
+    return nameStands();
   }
 }
 
-function treeNamesFile(syntax, src, wanted, name) {
+function treeNamesFile(syntax, src, wanted, name, place) {
   const { AndStmt, OrStmt, Pipe, PipeAll } = syntax.BinCmdOperator;
   const { RdrIn, DplIn, DplOut, Hdoc, DashHdoc, WordHdoc } = syntax.RedirOperator;
   const readsInput = new Set([RdrIn, DplIn, Hdoc, DashHdoc, WordHdoc]);
@@ -809,8 +839,42 @@ function treeNamesFile(syntax, src, wanted, name) {
 
   const withinBudget = (count) => (folderSteps += count) <= MAX_FOLDER_STEPS;
   const isName = (text) => lastSegment(text) === name;
-  const isNamedFrom = (value, folders) => isName(value) && (folders.has(UNKNOWN_FOLDER) || !withinBudget(folders.size)
-    || [...folders].some((folder) => path.posix.join(folder, value) === wanted));
+  const startsOutsideRepo = Boolean(place) && place.folder !== place.repo;
+  const holders = foldersHolding(wanted);
+  const holderNames = holders.slice(1).map(lastSegment);
+  const namingPaths = new Set(), otherPaths = new Set();
+  let mayReachFile = startsOutsideRepo && !place.rootIsKnown;
+  const isFromRoot = (value) => Boolean(place?.rootIsKnown) && (value === WORKSPACE_ROOT || value.startsWith(`${WORKSPACE_ROOT}/`));
+  const resolvePath = (folder, value) => {
+    if (isFromRoot(value)) return withoutEndSlash(path.posix.join(REPO_ROOT, value.slice(WORKSPACE_ROOT.length)));
+    return folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : withoutEndSlash(path.posix.join(folder, value));
+  };
+  const isWanted = (resolved) => resolved === wanted || resolved === UNKNOWN_FOLDER || (Boolean(place) && isOutside(resolved));
+  const isNamedFrom = (value, folders) => isName(value) && ((folders.has(UNKNOWN_FOLDER) && !isFromRoot(value)) || !withinBudget(folders.size)
+    || [...folders].some((folder) => isWanted(resolvePath(folder, value))));
+  const leadsFrom = (folder, value) => {
+    const resolved = value.startsWith("/") ? UNKNOWN_FOLDER : resolvePath(folder, value);
+    if (resolved === UNKNOWN_FOLDER) {
+      const target = withoutEndSlash(path.posix.normalize(value));
+      if (target.startsWith("/")) return holders.some((holder) => holder !== REPO_ROOT && target.endsWith(`/${holder}`));
+      return REPO_EXIT.test(value) || (target !== REPO_ROOT && holders.some((holder) => `/${holder}`.endsWith(`/${target}`)));
+    }
+    if (resolved === folder) return false;
+    otherPaths.add(resolved);
+    return isOutside(resolved) || holders.includes(resolved);
+  };
+  const isOutsideRepo = (folder) => folder !== UNKNOWN_FOLDER && isOutside(path.posix.relative(place.repo, folder));
+  const checkReach = (text, folders, literal = true) => {
+    const value = text.replace(OPTION_WITHOUT_VALUE, "").replace(OPTION_NAME, "");
+    if (!place || mayReachFile || value === "") return;
+    const exits = REPO_EXIT.test(value);
+    if (!(startsOutsideRepo || exits || [...folders].some(isOutsideRepo))) return;
+    const isPlain = literal && PLAIN_PATH.test(value);
+    const mayHoldFile = !literal || value.includes("$") || holderNames.some((holder) => value.includes(holder));
+    mayReachFile = !withinBudget(folders.size) || [...folders].some((folder) => (isPlain ? leadsFrom(folder, value)
+      : exits || (mayHoldFile && (folder === UNKNOWN_FOLDER || holders.includes(folder)))));
+    if (isPlain && /\s/.test(value)) for (const piece of value.split(/\s+/)) checkReach(piece, folders);
+  };
   const moveTo = (folders) => {
     moves++;
     for (const value of storedPaths) named ||= isNamedFrom(value, folders);
@@ -824,9 +888,10 @@ function treeNamesFile(syntax, src, wanted, name) {
   const unmoved = (folders) => ({ succeeded: folders, failed: folders });
   const after = ({ succeeded, failed }) => unionFolders(succeeded, failed);
 
-  const markedText = (word) => shellWord(word, () => EXPANSION).value;
+  const markedText = (word) => shellWord(word, (part) => (place?.rootIsKnown && raw(part).replace(WORKSPACE_ROOT_USE, "") === ""
+    ? WORKSPACE_ROOT : EXPANSION)).value;
   const literalText = (text) => text.replaceAll(EXPANSION, "");
-  const withOptionValue = (text) => [text, text.replace(/^[\w-]+=/, "")];
+  const withOptionValue = (text) => [text, text.replace(OPTION_NAME, "")];
   const maskQuoted = (word) => word.parts.map((part) => (part.type === "Lit"
     ? part.value.replace(/\\(\n|[\s\S])/g, (_, c) => (c === "\n" ? "" : "_"))
     : "_".repeat(markedText({ parts: [part] }).length))).join("");
@@ -840,6 +905,7 @@ function treeNamesFile(syntax, src, wanted, name) {
 
   const checkPath = (text, folders, expands = text.includes(EXPANSION)) => {
     const value = literalText(text);
+    if (isName(value)) namingPaths.add(value);
     named ||= expands || value.startsWith("/") ? isName(value) : isNamedFrom(value, folders);
   };
   const checkScript = (text) => {
@@ -853,10 +919,11 @@ function treeNamesFile(syntax, src, wanted, name) {
     const selected = text.slice(0, end);
     return isLiteral(word, end) && (isName(selected) || /[^/]\.\w+$/.test(selected));
   });
-  const checkWord = (word, folders, { isPath = true, isPrinted = false, isTestOperand = false }) => {
+  const checkWord = (word, folders, { isPath = true, isPrinted = false, isTestOperand = false, isFollowed = false }) => {
     const text = markedText(word);
     const isScript = SCRIPT_TEXT.test(text) && !(isTestOperand && isSelectedPath(word, text));
     if (!isPrinted && isScript) checkScript(literalText(text));
+    if (!isFollowed && (isPath || !(isPrinted || isLiteral(word)))) checkReach(text, folders, isLiteral(word));
     if (!isPath) return;
     for (const end of [text.length, ...selectorStarts(text)]) {
       const reading = text.slice(0, end);
@@ -929,6 +996,7 @@ function treeNamesFile(syntax, src, wanted, name) {
       foldersAfter(redirect, from);
       return;
     }
+    checkReach(redirect.hdoc ? raw(input) : markedText(input), from, Boolean(redirect.hdoc) || isLiteral(input));
     if (inputIsData) checkData(input, from);
     else checkScript(redirect.hdoc ? raw(input) : literalText(markedText(input)));
     foldersAfter(input, unknown, { isPath: false, isPrinted: true });
@@ -938,20 +1006,20 @@ function treeNamesFile(syntax, src, wanted, name) {
     if (!withinBudget(from.size)) return unmoved(unknown);
     const succeeded = new Set(), failed = new Set();
     for (const folder of from) {
-      const next = folder === UNKNOWN_FOLDER ? UNKNOWN_FOLDER : path.posix.join(folder, target);
-      const known = next !== UNKNOWN_FOLDER && next !== ".." && !next.startsWith("../");
+      const next = resolvePath(folder, target);
+      const known = next !== UNKNOWN_FOLDER && !isOutside(next);
       succeeded.add(known ? next : UNKNOWN_FOLDER);
       failed.add(known ? folder : UNKNOWN_FOLDER);
     }
     return { succeeded, failed };
   };
+  const canFollowCd = ([program, ...operands], atTopOfLine) => atTopOfLine && program.literal && program.value === "cd"
+    && operands.length === 1 && operands[0].literal && !/^[-/]/.test(operands[0].value);
   const moveShell = ([program, ...operands], from, atTopOfLine) => {
     if (!program.literal || MOVES_SHELL.has(program.value)) return unmoved(unknown);
     if (program.value === "exit" && atTopOfLine) return unmoved(new Set());
     if (program.value !== "cd") return null;
-    const [target] = operands;
-    const canFollow = atTopOfLine && operands.length === 1 && target.literal && !/^[-/]/.test(target.value);
-    return canFollow ? followCd(from, target.value) : unmoved(unknown);
+    return canFollowCd([program, ...operands], atTopOfLine) ? followCd(from, operands[0].value) : unmoved(unknown);
   };
 
   const runSimpleCommand = ({ assigns, args }, from, { atTopOfLine, outputIsUsed }) => {
@@ -964,10 +1032,11 @@ function treeNamesFile(syntax, src, wanted, name) {
     const storesOutput = program === "printf" && words[at + 1]?.value.startsWith("-v");
     const prints = certain && !outputIsUsed && !storesOutput && PRINTS_ITS_ARGUMENTS.has(program);
     if (program === "eval") checkScript(words.slice(at + 1).map(({ value }) => value).join(" "));
+    const isFollowed = canFollowCd(words, atTopOfLine);
     args.forEach((word, i) => {
       if (/^\w+=/.test(words[i].value)) storePath(word);
       const isPath = i > 0 || words[0].value.includes("/");
-      foldersAfter(word, from, { isPath, isPrinted: prints && i > at, isTestOperand: isTestOperand(i) });
+      foldersAfter(word, from, { isPath, isPrinted: prints && i > at, isTestOperand: isTestOperand(i), isFollowed });
     });
     const moved = moveShell(words, from, atTopOfLine);
     if (moved) moveTo(moved.succeeded);
@@ -1009,9 +1078,11 @@ function treeNamesFile(syntax, src, wanted, name) {
     return unmoved(loopsBack ? foldersAfter(cmd, once, { inThisShell: true, outputIsUsed }) : once);
   };
 
-  let folders = new Set([REPO_ROOT]);
+  let folders = new Set([place?.folder ?? REPO_ROOT]);
   for (const stmt of tree.stmts) folders = after(runStatement(stmt, folders, { atTopOfLine: true }));
-  return named;
+  mayReachFile ||= Boolean(place) && (!withinBudget(otherPaths.size * namingPaths.size)
+    || [...otherPaths].some((folder) => [...namingPaths].some((value) => isWanted(resolvePath(folder, value)))));
+  return { named, mayReachFile };
 }
 // A receipt is static when every simple command its argv runs only inspects files or text: the program run directly, or each
 // command of an `sh|bash|zsh|dash -c` script (substitution contents included), is in INSPECT_ONLY and no command names a

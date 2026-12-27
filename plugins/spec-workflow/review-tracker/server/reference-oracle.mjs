@@ -8,6 +8,14 @@ const LIST_ITEM = /^[\s>]*(?:[-*+]|\d+[.)])(?:\s|$)/;
 const THEMATIC_BREAK = /^[\s>]*([-*_])(?:\s*\1){2,}\s*$/;
 const STARTS_WITH_AC = /^[\s>#|*_~`\-+[]*(?:AC-\d+\b|(?<=_)AC-\d+_+(?!\w))/;
 const DECLARATION_FORM = "`- AC-<n>: reference step <N>; files ...; corpus ...; interface ...`";
+const STARTS_LIKE_DECLARATION =
+  /^(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*AC-\d+[\s:.)*_~`\p{Pd}]*reference[\s*_~`]*step(?!\p{L})/iu;
+const STARTS_WITH_QUOTE = /^(?:[\s>#*_~`+-]|\d+[.)]|\[[ x]\])*["']/i;
+const QUOTED_ATTRIBUTE_VALUE = /=\s*(?:"[^"]*"|'[^']*')/g;
+const TAG_START = /<\/?[A-Za-z]/y;
+const EMPTY_COMMENT = /<!---?>/y;
+const HTML_START = /</g;
+const MARKDOWN_START = /[<\\`]/g;
 const ORACLE_COMMAND = /^(node|python3) ([A-Za-z0-9_./-]+)$/;
 
 const problemFor = (ac, text) => `reference oracle ${ac}: ${text}`;
@@ -73,24 +81,151 @@ function parseBullet(ac, body) {
 
 const looksLikeDeclaration = (line) => (LIST_ITEM.test(line) && !THEMATIC_BREAK.test(line)) || STARTS_WITH_AC.test(line);
 
-/**
- * Parses the body of a plan's `## Reference oracles` section: one bullet per oracle,
- * `- AC-<n>: reference step <N>; files `<path>`, ...; corpus `<dir>/`; min cases <K>; interface <text>`.
- * Returns the well-formed entries `{ ac, step, files, corpus, min_cases, interface }` and the problem texts, each quoting
- * its line. Any other list item, and any other line that starts with an AC id, is a problem; other prose is ignored.
- */
-export function parseReferenceOracleSection(text) {
-  const entries = [];
-  const problems = [];
-  const seen = new Set();
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    const m = BULLET.exec(line);
-    if (!m) {
-      if (looksLikeDeclaration(line)) problems.push(`reference oracle section: cannot read "${line.trim()}": write ${DECLARATION_FORM}`);
+const matchFrom = (pattern, text, at) => {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+};
+
+function tagEndsFrom(text) {
+  const ends = new Int32Array(text.length + 1).fill(-1);
+  const nextQuote = { '"': -1, "'": -1 };
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    ends[i] = ch === ">" ? i + 1 : ends[i + 1];
+    if (!(ch in nextQuote)) continue;
+    const close = nextQuote[ch];
+    nextQuote[ch] = i;
+    if (close < 0 || ends[close + 1] < 0) continue;
+    let before = i - 1;
+    while (before >= 0 && /\s/.test(text[before])) before--;
+    if (text[before] === "=") ends[i] = ends[close + 1];
+  }
+  return ends;
+}
+
+function afterSplitTag(text) {
+  const start = STARTS_WITH_QUOTE.exec(text)?.[0].length;
+  if (start === undefined) return null;
+  const end = tagEndsFrom(text)[start];
+  if (end < 0 || text.slice(start, end).replace(QUOTED_ATTRIBUTE_VALUE, "").includes("<")) return null;
+  return text.slice(end);
+}
+
+function startsLikeDeclaration(text) {
+  if (STARTS_LIKE_DECLARATION.test(text)) return true;
+  const rest = afterSplitTag(text);
+  return rest !== null && STARTS_LIKE_DECLARATION.test(rest);
+}
+
+function codeSpanEndFinder(text) {
+  const closers = new Map();
+  for (const { 0: run, index } of [...text.matchAll(/`+/g)].reverse()) {
+    if (!closers.has(run.length)) closers.set(run.length, []);
+    closers.get(run.length).push(index + run.length);
+  }
+  return (contentStart, runLength) => {
+    const ends = closers.get(runLength) ?? [];
+    while (ends.length && ends.at(-1) - runLength < contentStart) ends.pop();
+    return ends.at(-1) ?? contentStart;
+  };
+}
+
+function htmlRegions(text, { markdown, openCommentHides }) {
+  const regions = [];
+  const tagEnds = tagEndsFrom(text);
+  const codeSpanEnd = markdown ? codeSpanEndFinder(text) : null;
+  const lastCommentEnd = text.lastIndexOf("-->");
+  const commentEnd = (from) => {
+    const empty = matchFrom(EMPTY_COMMENT, text, from);
+    if (empty) return from + empty[0].length;
+    if (lastCommentEnd >= from + 4) return text.indexOf("-->", from + 4) + 3;
+    return openCommentHides ? text.length : -1;
+  };
+  const start = markdown ? MARKDOWN_START : HTML_START;
+  let at = 0;
+  for (let m = matchFrom(start, text, at); m; m = matchFrom(start, text, at)) {
+    const from = m.index;
+    at = from + 1;
+    if (m[0] === "\\") {
+      if (/[<\\`]/.test(text[at] ?? "")) at++;
       continue;
     }
+    if (m[0] === "`") {
+      while (text[at] === "`") at++;
+      at = codeSpanEnd(at, at - from);
+      continue;
+    }
+    const comment = text.startsWith("<!--", from);
+    let to = -1;
+    if (comment) to = commentEnd(from);
+    else if (matchFrom(TAG_START, text, from)) to = tagEnds[at];
+    if (to < 0) continue;
+    regions.push({ from, to, comment });
+    at = to;
+  }
+  return regions;
+}
+
+function linesWithout(regions, text) {
+  let kept = "";
+  let at = 0;
+  for (const { from, to } of regions) {
+    kept += text.slice(at, from) + text.slice(from, to).replace(/[^\n]/g, "");
+    at = to;
+  }
+  return (kept + text.slice(at)).split("\n");
+}
+
+function linesBegunInside(regions, text) {
+  const begun = new Set();
+  let line = 0;
+  let at = 0;
+  for (const { from, to } of regions) {
+    line += text.slice(at, from).split("\n").length - 1;
+    const last = line + text.slice(from, to).split("\n").length - 1;
+    while (line < last) begun.add(++line);
+    at = to;
+  }
+  return begun;
+}
+
+/**
+ * The texts in which each line of one block is searched for a declaration: the line without comments and HTML tags, the
+ * line without comments only, and its line of `visible`, unless a comment covers the start of the line. A tag's attributes
+ * may have any name, and a `<!--` or `>` in a quoted value belongs to the value. `markdown`: code spans and
+ * backslash-escaped `<` are text. `openCommentHides`: a comment with no `-->` runs to the end of the block; otherwise it is
+ * text.
+ */
+export function scannedLines(text, { markdown = false, openCommentHides = false, visible = [] } = {}) {
+  const regions = htmlRegions(text, { markdown, openCommentHides });
+  const comments = regions.filter((region) => region.comment);
+  const withoutComments = linesWithout(comments, text);
+  const inComment = linesBegunInside(comments, text);
+  return linesWithout(regions, text).map((line, i) => [
+    line,
+    withoutComments[i],
+    ...(visible[i] === undefined || inComment.has(i) ? [] : [visible[i]]),
+  ]);
+}
+
+function readSection(text, sources) {
+  const entries = [];
+  const problems = [];
+  const handled = new Set();
+  const seen = new Set();
+  for (const [i, line] of text.split(/\r?\n/).entries()) {
+    const quoted = `"${(sources?.[i] ?? line).trim()}"`;
+    const m = BULLET.exec(line);
+    if (!m) {
+      if (looksLikeDeclaration(line)) {
+        problems.push(`reference oracle section: cannot read ${quoted}: write ${DECLARATION_FORM}`);
+        handled.add(i);
+      }
+      continue;
+    }
+    handled.add(i);
     const [, ac, body] = m;
-    const quotingLine = (problem) => `${problem} in "${line.trim()}"`;
+    const quotingLine = (problem) => `${problem} in ${quoted}`;
     if (seen.has(ac)) {
       problems.push(quotingLine(problemFor(ac, "declared twice")));
       continue;
@@ -100,7 +235,44 @@ export function parseReferenceOracleSection(text) {
     problems.push(...parsed.problems.map(quotingLine));
     if (!parsed.problems.length) entries.push(parsed.entry);
   }
+  return { entries, problems, handled };
+}
+
+/**
+ * Parses the body of a plan's `## Reference oracles` section: one bullet per oracle,
+ * `- AC-<n>: reference step <N>; files `<path>`, ...; corpus `<dir>/`; min cases <K>; interface <text>`.
+ * Returns the well-formed entries `{ ac, step, files, corpus, min_cases, interface }` and the problem texts, each quoting
+ * its line. Any other list item, and any other line that starts with an AC id, is a problem; other prose is ignored.
+ */
+export function parseReferenceOracleSection(text) {
+  const { entries, problems } = readSection(String(text ?? ""));
   return { entries, problems };
+}
+
+/**
+ * Reads the oracles of a whole plan. Each line is `{ source, read, scan }`: the text as written, the text the section's
+ * reader gets, and the texts in which a declaration is looked for (`scannedLines`). `sectionLines` holds the same objects
+ * as `planLines`.
+ * Returns the section's entries and problems, then one problem per line that starts like a declaration and that the
+ * section's reader neither turned into an entry nor reported.
+ */
+export function parsePlanOracles(planLines, sectionLines) {
+  const { entries, problems, handled } = readSection(
+    sectionLines.map((line) => line.read).join("\n"),
+    sectionLines.map((line) => line.source),
+  );
+  const handledLines = new Set([...handled].map((i) => sectionLines[i]));
+  const unread = planLines.filter((line) => !handledLines.has(line) && line.scan.some(startsLikeDeclaration));
+  return {
+    entries,
+    problems: [
+      ...problems,
+      ...unread.map(
+        ({ source }) =>
+          `reference oracle declaration that is not read: "${source.trim()}": write it as ${DECLARATION_FORM} in the plan's one "## Reference oracles" section, outside HTML`,
+      ),
+    ],
+  };
 }
 
 function harnessCommandOk(cmd, files) {

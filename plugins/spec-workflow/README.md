@@ -17,6 +17,15 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.44.0 — a fix to a plan is judged on the plan (review-tracker 1.44.0)
+
+- **Fix verdicts from a plan line.** In a plan review with a deployment, FIXED, PARTIAL and NOT-FIXED on a finding with no pin were refused without a receipt that nobody could take, because the plan is never in the container. They now need a citation of the plan as it stands now (`plan:<line>`) and no receipt. A FIXED counts while the cited lines stand; an edit elsewhere in the plan is not noticed. The `attest` tool needs `snapshot` for such a verdict, and `record_result` rejects an answer about another plan revision. Wave gates and pull request reviews keep their receipt rules.
+- **Adoption from a plan line.** A finding whose every report is marked `coverage: true` can be adopted on such a citation. A finding about how code behaves still needs a receipt or a pin.
+- **The prompts ask for what is accepted.** For a landed fix with no pin, the attest prompt and `next_action` ask for plan lines and no longer for a receipt. For an open finding with the coverage mark, `next_action` names the plan line as a way to adopt it.
+- **A second oracle heading is refused.** With two `## Reference oracles` headings one section was read and the other was ignored without a word. That is now a plan problem that quotes the headings: the preview lists it and `create_impl_run` refuses the plan.
+- **Oracle declarations that are not read are refused.** A declaration under another heading, directly under an HTML tag line, or behind a comment after its list marker vanished, and the AC built with no oracle. Each one is now a plan problem that quotes the line as written. Text in a comment, in fenced code or in a table row stays ignored.
+- **Test-edit flags across repos.** In a multi-repo build, a check of another repo's task was never held by an open flag, and a check of a task in the flag's repo was held wherever it ran. A check now counts by the repo it runs in, and a path through `$SPEC_RALPH_WS` or `../` leads to the repo it names. An absolute path into another repo is still not matched. Status is computed on read, so an open build made before this release can change too.
+
 ## 0.43.0 — a build says what a reviewer judged and what the operator accepted (review-tracker 1.43.0)
 
 - **Unreadable oracle lines are refused.** A line in `## Reference oracles` that looks like a declaration but cannot be read (`- **AC-1**: ...`, a bullet with no colon) was dropped without a word, and the AC built with no oracle. The preview and `create_impl_run` now refuse it and quote the line.
