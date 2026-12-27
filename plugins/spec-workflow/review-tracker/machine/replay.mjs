@@ -180,9 +180,9 @@ export function eventMoves(s, events) {
 
 // Edges the tracker takes without a log line of their own: a logged step may go through SILENT ones, and an object may be
 // left at the end of a LAST one.
-const LAST = new Set(["lane.landed_by_repair", "lane.landed_by_repair_unread", "lane.retired_branch", "lane.retired_branch_legacy", "lane.retired_with_task", "lane.run_closed"]);
+const LAST = new Set(["lane.landed_by_repair", "lane.retired_branch", "lane.retired_branch_legacy", "lane.retired_with_task", "lane.run_closed"]);
 const SILENT = new Set(["lane.created", "lane.attested_held", "lane.landed_by_repair", "lane.retired_branch",
-  "task.created", "task.bundled", "task.closed_with_repair", "task.gate_landed", "task.gate_reopened", "task.normalised", "wave_merge.retried", "wave_merge.unassigned", "wave_gate.dropped", "wave_gate.unopened"]);
+  "task.created", "task.bundled", "task.closed_with_repair", "task.gate_landed", "task.gate_reopened", "task.normalised", "wave_merge.retried", "wave_merge.unassigned", "wave_gate.dropped", "wave_gate.outdated", "wave_gate.unopened"]);
 
 export function tableIndex(...mods) {
   const by = {}, states = {};
@@ -231,12 +231,14 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
   const now = new Map(); // "entity id" -> state
   const taskOf = new Map(laneRows(s).filter((l) => l.task_id).map((l) => [l.id, l.task_id]));
   if (!build) for (const [n, l] of Object.entries(s.lanes)) if ((l.added_cycle ?? 1) === 1 && !l.backup_for) now.set(`review_lane ${n}`, "unassigned");
-  const noTable = new Set(), carried = new Set();
+  const noTable = new Set(), carried = new Set(), regated = new Set();
   const move = (e, entity, id, to) => {
     const k = `${entity} ${id}`;
     let from = now.get(k) ?? null;
-    // a gate's recorded status stays until it is recorded again or dropped: a further review cycle does not change it
-    if (entity === "wave_gate" && ["open", "no_review"].includes(to) && ["OPEN", "HELD"].includes(from)) return;
+    // a further review cycle after a recorded gate: older servers kept the recorded status until the next record, newer ones
+    // drop it. The log line is the same, so either is right for the saved state
+    if (entity === "wave_gate" && ["open", "no_review"].includes(to) && ["OPEN", "HELD"].includes(from)) { regated.add(id); return; }
+    if (entity === "wave_gate") regated.delete(id);
     if (from === to) return;
     cov.transitions++;
     now.set(k, to);
@@ -270,14 +272,14 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
       move(e, entity, id, to);
     }
   }
-  out.push(...finalStates(s, now, { complete, build, table }));
+  out.push(...finalStates(s, now, { complete, build, table, regated }));
   if (noTable.size) out.push(item(check, "undecidable", "no_table", `this checkout has no transition table for ${[...noTable].join(", ")}: only closed-is-final and the final states were compared for it`));
   if (cov.transitions && !out.some((x) => x.verdict === "mismatch") && table && !noTable.size) out.push(item(check, "pass", "log_follows_table", `${cov.transitions} transition(s)`));
   return { items: out, moves, coverage: cov };
 }
 
 // The states the log ends in against the saved ones. Every lane, wave and run change has a log line, so they must agree.
-function finalStates(s, now, { complete, build, table }) {
+function finalStates(s, now, { complete, build, table, regated }) {
   const out = [];
   const differ = (entity, id, logged, saved) => out.push(item("events", complete ? "mismatch" : "undecidable", "saved_state_not_in_log", `${entity} ${id}: the log ends at ${logged ?? "nothing"}, the saved state says ${saved}`, { entity, id, from: logged ?? null, to: saved }));
   const run = now.get("run ") ?? null;
@@ -303,7 +305,8 @@ function finalStates(s, now, { complete, build, table }) {
     const derive = table?.states[entity]?.derive;
     if (!derive) continue;
     const saved = derive(w), logged = now.get(`${entity} W-${w.n}`) ?? null;
-    if (logged !== saved && !(entity === "wave_gate" && ["none", "open", "no_review"].includes(saved) && ["none", "open", "no_review"].includes(logged))) differ(entity, `W-${w.n}`, logged, saved);
+    const unread = ["none", "open", "no_review"];
+    if (logged !== saved && !(entity === "wave_gate" && unread.includes(saved) && (unread.includes(logged) || regated.has(`W-${w.n}`)))) differ(entity, `W-${w.n}`, logged, saved);
   }
   for (const t of list(s.tasks)) {
     const logged = now.get(`task ${t.id}`) ?? null;

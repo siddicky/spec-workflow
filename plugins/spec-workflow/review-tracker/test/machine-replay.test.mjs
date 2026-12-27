@@ -161,6 +161,13 @@ describe("the command", () => {
     assert.deepEqual(walkEvents(cut, { table, spill: [...spill, { run_id: "i-other", ts: "x", what: "nonsense" }] }).items, whole.items);
     assert.deepEqual(whole.items.map((x) => x.code), ["log_follows_table"]);
     assert.ok(walkEvents(cut, { table }).items.some((x) => x.code === "log_starts_late"));
+    // a further review cycle after a recorded gate: older servers kept its status until the next record, newer ones drop it
+    const opened = state.events.find((e) => /^wave 1 gate cycle/.test(e.what));
+    const again = { ...structuredClone(state), status: "open", outcome: null, events: [...state.events.filter((e) => !/^run closed/.test(e.what)), opened] };
+    assert.deepEqual(walkEvents(again, { table }).items.map((x) => x.code), ["log_follows_table"]);
+    delete again.waves[0].gate;
+    assert.deepEqual(walkEvents(again, { table }).items.map((x) => x.code), ["log_follows_table"]);
+    assert.ok(walkEvents({ ...again, events: again.events.slice(0, -1) }, { table }).items.some((x) => x.code === "saved_state_not_in_log"));
     // a run whose tracker file is gone and whose enrolment kept every save
     const dir = path.join(env.root, "enrolled"), id = state.run_id;
     write(path.join(dir, "runs-index.json"), { [id]: { state_path: path.join(dir, "gone.json"), status: "closed" } });
