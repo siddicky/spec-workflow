@@ -390,14 +390,14 @@ function closingLineCounts(line) {
 }
 
 // What a pytest or PHPUnit output says of its run: the tests that passed, the ones that failed, and whether it reports any
-// failure or error. Each closing line is judged alone, and all must say the same; else no test is counted.
-// A closing line behind a prefix (`[2/2] `, `web | `, a time stamp) can only take a credit away: null when the output has
-// no closing line without one.
+// failure or error. Each closing line is judged alone, and all must say the same, with or without a
+// prefix (`[2/2] `, `web | `, a time stamp); else no test is counted. Null when they agree and none stands without a prefix,
+// or when there is no such line.
 function reportedCounts(output) {
   const closings = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(({ groups }) => groups);
-  if (closings.every(({ prefix }) => prefix)) return null;
   const runs = closings.map(({ closing }) => closingLineCounts(closing));
-  return runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : { passed: 0, failed: 0, red: true };
+  if (!runs.every((run) => isDeepStrictEqual(run, runs[0]))) return { passed: 0, failed: 0, red: true };
+  return closings.every(({ prefix }) => prefix) ? null : runs[0];
 }
 
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it

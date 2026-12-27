@@ -49,6 +49,14 @@ for (const [runner, prefixed] of [
   });
 }
 
+test("P-4.1 closing lines that disagree are not credited when every one of them has a prefix", () => {
+  for (const [runner, pass, others] of [
+    [pytest, "web | 1 passed in 0.03s", ["web | 1 failed in 0.02s", "web | 1 error in 0.02s", "web | 1 skipped in 0.02s", "web | 2 passed in 0.02s"]],
+    [phpunit, "[1/2] OK (1 test, 1 assertion)", ["[2/2] Tests: 1, Assertions: 1, Failures: 1.", "[2/2] Tests: 1, Assertions: 0, Errors: 1.",
+      "[2/2] Tests: 1, Assertions: 0, Skipped: 1."]],
+  ]) for (const other of others) for (const exit of [0, 1]) assertNotCreditedInAnyOrder(runner, exit, `${other}\n`, `${pass}\n`);
+});
+
 for (const [name, runner, prefixed] of [
   ["pytest", pytest, "web | 1 passed in 0.03s\n"],
   ["PHPUnit", phpunit, "[2/2] OK (1 test, 1 assertion)\n"],
