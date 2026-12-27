@@ -352,12 +352,14 @@ function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, s
 
 const PYTEST_COUNT = String.raw`\d+ [a-z]+(?: [a-z]+)*`;
 const PYTEST_OUTCOME = String.raw`\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?|rerun)`;
-const CLOSING_LINE = new RegExp([
+const TIME_STAMP = String.raw`(?:(?:\d{4}[-/]\d\d[-/]\d\d(?:T|[ \t]+)|[A-Z][a-z]{2}[ \t]+\d{1,2}[ \t]+)?\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:[ \t]?(?:Z|[+-]\d\d:?\d\d))?)`;
+const LINE_PREFIX = String.raw`(?:(?:\[[^\]\n]*\]|[^\s|[\]]+[ \t]*\||${TIME_STAMP})[ \t]+)+`;
+const CLOSING_LINE = new RegExp(String.raw`^(?<prefix>${LINE_PREFIX})?(?<closing>${[
   String.raw`(?:=+ )?(?:(?:no|\d+(?:/\d+)?) tests? (?:ran|collected)[^\n]*|(?=[^\n]*\b${PYTEST_OUTCOME}(?:,| in ))${PYTEST_COUNT}(?:, ${PYTEST_COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:, a-z]+\))?(?: =+)?`,
   String.raw`Tests: \d+, Assertions: \d+[^\n]*`,
   String.raw`OK \(\d+ tests?[^\n]*`,
   String.raw`No tests executed!`,
-].map((line) => `^${line}[ \\t]*$`).join("|"), "gm");
+].join("|")})[ \t]*$`, "gm");
 
 const NAMES_JEST = /(?<![\w.@-])jest(?:-cli)?(?:\.js)?(?![\w./-])/;
 const JEST_SUMMARY_ROW = /(?:Test Suites|Tests|Snapshots):[ \t]+(?:\d+ [a-z]+, )*(?:\d+ of )?\d+ total\b/;
@@ -389,10 +391,12 @@ function closingLineCounts(line) {
 
 // What a pytest or PHPUnit output says of its run: the tests that passed, the ones that failed, and whether it reports any
 // failure or error. Each closing line is judged alone, and all must say the same; else no test is counted.
-// Null when the output has no such line.
+// A closing line behind a prefix (`[2/2] `, `web | `, a time stamp) can only take a credit away: null when the output has
+// no closing line without one.
 function reportedCounts(output) {
-  const runs = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(([line]) => closingLineCounts(line));
-  if (!runs.length) return null;
+  const closings = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(({ groups }) => groups);
+  if (closings.every(({ prefix }) => prefix)) return null;
+  const runs = closings.map(({ closing }) => closingLineCounts(closing));
   return runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : { passed: 0, failed: 0, red: true };
 }
 
