@@ -19,7 +19,12 @@ export function recorder(tools) {
   const wrapped = new Proxy(tools, { get: (t, name) => (typeof t[name]?.run !== "function" ? t[name] : { ...t[name], run: async (args) => {
     const row = { id: `call_${rows.length}_${crypto.randomUUID().slice(0, 8)}`, tool: name, args: structuredClone(args), at: stamp() };
     rows.push(row);
-    try { const v = await t[name].run(args); Object.assign(row, { text: JSON.stringify(v), done: stamp() }); return v; }
+    try {
+      const v = await t[name].run(args);
+      Object.assign(row, { text: JSON.stringify(v), done: stamp() });
+      if (/^assign_/.test(name)) await new Promise((r) => setTimeout(r, 15)); // file times lag the clock by a tick: an output written at once would predate its assignment
+      return v;
+    }
     catch (err) { Object.assign(row, { text: err.message, error: true, done: stamp() }); throw err; }
   } }) });
   const write_ = (file, content) => { write(file, content); rows.push({ id: `write_${rows.length}`, write: file, content, at: stamp() }); };
