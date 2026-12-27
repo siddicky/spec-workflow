@@ -242,11 +242,11 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `same-path-proposed-handover.test.mjs` | Two tests with equal contents and different commands are handed over, and the receiver runs both |
 | `printed-failure-counts.test.mjs` | `reportedTestFailure`: which printed lines are a script's own text and which are a runner's failure, with exit 0 |
 | `application-count-ownership.test.mjs` | A field of a script's log does not borrow the number of the field beside it |
-| `application-failure-headings.test.mjs` | A script's headings and messages with a failure count leave a passing check accepted |
+| `application-failure-headings.test.mjs` | Examples of a script's headings and messages with a failure count that leave a passing check accepted |
 | `failed-heading-count-boundary.test.mjs` | `Failed:` at the start of a line needs a count of failures behind it |
-| `failed-label-log-text.test.mjs` | `Failed` inside a log line, or with its number on the next line, is no failed test |
+| `failed-label-log-text.test.mjs` | `Failed: 1` behind a script's other metrics, or `Failed:` with its number on the next line, is no failed test |
 | `failure-counts-only-prose.test.mjs` | A sentence such as `1 failed request was retried` is no summary |
-| `failure-json-payload.test.mjs` | A test title or a log message inside JSON reports no failed test |
+| `failure-json-payload.test.mjs` | Counts quoted in a test title or in a log message inside JSON are no failed test |
 | `failure-owner-single.test.mjs` | Each number has one label, and a warning count does not hide a failure |
 | `qualified-failure-counts.test.mjs` | `mail.delivery.failed=1` is a script's own field |
 | `zero-failure-field-ownership.test.mjs` | A failure field with an explicit zero is no failure |
