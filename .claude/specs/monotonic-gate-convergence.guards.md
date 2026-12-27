@@ -9,54 +9,39 @@ Rules checked after the build closed complete, one section per known issue. Writ
 - Bounds:
   - `CONSTANTS`
   - `MaxIter = 2`
-  - `DemoteUnanswered = "review_rule"`
+  - `DemoteUnanswered = "always"`
 - Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness
-- Current result: failed
-- Disposition: product defect; next: fix spec monotonic-gate-convergence-ki-20 through /spec-flow
+- Current result: pass
+- Disposition: none
 - Evidence classes:
-  - model checker: violated
+  - model checker: model checked
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
-- Date: 2026-12-14
+  - model and code: agreed with the code at 2bd152ab4c94 in 133 runs (replay 20261227T222436Z-001)
+  - mutation: complete (58 caught, 6 equivalent, 2 harmless by review; 98 not readable by the checker)
+- Date: 2026-12-27
 - Binding:
-  - build head ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f
-  - HEAD 144cb99f46de8201fc7c3b0e0b13315a5844dc0e
-  - model db796148a5425a1f678b001f60a6e5787177844d84121a202ac4c257f912d91d
-  - Normal.cfg 540bf167f1ef2749a3efdeb0f469a905e70503baf2e1d2cfda51ea3152cafab0
+  - build head 2bd152ab4c948757dde12d1d4839403fd3318bb6
+  - HEAD 2bd152ab4c948757dde12d1d4839403fd3318bb6
+  - model 6f6a044b60a7007bcffdf3a93020d84593171fd5da19b729d252c8f3ad95c7d3
+  - Normal.cfg fe14760568f4c2806fa67bb6f34d60e98f0280d480d75a8f7ef27e5b4c0aa0cf
   - checker 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
   - property 1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33
 - Negative controls:
-  - (none)
-- Evidence: monotonic-gate-convergence.guards.evidence/KI-20/20261215T025036Z-001
+  - NoCloseOnUnanswered <- Broken.cfg (constant DemoteUnanswered)
+- Evidence: monotonic-gate-convergence.guards.evidence/KI-20/20261227T222436Z-001
 - Coverage:
-  - repo synced 144cb99f HEAD 144cb99f
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:6689 record_lane_iteration attesting current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:6845 assign_lane_attest reattest current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7019 assign_lane_attest flag_misses current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7077 record_lane_attest first miss current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7100 record_lane_attest FIXED demotions current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7194 record_lane_attest notesOnly current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7227 record_lane_attest unconfirmedPartial current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7246 record_lane_attest closure current
-- Review: 5 steps: 5 Real bug (basis judgment), 0 Unverified, 0 Model artifact
-  - 1 Iterate plugins/spec-workflow/review-tracker/server/impl.mjs:6689 Real bug: The lane records an iteration; the integrity pass flags a test edit on the new head (J-1). The task has no agreed review rule.
-  - 2 AssignAttest plugins/spec-workflow/review-tracker/server/impl.mjs:7019 Real bug: The attestation is assigned with flag_misses 0.
-  - 3 FirstMiss plugins/spec-workflow/review-tracker/server/impl.mjs:7077 Real bug: The attester leaves J-1 unanswered; nothing is recorded and the lane must re-attest.
-  - 4 AssignAttest plugins/spec-workflow/review-tracker/server/impl.mjs:6845 Real bug: The re-attestation on the same head carries flag_misses 1.
-  - 5 Record plugins/spec-workflow/review-tracker/server/impl.mjs:7100 Real bug: The attester says FIXED and leaves J-1 unanswered again. The demotion to PARTIAL needs task.review_rule, which this task lacks, so FIXED stands and line 7248 sets the task done with the flag unanswered.
-  - Not modeled: reproduction storage and container credit (the container check at impl.mjs:7111 demotes FIXED only for a verified reproduction without credit, not for an unanswered flag), runtime claims, resolve_task, KI-20 R-2 and R-3.
-  - Bounds: one task, one lane, up to 2 iterations, one test-integrity flag per head, answers OK, PROBLEM or none, verdicts FIXED, PARTIAL, NOT-FIXED, with or without an agreed review rule.
-- Trace:
-
-```
-State 1: [Init] flagged = FALSE /\ taskStatus = "open" /\ reviewRule = FALSE /\ misses = 0 /\ repeatMiss = FALSE /\ needsReattest = FALSE /\ laneStatus = "ch...
-State 2: [Iterate] flagged = TRUE /\ laneStatus = "attesting" /\ iter = 1
-State 3: [AssignAttest] assigned = TRUE
-State 4: [FirstMiss] misses = 1 /\ needsReattest = TRUE /\ assigned = FALSE
-State 5: [AssignAttest] needsReattest = FALSE /\ assigned = TRUE
-State 6: [Record] taskStatus = "done" /\ repeatMiss = TRUE /\ laneStatus = "done" /\ assigned = FALSE /\ lastUnanswered = TRUE
-```
-- History: none
+  - repo synced 05f10505 HEAD 2bd152ab
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8775 record_lane_iteration attesting current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8988 assign_lane_attest reattest current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9180 assign_lane_attest flag_misses current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9276 record_lane_attest first miss current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9331 record_lane_attest FIXED demotions current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9444 record_lane_attest notesOnly current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9457 record_lane_attest unconfirmedPartial current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9502 record_lane_attest closure current
+- History:
+  - 20261215T025036Z-001 failed
 <!-- guard:KI-20:end -->
 
 <!-- guard:KI-14:begin -->
