@@ -66,7 +66,8 @@
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
 //     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
-//     the runner's output names <model-dir> in place of the copy.
+//     the runner's output names <model-dir> in place of the copy. Only the line on the changes of the model (guard-mutate.mjs)
+//     is about <model-dir> as it is when the section is written: its digest and its list of changes are read from there.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
@@ -885,7 +886,8 @@ const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
 
 // The model snapshot (F-010): the one read of the model dir a recording makes, before the lock. Everything the recording says about
 // the model (the content check, the token, the words, the digest, the config hashes) and everything it later reads of it (the
-// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
+// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again;
+// only the line on the changes of the model (askMutation) is about the live dir.
 // `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
 function snapshotModel(dir) {
   // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
@@ -2176,17 +2178,20 @@ function askModelAndCode({ specsDir, slug, id, takeDigests }) {
 
 function askMutation({ specsDir, slug, id, modelDir, takeDigests }) {
   try {
-    const { state, text } = mutationState({ specsDir, slug, id, modelDir, digests: takeDigests() });
+    const digests = { ...takeDigests(), model: digestOfModel(walkModel(modelDir)) };
+    const { state, text } = mutationState({ specsDir, slug, id, modelDir, digests });
     return { state, text };
   } catch (err) {
     return { state: "not run", text: `not run: what the result was made from cannot be read: ${errText(err)}` };
   }
 }
 
+const digestOfModel = ({ entries, special }) => (special.length ? null : modelDigest(entries));
+
 function digestReader({ specsDir, slug, id, snap, copyDir, revision }) {
   const aliases = Object.keys(readCoverage(copyDir).coverage?.repos ?? {});
   const { path: repo, head: commit } = revision.repos.find((r) => (r.alias ?? "repo") === aliases[0]) ?? {};
-  const model = snap.special.length ? null : modelDigest(snap.entries);
+  const model = digestOfModel(snap);
   let code = null;
   return () => {
     const digests = digestsOf({ model, modelDir: copyDir, folder: conformanceFolder(specsDir, slug, id), repo, commit });
