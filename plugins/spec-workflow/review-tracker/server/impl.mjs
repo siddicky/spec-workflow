@@ -7579,6 +7579,15 @@ export function registerImplTools(tools, H) {
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
   const TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
+  // The text of a reviewer's test as the review gave it, for the merge to judge its run by (bodyProof); null when it is lost.
+  const storedSource = (rep) => {
+    try {
+      const bytes = fs.readFileSync(rep.content_file);
+      return sha256(bytes) === rep.content_sha256 ? bytes.toString("utf8") : null;
+    } catch {
+      return null;
+    }
+  };
   const reproMergeRows = (s, mergingIds, existing) => {
     const rows = [];
     for (const t of s.tasks) {
@@ -7588,13 +7597,14 @@ export function registerImplTools(tools, H) {
         if (!lane) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
         const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
+        const test = { id: `${t.id}/${rep.id}`, lane: lane.id, file: rep.file, source: storedSource(rep) };
         if (have.length) {
           // the command is already a merge check: every row that runs it decides the reproduction too, so each becomes strict
           // (a run that executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
           for (const h of have) {
             h.require_ran = true;
             if (!TEST_KINDS.has(h.check_kind)) h.check_kind = "behavioral_test";
-            if (!(h.repros ??= []).some((x) => x.id === `${t.id}/${rep.id}`)) h.repros.push({ id: `${t.id}/${rep.id}`, lane: lane.id });
+            if (!(h.repros ??= []).some((x) => x.id === test.id)) h.repros.push(test);
           }
           continue;
         }
@@ -7602,7 +7612,7 @@ export function registerImplTools(tools, H) {
         // one test that ran from its output (check-delta's checkResult)
         // container_only: a run that judges reproductions in the container never runs this row on the host (wave-merge reports
         // it unrun); its merge receipt from the approved service alone decides it (reproMergeResults)
-        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [{ id: `${t.id}/${rep.id}`, lane: lane.id }], check_kind: "behavioral_test", require_ran: true,
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [test], check_kind: "behavioral_test", require_ran: true,
           ...(s.repro_container?.on ? { container_only: true } : {}) });
       }
     }

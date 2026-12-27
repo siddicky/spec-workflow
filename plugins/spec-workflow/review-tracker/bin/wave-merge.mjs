@@ -31,7 +31,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
-  placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
+  placeSecretFiles, readJson, refuseUnproven, REPRO_REPORTS, required, runCheck, runCheckRow, runMain, seconds, unprovenBody, writeChangedFiles,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
@@ -130,6 +130,19 @@ const runChecks = (list, prefix, limit, ran, outDir, { launch, settle, keyOf }) 
 // A shared launch snapshots the reference files when any entry of its command carries `oracle`, whichever entry launches it.
 const withCommandOracle = (manifest, c) => (c.oracle || !manifest.oracleByCommand.has(c.cmd) ? c : { ...c, oracle: manifest.oracleByCommand.get(c.cmd) });
 
+// The same for the reports that prove a reviewer's test (REPRO_REPORTS): asked for when any entry of the command names one.
+const reportsFor = (manifest, c) => (manifest.reproCommands.has(c.cmd) ? REPRO_REPORTS : {});
+
+// The result of an entry on the merged head. One that names reviewers' tests (`repros`) is accepted only when its run proves
+// the body of each of them.
+function settleMerged(c, { report, vitestReport, ...row }, { cwd, revision, environment }) {
+  const result = applyDelta(c, checkResult(c, row, { revision, cwd, environment, oracle_start: row.oracle_start, oracle_end: row.oracle_end }));
+  if (!c.repros) return result;
+  const reasons = c.repros.map((test) => [test.id, unprovenBody({ ...row, report, vitestReport }, { cmd: c.cmd, root: cwd, test, phase: "merge" })]);
+  const [id, reason] = reasons.find(([, unproven]) => unproven) ?? [];
+  return { ...refuseUnproven(result, reason && `${id}: ${reason}`), repros: c.repros.map(({ source, ...entry }) => entry) };
+}
+
 function referenceFileList(value, what) {
   if (value === undefined) return null;
   if (!Array.isArray(value) || !value.every((r) => r && typeof r.ac === "string" && r.ac && Array.isArray(r.files) && r.files.every((f) => typeof f === "string" && f)))
@@ -209,6 +222,7 @@ function readManifest(file) {
     local,
     assumptionChecks,
     oracleByCommand: new Map([...verification, ...activated, ...merge, ...local, ...assumptionChecks].filter((c) => c.oracle).map((c) => [c.cmd, c.oracle])),
+    reproCommands: new Set(merge.filter((c) => c.repros && !c.container_only).map((c) => c.cmd)),
     referenceFiles: referenceFileList(m.reference_files, `manifest ${file} reference_files`),
     changedSince: changedSinceOf(m, file),
     baseline: m.baseline === true,
@@ -529,11 +543,11 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     // a property check (bound model files to compare first) is its own entry: the same command without them is not it
-    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
-    settle: (c, row) => {
+    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log, ...reportsFor(manifest, c) }),
+    settle: (c, run) => {
       const cwd = cwdOf(c.cmd);
       const alias = aliasOf(c.cmd);
-      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias), oracle_start: row.oracle_start, oracle_end: row.oracle_end })), repo: alias };
+      return { ...settleMerged(c, run, { cwd, revision: heads, environment: postEnvOf(cwd, alias) }), repo: alias };
     },
     keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, postEncoreCache),
   });
@@ -719,8 +733,8 @@ async function waveMerge(flags, outDir, partial) {
   const postEncoreCache = new Map();
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
-    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
-    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt), oracle_start: row.oracle_start, oracle_end: row.oracle_end })),
+    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log, ...reportsFor(manifest, c) }),
+    settle: (c, run) => settleMerged(c, run, { cwd: wt, revision: head_sha, environment: postEnvOf(wt) }),
     keyOf: (c) => encoreAppKey(wt, c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))
