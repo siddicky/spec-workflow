@@ -178,7 +178,7 @@ function readModule(file, source) {
   cuts.sort((a, b) => a - b);
   const definitions = heads.map(({ name, params, plain, top, from, body }) => {
     const to = cuts.find((cut) => cut > from);
-    return { name, params, plain, top, code: code.slice(from, to), text: text.slice(from, to), bodyAt: body - from };
+    return { name, params, plain, top, file, line: firstLine + lineOf(code, from) - 1, code: code.slice(from, to), text: text.slice(from, to), bodyAt: body - from };
   });
   return {
     problems,
@@ -192,7 +192,8 @@ function readModule(file, source) {
 
 /**
  * Reads the `.tla` files of a model folder. `defs` holds the definitions that start a line, `inner` those inside or indented
- * under another one (a list per name), and `problems` what this reader cannot follow.
+ * under another one (a list per name), and `problems` what this reader cannot follow. A definition has its `file` and the `line`
+ * it starts on, counted from 1.
  */
 export function readModel(dir) {
   const model = { defs: new Map(), inner: new Map(), constants: [], variables: [], words: new Set(), problems: [] };
