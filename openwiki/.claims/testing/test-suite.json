@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2f01be39197028e8182da1fd5be83a4c1de5dc8fbca4d73551a8766d29b51d51",
+  "pageVersion": "sha256:9a0cb16b8b9dad12db8ca6c98f619ffa7727a79295a8c4a2b724706a5c6de2d9",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
       "statement": "Tracker code and deterministic runners own routing, merging, gating and refusals.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L104-L108",
+          "resource": "repo://docs/development.md#L116-L120",
           "version": "repo-lines-v1:sha256:53e571b7f44908eb3f61669912bf95e6870c7912e58b892316f40792eb655677:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTc0MGIwM2MzMmM5Nzc5MTgzYWUyYWQ3NTBkMTA1ZWRlNzA3YTkzNDFkMDcxMGRhY2M3YWEyMTFkYTg0NGVjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdmYzQ1Mjg3ZjcwYmI1NWNkNTA0ZjUxYWE1ODIxOGVhNTBjNzkwZGU4NmFjNGEzZmE3MDlhN2QzODg3YmZmZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1OWYxZGI0OWIxN2NjNjMzYmIwZDhjMTAxNjJjYjY1MTczMjUxNWM3MzE2ZDUzNDcxN2Y2ZjE2MGNhYTE4MiJ9"
         }
       ]
@@ -76,8 +76,12 @@
     },
     {
       "id": "claim_e7069c997ace473390542fd341405460",
-      "statement": "The current release assertion compares Claude plugin and marketplace versions without installing the plugin.",
+      "statement": "The schema-and-protocol release assertion compares the Claude manifest and marketplace versions without installing the plugin; plan-citation-docs separately checks agreement among plugin manifests, marketplace metadata, direct list_runs output, and release notes.",
       "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L116",
+          "version": "repo-lines-v1:sha256:9f6cad6c5c5a905b8962c7350152fde058f18065a443d57dff9e15c3454f488a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3MWIzMTY5NjhkOWZlZGMwN2FkMWQ0YjYzOGY1YzFkNmQ1ZDYwYWU5ZjliMzllYzYwOTk1NmM5OGY3MjM0M2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwZWRmNjQ1YWU5NGJmNjg1Y2IyNjAxZGFkNGNiNTMzODgzOTY4NDExZDhhYmI2NjNhYWE2ZDJlYzgzNzFmODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhM2UwYTdjZmJjNTM5NTg1OWY2NjdmMzNlZWM4ZjI1NzNlOThjNzRjMDcyOTcwYWQzODNhZjA1YTZjMzI3NWIifQ"
+        },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs#L229-L236",
           "version": "repo-lines-v1:sha256:722ba355c03a1442ebc229a17758dc4593ba28057a2e904fd03d7dee36d70a22:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTIxNjM2ZDY5N2VhY2U3MjVmNzE0YWQ4NWEyYjI4ZjkyYzcyMDg5MGVjODQ3NTlkN2NhODFhZmRjMzNmNmUzNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2EzZTQ2Zjk0Mjc2YjZmNmY0ZWQxZjAyYWY3OGJlZjZhMmVlMWM0MzlkZDU1ODRiOTczOTQ4MzEzMjE0ZDJiNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjc3OWQxMThkNmUzY2JmNDUwNTM5NzQ4ZGVlN2E0MzA3YWNiZTY0NDZjYmEyOTdmMjc2MGZhNWQwYmJhMWJjMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTNlNWY3ZmMyMDlkOWNlZGJmZGU3NDE5Nzk5N2UxNzAxY2IyYjVkOWQ3MGIwNTFlNTE1ZTUzY2FhZWFjZGYyNCJ9"
@@ -117,7 +121,7 @@
       "statement": "Tracker subsystem tests use Node 22+ and built-in node:test.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L99-L103",
+          "resource": "repo://docs/development.md#L111-L115",
           "version": "repo-lines-v1:sha256:4e39131fc9ecc32460cb628413fede9338f337403a7dbd1ec9a2b53abbb173c2:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODkxMmU2ZDkzODdjY2YyYTJhZmY5NGM1NGIwZThkMzMyMmNhZjU2MmQzMTU2MTZjNTBlMWU3YzhmNjkxOTJkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2Y4Mjc2OTQ5ODUzNjIzZmVjNGUwMWNkMTI0NjNkMzg5MzRkMzQ4ZmM0ZjgxZjEwYzk5NThhZDQ4MmQ0ODU5ZSJ9"
         }
       ]
@@ -231,14 +235,106 @@
       "statement": "Orca plugin fixtures run separately from the tracker suite.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L93-L97",
-          "version": "repo-lines-v1:sha256:ee0e2fb6cbbd5614a65b98ec02dc7b0ec092f7ab333baa996c03b8d9981c5cc8:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjE4YjgxYjE1MTg1ODQ3YjljYjY5ZThmY2FmNmY1Yzc0OTY2NDg1ZTQ5YmM0ZDczZTBhMzE1MTFmNzdjNWU2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGVkM2Q2YzAwNDE5M2U1YWI5OWY4MjBhMTdiMzE0NjgxZDQxNDM2MzdkYjAxZjg5NDJhMTkyYjQ4MzIwMzhjMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWFiNzE1MzMzNDNlNjRjMTZlMjNmOGI0Y2I2ZTZiMTY0ZmIzZWFlNjNhNGYxZTMyZWFhZjZiMDM5MTNmNmI1ZCJ9"
+          "resource": "repo://docs/development.md#L105-L109",
+          "version": "repo-lines-v1:sha256:87d80a302cfeec42fee95d7ac1c72a4e34ed147aa216d0110d3974ce034ed170:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjE4YjgxYjE1MTg1ODQ3YjljYjY5ZThmY2FmNmY1Yzc0OTY2NDg1ZTQ5YmM0ZDczZTBhMzE1MTFmNzdjNWU2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGVkM2Q2YzAwNDE5M2U1YWI5OWY4MjBhMTdiMzE0NjgxZDQxNDM2MzdkYjAxZjg5NDJhMTkyYjQ4MzIwMzhjMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWFiNzE1MzMzNDNlNjRjMTZlMjNmOGI0Y2I2ZTZiMTY0ZmIzZWFlNjNhNGYxZTMyZWFhZjZiMDM5MTNmNmI1ZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a07001a0301642c3ba755af6f5065429",
+      "statement": "Plan-citation verdict fixtures exercise FIXED, PARTIAL, and NOT-FIXED on findings without a live pin through attest and record_result, including rejection of stale answers.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs#L52-L118",
+          "version": "repo-lines-v1:sha256:0eba9d71edb55f4635926e4fa3fe60adf7ee03f4bebf92926161df7c6b915437:eyJzZWxlY3RlZExpbmVDb3VudCI6NjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkMzE1YzllZjUwYzM2NzY0OTc5YmU1Y2QzY2E4NWZjZWZjNjE4MjM3NjEyYzQ1ZTg0NzNiYWQyNzEyOWFkODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwNmM5ZjI5MWZhM2U0MTNlNDMzMjgzNGJiOGI3ZWI2ODBmZDZiYzNjODMyMTM0OTkwZjQ3MTY4NWI2NzgzOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFiOWYyOWM4YzFkYWNkZDdlNGUwMmY1YzIyNDYzYzEzZWJkY2I2YjY3ZDFkYTM5MTc2YmM1MzY4ZTNhYjMzN2UifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0bb8631b87094fbe9437481983b6ecdf",
+      "statement": "The plan-review gate can retain credit for a plan-cited FIXED after an unrelated edit, but editing or removing the cited line can require a new verdict.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs#L412-L460",
+          "version": "repo-lines-v1:sha256:640aab5817114ca9024ef5d9923743cfcaa92fbb77f9ed44136d9b327690701b:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliNTllMGVjN2E1M2YwZjEwN2M3OTYxNTI0NjIyYTkxY2FkZGRjNWFlYzJmNDg4MjJhZmQ2YjJjYmNmNmIzNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE5ZjM3NmFlYzk0Nzc5MmEzYzQ1MzViZTkxZTA2MGFhYjJiOTFkM2E5ZTI1NjY1YzM1NDQzMTQ5OGY4ZjFhOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4YTVlMDBhODg4Zjg2YjQ2MjZhOTYwYTRhYjBiZDhkMDcyNzNjNzE2ZmEzZmI5YzQ5NTE2MTQ5ZmY3OGNhMTcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_fcebef67ad5343ecb0cd1049848b5b12",
+      "statement": "Separate plan-citation fixtures cover adoption when every report is marked coverage and the guidance in attest prompts and next_action.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L91-L93",
+          "version": "repo-lines-v1:sha256:c38606908216e7a700be6cd22537843ebc598c3f00e766665fd3bdfc9c7a85d6:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTJmZjYzNmEyNjY0YzZkNThlOTMyMzQzNDI3ZjcxYmRlMDhkNDU2YzRlODNjYzdkMjE5Yzk5NjA5ZmUxYzhiYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWU4ZWM3NDJiMzVmZGVkY2RhZjQyMzlmOWE0Y2M4ZmIyM2I2ZTE1OWU0ZTAxNjk2Yzk3ZGZmZDViNGNhM2YxZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODVmMGI5YTU4NDNjYjlhMGVkOWUzNzhmNTA5MjM0NmQxN2FiNGNiNWM2N2U4YmEyYjcyNjM1NzI4MDI5YjY5MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2I5M2EwMGE3ZDMyNWNmZjMwMzdkZDcwOGEwYjBlMjgyZTRhOGNmZjc4NjE2OTQ3YzFhNDIyODE4ZDQ1M2QzNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_6820234de2b9496db00549843e031bdc",
+      "statement": "Citation documentation fixtures enforce current citation wording in the skill, tracker README, and attest tool description.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L94-L94",
+          "version": "repo-lines-v1:sha256:3e56fbebd4e6a4942dfef92be0ff38a8129c147e9aa51f96cf52d0aafb0f4fd3:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2U1NmZiZWJkNGU2YTQ5NDJkZmVmOTJiZTBmZjM4YTgxMjljMTQ3ZTlhYTUxZjk2Y2Y1MmQwYWFmYjBmNGZkMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2U1NmZiZWJkNGU2YTQ5NDJkZmVmOTJiZTBmZjM4YTgxMjljMTQ3ZTlhYTUxZjk2Y2Y1MmQwYWFmYjBmNGZkMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzM4NjA2OTA4MjE2ZTdhNzAwYmU2Y2QyMjUzNzg0M2ViYzU5OGMzZjAwZTc2NjY2NWZkM2JkZmM5YzdhODVkNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjA2MTg0MDNlYmRkYTVhMDFlMGVjMTk3ZDlhZWQ2NGM1MTdhM2Q4ZTdlYzY4ZTNmZjBmYzAzYWE0MmI3NzVlNyJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L68-L92",
+          "version": "repo-lines-v1:sha256:e0f15578c479fe6ac6e91294fa57ab4907d023923c7cddb0b7d3f4f2a659cffa:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlNGJhMmQwYWMyZTY2ZWQ2YWVhNTM2ZTYzYzFlNDk3ZWFiYmJkY2VlYjUwZWFjOTJkYWRlZjA0MDJlYzZiZjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmMTk4ZTQ5M2JkNDNmODYwOGMyMzY0MmNhM2JkMThiNTc0YTcxYzIyNDQyZmE3ZjQ5YjI1M2ZmZTE3ZWYyNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE2ZDIwNmZlOWNlOWRkZGM2MmZlMTgxZWIzNWIxOWU2ZGU0OWJjNDgxODRjMTJiMjQyZjlhZDhhN2Q5NTdmZTIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b0221d1753d9456ea8323b262e155678",
+      "statement": "Duplicate Reference oracles headings produce one preview diagnostic listing the headings and cause build creation to refuse the plan; fenced or commented lookalikes do not count.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/oracle-headings.test.mjs#L72-L144",
+          "version": "repo-lines-v1:sha256:7f120880b2aa68bd91a3083e19ff12489e27abb75575451af9be1b2b1ac2b6ea:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyYTBkODQ1NTZkNTZjNDI0NDk1NGVhMjQ0YWY2NTg1YTgyYjhhMThmNzA0M2IyYmE1ZjQ0OTk2NjJmMThlNzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3accec052b9f4f96bfe50ed523f4b543",
+      "statement": "Separate oracle fixtures exercise declarations missed by the section reader, excluding comments, fences, and table rows, and isolate template-markup cases.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L96-L98",
+          "version": "repo-lines-v1:sha256:0e070d972e8386b0a31b7557b17241e2c73bd304d298c9751b5ae8631fd5ad17:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGViYzdjNTVkM2VkZmQxNGQ3Mjc2NzU5NmEyNzU2MTRiNmZiOGI4YjVmMmU5ZjRlODllOTNiOWEwYzJhYzQzMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzIzMTRhOGZkNWI2ZDg2YThlMTJlZDE5ZTlhNjk1NzBkOTJkNDkwODVlODM5MWI2OTIxNzZjMjViMzkzN2FmZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODY4YzBhZTc2YjllYmU2ZjFiMjc0NmJjMzQ0ZmY0Y2IxMTAwNTI3MmNjMDNjMzc1ODZlOGRlNjM1YWU1MjliNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTcwOGU0YTk0MjJjZTFkYjYyNzM0ZDdlODU3NWY5YmExNmQ2OWY5YmVjZTFlMWYyNTg4ZTRiNTMzYzZjMWI0YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2ec6f8fa77f94ad6a5db024d557c5e2f",
+      "statement": "Repo-aware test-edit fixtures hold affected acceptance criteria and refuse completion when a check reaches the flagged file through a repo tag, workspace expansion, or parent-relative path, without holding an unflagged same-path file in another repo.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L167-L185",
+          "version": "repo-lines-v1:sha256:61911b4a39510f501ba3ce44e2b3bac73a59ade2691650fd70001e5cb7115358:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5YjI2OTJjMTBkM2ViZTNjNjdlYWMwZmU0YTBkMjA0YzY3MTczOTU4NmM2YTlhMWY5ZjFjYmFkYzVjNDNiYzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyZWJkNWYzNTBjNWI1YTE0ZTFiMjNhNGQ0ZmFhMTdmMDJmMjlkNzkzNDNiNmFiODIyMGI5NjJiZGM3N2U4NDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkY2E4MWI1MjQwNjdhMWM0ZGRiYWQ4NTc5MzE1OTkxOGI3Y2YwZDY3NzE1YTBhN2YwMmIxZDEyOTJlYzA1ZGMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L263-L317",
+          "version": "repo-lines-v1:sha256:51baae150c322c31348eab90b9457104e2681318a1e28af345f55272705ea9c8:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4Y2YzN2I4YjM4NGJmMjdmNjFmYWExMWVlN2UwNDlkZmE0NDc5NzZlZDI5OTRmMzIyMTUyNzgwZWFlMGViOTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5YmY0N2M0NzVlZGUzNDNlYmZlNjRhOGNmOWUzYTM5NTFmYzI4YWIyZjNiN2Q2MTYxMDVmNzRmNzVmMWUzZmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyZWJkNWYzNTBjNWI1YTE0ZTFiMjNhNGQ0ZmFhMTdmMDJmMjlkNzkzNDNiNmFiODIyMGI5NjJiZGM3N2U4NDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkYmMyOTM4NGE1Nzc2M2E3YWJhNmMyZWRlZmUxZDVkYjBhZTY5YjUwMjBhNGUwODIwZTdlZDFhOGJiMjU3ZWQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L49-L59",
+          "version": "repo-lines-v1:sha256:2271072aa2c19be18d759cd695d838877bf53a5f72bb85e66d88b75db52a8f84:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1OGE4M2ZjZjdlOWVlNzQ1NzFmMDc4ZjcwNzFmZDFmMjUxNDExNTZiOGMxM2Q5ODFjMmZjNWQ4OGU0MTdlODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkODBjNTFlMWNmYmRjNzdmY2RiZmZlNGU4MDBmODY3MTc3NmZhNGU3NDBiNzYzZmYwYzMwNGQwMzJlNmFlZjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzYWE0ODQwYTk1YmZlZjQ0YjY3NGUyOGI0MGU4ZmYyMzY3ZTllN2NhMTlhYmY3MDBjY2FlOTZhNDRkYmMzOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI1MDdmNjJhYmZlZjQ2YTMyYTM3ZmE1ZWI3YmM2NzFhMTAwMTY0MjU1ZDNmMDEwMWI3Njc3NTRiOGFlYzFkZDEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a561d0153daf4df5aceec95860d46fad",
+      "statement": "Narrow repo-aware flag fixtures cover directory options, quoted path expansions, and paths through the workspace root's parent.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L100-L102",
+          "version": "repo-lines-v1:sha256:4cb56cad8a0ea514e72e47bf2fcff139c819a19ecc73067e988b7b2ac38739fe:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjE4YjkyOWM0MWU5ZGNlMzM2ZDBjYjRmMjk3YjRmMDVkMTBjYmExY2VmZjhlYzQ2NjczM2JmOTM0YWIyMDg2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTAxOGE5ZjZmNGZmMjU3OGVmOGNlMzE0ZGE5ZTE0MTE2MTM1ZDAzMTFiZjUxYjA5OTFkYjVmZWNjMzUzMDY3YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYwMGZjODg3MWQ0NTk4NzM3ZWQwZjYzNTk0YTU0MjQwNzhjYjgyNmFmMzZmNzFkMmJhNjI1ZWZiY2IyZWMxMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTUxMjNjMGRlMjUxOGVkOGZiOWMxMDE2M2NkY2QwZWVhYzI1MDcwZGZlNTE1ZTMxN2JhMzRmZmFkYmViYjZkZiJ9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-25T08:11:52.194Z"
+    "at": "2026-12-27T08:11:18.580Z"
   }
 }

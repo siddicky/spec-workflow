@@ -5,7 +5,7 @@ description: Enroll workflow runs in opt-in capture, repair interrupted archival
 tags: [experiments, measurement, review tracker, recovery, evaluation]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -55,7 +55,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 # Experiment Capture and Export
@@ -123,7 +123,7 @@ The tracker server owns snapshot capture. Companions and runners write live outp
 
 ### Record what the tracker cannot infer
 
-Spec-flow calls `experiment.mjs observe` before and after stages, including the pre-tracker interview path. Direct stage calls capture tracker activity, but pre-tracker checkpoints must be attached separately. The CLI takes a manifest or archive directory and an observation JSON file; it needs no run ID. Once a run exists, use `record_experiment_observation` with `run_id`, even after closure. Supply `kind` (`checkpoint`, `intervention`, `deviation`, `evaluation`, `delivery`, or `escaped_defect`), `source` (`operator`, `external`, or `harness`), a nonempty `data` object and optional absolute `evidence_files`. Each append gets its own ID and recording time; put the actual event time in `data` if different. A follow-up adds a record rather than replacing one.
+Spec-flow calls `experiment.mjs observe` before and after stages, including the pre-tracker interview path. Direct stage calls capture tracker activity, but pre-tracker checkpoints must be attached separately. The CLI takes a manifest or archive directory and an observation JSON file; it needs no run ID. For an enrolled run, use `record_experiment_observation` with its `run_id`. The tool looks up the saved review or implementation run, so you can append observations after closure as long as the run remains available to the tracker. Supply `kind` (`checkpoint`, `intervention`, `deviation`, `evaluation`, `delivery`, or `escaped_defect`), `source` (`operator`, `external`, or `harness`), a nonempty `data` object and optional absolute `evidence_files`. Each append gets its own ID and recording time; put the actual event time in `data` if different. A follow-up adds a record rather than replacing one.
 
 Record approved arguments and decisions as checkpoints, changed settings or skipped checks as deviations, and actual measured operator time as interventions. Approval is not labor time; leave time unknown if it was not measured. Observations do not change a gate or run outcome. Keep study labels, hypotheses, held-out cases and evaluation results out of executor and reviewer prompts. Keep secret cases outside the manifest too: use a protocol ID or hash and retain the cases with the independent evaluator.
 
@@ -289,6 +289,6 @@ sequenceDiagram
 
 Unlike these optional metrics, arm verified-delivery rate always uses **all assigned episodes** as the denominator. An unevaluated episode adds no verified delivery but does not acquire a measured failure or a zero defect count. These metrics describe submitted evaluation records. The validator checks their structure, not whether the cited command actually ran or whether the evaluator’s judgment was correct.
 
-For structured decision evidence, use CLI `observe` with `kind: "decision"`; the MCP tool does not accept that kind. Include `type`, `rationale`, `evidence_ids`, `decided_by` (operator, model or harness with an ID), and the observed or judgment basis described above. Operator decisions require `source: "operator"`. Analysis lists the recorded decisions and their basis; an observation does not execute a decision.
+For structured decision evidence, use `experiment.mjs observe <manifest.json|archive> <observation.json>` with `kind: "decision"` in the observation JSON. The MCP tool does not accept that kind, even when you have an enrolled run ID. Include `type`, `rationale`, `evidence_ids`, `decided_by` (operator, model or harness with an ID), and the observed or judgment basis described above. Operator decisions require `source: "operator"`. Analysis lists the recorded decisions and their basis; an observation does not execute a decision.
 
 For protocol and command examples, see the [experiment guide](../../docs/experiments.md). See [Build Evidence](../workflows/build-evidence.md) for live verification evidence and [Test Suite](../testing/test-suite.md) for broader coverage.

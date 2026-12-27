@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Workflow Lifecycle
+title: Spec Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -41,7 +41,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -60,7 +60,9 @@ generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
 
 ```mermaid
 flowchart TD
-    Target["Resolve target and repo scope"] --> Options["Ask about options or log auto flags"]
+    Target["Resolve target and repo scope"] -->|PR to review| PRReview["Separate PR review brief and Go"]
+    PRReview -->|Go| PRDraft["Draft review for operator to send"]
+    Target -->|Spec workflow| Options["Ask about options or log auto flags"]
     Options -->|Problem and operator Go| Trace["0 · Optional deep dive"]
     Options -->|Idea and operator Go| Interview["1 · Interview"]
     Options -->|Existing artifacts| Resume["Read artifacts and live tracker"]
@@ -88,9 +90,10 @@ flowchart TD
     Build -->|Any closed outcome| Brief["Final build brief"]
     Brief -->|Local result| Delivery["Operator decides delivery"]
     Brief -->|Complete and operator Go on selected issues| Guard["4 · Optional guard"]
+    Guard --> GuardRecord["Guards file and selected issue statuses"]
     Guard -->|Failure and operator Go on fix| Trace
 ```
-*Spec-flow routes from persisted state, separates stage Go from artifact approval, and offers a guard only after a complete build.*
+*Spec-flow routes from persisted state, separates stage Go from artifact approval, and offers guards only for operator-selected issues after a complete build. PR review takes a separate route.*
 
 ## Find the next stage and ask for Go
 

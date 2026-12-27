@@ -1,3 +1,3 @@
 # Files
 
-- [Testing the Harness](test-suite.md) - Select focused local tests for the review tracker and distinguish offline fixture coverage from live checks and runtime evidence.
+- [Test Suite and Regression Map](test-suite.md) - Choose focused offline tests for the review tracker and Orca, and identify when a change needs a live check or runtime evidence.

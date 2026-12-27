@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-24T22:24:01.872Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,14 +37,14 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-24T22:24:01.872Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 # Orca Pipeline Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
-Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers OrbStack MCP for local deployment evidence; deployments and their check receipts are part of the workflow, not something the Orca panel starts or validates. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
+Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers OrbStack MCP. The [build skill’s local deployment evidence rules](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#local-deployment-evidence) explain how the workflow collects and verifies deployment check receipts. The Orca panel neither starts deployments nor validates receipts. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
 
 ## From focused workspace to board
 

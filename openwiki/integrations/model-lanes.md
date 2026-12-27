@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Companions
+title: Model Lanes and Routing
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -75,13 +75,15 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
   - id: openwiki-source-7006ddb7ac0422de80402a72
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
+  - id: openwiki-source-3245d813ddce4949cc5c1c89
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-prompt.test.mjs
   - id: openwiki-source-fa6ee2cf5a5515717771fed5
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -278,7 +280,11 @@ For structured results, `record_result` prefers an explicit `review_result`, the
 
 Call `assign_task` with `kind: attest` or `kind: propose` and nonempty `finding_ids`. Without `prompt_file`, the tracker renders a prompt with the target revision, finding details, and output contract. A caller-supplied prompt replaces that default and must preserve the contract. These tasks have independent IDs and text artifacts, not the review spool or the review retry slot. Record each with `record_result` using its `kind` and `task_id`. Attestations use `ATTEST F-NNN: STANCE — evidence`; proposals are only for adopted findings and return patch text for the operator to apply. The author of a proposed fix cannot attest it.
 
-In a deployment-backed plan review, the default `attest` prompt treats an adopted finding bound to a valid plan pin as a plan-text check. It names the pin and asks for `plan:<line>` in `FIXED`, `PARTIAL`, and `NOT-FIXED` lines. No container receipt is needed or possible for that pin: the plan is not in the container. In a mixed batch, the prompt scopes the deployment receipt rule to the unpinned finding IDs; `next_action` likewise separates plan citations from runtime receipt guidance. This changes the evidence instructions, not the routing decision or the `ATTEST` line format. See [Plan Review](../workflows/plan-review.md) for verdict semantics and evidence rules.
+In a deployment-backed plan review, the default `attest` prompt names a valid adopted plan pin and asks for `plan:<line>` in every fix verdict. Intake requires a current plan citation for `PARTIAL` and `NOT-FIXED` on the pin; `FIXED` does not require a receipt. An adopted fix without a live pin (including a removed pin) can also be judged on the plan when the file matches the gated revision. The default prompt asks for the lines that hold the fix; intake also accepts qualifying runtime evidence. A citation-based unpinned `FIXED` records the cited line contents so it counts only while those lines stand.
+
+For a deployed plan review, assignment records the plan file's SHA-256 even with a supplied prompt. `record_result` uses that assignment; a direct `attest` using the unpinned plan-citation path must pass `snapshot` as the hash of the plan read. A plan-based answer assigned against a different gated revision needs a new assignment, except when the same pin was live at assignment and is still live. An unrecorded plan edit does not qualify for the unpinned citation path.
+
+In mixed batches, the prompt names only the findings still on the runtime receipt path; `next_action` separates pin, unpinned plan-fix, and receipt guidance. Open findings do not gain a plan-citation attestation path. PR reviews and wave gates do not get the unpinned plan-fix exception. These rules change the evidence instructions and intake, not the provider or the `ATTEST` line format. See [Plan Review](../workflows/plan-review.md) for verdict semantics and evidence rules.
 
 For unpinned findings on a gate with an approved deployment, the default prompt for an adopted finding names any qualifying `E-` IDs from the build’s merge-recorded finding checks. A `FIXED` line can cite a verified receipt for that finding on the current gated source. Alternatively, replay the adoption check with the same service and command, record a contradicted receipt with a different observation, and cite the **new** ID. The adoption baseline ID is a reference for the replay, not proof of the fix. The tracker validates the cited receipt when recording; the prompt itself grants no credit.
 

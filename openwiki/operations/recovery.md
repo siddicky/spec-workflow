@@ -1,16 +1,16 @@
 ---
 type: operations guide
-title: Diagnosing and Resuming Runs
-description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish retryable work from lane plan holds and other decisions that need a live operator.
+title: Recovery and Known Limits
+description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish stale verdicts, invalid plans, failed checks, and operator holds from failures a retry can resolve.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
-  - id: openwiki-source-e7a4239047d01c6f249dbd3a
-    resource: repo://.claude/specs/rattle-s5-tracker-fixes.known-issues.md
+  - id: openwiki-source-2d68ad046adf01dd0125fd46
+    resource: repo://.claude/specs/rattle-s6-tracker-fixes.known-issues.md
   - id: openwiki-source-1b5035fa9b2a0982b6a9e780
     resource: repo://docs/how-it-works.md
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
@@ -45,6 +45,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs
   - id: openwiki-source-ea57da556d8819aa6b4311b6
     resource: repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
+  - id: openwiki-source-a2344b5bfe40624b6b651164
+    resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-e579b167d76480c324eee9e3
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-2aa3f04b18c443c70a627a36
@@ -63,6 +65,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs
   - id: openwiki-source-3070bbb328cdc92cffc517bd
     resource: repo://plugins/spec-workflow/review-tracker/server/ready-time.mjs
+  - id: openwiki-source-b6ec4c483ee9899aa11111e5
+    resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
@@ -83,7 +87,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -97,7 +101,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.43.0** bundles tracker **1.43.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.44.0** bundles tracker **1.44.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -183,11 +187,15 @@ For `assumption A-n violated`, read `impl_status.assumptions` for the command, e
 
 **A stale review clause needs current judgment, not a green check.** Read the affected clause, its reason and any `invalidated_by` wave. Follow the task handover to the current holder. If the tracker asks for a re-judge, route a new task for that acceptance criterion, obtain a FIXED judgment on its final head, and land it. The first re-judge lane must start after the work it judges; a finding repair or failed-check proposal on a build with `proposal_gate` is not itself a new re-judge. If the clause still reads `pending`, check which task it is waiting on before routing more work.
 
-**Check both the flag and the command when the hold looks wrong.** The [stage 5 issue ledger](../../.claude/specs/rattle-s5-tracker-fixes.known-issues.md#L24-L29) documents misses through indirect shell commands and false matches on same-named tests in different directories. Confirm which file actually runs and inspect the flag, even if the obligation is green. For a false match, use an unambiguous test path in an approved plan correction; do not dismiss an unresolved weakened-test flag to get a green close.
+**Check both the flag and the command when the hold looks wrong.** Cross-repo matching can miss an absolute path, an expansion other than `$SPEC_RALPH_WS`, or chained directory options. It can also block the wrong criterion when a shell wrapper runs only the local copy of a same-named test. Check the effective working directory, actual test file, and current owner of the criterion: handovers can leave a criterion green despite an open flag. Correct ambiguous check paths through an approved plan change; don't dismiss a real weakened-test flag to get a green close. See the [stage 6 limits](../../.claude/specs/rattle-s6-tracker-fixes.known-issues.md#L7-L44).
 
-**Fix malformed plan input before retrying.** Compare the preview's `reference_oracles` with the approved text, even if the preview reports no problem: duplicate headings or declarations embedded in HTML can hide entries, and an indented example can be picked up as a declaration. Keep actual declarations in one plain section and preview the corrected plan before approval. For a pinned finding's PARTIAL or NOT-FIXED verdict, cite a real `plan:<line>` from the currently gated plan; an empty evidence field or a generated `plan:0` is not usable. Neither case calls for relaunching a worker. See the [stage 5 issue ledger](../../.claude/specs/rattle-s5-tracker-fixes.known-issues.md#L11-L20).
+**Fix oracle admission errors before retrying.** A second recognized Reference Oracles heading or a detected unread declaration blocks build admission. Keep actual declarations in one plain `## Reference oracles` section. Compare the preview's `reference_oracles` and `problems` with the intended declarations even when the preview is green: a bracketed or linked AC outside the section or declarations after certain split HTML tags can still go undetected. Treat unexpected entries as errors too; a declaration inside a comment split by blank lines can be picked up. Correct the text and preview it again before approval. See the [stage 6 issue ledger](../../.claude/specs/rattle-s6-tracker-fixes.known-issues.md#L7-L29).
 
 ## Diagnose a held gate
+
+**A stale answer needs a new judgment, not a new hash.** If the plan file changed but the gate has not recorded the edit, update the gated snapshot with `gate_status` before assigning another attest task. Then request a fresh judgment on the current revision. Do not copy the rejected answer through `attest` with the new hash: the stage 6 ledger documents that this can mislabel old evidence. For an adopted, unpinned finding in a deployed plan review, cite a real `plan:<line>` or use a valid receipt; a manual plan-line `attest` needs the SHA-256 of the plan read in `snapshot`. A pinned PARTIAL or NOT-FIXED needs a real line in the currently gated plan, not blank evidence or `plan:0`.
+
+**An already recorded FIXED can lose its cited lines.** For a plan-line FIXED verdict the tracker checks that the cited text still occurs in the gated plan, not that it stays at the same line number. If the cited text disappears or occurs fewer times, inspect the finding and obtain the fresh judgment requested by `next_action`. An edit elsewhere can undo the fix without invalidating its citation, so re-judge when the surrounding design contradicts it. A same-cycle edit can also require a new CRITICAL verdict even when its cited lines survive. See the [stage 6 ledger](../../.claude/specs/rattle-s6-tracker-fixes.known-issues.md#L9-L15).
 
 Read `gate_status` on the review run before retrying a build or advancing the review cycle. Clear `unreconciled_reviews` first using `reconcile_review`, then inspect open findings and unconfirmed fixes. On a run with `reachability_rules: true`, an EXPECTED behavior finding needs a cited entry point, callers and preconditions. A new receipt that only inspects code cannot support adopting a CRITICAL/MAJOR behavior finding under that rule; supply behavioral evidence instead. If `rating_disagreements` lists lower-rated lanes, adjudicate with a note answering those ratings rather than treating them as corroboration.
 
@@ -204,6 +212,9 @@ If an ADOPTED finding's fix landed and was verified in an earlier cycle but has 
 ```mermaid
 flowchart TD
     Status["Read tracker status and assigned artifacts"] --> Triage{"Which operation needs recovery?"}
+    Triage -->|Stale plan verdict or lost cited lines| JudgePlan["Check gated revision and obtain a fresh judgment"]
+    Triage -->|Oracle admission refused| Oracle["Correct the plan and preview it again"]
+    Triage -->|Test-edit hold| FlagCheck["Inspect the flag and the test that actually runs"]
     Triage -->|Review reconciliation refused| Reconcile["Correct resolutions and retry the whole batch"]
     Triage -->|Gate deployment refused for stale snapshot| GateHead["Check wave and choose the correct target"]
     Triage -->|Stale preflight pass| Preflight["Rerun preflight with the intended build inputs"]

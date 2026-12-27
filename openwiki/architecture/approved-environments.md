@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -27,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
 # Approved Environments
@@ -41,7 +41,7 @@ The local recipe is `.spec-ralph/environment.json` in the main checkout. A linke
 | Entry point | What it does |
 | --- | --- |
 | `/spec-environment` | Surveys the repo, shows the full recipe and its host commands, and writes after **Write it** is selected (by the operator, or automatically in auto mode if there are no host mounts). Static `check-environment.mjs` validates without executing recipe commands or starting services. The skill then trials the displayed hash via `--trial --expect <sha8>`; `--trial --expect <sha8> --approve` records approval only after a full pass and a hash recheck. A plain trial writes neither an approval nor a build preflight pass. Workspace trials test the combined model and take an `alias:prefix` for each member. A failing trial or a hash mismatch at the post-trial recheck prevents any approval writes. The subsequent writes are sequential, not transactional: if a later write fails, the result lists the members already approved. |
-| `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It validates and displays the recipe path, services, host commands, secret paths, and digest, then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
+| `approve-environment.mjs <repo>` | Operator path for a hand-written or imported recipe. It [validates and displays the recipe path, services, host commands, secret paths, and digest](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs#L65-L98), then requires the exact eight-character prefix on a terminal. It does not run a trial. The prompt is a deliberate confirmation, not proof of operator identity; the writer re-reads the recipe before recording the hash. |
 | `import-environment.mjs <repo> --from <source>` | Copies recipe bytes from another checkout sharing a Git root commit, replacing only the top-level `base_branch` literal with the target's current branch. It refuses a detached target, an existing or tracked target recipe, or a target approval record. It leaves the source untouched, does not read or copy source secrets, and records import provenance, not approval. The record includes the source approval status, source and imported hashes, and the branch change. If the record cannot be written, the importer attempts to remove the new recipe but does not undo the Git exclude edit. Supply missing secret files separately on the target before trialling. |
 
 ### Opt in to read-only host mounts
@@ -196,7 +196,9 @@ A receipt must match the run, target key, and current source fingerprint. A new-
 - **Unprovable claims** with an operator reason saved at creation do not require a runtime receipt. For a Verification obligation, this waives only container proof: the host check must still pass.
 - **Replay** fills a gap in automation, not in proof. If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [build replay logic](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2874-L2932).
 
-**Gate adoption has a separate evidence rule.** With `reachability_rules` enabled, a verified receipt from an inspect-only command is not enough to newly adopt a non-exempt must-fix finding. Use a test run or exercise the deployed entry point as the stated caller and observe the reported behavior. If another lane rates the finding lower, the adoption also needs a note answering that disagreement. The [adoption checks](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4179-L4192) distinguish these two requirements. See [build evidence](../workflows/build-evidence.md) for how receipts are consumed.
+**Review adoption is separate from build proof.** With `reachability_rules` enabled, a verified receipt from an inspect-only command is not enough to newly adopt a non-exempt must-fix finding. Use a test run or exercise the deployed entry point as the stated caller and observe the reported behavior. If another lane rates the must-fix finding lower, adoption also needs a note answering that disagreement. See the [reachability checks](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4330-L4344) and [receipt enforcement](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4453-L4460).
+
+A wave gate inherits its parent build's approved recipe pin for deployment, not its receipts. A [deployed plan review](../workflows/plan-review.md) has a different exception: it can adopt a plan coverage finding without a runtime receipt by citing a current gated-plan line (`plan:<line>`), but only if every report of the finding is marked as coverage. That citation cannot reject a finding and does not count as runtime proof. For proposed behavior, binding a finding to a current plan pin with `runtime_obligation` instead makes it a build evidence obligation. See [adjudication](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4357-L4393) and [build evidence](../workflows/build-evidence.md).
 
 ```mermaid
 sequenceDiagram

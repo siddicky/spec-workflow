@@ -1,14 +1,16 @@
 ---
 type: workflow concept
-title: Build Evidence and Completion
-description: How acceptance clauses and finding checks acquire evidence, what blocks completion, and what the build report actually shows.
+title: Build Evidence and Reference Oracles
+description: How declared checks, frozen reference oracles, and test-integrity review affect acceptance evidence and build completion.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-27T08:11:18.580Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
+  - id: openwiki-source-0e11e55bb7db61651accf866
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-5d92cc3f94124a65f41cba13
     resource: repo://plugins/spec-workflow/review-tracker/bin/contract-check.mjs
   - id: openwiki-source-a2344b5bfe40624b6b651164
@@ -23,10 +25,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
   - id: openwiki-source-b6ec4c483ee9899aa11111e5
     resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+  - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
+    resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
+generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
 ---
 
-# Build Evidence and Completion
+# Build Evidence and Reference Oracles
 
 Evidence belongs to an obligation at a revision, not to a criterion forever. Use `impl_status.contract_obligations` to see what counts at the current integration head. Use `verification_obligations` for the separate dispositions of verification commands.
 
@@ -56,6 +60,12 @@ flowchart TD
 ```
 The ledger and verification dispositions feed completion; the criterion rows in Proof read recorded receipts instead.
 
+### Passing checks do not settle test integrity
+
+A check row passes only if it ran, its acceptance is valid, any attached oracle passed, and it either exited zero or earned delta credit against the baseline. Delta credit cannot rescue a failed oracle. See [check verdicts](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1757-L1763).
+
+Test integrity is a separate review of the lane’s test edits. The attester answers each flagged edit with `FLAG J-n: OK|PROBLEM`. The first missing answer triggers re-attestation without recording the verdict. A `PROBLEM` downgrades `FIXED` to `PARTIAL`; a flag still unanswered on the second attestation of the same head also downgrades `FIXED` when the task has an agreed review rule or the run uses `monotonic_gate`. Passing execution does not override those review decisions. See [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8968-L9034).
+
 ### Aggregate reviewer judgment across tasks
 
 For a `verify: review` clause, the tracker starts with every plan step delivering the criterion and qualifying proposed re-judges. It follows `landed_by` and `superseded_by` handovers to the current work holders. An open contributing task keeps the clause pending. Reviewer credit requires a `FIXED` attestation matching the task's final lane head and is anchored to the merge that lands the lane, not to the attested commit. One landed judgment does not cover every contributing step. See [review aggregation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3488-L3616).
@@ -70,11 +80,13 @@ The [merge ledger](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3
 
 ## Freeze the reference before verifying production
 
-The plan's `## Reference oracles` section uses one declaration bullet per AC, naming the reference step, reference and harness files, a separate corpus directory ending in `/`, and an interface. Optional positive `min cases` defaults to 100. The parser ignores ordinary prose but reports malformed list items and AC-led lines. The reference step delivers no AC. Exactly one production step delivers the oracle-backed criterion, depends on the reference step, and does not list the reference files. Its trace check is exactly `node <harness>` or `python3 <harness>`. See [oracle parsing and validation](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L25-L189).
+The plan's `## Reference oracles` section uses one declaration bullet per AC, naming the reference step, reference and harness files, a separate corpus directory ending in `/`, and an interface. Optional positive `min cases` defaults to 100. Inside the section, the parser ignores ordinary prose but reports malformed list items, AC-led lines that are not valid bullets, and duplicate declarations for the same AC. A separate whole-plan scan reports declaration-like lines the section reader did not handle, including declarations under another heading or obscured by HTML. Diagnostics quote the source line; move the declaration into the plan’s one `## Reference oracles` section as a plain bullet outside HTML. The reference step delivers no AC. Exactly one production step delivers the oracle-backed criterion, depends on the reference step, and does not list the reference files. Its trace check is exactly `node <harness>` or `python3 <harness>`. See [declaration parsing](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L212-L272) and [plan validation](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L301-L359).
+
+The plan parser rejects multiple level-two headings starting with `Reference oracles`. Preview surfaces unread declarations as plan problems, and `create_impl_run` refuses such plans without creating a run. A declaration wholly inside a comment or fenced example, or in a table row, is intentionally excluded; a trailing comment on a valid bullet is fine. Ordinary mentions elsewhere do not count as declarations. See [heading validation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1471-L1482) and [parser regression tests](../../plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs#L397-L474).
 
 The [landing merge](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9460-L9479) freezes the files at the merged head, not at attestation time. Naming a frozen path in a step does not authorize editing it: `approve_protected_edit` is specific to the task, path, and integration base. Approval at an older base does not carry forward; the merge landing an approved edit refreezes the reference. The corpus is append-only and replayed by the harness. See the [tracker reference](../../plugins/spec-workflow/review-tracker/README.md#L82).
 
-A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L205-L250) rejects counterexamples and reference files that change during the check or differ from the freeze outside approved paths. It requires the `holds` line, a seed, at least the minimum number of cases, and a replay count equal to the tracked corpus size. An oracle-backed machine obligation is pending before the freeze and needs a qualifying tracker-run result at the current head and frozen digest to earn property-tested credit.
+A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L411-L433) rejects counterexamples and reference files that change during the check or differ from the freeze outside approved paths. It requires the `holds` line, a seed, at least the minimum number of cases, and a replay count equal to the tracked corpus size. An oracle-backed machine obligation is pending before the freeze and needs a qualifying tracker-run result at the current head and frozen digest to earn property-tested credit.
 
 ## Distinguish dispositions from receipts
 
