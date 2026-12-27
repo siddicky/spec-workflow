@@ -415,6 +415,10 @@ export function installControls(C) {
       const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
       const s = C.loadImpl(params.run_id); // reload: state may have moved during the wait
       const lane = C.laneOf(s, params.lane_id);
+      const moved = s.status !== "open" ? `run ${s.run_id} was closed (${s.outcome})`
+        : lane.status !== l0.status || lane.current_iter !== l0.current_iter || lane.attempt_id !== l0.attempt_id ? `the lane moved on: it is ${lane.status} now (iteration ${lane.current_iter})` : null;
+      if (moved) refuse("reset_lane.lane_moved", `lane ${lane.id} was not reset: while its workers were being stopped, ${moved}. Nothing was changed; follow impl_status, or reset_lane again if it is still wanted`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
+      if (C.resultExists(lane) && !C.resultUnusable(s, lane)) refuse("reset_lane.result_landed", `lane ${lane.id} iteration ${lane.current_iter} finished while its workers were being stopped — record_lane_iteration instead`, [{ tool: "record_lane_iteration", args: { run_id: s.run_id, lane_id: lane.id } }]);
       fire("lane", lane, "reset");
       for (const f of [lane.pid_file, lane.child_pid_file]) {
         try {

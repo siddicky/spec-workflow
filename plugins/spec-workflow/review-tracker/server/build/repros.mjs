@@ -223,7 +223,10 @@ export function installRepros(C) {
       // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
       if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
-      if (x.outcome === "rejected" && !s.repro_container?.on) {
+      // only a proposed reproduction is handed to the runner to verify: an outcome for any other is not its to give
+      const unasked = ["verified", "rejected"].includes(x.outcome) && rep.status !== "proposed" && !s.repro_container?.on;
+      if (unasked) H.pushEvent(s, `repro ${tag}: ${lane.id} iteration ${r.iter} reports it ${x.outcome}, but it is ${rep.status} and was not handed to the runner to verify: ignored`);
+      if (!unasked && x.outcome === "rejected" && !s.repro_container?.on) {
         fire("repro", rep, "rejected_on_host");
         rep.reject_reason = x.reason ?? "rejected";
         rep.rejected_at = H.nowIso();
@@ -231,7 +234,7 @@ export function installRepros(C) {
         H.pushEvent(s, `repro ${tag} rejected: ${rep.reject_reason}`);
         continue;
       }
-      if (x.outcome === "verified" && !s.repro_container?.on) {
+      if (!unasked && x.outcome === "verified" && !s.repro_container?.on) {
         fire("repro", rep, "verified_on_host");
         rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
         out.verified.push(rep.id);
