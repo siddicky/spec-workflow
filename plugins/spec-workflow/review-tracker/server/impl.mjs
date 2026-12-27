@@ -1924,6 +1924,13 @@ function attesterOwnLines(text) {
   }
   return own;
 }
+const CODE_BLOCKS = new Set(["fence", "code_block"]);
+// Every line of a text that is not in fenced or indented code: also quotes, HTML blocks and the header lines of REPRO blocks. Pure.
+function linesOutsideCode(text) {
+  const lines = String(text ?? "").split(/\r\n|\r|\n/);
+  const blocks = markdownOf(lines).tokens.filter(({ type }) => CODE_BLOCKS.has(type));
+  return lines.filter((_, i) => !blocks.some(({ map }) => i >= map[0] && i < map[1]));
+}
 export function parseRepros(text) {
   const { blocks, notes } = scanRepros(text);
   return { blocks, notes };
@@ -9043,7 +9050,7 @@ export function registerImplTools(tools, H) {
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
         ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
         ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
-        ...MU.claimsSection({ claims, unanswered: claimReattest ?? [] }),
+        ...MU.claimsSection({ claims, unanswered: claimReattest ?? [], unplainLine: prev?.unplain_line }),
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
@@ -9198,7 +9205,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -9213,6 +9220,13 @@ export function registerImplTools(tools, H) {
       if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
       const staleIssue = divergentLaneIssue(s, lane, { checkAttest: true });
       if (staleIssue) throw new ToolError(staleIssue.reason);
+      const task = taskOf(s, lane.task_id);
+      const claims = MU.claimsToConfirm({ lane, confirmed: task.confirmed_claims });
+      if (claims.length) {
+        const checked = lane.attest.claim_model;
+        const why = checked ? MU.whyNoClaimCounts(modelsOfLane(s, task, lane, checked)) : "it was assigned without a check of the attester's model family";
+        if (why) throw new ToolError(`lane ${lane.id} has ${claims.length} change(s) claimed as equivalent, and this attestation by ${lane.attest.lane} cannot judge them: ${why}. Nothing was recorded — assign_lane_attest again, with an attester whose model is of another, known family, then record that one`);
+      }
       let text;
       try {
         text = fs.readFileSync(lane.attest.output_file, "utf8");
@@ -9222,7 +9236,6 @@ export function registerImplTools(tools, H) {
       const finishedAt = fileFinishedAt(lane.attest.output_file);
       const attestRex = REX.readRexSidecar(lane.attest.output_file);
       if (attestRex) lane.attest.rex = attestRex;
-      const task = taskOf(s, lane.task_id);
       // the verdict, FLAG and PRIOR lines are read outside the test files of REPRO blocks: a test may quote such a line
       const { fenced } = scanRepros(text);
       const scan = text.split(/\r\n|\r|\n/).filter((_, i) => !fenced.has(i)).join("\n");
@@ -9244,8 +9257,8 @@ export function registerImplTools(tools, H) {
       const twinAnswers = TW.readTwinAnswers({ lines: ownLines, owed: TW.owedTwins(s, task), shown: lane.attest.twins });
       const unconfirmed = twinsUnconfirmed(s, lane, task, twinAnswers);
       const unansweredTwins = unconfirmed.filter((twin) => !twin.answer).map((twin) => twin.pin);
-      const claims = MU.claimsToConfirm({ lane, confirmed: task.confirmed_claims });
-      const claimAnswers = MU.readClaimAnswers({ lines: ownLines, claims });
+      const unplainLine = claims.length ? MU.firstUnplainLine(linesOutsideCode(text)) : null;
+      const claimAnswers = MU.readClaimAnswers({ lines: ownLines, claims, unplainLine });
       const unconfirmedClaims = MU.unconfirmedClaims({ lane, confirmed: task.confirmed_claims, answers: claimAnswers });
       const unansweredClaims = unconfirmedClaims.filter((claim) => !claim.answer).map((claim) => claim.n);
       const planAdherence = s.plan_adherence === true;
@@ -9280,6 +9293,7 @@ export function registerImplTools(tools, H) {
         if (claimReattest) {
           lane.attest.claim_misses = 1;
           lane.attest.unanswered_claims = unansweredClaims;
+          if (unplainLine) lane.attest.unplain_line = unplainLine;
         }
         const missing = [...(flagReattest ? [`flag(s) ${unanswered.join(", ")} unanswered`] : []), ...(planReattest ? ["no PLAN line"] : []), ...(twinReattest ? [`twin(s) ${unansweredTwins.join(", ")} unanswered`] : []), ...(claimReattest ? [`claim(s) ${unansweredClaims.join(", ")} unanswered`] : [])].join("; ");
         // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
@@ -9289,7 +9303,7 @@ export function registerImplTools(tools, H) {
         lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, ...(flagReattest ? { unanswered_flags: unanswered } : {}), ...(planReattest ? { missing_plan_line: true } : {}), ...(twinAnswers.length ? { twin_answers: twinAnswers } : {}), ...(twinReattest ? { unanswered_twins: unansweredTwins } : {}), ...(claimAnswers.length ? { claim_answers: claimAnswers } : {}), ...(claimReattest ? { unanswered_claims: unansweredClaims } : {}), ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: ${missing} — re-attest`);
         H.saveRun(s);
-        const asks = [...(flagReattest ? [`answer ${unanswered.join(", ")} with FLAG lines`] : []), ...(planReattest ? ["give a PLAN line"] : []), ...(twinReattest ? [`answer ${unansweredTwins.join(", ")} with TWIN lines`] : []), ...(claimReattest ? [`answer claim(s) ${unansweredClaims.join(", ")} with CLAIM lines`] : [])].join(" and ");
+        const asks = [...(flagReattest ? [`answer ${unanswered.join(", ")} with FLAG lines`] : []), ...(planReattest ? ["give a PLAN line"] : []), ...(twinReattest ? [`answer ${unansweredTwins.join(", ")} with TWIN lines`] : []), ...(claimReattest ? [`answer claim(s) ${unansweredClaims.join(", ")} with CLAIM lines${unplainLine ? `, in an answer without a line like this one, which is not plain: ${unplainLine}` : ""}`] : [])].join(" and ");
         return {
           lane_id: lane.id,
           task_id: task.id,
@@ -9297,7 +9311,7 @@ export function registerImplTools(tools, H) {
           ...(flagReattest ? { unanswered_flags: unanswered } : {}),
           ...(planReattest ? { missing_plan_line: true } : {}),
           ...(twinReattest ? { unanswered_twins: unansweredTwins } : {}),
-          ...(claimReattest ? { unanswered_claims: unansweredClaims } : {}),
+          ...(claimReattest ? { unanswered_claims: unansweredClaims, ...(unplainLine ? { unplain_line: unplainLine } : {}) } : {}),
           lane_status: lane.status,
           next: `assign_lane_attest ${lane.id} again: the attester must ${asks}`,
         };

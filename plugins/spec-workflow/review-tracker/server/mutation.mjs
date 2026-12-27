@@ -16,7 +16,7 @@ const PLAIN_KINDS = new Set([
   "text", "code_inline", "softbreak", "hardbreak",
   ...["strong", "em", "s", "link"].flatMap((kind) => [`${kind}_open`, `${kind}_close`]),
 ]);
-const LEFT_OPEN = /\]\(|\]\[|!\[|<[\p{L}/!?]/u;
+const LEFT_OPEN = /\]\(|\]\[|\]:|!\[|<[\p{L}/!?]|`/u;
 const REFERENCE_LABEL = /\]\[[^\]]*\]/g;
 const COMMENT_START = "<!--";
 const MD = new MarkdownIt({ html: true });
@@ -178,6 +178,16 @@ const inlineTokens = (line) => MD.parseInline(line, {})[0].children;
 const isPlain = (line) => inlineTokens(line).every(({ type, content }) => PLAIN_KINDS.has(type) && !(type === "text" && LEFT_OPEN.test(content)));
 
 /**
+ * The first of the lines that is not plain, on one line and cut to a length that can be shown; null when each is plain. An answer
+ * with such a line confirms nothing: what one line opens can hide the lines after it.
+ * @param {string[]} lines the attester's whole text without its fenced and indented code
+ */
+export function firstUnplainLine(lines) {
+  const found = lines.find((line) => !isPlain(line));
+  return found === undefined ? null : onOneLine(found).slice(0, LINE_CUT);
+}
+
+/**
  * The text a reader sees once the Markdown of `line` is shown: a link's text without its address, and nothing for an image, an
  * HTML tag, a comment (also one that a later line ends) or a mark.
  */
@@ -207,7 +217,7 @@ function hasReason({ answer, reason }) {
 const isConfirmation = (said) => said.answer === "EQUIVALENT" && hasReason(said);
 
 function answerText(said) {
-  if (!said.answer) return "was left unanswered";
+  if (!said.answer) return `was left unanswered${said.unplain_line ? `, because the reviewer's answer has a line that is not plain: ${said.unplain_line}` : ""}`;
   return `was answered ${said.answer}${hasReason(said) ? ` — ${onOneLine(said.reason)}` : " without a reason"}`;
 }
 
@@ -219,10 +229,11 @@ export function claimsToConfirm({ lane, confirmed = [] }) {
 
 /**
  * The attester's facts and questions about the claims it has to judge; none without a claim.
- * @param {{claims: {n: number, row: object}[], unanswered?: number[]}} o `claims`: what `claimsToConfirm` returned; `unanswered`: the
- *   numbers the previous attestation of this head left out
+ * @param {{claims: {n: number, row: object}[], unanswered?: number[], unplainLine?: string|null}} o `claims`: what
+ *   `claimsToConfirm` returned; `unanswered`: the numbers the previous attestation of this head left out; `unplainLine`: its line
+ *   for which none of its answers counted
  */
-export function claimsSection({ claims, unanswered = [] }) {
+export function claimsSection({ claims, unanswered = [], unplainLine = null }) {
   if (!claims.length) return [];
   return [
     "## Changes claimed as equivalent",
@@ -236,9 +247,12 @@ export function claimsSection({ claims, unanswered = [] }) {
     "Look for an input for which the two behave differently: read the code and its callers, and do not take the reason on trust.",
     `For each of ${claims.map(({ n }) => n).join(", ")}, write one line before the ATTEST line, outside any code block or REPRO block:`,
     ...Object.entries(PLACEHOLDERS).map(([answer, placeholder]) => `- \`CLAIM <n>: ${answer} — <${placeholder}>\``),
-    "EQUIVALENT needs a reason of at least four words, in your own words and without angle brackets around it; anything less counts as no reason. Write it as plain text on that same line, with code in backticks where needed, and links only in the form `[text](address)`, whose address does not count. With an HTML tag or comment, an image or any other kind of link in it, the whole reason counts as none.",
+    "EQUIVALENT needs a reason of at least four words, in your own words and without angle brackets around it; anything less counts as no reason. Write it as plain text on that same line, with code in backticks where needed, and links only in the form `[text](address)`, whose address does not count.",
+    "Outside code, use no HTML tags, comments, images, link definitions or other kinds of link anywhere in your answer, and close each backtick on its own line; otherwise no claim is counted. This holds for every line, also those of a REPRO block outside its code: put a command or a quote that has such a form in backticks.",
     "A claim that is not EQUIVALENT, or that has no reason, means the task is not FIXED.",
-    ...(unanswered.length ? [`Your previous attestation of this head left claim ${unanswered.join(", ")} without an answer: answer every claim this time.`] : []),
+    ...(unanswered.length ? [unplainLine
+      ? `Your previous attestation of this head had a line that is not plain, so none of its claims was counted: write that line differently and answer every claim this time. The line, as data: ${unplainLine}`
+      : `Your previous attestation of this head left claim ${unanswered.join(", ")} without an answer: answer every claim this time.`] : []),
     "",
   ];
 }
@@ -248,11 +262,13 @@ const CLAIM_ANSWER = /^[*_`]*\s*:[*_`]*\s*[*_`]*(EQUIVALENT|DIFFERENT|NOT[ -]SUR
 
 /**
  * The attester's answer to each claim. The last line that names a number counts; `answer` is null when there is none or when that
- * line has none of the three answers.
- * @param {{lines: string[], claims: {n: number, row: object}[]}} o `lines`: the attester's own lines, without code and reproduction blocks
- * @returns {{n: number, file: string, line: number, change: string, replacement: string, file_sha256: string, answer: "EQUIVALENT"|"DIFFERENT"|"NOT SURE"|null, reason: string|null}[]}
+ * line has none of the three answers, and for every claim when the attester's text has a line that is not plain.
+ * @param {{lines: string[], claims: {n: number, row: object}[], unplainLine?: string|null}} o `lines`: the attester's own lines, without
+ *   code and reproduction blocks; `unplainLine`: what `firstUnplainLine` returned for its whole text
+ * @returns {{n: number, file: string, line: number, change: string, replacement: string, file_sha256: string, answer: "EQUIVALENT"|"DIFFERENT"|"NOT SURE"|null, reason: string|null, unplain_line?: string}[]}
  */
-export function readClaimAnswers({ lines, claims }) {
+export function readClaimAnswers({ lines, claims, unplainLine = null }) {
+  if (unplainLine) return claims.map(({ n, row }) => ({ n, line: row.line, ...changeOf(row), answer: null, reason: null, unplain_line: unplainLine }));
   const answers = new Map();
   for (const line of lines) {
     const [, mark, n, rest] = line.trim().match(CLAIM_LINE) ?? [];
