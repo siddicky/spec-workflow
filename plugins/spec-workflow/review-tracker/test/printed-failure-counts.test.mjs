@@ -96,7 +96,7 @@ test("P-6.1 a zero count is no failure in any place", () => {
 });
 
 test("P-6.1 a count inside a sentence is no failure, also behind a prefix", () => {
-  const sentences = ["the sweep ran 26 failures", "the import had 1 failed request in 0.02s", "the log says Tests: 1, Assertions: 1, Failures: 1."];
+  const sentences = ["the sweep ran 26 failures", "1 failed request in 0.02s", "the import had 1 failed request in 0.02s", "the log says Tests: 1, Assertions: 1, Failures: 1."];
   assert.deepEqual(failureLines([...sentences, ...sentences.map((row) => `web | ${row}`)]), []);
 });
 
@@ -151,20 +151,33 @@ test("P-6.2 a count on a line that ends in a carriage return is read", () => {
 
 test("P-6.2 a line that holds only counts is read whatever its nouns and other counters are", () => {
   const rows = [
-    "2 failing tests", "1 failed request in 0.02s", "3 test(s) failed", "Retries: 1, Failed: 1", "failed=1, retries=2",
+    "2 failing tests", "3 test(s) failed", "Retries: 1, Failed: 1", "failed=1, retries=2",
     "Tests failed: 1", "2 skipped, and 1 failed", "web | Summary: 10 tests, 2 tests failed", "Failed: 2 tests, Skipped: 1 tests",
   ];
   assert.deepEqual(failureLines(rows), rows);
 });
 
 test("P-6.2 a count that can be read as a failure stays one", () => {
-  const rows = ["passed=3 failed=true", "passed 3 failed 1", "tests=2 failed, 3 passed", "Passed: 3, Failed: 2 skipped", "failed=5 | passed=200", "Tests  1 skipped | 3 failed (4)"];
+  const rows = ["passed 3 failed 1", "tests=2 failed, 3 passed", "Passed: 3, Failed: 2 skipped", "failed=5 | passed=200", "Tests  1 skipped | 3 failed (4)"];
   assert.deepEqual(failureLines(rows), rows);
 });
 
 test("P-6.1 a number that belongs to a label is no number of the word behind it", () => {
   assert.deepEqual(failureLines([
     "delivery claimed=1 checks=degraded failed=1", "delivery claimed=1 checks degraded failed=1", "delivery retried 1 checks=degraded failed=1",
-    "tests=3 failed=0 skipped=1", "200 tests passed without failures",
+    "tests=3 failed=0 skipped=1", "200 tests passed without failures", "passed=3 failed=true",
   ]), []);
+});
+
+test("P-6.1 a number before a label is no failure of that label", () => {
+  assert.deepEqual(failureLines(["passed 3 failed 0", "Tests  3 passed | 2 expected fail (5)", "tests=3 failed=true"]), []);
+});
+
+test("P-6.1 a JSON list on one line is not read as text", () => {
+  assert.deepEqual(failureLines([JSON.stringify([{ title: "accepts failed=5 passed=200 counters" }])]), []);
+});
+
+test("P-6.2 shares, expected failures and a row name do not hide a failure count", () => {
+  const rows = ["Failed: 1 (10%), Passed: 9 (90%)", "✖  1 of 2 failed (50%)  00:02  3  2  1", "Tests  1 failed | 2 expected fail (3)", "Tests: 1 assertions failing; 1 assertions flaky (3)"];
+  assert.deepEqual(failureLines(rows), rows);
 });
