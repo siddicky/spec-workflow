@@ -4,6 +4,7 @@
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -112,12 +113,27 @@ async function checkReadOnly(repo) {
   if (why !== null) refuse(`the installed Codex does not take the read-only profile: ${oneLine(why).slice(0, MOST_FAILURE_CHARACTERS)}`);
 }
 
-/** Asks Codex once through its companion, read-only or not at all. Resolves to `{answer}`, or to `{failure}` when there is none. */
-export async function askCodex({ prompt, model, effort, repo, onStart = () => {} }) {
+export function removeTemporary(folder) {
+  try {
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+  } catch (err) {
+    console.error(`guard-mutate: the temporary folder ${folder} could not be removed; delete it: ${oneLine(err.message)}`);
+  }
+}
+
+/**
+ * Asks Codex once through its companion, read-only or not at all. Resolves to `{answer}`, or to `{failure}` when there is none.
+ * The companion notes the call as the last task of the repo, which `--resume-last` continues. It does so in a folder that is made in
+ * `temporaryDir` for this call only, so the repo's own last task stays.
+ */
+export async function askCodex({ prompt, model, effort, repo, temporaryDir = os.tmpdir(), onStart = () => {} }) {
   const args = [fileURLToPath(COMPANION), "task", "--read-only", "--require-read-only", "--fresh", "--model", model, ...(effort ? ["--effort", effort] : []), "-c", "daybreak=false", prompt];
   const printed = { stdout: "", stderr: "" };
+  let stateDir = null;
   try {
-    const child = spawn(process.execPath, args, { cwd: repo, env: envOfReviewer(), stdio: ["ignore", "pipe", "pipe"] });
+    stateDir = fs.mkdtempSync(path.join(temporaryDir, "guard-review-"));
+    const env = { ...envOfReviewer(), CODEX_PLUGIN_STATE_DIR: stateDir };
+    const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
     onStart(child);
     for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", (text) => { printed[name] += text; });
     const [code, signal] = await once(child, "close");
@@ -125,6 +141,8 @@ export async function askCodex({ prompt, model, effort, repo, onStart = () => {}
     return { failure: `${signal ?? `exit ${code}`}: ${oneLine(printed.stderr).slice(-MOST_FAILURE_CHARACTERS)}` };
   } catch (err) {
     return { failure: oneLine(err.message) };
+  } finally {
+    if (stateDir !== null) removeTemporary(stateDir);
   }
 }
 
@@ -136,12 +154,13 @@ function resolveReviewer() {
 /**
  * Has the open and timed-out changes of the result `id` in the guard's mutation `folder` reviewed, and stores the review beside it.
  * `request` is that of guard-replay.mjs, and `modelDir` the model that `digests` stand for. `ask` makes the paid call; it is made
- * once per result and only after the review was stored without an answer. Everything that forbids it is refused before.
+ * once per result and only after the review was stored without an answer. Everything that forbids it is refused before. What the call
+ * needs for itself is kept in `temporaryDir` until it ends.
  *
  * Returns `{file, changes, problem}`: the review's file, all changes of the result as the answer leaves them, and why there is no
  * answer that says something of a change, or null.
  */
-export async function reviewChanges({ folder, id, author, go, request, modelDir, digests, ask = askCodex, onStart }) {
+export async function reviewChanges({ folder, id, author, go, request, modelDir, digests, ask = askCodex, temporaryDir, onStart }) {
   if (!go?.trim()) refuse("there is no --go with the operator's words, and a review is a paid call");
   const { model, effort } = resolveReviewer();
   checkAuthor(author, model);
@@ -170,7 +189,7 @@ export async function reviewChanges({ folder, id, author, go, request, modelDir,
   const file = addReview(folder, id, review);
   if (file === null) refuse(`the result ${id} has a review already; ${NEW_RUN_NEEDED}`);
 
-  const { answer, failure } = await ask({ prompt, model, effort, repo, onStart });
+  const { answer, failure } = await ask({ prompt, model, effort, repo, temporaryDir, onStart });
   const unanswered = (problem) => ({ file, changes: result.changes, problem });
   if (failure !== undefined) return unanswered(`the call failed: ${failure}`);
   const answered = { ...review, answer, cited: citedLines(answer, citable) };

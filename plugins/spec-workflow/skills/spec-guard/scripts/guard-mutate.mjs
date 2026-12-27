@@ -12,7 +12,8 @@
  *
  * With --review nothing is changed or run. One paid, read-only call asks Codex about the open and timed-out changes of the result
  * `<id>`, and `<id>.review.json` keeps the operator's words and the answer. A result gets one call, also when it fails. --author is
- * the model that wrote the guard. Without --review no model is called.
+ * the model that wrote the guard. Each change that the answer settles is printed too, with its evidence and reason. Without
+ * --review no model is called.
  *
  * The last line and the exit code say the same:
  *   0  complete: <the number of every outcome>
@@ -30,7 +31,7 @@ import { Refusal, oneLine, orRefuse, readConfig, readRequest, refuse, takeDigest
 import { compareModels, selfCheck, touchesRule } from "./model-compare.mjs";
 import { judgeChange, judgeOriginal, withCopies } from "./mutation-judge.mjs";
 import { UNSETTLED, addMutation, changesOf, decideMutation, lineOfDecision, mutationFolder } from "./mutation-results.mjs";
-import { NEW_RUN_NEEDED, reviewChanges } from "./mutation-review.mjs";
+import { NEW_RUN_NEEDED, removeTemporary, reviewChanges } from "./mutation-review.mjs";
 import { runDriver } from "./replay-driver.mjs";
 import { REPO_VARIABLES, differingParts, modelAndCode } from "./replay-results.mjs";
 import { modelShape, readModel } from "./replay-trace.mjs";
@@ -45,6 +46,8 @@ const OWN_OPTIONS = ["--jobs", "--review", "--author", "--go"];
 const DEFAULT_JOBS = 4;
 const TIMES_THE_ORIGINAL = 5;
 const LEAST_LIMIT_SEC = 60;
+/** What a person reads by hand: what is not settled, and what only the reason of a reviewer settles. */
+const SHOWN = [...UNSETTLED, "harmless, reviewed"];
 
 const SELF = fileURLToPath(import.meta.url);
 const JUDGE = "--judge";
@@ -120,12 +123,7 @@ function letGo() {
   Object.assign(held, { place: null, judges: new Set() });
   for (const judge of judges) endJudge(judge);
   held.reviewer?.kill("SIGTERM");
-  if (place === null) return;
-  try {
-    fs.rmSync(place, { recursive: true, force: true, maxRetries: 10 });
-  } catch (err) {
-    console.error(`guard-mutate: the temporary folder ${place} could not be removed; delete it: ${oneLine(err.message)}`);
-  }
+  if (place !== null) removeTemporary(place);
 }
 
 /**
@@ -245,7 +243,7 @@ const describeChange = ({ file, line, before, after, outcome, detail }) =>
   `${outcome}: ${file}:${line}: "${withoutBreaks(before)}" changed to "${withoutBreaks(after)}": ${oneLine(detail)}`;
 
 function conclude(changes, decision) {
-  for (const change of changes) if (UNSETTLED.includes(change.outcome)) console.log(describeChange(change));
+  for (const change of changes) if (SHOWN.includes(change.outcome)) console.log(describeChange(change));
   console.log(lineOfDecision(decision));
   return decision.isComplete ? EXIT.complete : EXIT.open;
 }
@@ -253,7 +251,7 @@ function conclude(changes, decision) {
 async function review({ request, review: { id, author, go }, modelDir, digests }) {
   const folder = mutationFolder(request.specsDir, request.slug, request.id);
   const onStart = (reviewer) => { held.reviewer = reviewer; };
-  const { file, changes, problem } = await reviewChanges({ folder, id, author, go, request, modelDir, digests, onStart });
+  const { file, changes, problem } = await reviewChanges({ folder, id, author, go, request, modelDir, digests, temporaryDir: held.place, onStart });
   console.log(`review: ${file}`);
   if (problem !== null) console.log(`${problem}; every change stays open, and ${NEW_RUN_NEEDED}`);
   return conclude(changes, decideMutation(changes));

@@ -347,6 +347,8 @@ test("P-9.5 a run with open changes calls no model, and the command asks Codex o
   const reviewed = await runCommand("guard-mutate.mjs", [...asked, "--go", GO], { STAND_IN_ANSWER: answer, ...ofLane });
   assert.equal(reviewed.exit, 0, reviewed.stdout + reviewed.stderr);
   assert.match(reviewed.lines.at(-1), new RegExp(`^complete: \\d+ caught, 0 equivalent, ${open.length} harmless by review, .* 0 open$`));
+  assert.deepEqual(reviewed.lines.filter((line) => line.startsWith("harmless, reviewed: ")),
+    open.map(({ file, line, before, after: now }) => `harmless, reviewed: ${file}:${line}: "${before}" changed to "${now}": ${PROOF}`));
 
   const again = await runCommand("guard-mutate.mjs", [...asked, "--go", GO], { STAND_IN_ANSWER: answer });
   assert.equal(again.exit, 3);
