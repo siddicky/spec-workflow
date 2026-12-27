@@ -14,7 +14,7 @@ import { familyOf } from "../../../review-tracker/server/model-family.mjs";
 import { readCoverage } from "./guard-maintain.mjs";
 import { oneLine, orRefuse, refuse } from "./guard-replay.mjs";
 import {
-  LEAST_CHARACTERS_OF_PART, LEAST_WORDS_OF_REASON, UNSETTLED, addReview, answerReview, citedLines, decideMutation, hasVerdict, readMutation, withReview,
+  LEAST_CHARACTERS_OF_PART, LEAST_WORDS_OF_REASON, UNSETTLED, addReview, answerReview, citedLines, decideMutation, readAnswer, readMutation, withReview,
 } from "./mutation-results.mjs";
 import { differingParts } from "./replay-results.mjs";
 
@@ -158,7 +158,7 @@ function resolveReviewer() {
  * needs for itself is kept in `temporaryDir` until it ends.
  *
  * Returns `{file, changes, problem}`: the review's file, all changes of the result as the answer leaves them, and why there is no
- * answer that says something of a change, or null.
+ * answer that can settle a change, or null.
  */
 export async function reviewChanges({ folder, id, author, go, request, modelDir, digests, ask = askCodex, temporaryDir, onStart }) {
   if (!go?.trim()) refuse("there is no --go with the operator's words, and a review is a paid call");
@@ -198,6 +198,8 @@ export async function reviewChanges({ folder, id, author, go, request, modelDir,
   } catch (err) {
     return unanswered(`the answer could not be stored: ${oneLine(err.message)}; it was: ${oneLine(answer)}`);
   }
-  if (!hasVerdict(answer)) return unanswered("the answer has no CHANGE line in one of the asked forms");
+  const { verdicts, otherLine } = readAnswer(answer, answered.cited);
+  if (verdicts.length === 0) return unanswered("the answer has no CHANGE line in one of the asked forms");
+  if (otherLine !== null) return unanswered(`the answer has a line that is no verdict: ${oneLine(otherLine)}`);
   return { file, changes: withReview(result.changes, answered), problem: null };
 }

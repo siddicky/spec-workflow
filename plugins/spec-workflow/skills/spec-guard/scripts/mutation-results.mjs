@@ -32,6 +32,8 @@ const NAMED_CHANGE = /(?:([\w./-]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/g;
 const CITATION = /^(.+?:[1-9]\d*):(.*)$/;
 const BEFORE_REASON = " BECAUSE ";
 const OTHER_ANSWER = /AFFECTS|NOT\s+SURE/;
+const COMMENT_START = "<!--";
+const MOST_LINE_CHARACTERS = 80;
 export const LEAST_CHARACTERS_OF_PART = 20;
 export const LEAST_WORDS_OF_REASON = 4;
 
@@ -113,24 +115,19 @@ export function lineOfDecision({ isComplete, reason, counts }) {
 const withoutMarkdown = (text) => text.replace(MARKDOWN, "");
 const nameOf = ({ file, id }) => withoutMarkdown(`${file}:${id}`);
 
-/** The lines of an answer that begin in one of the asked forms, each `{name, verdict, evidence}`. */
-function readVerdicts(answer) {
-  return answer.split(LINE_END).flatMap((line) => {
-    const [, head = "", evidence] = AROUND_DASH.exec(line) ?? [];
-    const [, name, verdict] = VERDICT_HEAD.exec(withoutMarkdown(head)) ?? [];
-    return name === undefined ? [] : [{ name, verdict, evidence: evidence.trim() }];
-  });
+/** A line that begins in one of the asked forms as `{name, verdict, evidence}`, else null. */
+function readVerdict(line) {
+  const [, head = "", evidence] = AROUND_DASH.exec(line) ?? [];
+  const [, name, verdict] = VERDICT_HEAD.exec(withoutMarkdown(head)) ?? [];
+  return name === undefined ? null : { name, verdict, evidence: evidence.trim() };
 }
-
-/** Whether a line of the answer has one of the forms that the reviewer is asked for. */
-export const hasVerdict = (answer) => readVerdicts(answer).length > 0;
 
 /**
  * The lines that an answer cites and that are there, by their `<file>:<line>`. `texts` is a map from every file that may be cited,
  * as the reviewer has to write it, to its lines.
  */
 export function citedLines(answer, texts) {
-  return Object.fromEntries(readVerdicts(answer).flatMap(({ evidence }) => {
+  return Object.fromEntries(answer.split(LINE_END).map(readVerdict).filter(Boolean).flatMap(({ evidence }) => {
     const [, place = ""] = CITATION.exec(evidence) ?? [];
     const colon = place.lastIndexOf(":");
     const line = texts.get(place.slice(0, colon))?.[Number(place.slice(colon + 1)) - 1];
@@ -146,23 +143,54 @@ function isCopyOf(line, copy) {
     text !== "" && (text === original || ([...text].length >= LEAST_CHARACTERS_OF_PART && original.includes(text))));
 }
 
-/** Whether evidence has the form `<file>:<line>: <text of that line> BECAUSE <reason>` with the text that `cited` has for the line. */
-function isEvidence(evidence, cited) {
+/** `{copy, reason}` of evidence in the form `<file>:<line>: <text of that line> BECAUSE <reason>` with the text that `cited` has for the line, else null. */
+function readEvidence(evidence, cited) {
   const [, place, rest = ""] = CITATION.exec(evidence) ?? [];
   const end = rest.indexOf(BEFORE_REASON);
-  if (end === -1 || !Object.hasOwn(cited, place) || !isCopyOf(cited[place], rest.slice(0, end))) return false;
-  const reason = withoutMarkdown(rest.slice(end + BEFORE_REASON.length)).trim();
+  if (end === -1 || !Object.hasOwn(cited, place) || !isCopyOf(cited[place], rest.slice(0, end))) return null;
+  return { copy: rest.slice(0, end), reason: rest.slice(end + BEFORE_REASON.length) };
+}
+
+function isEvidence(evidence, cited) {
+  const read = readEvidence(evidence, cited);
+  if (read === null) return false;
+  const reason = withoutMarkdown(read.reason).trim();
   return reason.split(/\s+/).length >= LEAST_WORDS_OF_REASON && !OTHER_ANSWER.test(reason);
 }
 
+/** Whether the line begins an HTML comment outside the text that it copies from the cited line. */
+function beginsComment(line, { evidence }, cited) {
+  const copy = readEvidence(evidence, cited)?.copy;
+  const ownWords = copy === undefined ? line : line.replace(`${copy}${BEFORE_REASON}`, BEFORE_REASON);
+  return ownWords.includes(COMMENT_START);
+}
+
 /**
- * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when the answer
- * names it exactly once, and that is at the head of a `HARMLESS` line whose evidence copies a line of `cited`. An id without a file,
- * or behind one that no change of the result has, names every change with that id, and one without its last part every change
- * that begins with it. Whether the reason is right is not decided here.
+ * The verdict lines of an answer, and the first line that is neither one nor empty, cut short, or null. An answer with such a
+ * line settles nothing.
+ */
+export function readAnswer(answer, cited) {
+  const lines = answer.split(LINE_END).filter((line) => line.trim() !== "").map((line) => {
+    const verdict = readVerdict(line);
+    return { line, verdict: verdict === null || beginsComment(line, verdict, cited) ? null : verdict };
+  });
+  const other = lines.find(({ verdict }) => verdict === null);
+  return {
+    verdicts: lines.flatMap(({ verdict }) => verdict ?? []),
+    otherLine: other === undefined ? null : [...other.line.trim()].slice(0, MOST_LINE_CHARACTERS).join(""),
+  };
+}
+
+/**
+ * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when every line
+ * of the answer that is not empty is a verdict line, and the answer names it exactly once, and that is at the head of a `HARMLESS`
+ * line whose evidence copies a line of `cited`. An id without a file, or behind one that no change of the result has, names every
+ * change with that id, and one without its last part every change that begins with it. Whether the reason is right is not decided
+ * here.
  */
 export function withReview(changes, { answer, cited = {} }) {
-  const verdicts = readVerdicts(answer ?? "");
+  const { verdicts, otherLine } = readAnswer(answer ?? "", cited);
+  if (otherLine !== null) return changes;
   const mentions = [...withoutMarkdown(answer ?? "").toLowerCase().matchAll(NAMED_CHANGE)].map(([, file, id]) => ({ file, id }));
   const fileOf = ({ file }) => withoutMarkdown(file).toLowerCase();
   const files = new Set(changes.map(fileOf));

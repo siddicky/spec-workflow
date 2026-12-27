@@ -281,7 +281,7 @@ Never weaken a rule or remove a driver's step to get `complete`. Look at the lin
 
 - A result gets one call, also when the call fails, is stopped or brings an answer of no use. Another review needs a new run of the command above and a new Go.
 - It is refused before the call without the operator's words, for an author whose model family is unknown or Codex's own, for a result that is not of today's guard and code or has a review already, and when nothing is open.
-- A change is settled only when the answer names it once, as `HARMLESS`, with a copied line of the model, of a configuration or of the covered code as evidence and a reason. `AFFECTS`, `NOT SURE`, no answer and evidence that is not a true copy leave it open.
+- A change is settled only when the answer names it once, as `HARMLESS`, with a copied line of the model, of a configuration or of the covered code as evidence and a reason. `AFFECTS`, `NOT SURE`, no answer and evidence that is not a true copy leave it open. An answer with any line that is neither empty nor a verdict line in one of the asked forms, or with a verdict line that begins an HTML comment outside its copied text, settles nothing.
 - The command checks that the copied line is there, not that the reason is right. Show the operator each settled change with its evidence. The last line and the exit code are those of the table.
 
 In this repo KI-14 and KI-20 of `monotonic-gate-convergence` have a result.
