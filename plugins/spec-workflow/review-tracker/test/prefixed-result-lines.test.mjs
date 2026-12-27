@@ -71,6 +71,12 @@ test("P-4.1 closing lines that differ in the count of any one outcome are not cr
     assertNotCreditedInAnyOrder(runner, exit, `${one}${line}\n`, `${two}${other}\n`);
 });
 
+test("P-4.1 a PHPUnit warning beside a pass counts no test, with a prefix as without one", () => {
+  for (const warnings of ["Warnings", "PHPUnit Warnings"])
+    for (const [one, two] of [["", ""], ["[2/2] ", ""], ["", "[2/2] "], ["[1/2] ", "[2/2] "]])
+      assertNotCreditedInAnyOrder(phpunit, 0, `${one}OK (1 test, 1 assertion)\n`, `${two}Tests: 1, Assertions: 1, ${warnings}: 1.\n`);
+});
+
 test("P-4.2 closing lines that differ only in what is no outcome of a test leave the credit", () => {
   for (const [runner, prefixed, line] of [
     [pytest, "web | === 1 passed, 2 warnings in 90061.00s (1 day, 1:01:01) ===", "1 passed in 0.03s"],
