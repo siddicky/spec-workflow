@@ -4439,6 +4439,9 @@ tools.gate_status = {
 // named record call. The orchestrator executes these; it does not decide the flow itself.
 function nextActions(state) {
   const res = nextActionsCore(state);
+  // pins and receipts are read against the gated plan: with the plan edited since, an adjudication or attestation is refused
+  const edited = state.runtime && state.status === "open" && !state.gate_for && res.now.some((a) => a.tool === "adjudicate" || a.args?.kind === "attest") ? editedSinceGated(state, "deciding on it or attesting it") : null;
+  if (edited) res.now = [edited];
   let source;
   let receipts;
   const planMemo = {};
@@ -4538,7 +4541,7 @@ function lastResort(state, g) {
 }
 
 // The plan file against the gated revision: close_run refuses one that changed since, so the gate is evaluated again first.
-const editedSinceGated = (state) => { const gated = gatedSnapshot(state); if (!state.artifact_path || !gated) return null; let now = null; try { now = crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex"); } catch {} return now === gated ? null : now ? { tool: "gate_status", args: { run_id: state.run_id, snapshot: now, artifact_path: state.artifact_path }, why: `the plan changed since the gated revision ${gated}: gate the current one before closing` } : { edit: `restore ${state.artifact_path}: the gated plan cannot be read`, then: { tool: "next_action", args: { run_id: state.run_id } } }; };
+const editedSinceGated = (state, before = "closing") => { const gated = gatedSnapshot(state); if (!state.artifact_path || (!gated && !state.runtime)) return null; let now = null; try { now = crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex"); } catch {} return now === gated ? null : now ? { tool: "gate_status", args: { run_id: state.run_id, snapshot: now, artifact_path: state.artifact_path }, why: `${gated ? `the plan changed since the gated revision ${gated}` : `no revision of the plan is recorded for cycle ${state.cycle}`}: gate the current one before ${before}` } : { edit: `restore ${state.artifact_path}: the gated plan cannot be read`, then: { tool: "next_action", args: { run_id: state.run_id } } }; };
 function nextActionsCore(state) {
   const now = [];
   const waiting = [];
@@ -4732,6 +4735,15 @@ function nextActionsCore(state) {
   }
   for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: `FIXED/PARTIAL/NOT-FIXED attestation on the gated revision${gated ? ` (${gated})` : ""} by a lane that did not author the fix` });
   addAttester();
+  // a decided finding whose evidence no longer stands (its pin left the gated plan, its receipt is of another source) or
+  // whose fix a lane rejected: nothing above names it when it is no must-fix, and another cycle would not settle it
+  if (!now.length) for (const c of g.runtime_claims ?? []) {
+    const d = defects.find((x) => x.id === c.claim);
+    if (!d || c.build_obligation || !["pending", "blocked"].includes(c.status) || d.disposition === null) continue;
+    if (d.disposition === "ADOPTED" && runtimeStore.evidence(state.run_id, d.root.runtime_disposition)?.outcome === "verified" && !d.fix_attestation) continue; // advisory: no fix is verified there
+    if (d.disposition === "ADOPTED" && d.fix_landed && ["PARTIAL", "NOT-FIXED"].includes(d.fix_attestation?.stance)) now.push({ edit: `fix ${d.id} again in the artifact: ${d.fix_attestation.lane} attested the fix ${d.fix_attestation.stance}`, then: fixedStep(d) });
+    else now.push({ tool: "adjudicate", args: { run_id: run, finding_id: d.id, force: true }, why: `${d.id} is ${d.disposition}, but its evidence does not stand on the current review target${c.reason ? ` (${c.reason.slice(0, 200)})` : ""}: decide it again, with a note` });
+  }
   if (now.length) return { phase: "fix", strategy, now, waiting, gate: { gate: g.gate, reasons: g.reasons } };
 
   // 6. the gate
