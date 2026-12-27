@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "05f1050566acf267f1ba986904c46835e3984836"
+      "synced": "ce810696940ad138a462038f2ab82e648d591c96"
     }
   },
   "items": [
@@ -92,8 +92,8 @@
       "symbol": "settleCapped",
       "definition": "^  function settleCapped\\(gs, wave\\) \\{$",
       "lines": [
-        10868,
-        10877
+        10934,
+        10943
       ]
     },
     {
