@@ -131,7 +131,7 @@ export class Operator {
         }
         this.createProblem = made.message;
       } else this.createProblem = pre.ok ? clip(JSON.stringify([...(pre.value.problems ?? []), ...(pre.value.environment ?? []).filter((e) => !e.ok), ...(pre.value.verification ?? []).filter((e) => e.ok === false)]), 900) : pre.message;
-      const fixed = await this.w.repair();
+      const fixed = await this.w.repair(this.createProblem, { investigate: tries > 0 });
       if (tries >= 3 || (!fixed.length && tries >= 1)) return false;
     }
   }
@@ -192,7 +192,7 @@ export class Operator {
   async take(st, a) {
     const args = a.args;
     const why = a.why ?? "";
-    if (/fix the cause/.test(why)) await this.w.repair();
+    if (/fix the cause/.test(why)) await this.investigate(why);
     for (const e of a.runtime_evidence ?? []) await this.manualReceipt(e.deployment.args, e.before.args.claim);
     switch (a.tool) {
       case "assign_lane_iteration": { const j = await this.assignLane(st, a); if (typeof j === "function") await j(); return Boolean(j); }
@@ -225,6 +225,8 @@ export class Operator {
       default: return this.act(a);
     }
   }
+  // "fix the cause": the operator reads the check's output that the status row or the merge record holds, then looks further
+  async investigate(why) { const m = this.st?.waves?.at(-1)?.merge; await this.w.repair(`${why} ${JSON.stringify(m?.failing ?? "")} ${JSON.stringify(m ?? "")}`, { investigate: true }); }
   decide(what) { this.decisions.push(what); }
 
   // make a hinted call; on a refusal do what the refusal says, once per kind of refusal and step
@@ -240,7 +242,7 @@ export class Operator {
     this.lastProblem = `${tool}: ${r.message}`;
     if (r.kind === "killed") return true; // a new session reads the status again
     if (r.kind === "env") return true; // the disk has room again: the same call
-    if (r.kind === "crash") { const k = `${tool}|crash`; const n = (this.failures.get(k) ?? 0) + 1; this.failures.set(k, n); if (n === 1) { await this.w.repair(); return true; } return false; }
+    if (r.kind === "crash") { const k = `${tool}|crash`; const n = (this.failures.get(k) ?? 0) + 1; this.failures.set(k, n); if (n === 1) { await this.w.repair(r.message); return true; } return false; }
     const key = `${tool}|${signature(r.message)}`;
     const n = (this.failures.get(key) ?? 0) + 1;
     this.failures.set(key, n);
@@ -253,7 +255,7 @@ export class Operator {
     const checks = steps.filter((x) => x.tool === "run_claim_check");
     if (checks.length && n <= 2) {
       const lane_id = steps.find((x) => x.tool === "start_deployment")?.args?.lane_id ?? (tool === "record_lane_iteration" || tool === "record_lane_attest" ? args.lane_id : undefined);
-      if (n === 2) await this.w.repair();
+      if (n === 2) await this.w.repair(msg, { investigate: true });
       let all = true;
       for (const c of checks) all = (await this.manualReceipt({ run_id: c.args.run_id, ...(lane_id ? { lane_id } : {}) }, c.args.claim)) && all;
       if (all) return true;
@@ -262,11 +264,11 @@ export class Operator {
     if (tool === "record_lane_attest" && /re-assign|assign_lane_attest again|output not found/.test(msg)) return this.assignAttest(args.lane_id, null);
     const reset = msg.match(/reset_lane (L-\d+)/);
     if (reset && n <= 2) return ok("reset_lane", { run_id: this.runId, lane_id: reset[1], reason: "named by the refusal" });
-    if (tool === "record_wave_merge" && /wave-merge failed|wave-merge result|stale result|re-assign the wave merge/.test(msg)) { await this.w.repair(); return this.merge("assign_wave_merge", null); }
+    if (tool === "record_wave_merge" && /wave-merge failed|wave-merge result|stale result|re-assign the wave merge/.test(msg)) { await this.w.repair(msg, { investigate: n > 1 }); return this.merge("assign_wave_merge", null); }
     if (/retry_wave_verification/.test(msg) && tool !== "retry_wave_verification") return this.merge("retry_wave_verification", null);
     if (/unpause_impl_run/.test(msg)) { this.decide("unpause"); return ok("unpause_impl_run", { run_id: this.runId }); }
     // 3. the machine: a refusal that comes from the environment is repaired once and the call made again
-    if ((await this.w.repair()).length) return true;
+    if ((await this.w.repair(msg, { investigate: n > 1 })).length) return true;
     // nothing was found broken: a flake is over by now, so the call is made once more as it is
     if (n === 1) return true;
     // 4. the record of a lane that cannot be recorded: the skill's interrupted-lane rule (reset, dispatch again)
@@ -276,7 +278,7 @@ export class Operator {
 
   // The first hint and everything it led to was refused. What the skill still allows: an environment repair, then a decision.
   async fallback(st, a) {
-    if ((await this.w.repair()).length) return true;
+    if ((await this.w.repair(this.lastProblem, { investigate: true })).length) return true;
     const stuckTask = (st.tasks ?? []).find((t) => t.status === "returned");
     if (stuckTask && !this.decisions.includes(`waive ${stuckTask.id}`)) {
       this.decide(`waive ${stuckTask.id}`);
@@ -351,11 +353,11 @@ export class Operator {
     return r.ok && r.value.outcome === "verified" ? r.value.evidence_id : false;
   }
   async deployment(where) {
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 4; i++) {
       const r = await this.call("start_deployment", where);
       if (r.ok && r.value.deployment_id) return r.value.deployment_id;
       this.lastProblem = `start_deployment: ${r.message}`;
-      if (!(await this.w.repair()).length) break;
+      if (!(await this.w.repair(this.lastProblem, { investigate: i > 0 })).length && i > 0) break;
     }
     return null;
   }
@@ -369,7 +371,7 @@ export class Operator {
 
   async merge(tool, a) {
     const args = { run_id: this.runId };
-    if (a && /fix the cause/.test(a.why)) await this.w.repair();
+    if (a && /fix the cause/.test(a.why)) await this.investigate(a.why);
     const r = await this.call(tool, args, a ? { hint: a.why } : {});
     if (!r.ok) return a ? this.recover(tool, args, r) : ((this.lastProblem = `${tool}: ${r.message}`), false);
     this.settled(tool);
@@ -423,7 +425,7 @@ export class Operator {
   async remoteHold(st, a) {
     const s = this.snapshot().remote_incidents?.find((i) => i.id === a.args.incident_id); // the operator looks at the remote itself
     const kind = s?.classification === "verification_unavailable" ? "verification_restored" : s?.evidence?.run_ref_match ? "acknowledged_publication" : "external_movement";
-    if (kind === "verification_restored") await this.w.repair();
+    if (kind === "verification_restored") await this.w.repair("remote");
     this.decide(`remote hold: ${kind}`);
     const r = await this.call(a.tool, { ...a.args, resolution: kind, evidence: "git log on the remote" }, { hint: a.why });
     if (r.ok) { this.settled(a.tool); return true; }
@@ -470,7 +472,7 @@ export class Operator {
     return this.recover("record_wave_gate", args, r);
   }
   // a gate step that failed is tried again (after a repair) twice
-  async retryGate(seen, key) { const n = (seen.get(key) ?? 0) + 1; seen.set(key, n); if (n === 1) await this.w.repair(); return n <= 2; }
+  async retryGate(seen, key) { const n = (seen.get(key) ?? 0) + 1; seen.set(key, n); await this.w.repair(this.lastProblem, { investigate: n > 1 }); return n <= 3; }
 
   async gateStep(gate, step) {
     const args = step.args ?? {};

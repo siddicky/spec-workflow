@@ -56,7 +56,14 @@ case "$sub" in
     svc=$1; shift
     fault docker-daemon && { echo "$MSG" >&2; exit 1; }
     fault docker-network && { echo "$MSG" >&2; exit 1; }
+    # the merged head: a check can fail there although every lane passed it
+    if grep -q '"merge:' "$dir/../deployment.json" 2>/dev/null; then
+      case "$*" in *AC-*|*T-*|*check-*) fault merged-check && { echo "$MSG" >&2; exit 1; };; esac
+    fi
     cd "$dir" || exit 1
+    if [ "$(ls src/clash-* 2>/dev/null | wc -l)" -gt 1 ] && ! [ -f src/glue.txt ]; then
+      case "$*" in *AC-*) echo "AssertionError: the two changes contradict each other" >&2; exit 1;; esac
+    fi
     SPEC_IN_CONTAINER=1; export SPEC_IN_CONTAINER
     exec "$@";;
 esac

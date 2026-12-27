@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { simulate, scenarioOf } from "./build.mjs";
 import { rngOf } from "./rng.mjs";
 import { shrink } from "./shrink.mjs";
+import { machine, load, TRACKER_ROOT } from "./tracker.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const RECYCLE = 25; // builds per worker process: every tracker restart leaves a module instance behind
@@ -61,12 +62,14 @@ function sweep(next, jobs, onResult) {
   })));
 }
 
-export function summarize(results, toolNames) {
+const total = (results, key) => { const m = {}; for (const r of results) for (const [k, v] of Object.entries(r[key] ?? {})) m[k] = (m[k] ?? 0) + v; return m; };
+export function summarize(results, toolNames, table = null) {
   const n = results.length;
   const count = (f) => results.reduce((m, r) => { const k = f(r); m[k] = (m[k] ?? 0) + 1; return m; }, {});
   const sum = (f) => results.reduce((a, r) => a + f(r), 0);
   const ok = {}, tried = {};
   for (const r of results) for (const [from, to] of [[r.ok, ok], [r.tried, tried]]) for (const [k, v] of Object.entries(from)) to[k] = (to[k] ?? 0) + v;
+  const edges = total(results, "edges"), guards = total(results, "guards");
   const lying = results.flatMap((r) => r.refused_hints.filter((h) => h.cause === "tracker").map((h) => ({ seed: r.seed, ...h })));
   const aborted = results.filter((r) => !["complete", "wave_cap"].includes(r.outcome));
   return {
@@ -78,6 +81,12 @@ export function summarize(results, toolNames) {
     faults: results.flatMap((r) => r.faults).reduce((m, f) => { m[f.kind] = (m[f.kind] ?? 0) + 1; return m; }, {}),
     tools_succeeded: ok, tools_only_refused: Object.keys(tried).filter((t) => !ok[t]).sort(),
     tools_never_called: toolNames.filter((t) => !tried[t]).sort(),
+    ...(table ? {
+      edges: { hit: table.edges.filter((e) => edges[e]).length, of: table.edges.length, never: table.edges.filter((e) => !edges[e]) },
+      guards: { hit: table.guards.filter((g) => guards[g]).length, of: table.guards.length, never: table.guards.filter((g) => !guards[g]) },
+      edge_counts: edges, guard_counts: guards,
+    } : {}),
+    unexplained_faults: results.flatMap((r) => r.unexplained ?? []).reduce((m, k) => { m[k] = (m[k] ?? 0) + 1; return m; }, {}),
     coverage: new Set(results.flatMap((r) => r.coverage)).size, transitions: [...new Set(results.flatMap((r) => r.transitions))].sort(),
     seconds_per_build: n ? +(sum((r) => r.ms) / n / 1000).toFixed(1) : null,
   };
@@ -121,12 +130,12 @@ async function main() {
     if (o.trace && r.class !== "complete") fs.appendFileSync(o.trace, `## seed ${r.seed} ${r.outcome} (${r.class}): ${r.why}\n${r.trace.map(line).join("\n")}\n\n`);
   });
   process.env.REVIEW_TRACKER_NO_STDIO = "1";
-  const { tools } = await import("../server/review-tracker.mjs");
+  const { tools } = await load("server/review-tracker.mjs");
   results.sort((a, b) => a.seed - b.seed);
-  const summary = { command: `node sim/run.mjs ${process.argv.slice(2).join(" ")}`, note: "a rate under the simulator's fault mix (sim/scenario.mjs), not a measurement of real builds", ...summarize(results, Object.keys(tools)) };
+  const summary = { tracker: TRACKER_ROOT, command: `node sim/run.mjs ${process.argv.slice(2).join(" ")}`, note: "a rate under the simulator's fault mix (sim/scenario.mjs), not a measurement of real builds", ...summarize(results, Object.keys(tools), await machine()) };
   if (o.json) {
     fs.mkdirSync(path.dirname(path.resolve(o.json)), { recursive: true });
-    fs.writeFileSync(o.json, JSON.stringify({ summary, builds: results.map(({ trace, coverage, transitions, ok, tried, ...r }) => ({ ...r, ...(r.outcome === "complete" ? {} : { last_calls: trace.slice(-6).map(line) }) })) }, null, 1));
+    fs.writeFileSync(o.json, JSON.stringify({ summary, builds: results.map(({ trace, coverage, transitions, ok, tried, edges, guards, ...r }) => ({ ...r, ...(r.outcome === "complete" ? {} : { last_calls: trace.slice(-6).map(line) }) })) }, null, 1));
   }
   console.log(JSON.stringify(summary, null, 1));
   process.exit(0);

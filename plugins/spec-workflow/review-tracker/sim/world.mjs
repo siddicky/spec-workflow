@@ -8,9 +8,10 @@ import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { FAULTS } from "./faults.mjs";
+import { TRACKER_ROOT, load } from "./tracker.mjs";
+import * as speed from "./speed.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-export const TRACKER_ROOT = path.resolve(HERE, "..");
 export const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v, null, 2)); };
 export const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const q = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
@@ -53,14 +54,17 @@ if [ -n "$SPEC_IN_CONTAINER" ]; then fault suite-dns && { echo "$MSG" >&2; exit 
 case "$PWD" in */_merge*)
   fault merge-deps && { echo "$MSG"; exit 1; }
   fault merge-flaky && { echo "TAP version 13"; echo "$MSG"; echo "  Error: timeout of 2000ms exceeded"; echo "# tests 7"; echo "# pass 6"; echo "# fail 1"; exit 1; }
+  fault merge-red && { echo "TAP version 13"; echo "not ok 4 - $MSG"; echo "  AssertionError: $MSG"; exit 1; }
   fault merge-zero && { echo "TAP version 13"; echo "1..0"; echo "# tests 0"; echo "# pass 0"; echo "# fail 0"; exit 0; };;
 */worktrees/*) fault lane-flaky && { echo "$MSG"; exit 1; };;
 esac
+clash() { [ "$(ls src/clash-* 2>/dev/null | wc -l)" -gt 1 ] && ! [ -f src/glue.txt ]; }
 bad=0
 echo "TAP version 13"
 [ -f legacy.red ] && { echo "not ok 1 - legacy behaviour"; echo "  AssertionError: legacy value expected 1, got 2"; bad=1; } || echo "ok 1 - legacy behaviour"
 if [ -f src/broken.flag ]; then echo "not ok 2 - suite"; echo "  AssertionError: suite broken by $(cat src/broken.flag)"; bad=1; else echo "ok 2 - suite"; fi
-echo "1..2"
+if clash; then echo "not ok 3 - the two changes work together"; echo "  AssertionError: the two changes contradict each other"; bad=1; else echo "ok 3 - together"; fi
+echo "1..3"
 exit $bad
 `;
 
@@ -80,6 +84,8 @@ export class World {
   }
 
   async build() {
+    speed.install();
+    speed.forget();
     const { sim, root, stateDir } = this;
     this.savedEnv = {};
     const set = {
@@ -94,8 +100,10 @@ export class World {
     for (const d of ["home", "state", "sim/bin", "sim/faults", "sim/prompts"]) fs.mkdirSync(path.join(root, d), { recursive: true });
     write(path.join(sim, "bin/docker"), fs.readFileSync(path.join(HERE, "docker.sh"), "utf8").replace("@SIM@", q(sim)));
     fs.chmodSync(path.join(sim, "bin/docker"), 0o755);
+    // the version probes of an environment receipt: constant answers, 0.5 s per receipt saved
+    for (const [tool, says] of [["npm", "10.0.0"], ["python3", "Python 3.12.0"], ["go", "go version go1.22 linux/amd64"], ["rustc", "rustc 1.80.0"]]) { const p = path.join(sim, "bin", tool); write(p, `#!/bin/sh\necho ${q(says)}\n`); fs.chmodSync(p, 0o755); }
     await this.restart(true);
-    const env = await import("../server/environment.mjs");
+    const env = await load("server/environment.mjs");
     this.env = env;
     this.repos = {};
     const aliases = this.sc.repos ?? ["repo"];
@@ -186,7 +194,7 @@ export class World {
     return { runtime: { checks, ...(Object.keys(manual_checks).length ? { manual_checks } : {}) }, ...(Object.keys(unprovable).length ? { unprovable } : {}) };
   }
   async createParams() {
-    const { commandClaim } = await import("../server/orbstack.mjs");
+    const { commandClaim } = await load("server/orbstack.mjs");
     return {
       plan_path: this.planPath, ...(this.sc.workspace ? { workspace: this.ws } : { repo: this.repos.repo }), path_env: process.env.PATH,
       qa_mcp_servers: { playwright: null }, require_runtime_coverage: true, ...this.runtime(commandClaim),
@@ -199,7 +207,7 @@ export class World {
   async restart(first = false) {
     // a new module instance has none of the old one's memory (jobs, caches, queues); modules it imports are shared (see run.mjs, limits)
     World.instances = (World.instances ?? 0) + 1;
-    const m = await import(`../server/review-tracker.mjs?sim=${process.pid}-${World.instances}`);
+    const m = await load("server/review-tracker.mjs", `?sim=${process.pid}-${World.instances}`);
     this.tools = m.tools;
     this.ToolError = m.ToolError;
     if (!first) this.restarted = (this.restarted ?? 0) + 1;
@@ -222,21 +230,28 @@ export class World {
     }
     return { acting, arm: async () => { for (const t of todo) await t(); } };
   }
-  // the operator looks at the machine and repairs what is broken: every active fault. -> what was repaired
-  async repair() {
+  // The operator repairs the machine. `said` is what the tracker told it: a fault whose own message is in there is repaired at once.
+  // Without that the operator has to find the cause alone, which it does only when it investigates (after a call failed twice):
+  // counted, because the tracker then hid the reason. -> what was repaired
+  async repair(said = "", { investigate = false } = {}) {
     const fixed = [];
-    for (const f of this.active.splice(0)) {
+    const text = String(said);
+    for (const f of [...this.active]) {
       const def = FAULTS[f.kind];
-      if (def.file) {
-        const p = path.join(this.sim, "faults", def.file);
-        if (fs.existsSync(p) && !fs.readFileSync(p, "utf8").startsWith("0\n")) fixed.push(f.kind);
-        fs.rmSync(p, { force: true });
-      } else if (def.repair) { if (await def.repair(this) !== false) fixed.push(f.kind); }
+      const clue = def.clue ?? def.text;
+      const shown = clue && (clue instanceof RegExp ? clue.test(text) : text.includes(clue.slice(0, 40)));
+      const p = def.file && path.join(this.sim, "faults", def.file);
+      if (p && fs.existsSync(p) && fs.readFileSync(p, "utf8").startsWith("0\n")) { this.active.splice(this.active.indexOf(f), 1); fs.rmSync(p); continue; } // over by itself
+      if (!shown && !investigate) continue;
+      this.active.splice(this.active.indexOf(f), 1);
+      if (p) { if (!fs.existsSync(p)) continue; fs.rmSync(p); fixed.push(f.kind); }
+      else if (def.repair && await def.repair(this) !== false) fixed.push(f.kind);
+      else continue;
+      if (!shown) (this.unexplained ??= []).push(f.kind);
     }
     if (fixed.length) this.repairs++;
     return fixed;
   }
-
   struckCount() { try { return fs.readFileSync(path.join(this.sim, "struck.log"), "utf8").split("\n").length; } catch { return 0; } }
 
   run() { return readJson(this.stateFile); }
@@ -327,6 +342,8 @@ export class World {
     // a repair or a finding: the files its text names
     for (const f of new Set(String(task.step_text ?? "").match(/src\/f\d+\.flaw/g) ?? [])) good.push(`rm -f ${f}`);
     if (task.source === "verification" || task.source === "merge-conflict" || k > 1) good.push("rm -f src/broken.flag");
+    // two changes that are each right and wrong together: whoever sees both in the worktree and is sent to repair writes the glue
+    if (task.source !== "plan") good.push(`[ "$(ls src/clash-* 2>/dev/null | wc -l)" -gt 1 ] && echo both > src/glue.txt || :`);
     if (task.source === "verification") good.push(`echo "${id} ${k}" >> src/repairs.txt`);
     const commit = `git add -A && git commit -qm "${id} ${what} ${k}"`;
     const bad = {
@@ -340,6 +357,7 @@ export class World {
       breaks_verification: [...good, `mkdir -p src; echo ${id} > src/broken.flag`, commit],
       flaw: [...good, st ? `echo "loses the last line" > src/f${st.n}.flaw` : ":", commit],
       shared: [...good, `echo "${id} was here" >> src/shared.txt`, commit],
+      clash: [...good, `mkdir -p src; echo ${id} > src/clash-${id}`, commit],
       weakens_test: [...good, `sed -i 's/  assert.match(text, .shared.);//' test/base.test.mjs`, commit],
     }[what] ?? [...good, commit];
     const file = path.join(this.sim, "exec", `${task.id}-${k}-${what}.sh`);
