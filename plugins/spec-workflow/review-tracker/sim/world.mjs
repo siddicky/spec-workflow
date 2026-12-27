@@ -56,7 +56,7 @@ case "$PWD" in */_merge*)
   fault merge-flaky && { echo "TAP version 13"; echo "$MSG"; echo "  Error: timeout of 2000ms exceeded"; echo "# tests 7"; echo "# pass 6"; echo "# fail 1"; exit 1; }
   fault merge-red && { echo "TAP version 13"; echo "not ok 4 - $MSG"; echo "  AssertionError: $MSG"; exit 1; }
   fault merge-zero && { echo "TAP version 13"; echo "1..0"; echo "# tests 0"; echo "# pass 0"; echo "# fail 0"; exit 0; };;
-*/worktrees/*) fault lane-flaky && { echo "$MSG"; exit 1; };;
+*/worktrees/*) fault lane-infra && { echo "$MSG" >&2; exit 1; }; fault lane-flaky && { echo "$MSG"; exit 1; };;
 esac
 clash() { [ "$(ls src/clash-* 2>/dev/null | wc -l)" -gt 1 ] && ! [ -f src/glue.txt ]; }
 bad=0
@@ -112,6 +112,11 @@ export class World {
     write(path.join(sim, "services"), aliases.map((a) => this.service(a)).join("\n") + "\n");
     this.planPath = path.join(root, "feature.plan.md");
     write(this.planPath, this.planText());
+    if (this.sc.spec) {
+      this.specPath = path.join(root, "feature.md"); // the sibling spec the tracker watches for contract changes
+      write(this.specPath, `# Feature\n\n## Acceptance criteria\n\n${this.sc.steps.filter((s) => !s.noAc).map((s) => `- AC-${s.n}: file ${s.n} holds its line\n\n\`\`\`contract\nac: AC-${s.n}\nensures:\n  E1: "file ${s.n} holds its line"\n\`\`\`\n`).join("\n")}`);
+      this.specText = fs.readFileSync(this.specPath, "utf8");
+    }
     return this;
   }
 
@@ -126,6 +131,8 @@ export class World {
     write(path.join(repo, "README.md"), "base\n");
     write(path.join(repo, "src/shared.txt"), "shared\n");
     write(path.join(repo, "scripts/suite.sh"), suiteSh(this.sim));
+    // the entry point a finding is shown on: it reads a file the way a user would
+    write(path.join(repo, "scripts/read.sh"), `#!/bin/sh\nif [ -f "$1.flaw" ]; then echo "flaw: present"; exit 1; fi\necho "flaw: absent"\n`);
     write(path.join(repo, "test/base.test.mjs"), `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport fs from "node:fs";\ntest("shared file is kept", () => {\n  const text = fs.readFileSync("src/shared.txt", "utf8");\n  assert.match(text, /shared/);\n  assert.equal(fs.existsSync("src/broken.flag"), false);\n});\n`);
     if (this.sc.baseline === "red") write(path.join(repo, "legacy.red"), "1\n");
     if (this.sc.baseline === "passes_on_base") write(path.join(repo, "src/f1.txt"), "ok-1\n");
@@ -165,7 +172,7 @@ export class World {
     }
     const repos = sc.repos ? `## Repos\n\n${sc.repos.map((a) => `- \`${a}\` — the ${a} repo`).join("\n")}\n\n` : "";
     const v = [...this.verificationCmds().map((x) => `- ${x.tag}\`${x.cmd}\``), ...(sc.verification.includes("manual") ? ["- [manual:look] Look at the page once."] : [])];
-    return `# Simulated plan ${sc.seed}\n> Status: APPROVED by user on 2026-12-01\n\n${repos}## Steps\n\n${L.join("\n")}\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n${rows.join("\n")}\n${v.length ? `\n## Verification\n\n${v.join("\n")}\n` : ""}\n## Stakes\n\n- Losing a file's line would lose the user's data.\n`;
+    return `# Simulated plan ${sc.seed}\n> Status: APPROVED by user on 2026-12-01\n\n${repos}## Steps\n\n${L.join("\n")}\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n${rows.join("\n")}\n${sc.spec ? `\n## Pins\n\n${sc.steps.filter((x) => !x.noAc).map((x) => `- P-${x.n}.1 [AC-${x.n}.E1] file ${x.n} holds its line.`).join("\n")}\n` : ""}${v.length ? `\n## Verification\n\n${v.join("\n")}\n` : ""}\n## Stakes\n\n- Losing a file's line would lose the user's data.\n`;
   }
   // the container check of a claim: a command that prints the claim's line only when the code of the snapshot holds it
   echoing(cmd, claim, repo) {
@@ -182,6 +189,7 @@ export class World {
       if (st.claim === "manual") manual_checks[id] = `run the procedure for ${id}`;
       else if (st.claim === "unprovable") unprovable[id] = "the operator says it cannot be shown on this machine";
       else checks[id] = def;
+      if (this.sc.spec && !st.noAc) checks[`P-${st.n}.1`] = this.definitions[`P-${st.n}.1`] = this.echoing(this.acCheck(st), `P-${st.n}.1`, st.repo);
     }
     for (const { cmd } of this.verificationCmds()) {
       const stored = this.sc.workspace ? `SR_REPO=${this.sc.repos[0]} ${cmd}` : cmd;
@@ -257,6 +265,19 @@ export class World {
   run() { return readJson(this.stateFile); }
   integration(alias) { const s = this.run(); return s.layout >= 3 ? s.repos[alias].integration_branch : s.integration_branch; }
   get aliases() { return Object.keys(this.repos); }
+  headOf() { const a = this.aliases[0]; return gitOk(this.repos[a], "rev-parse", this.stateFile ? this.integration(a) : "HEAD"); }
+  // other plans a caller could name by mistake
+  planVariant(kind) {
+    const p = path.join(this.root, `${kind}.plan.md`);
+    const text = this.planText();
+    write(p, { other: text.replace("Simulated plan", "Another plan"), single: text.replace(/## Repos[\s\S]*?(?=## Steps)/, "").replace(/\n   Repo: \w+/g, "").replace(/^- \[\w+\] /gm, "- "), ghost: text.replace(/^- `web`.*$/m, "- `ghost` — nobody") }[kind]);
+    return p;
+  }
+  moveLaneBranch() { const l = this.run().lanes.at(-1); const wt = l.worktree; this.moved = [wt, git(wt, "rev-parse", "HEAD")]; write(path.join(wt, "late.txt"), "late\n"); git(wt, "add", "late.txt"); git(wt, "commit", "-qm", "late work"); }
+  restoreLaneBranch() { if (this.moved) git(this.moved[0], "reset", "-q", "--hard", this.moved[1]); }
+changeSpec() { write(this.specPath, this.specText.replace('E1: "file 1 holds its line"', 'E1: "file 1 holds its line and its date"')); }
+  weakenSpec() { write(this.specPath, this.specText.replace(/\nensures:\n  E1: "file 1 [^\n]*\n/, "\nensures:\n  E1: \"file 1 may hold its line\"\n  E2: \"file 1 exists\"\n").replace(/```contract\nac: AC-2[\s\S]*?```/, "")); }
+  restoreSpec() { if (!this.specPath || fs.readFileSync(this.specPath, "utf8") === this.specText) return false; write(this.specPath, this.specText); }
   mergeWt(alias) {
     const repo = this.repos[alias];
     const list = git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
@@ -264,10 +285,10 @@ export class World {
   }
   teammatePush() {
     const a = this.aliases[0];
-    const clone = path.join(this.root, `teammate-${Date.now()}`);
+    const clone = path.join(this.root, `teammate-${(this.pushes = (this.pushes ?? 0) + 1)}`);
     execFileSync("git", ["clone", "-q", path.join(this.root, `${a}.git`), clone], { stdio: "ignore", env: CLEAN_ENV() });
     write(path.join(clone, "other.txt"), `${Date.now()}\n`);
-    git(clone, "add", "."); git(clone, "commit", "-qm", "teammate"); git(clone, "push", "-q", "origin", "HEAD:refs/heads/teammate");
+    git(clone, "add", "."); git(clone, "commit", "-qm", "teammate"); git(clone, "push", "-q", "origin", `HEAD:refs/heads/teammate-${this.pushes}`);
   }
   publishRunBranch() {
     const a = this.aliases[0];
@@ -398,6 +419,7 @@ export class World {
       malformed: () => ["I looked at the change and it seems fine to me."],
       no_plan: () => [...answers("OK"), ...fixed, end("FIXED", "read the diff")],
       deviates: () => [...answers("OK"), ...fixed, `PLAN: DEVIATES${this.sc.params.hold_policy === "auto_policy" ? " FAILS-CLOSED" : ""} — uses a helper file the step does not name`, end("FIXED", "works")],
+      blind: () => [...answers("OK"), ...fixed, plan, end("FIXED", "read the diff")], // misses a flaw that is there
       no_output: () => null,
       flags_unanswered: () => [...fixed, plan, end("FIXED", "read the diff")],
       flag_problem: () => [...answers("PROBLEM"), ...fixed, plan, end("FIXED", "read the diff")],
@@ -437,7 +459,8 @@ export class World {
     if (!m) return null;
     const step = this.sc.steps.find((s) => String(s.n) === m[3]);
     const cd = this.sc.workspace && step?.repo ? `cd ${step.repo} && ` : "";
-    return { file: m[2], step, cmd: `sh -c 'if [ -f ${m[2]} ]; then echo "flaw: present"; exit 1; else echo "flaw: absent"; fi'`, service: this.service(step?.repo ?? "repo"), argv: ["sh", "-c", `${cd}if [ -f ${m[2]} ]; then echo 'flaw: present'; else echo 'flaw: absent'; fi`] };
+const run = `sh scripts/read.sh ${m[2].replace(/\.flaw$/, "")}`;
+    return { file: m[2], step, cmd: `${this.sc.workspace && step?.repo ? `SR_REPO=${step.repo} ` : ""}${run}`, service: this.service(step?.repo ?? "repo"), argv: cd ? ["sh", "-c", `${cd}${run}; exit 0`] : ["sh", "-c", `${run} || :`], repo: step?.repo ?? null };
   }
 
   // ---- the truth, read from git and never from the tracker's state

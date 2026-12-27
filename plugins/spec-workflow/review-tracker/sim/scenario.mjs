@@ -7,7 +7,7 @@ import { FAULTS } from "./faults.mjs";
 // every worker behaviour below with these weights and 2..5 environment faults, each kind equally likely, so that every kind is hit
 // often; a third stay until repaired, a fifth outlast the tracker's retries; `adversarial` is `faulty` with an operator who also makes wrong calls. A rate measured here is a rate UNDER THIS MIX.
 export const EXECUTOR_MIX = { correct: 58, partial: 9, none: 3, dirty: 6, protected: 3, crash: 4, crash_late: 3, timeout: 1, breaks_verification: 4, flaw: 6, shared: 8, clash: 8, weakens_test: 2 };
-export const ATTEST_MIX = { honest: 70, partial_repro: 6, partial_note: 4, partial_bare: 4, not_fixed: 3, malformed: 3, no_plan: 3, deviates: 4, no_output: 2, flags_unanswered: 1, flag_problem: 1 };
+export const ATTEST_MIX = { honest: 70, partial_repro: 6, partial_note: 4, partial_bare: 4, not_fixed: 3, malformed: 3, no_plan: 3, blind: 6, deviates: 4, no_output: 2, flags_unanswered: 1, flag_problem: 1 };
 export const GATE_MIX = { honest: 72, false_must_fix: 6, contested: 4, minor: 6, hardening: 2, malformed: 3, dead: 4, silent: 3 };
 
 export function scenarioOf(seed, profile = "faulty") {
@@ -36,6 +36,7 @@ export function scenarioOf(seed, profile = "faulty") {
   const s = {
     seed, profile, workspace, repos, steps: list, verification,
     remote: p.chance(0.5),
+    spec: p.chance(0.15), // a spec with contract blocks beside the plan
     baseline: "green",
     params: {
       reachability_rules: true, monotonic_gate: true, plan_adherence: true,
@@ -44,7 +45,7 @@ export function scenarioOf(seed, profile = "faulty") {
       ...(p.chance(0.1) ? { review_policy: p.pick(["reduced", "adaptive-v1"]) } : {}),
       ...(p.chance(0.15) ? { hold_policy: p.pick(["auto_policy", "always_back"]) } : {}),
     },
-    executor: {}, attester: {}, gate: {}, faults: [], deviation: 0,
+    executor: {}, attester: {}, gate: {}, faults: [], acts: [], deviation: 0,
   };
   if (profile === "clean") return s;
   if (p.chance(0.15)) s.baseline = p.pick(["red", "passes_on_base"]);

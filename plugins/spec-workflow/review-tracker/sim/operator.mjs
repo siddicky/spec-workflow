@@ -39,8 +39,9 @@ export class Operator {
   get runId() { return this.w.runId; }
 
   // One tool call. -> { ok, value } or { ok: false, error, message, kind: refused | crash | killed | env }
-  async call(tool, args, { hint = null, deviant = false } = {}) {
-    const { acting, arm } = this.w.before(tool);
+  async call(tool, args, { hint = null, deviant = false, act = false } = {}) {
+    if (!act) await this.acts(tool);
+    const { acting, arm } = act ? { arm() {} } : this.w.before(tool);
     await arm();
     if (++this.stats.calls > this.maxCalls) throw new BudgetError();
     const before = this.w.stateFile ? this.snapshot() : null;
@@ -84,6 +85,40 @@ export class Operator {
     this.log?.(entry);
     return out;
   }
+  // the scenario's own calls (sim/directed.mjs), made just before the nth call of a tool
+  async acts(tool) {
+    const n = (this.actCount ??= {})[tool] = (this.actCount[tool] ?? 0) + 1;
+    for (const a of (this.sc.acts ?? []).filter((x) => x.before === tool && x.nth === n)) {
+      if (a.world) { await this.w[a.world](); this.trace.push({ n: this.trace.length + 1, launch: `world: ${a.world}`, out: "done" }); continue; }
+      if (a.restart) { await this.w.restart(); continue; }
+      const patch = a.create ?? a.preflight;
+      const [name, args] = patch ? [a.create ? "create_impl_run" : "preflight_impl_run", { ...(await this.w.createParams()), ...patch }] : a.call;
+      const r = await this.call(name, this.fill(args), { deviant: true, act: true });
+      if (r.ok && r.value?.command) await this.runWorker(name, r.value);
+      if (this.w.stateFile && r.ok) { const st = await this.w.tools.impl_status.run({ run_id: this.runId }); this.st = st; }
+    }
+  }
+  fill(v) {
+    if (Array.isArray(v)) return v.map((x) => this.fill(x));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, this.fill(x)]));
+    if (typeof v !== "string" || !v.includes("$")) return v;
+    const s = this.w.stateFile ? this.snapshot() : null;
+    const values = {
+      $mergeHead: () => s?.waves.at(-1)?.merge?.head_sha, $run: () => this.runId, $gate: () => s?.gate_run_id, $rev: () => s?.revision, $head: () => this.w.headOf(), $lane: () => s?.lanes.at(-1)?.id,
+      $incident: () => s?.remote_incidents?.at(-1)?.id, $change: () => s?.contract_changes?.at(-1)?.id, $root: () => this.w.root, $repo: () => this.w.repos[this.w.aliases[0]], $readme: () => `${this.w.repos[this.w.aliases[0]]}/README.md`,
+      $otherPlan: () => this.w.planVariant("other"), $singlePlan: () => this.w.planVariant("single"), $ghostPlan: () => this.w.planVariant("ghost"),
+    };
+    const key = Object.keys(values).find((k) => v === k || v.startsWith(`${k}/`));
+    if (!key) return v;
+    const got = values[key]();
+    return v === key ? got ?? v : got + v.slice(key.length);
+  }
+  async runWorker(tool, value) {
+    if (tool === "assign_lane_iteration") { const ex = this.w.executorScript(this.fullTask(value.task_id)); await this.launch("lane", value.command, { env: ex.env, what: `${value.task_id}: ${ex.what}`, resultPath: path.join(value.out_dir, "result.json") }); }
+    else if (["retry_wave_verification", "assign_wave_merge"].includes(tool)) { this.memory.merges.add(value.out_dir ?? path.dirname(value.result_path ?? "")); await this.launch("merge", value.command, { resultPath: value.result_path }); }
+    else if (tool === "rerun_lane_checks") await this.launch("lane", value.command, { what: "checks only" });
+  }
+
   // why a hinted call was refused, by what the simulator itself did: a worker that answered badly, a fault that struck, or neither.
   // Only the last is a hint that was not true.
   causeOf(tool, args, out) {
@@ -147,7 +182,9 @@ export class Operator {
         if (st.status === "closed") return this.end(st.outcome === "aborted" ? this.abortClass ?? "aborted" : st.outcome, this.abortReason ?? null);
         if (this.sc.deviation && this.rng.chance(this.sc.deviation)) await this.deviate(st);
         const moved = await this.round(st);
-        if (!moved) {
+        if (moved) this.idle = 0;
+        else if ((this.idle = (this.idle ?? 0) + 1) < 2) continue; // the status is read once more: the step may have been stale
+        else {
           // nothing the tracker, the skill or a repair offers is accepted: the way out is the abort
           this.abortClass ??= "stuck";
           this.abortReason ??= clip(this.lastProblem ?? st.next?.[0] ?? "no next step", 500);
@@ -219,6 +256,7 @@ export class Operator {
         if (args.outcome === "aborted") { this.abortClass = "aborted_by_tracker"; this.abortReason = clip(why, 500); }
         return this.act(a);
       }
+      case "approve_contract_change": this.decide("contract change approved"); return this.act(a, { ...args, reason: "the operator agrees with the new words", decision_ref: `D-${this.decisions.length}` });
       case "reset_lane": return this.act(a, { ...args, reason: "the iteration cannot be recorded" });
       case "resolve_task": this.decide(`resolve_task ${args.task_id} ${args.resolution}`); return this.act(a, { ...args, reason: "the operator drops it: no open task can start" });
       case "unpause_impl_run": this.decide("unpause"); return this.act(a);
@@ -267,6 +305,7 @@ export class Operator {
     if (tool === "record_wave_merge" && /wave-merge failed|wave-merge result|stale result|re-assign the wave merge/.test(msg)) { await this.w.repair(msg, { investigate: n > 1 }); return this.merge("assign_wave_merge", null); }
     if (/retry_wave_verification/.test(msg) && tool !== "retry_wave_verification") return this.merge("retry_wave_verification", null);
     if (/unpause_impl_run/.test(msg)) { this.decide("unpause"); return ok("unpause_impl_run", { run_id: this.runId }); }
+    if (/restore it in /.test(msg) && this.w.restoreSpec() !== false) { this.decide("spec restored"); return true; }
     // 3. the machine: a refusal that comes from the environment is repaired once and the call made again
     if ((await this.w.repair(msg, { investigate: n > 1 })).length) return true;
     // nothing was found broken: a flake is over by now, so the call is made once more as it is
@@ -291,6 +330,7 @@ export class Operator {
   async withoutAction(st) {
     // a hint that only says to wait: the worker this session started has ended (launch waits for it), so ask again, then use the
     // interrupted-lane rule
+    if (/restore it in /.test(String(st.next?.[0])) && this.w.restoreSpec() !== false) { this.decide("spec restored"); return true; }
     const m = String(st.next?.[0] ?? "").match(/^wait for (L-\d+)/);
     if (!m) { this.lastProblem = `no next action: ${clip(st.next?.[0])}`; return false; }
     const r = await this.call("reset_lane", { run_id: this.runId, lane_id: m[1], reason: "its process is gone" });
@@ -344,7 +384,8 @@ export class Operator {
   // ---- receipts taken by hand
 
   async manualReceipt(where, claim) {
-    const def = this.w.definitions[claim] ?? this.findingDefinition(claim, where.run_id);
+    // a task the build added has no command of the plan's: the operator shows the repo's suite for it
+    const def = this.w.definitions[claim] ?? this.findingDefinition(claim, where.run_id) ?? (/^T-\d+$/.test(claim) ? this.w.echoing("sh scripts/suite.sh", claim, this.fullTask(claim)?.repo ?? this.sc.repos?.[0]) : null);
     if (!def) { this.lastProblem = `no command is known for the claim ${claim}`; return false; }
     const d = await this.deployment(where);
     if (!d) return false;
@@ -442,7 +483,7 @@ export class Operator {
     if (!g.ok) return this.recover("open_wave_gate", { run_id: this.runId }, g);
     this.settled("open_wave_gate");
     const gate = g.value;
-    const checks = {};
+    const checks = {}, repos = {};
     this.findings ??= {};
     if (!gate.no_review) {
       for (const c of gate.carried_findings ?? []) {
@@ -463,10 +504,10 @@ export class Operator {
         if (step.tool === "record_wave_gate") break;
         if (!(await this.gateStep(gate, step))) { if (!(await this.retryGate(seen, `${step.tool} ${step.args?.lane ?? step.args?.finding_id ?? ""}`))) return false; }
       }
-      for (const f of this.adopted ?? []) { const c = this.w.findingCheck(this.findings[f] ?? ""); if (c) checks[f] = c.cmd; }
+      for (const f of this.adopted ?? []) { const c = this.w.findingCheck(this.findings[f] ?? ""); if (c) { checks[f] = c.cmd; if (c.repo) repos[f] = c.repo; } }
     }
     this.adopted = [];
-    const args = { run_id: this.runId, ...(Object.keys(checks).length ? { finding_checks: checks } : {}) };
+    const args = { run_id: this.runId, ...(Object.keys(checks).length ? { finding_checks: checks } : {}), ...(Object.keys(repos).length ? { finding_repos: repos } : {}) };
     const r = await this.call("record_wave_gate", args, { hint: "record_wave_gate" });
     if (r.ok) { this.settled("record_wave_gate"); return true; }
     return this.recover("record_wave_gate", args, r);
@@ -615,11 +656,7 @@ export class Operator {
     if (!pick) return;
     const r = await this.call(pick[0], pick[1], { deviant: true });
     // a wrong call that was accepted and returned a worker's command: the worker runs, as it would
-    if (r.ok && r.value?.command) {
-      if (pick[0] === "assign_lane_iteration") { const ex = this.w.executorScript(this.fullTask(r.value.task_id)); await this.launch("lane", r.value.command, { env: ex.env, what: `${r.value.task_id}: ${ex.what}`, resultPath: path.join(r.value.out_dir, "result.json") }); }
-      else if (pick[0] === "retry_wave_verification") { this.memory.merges.add(r.value.out_dir ?? path.dirname(r.value.result_path ?? "")); await this.launch("merge", r.value.command, { resultPath: r.value.result_path }); }
-      else if (pick[0] === "rerun_lane_checks") await this.launch("lane", r.value.command, { what: "checks only" });
-    }
+    if (r.ok && r.value?.command) await this.runWorker(pick[0], r.value);
   }
 }
 

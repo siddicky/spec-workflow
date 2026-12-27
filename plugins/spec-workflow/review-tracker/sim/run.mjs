@@ -3,6 +3,7 @@
 //   node sim/run.mjs --builds 40 --seed 1 --profile clean|faulty|adversarial [--jobs 1|2] [--json out.json] [--trace trace.txt] [--explore]
 //   node sim/run.mjs --replay 17 --profile faulty          one build, every call printed (also: --scenario file.json)
 //   node sim/run.mjs --shrink 17 --profile faulty          the smallest scenario that still ends the same way
+//   node sim/run.mjs --directed [--only name]              the directed scenarios (sim/directed.mjs) first, then --builds random ones (0 for none)
 // --explore spends half of the builds on variants of the seeds that reached something new.
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { simulate, scenarioOf } from "./build.mjs";
 import { rngOf } from "./rng.mjs";
+import { DIRECTED } from "./directed.mjs";
 import { shrink } from "./shrink.mjs";
 import { machine, load, TRACKER_ROOT } from "./tracker.mjs";
 
@@ -21,7 +23,7 @@ export function parse(argv) {
   for (let i = 0; i < argv.length; i++) {
     const m = /^--([a-z-]+)$/.exec(argv[i]);
     if (!m) throw new Error(`unknown argument ${argv[i]}`);
-    if (["explore", "keep"].includes(m[1])) o[m[1]] = true;
+    if (["explore", "keep", "directed"].includes(m[1])) o[m[1]] = true;
     else o[m[1]] = argv[++i];
   }
   for (const k of ["builds", "seed", "jobs", "replay", "shrink"]) if (o[k] !== undefined) { o[k] = Number(o[k]); if (!Number.isInteger(o[k])) throw new Error(`--${k} needs a whole number`); }
@@ -114,7 +116,10 @@ async function main() {
   }
   const results = [], seen = new Set(), good = [];
   let made = 0;
+  const queue = o.directed ? DIRECTED.filter((d) => !o.only || o.only.split(",").includes(d.seed)) : [];
+  const count = o.builds + queue.length;
   const next = () => {
+    if (queue.length) return queue.shift();
     if (made >= o.builds) return null;
     const seed = o.seed + made++;
     const r = rngOf(seed, "explore");
@@ -126,12 +131,12 @@ async function main() {
     for (const c of fresh) seen.add(c);
     if (fresh.length) good.push(sc);
     results.push({ ...r, new_coverage: fresh.length, ...(sc.from ? { from: sc.from, scenario: sc } : {}) });
-    console.error(`${results.length}/${o.builds} seed ${r.seed}: ${r.outcome}${r.class !== r.outcome ? ` (${r.class})` : ""} ${r.calls} calls, ${r.refused} refused, ${Math.round(r.ms / 1000)} s, +${fresh.length}${r.outcome === "complete" ? "" : `  ${String(r.why).slice(0, 220)}`}`);
+    console.error(`${results.length}/${count} seed ${r.seed}: ${r.outcome}${r.class !== r.outcome ? ` (${r.class})` : ""} ${r.calls} calls, ${r.refused} refused, ${Math.round(r.ms / 1000)} s, +${fresh.length}${r.outcome === "complete" ? "" : `  ${String(r.why).slice(0, 220)}`}`);
     if (o.trace && r.class !== "complete") fs.appendFileSync(o.trace, `## seed ${r.seed} ${r.outcome} (${r.class}): ${r.why}\n${r.trace.map(line).join("\n")}\n\n`);
   });
   process.env.REVIEW_TRACKER_NO_STDIO = "1";
   const { tools } = await load("server/review-tracker.mjs");
-  results.sort((a, b) => a.seed - b.seed);
+  results.sort((a, b) => (Number(a.seed) || 0) - (Number(b.seed) || 0));
   const summary = { tracker: TRACKER_ROOT, command: `node sim/run.mjs ${process.argv.slice(2).join(" ")}`, note: "a rate under the simulator's fault mix (sim/scenario.mjs), not a measurement of real builds", ...summarize(results, Object.keys(tools), await machine()) };
   if (o.json) {
     fs.mkdirSync(path.dirname(path.resolve(o.json)), { recursive: true });

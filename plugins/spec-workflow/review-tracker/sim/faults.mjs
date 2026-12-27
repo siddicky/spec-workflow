@@ -32,6 +32,7 @@ export const FAULTS = {
   lane_truncated: { on: ["launch_lane"], oneShot: true, launch: "truncate" },
   lane_result_lost: { on: ["launch_lane"], oneShot: true, launch: "lose" },
   lane_flaky_check: file("lane-flaky", "not ok 3 - connection reset by peer", { on: ["launch_lane"] }),
+  lane_check_infra: file("lane-infra", "Error: getaddrinfo EAI_AGAIN db.internal", { on: ["launch_lane"] }),
   setup_fails: file("setup", "npm error network request to https://registry.npmjs.org failed", { on: SHELLS }),
   // remotes
   remote_external: { on: ["record_wave_merge", "assign_wave_merge", "record_lane_iteration"], oneShot: true, needs: (s) => s.remote, apply: (w) => w.teammatePush() },
@@ -41,6 +42,8 @@ export const FAULTS = {
   integration_moved: { on: ["open_wave_gate", "close_impl_run", "record_wave_gate"], oneShot: true, maxNth: 2, apply: (w) => w.moveIntegration() },
   environment_changed: { on: ["open_wave_gate", "close_impl_run"], oneShot: true, maxNth: 2, apply: (w) => w.changeMergeEnvironment() },
   merge_worktree_dirty: { on: ["assign_wave_merge", "open_wave_gate", "record_wave_merge"], oneShot: true, maxNth: 2, clue: /dirty|uncommitted|README\.md/i, apply: (w) => w.dirtyMergeWorktree(), repair: (w) => w.cleanMergeWorktree() },
+  spec_edited: { on: ["route_wave", "assign_wave_merge"], oneShot: true, maxNth: 2, needs: (s) => s.spec, apply: (w) => w.changeSpec() },
+  spec_weakened: { on: ["route_wave", "assign_wave_merge"], oneShot: true, maxNth: 2, needs: (s) => s.spec, apply: (w) => w.weakenSpec(), clue: /restore it in/, repair: (w) => w.restoreSpec() },
   // the tracker process
   restart: { on: ["record_lane_iteration", "record_lane_attest", "record_wave_merge", "open_wave_gate", "record_wave_gate", "route_wave", "launch_lane", "launch_merge"], oneShot: true, apply: (w) => w.restart() },
   killed_mid_call: { on: ["record_lane_iteration", "record_lane_attest", "record_wave_merge", "open_wave_gate", "record_wave_gate", "route_wave", "assign_wave_merge", "assign_lane_iteration"], oneShot: true, io: "kill" },
