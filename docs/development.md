@@ -178,6 +178,51 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `handover-instructions-conditions-regression.test.mjs` | The skill and the release notes on passes from a superseded lane and on a twin with no row on the reviewed head |
 | `handover-jest-upgrade-repro.test.mjs` | The release notes on retiring an old Jest test before a finished try is recorded |
 | `handover-jest-retirement-guidance.test.mjs` | The release notes on the fields `disposition_repro` needs and on the lane status it accepts |
+| `mutation-rules.test.mjs` | `mutation-rules.mjs`: which changes the rules give per language, what is never changed (comments, strings, templates, regular expressions, a first bullet), the ids and the order |
+| `mutation-script-lexing.test.mjs` | JavaScript and TypeScript: a `/` that divides and one that opens a regular expression, and where a line comment ends |
+| `mutation-script-slash-boundaries.test.mjs` | The same behind an import or export without a semicolon, behind an object or function, and with `await` and `yield` as names |
+| `mutation-type-bodies.test.mjs` | No change inside a TypeScript type or interface, and the code around it is still changed |
+| `mutation-jsx-text.test.mjs` | The text of a JSX element does not hide the code inside its braces |
+| `mutation-php-interpolation.test.mjs` | PHP code after a string with an interpolated value is still changed, and the string is not |
+| `mutation-tla-lists.test.mjs` | TLA+: which condition of a list can be dropped when an item runs over several lines |
+| `mutation-tla-idle.test.mjs` | TLA+: a definition that only leaves every variable unchanged gets no change, however it is written |
+| `mutation-select.test.mjs` | `mutation-select.mjs`: only the step's own production lines, one change of each kind first, the limits of 20 changes and 10 minutes |
+| `mutation-verdicts.test.mjs` | `mutation-run.mjs`: when a change is caught, survived, timed out, did not load or is unproven, and the time limits |
+| `mutation-isolation.test.mjs` | The lane's worktree, branch, checks and twins stay as they were, whatever ends a run on changed code |
+| `mutation-qa-folder.test.mjs` | Every run of a check on changed code gets an empty QA folder of its own |
+| `mutation-iteration.test.mjs` | A build with changes: a survivor fails the iteration, the next prompt, the limit on time limits, claims without a commit, reruns, builds without the setting |
+| `mutation-survivor-prompt-regression.test.mjs` | The next prompt lists every survivor, also on a new lane and beside a claimed one |
+| `mutation-claims.test.mjs` | The attester's claims section, `CLAIM` lines, the limit of 20 percent, the model families, and every route that must not close a task |
+| `mutation-claim-hidden-answer.test.mjs` | A `CLAIM` line that earlier Markdown hides confirms nothing |
+| `mutation-claim-markdown-reason.test.mjs` | Markdown marks alone are no reason |
+| `mutation-claim-missing-evidence.test.mjs` | An `EQUIVALENT` without an explanation confirms nothing |
+| `mutation-claim-rendered-reason.test.mjs` | A reason that the rendered answer does not show confirms nothing |
+| `mutation-claim-resumed-family.test.mjs` | An attester of the executor's family that was assigned before the update confirms nothing after a resume |
+| `mutation-report.test.mjs` | `## Small wrong changes` in the report, `all caught`, `mutation: off`, builds without the setting, the capability |
+| `mutation-judge.test.mjs` | `mutation-judge.mjs`: how a changed model is caught, not judged, timed out or left open, and that a failed checker is no catch |
+| `mutation-judge-checker-errors.test.mjs` | A failure of the checker leaves the change open although its exit code and last lines look right |
+| `mutation-judge-copy-isolation.test.mjs` | A linked model folder stays unchanged when the witness is checked |
+| `mutation-judge-diagnostic-precedence.test.mjs` | A failure of the checker outweighs every ending and the time limit |
+| `mutation-judge-replay-errors.test.mjs` | A log check with a failure of the checker gives no verdict |
+| `model-compare.test.mjs` | `model-compare.mjs`: when two models are the same, are different or get no answer, and the self-check |
+| `model-compare-dump-integrity.test.mjs` | A damaged list of states gives no answer |
+| `guard-mutate.test.mjs` | `guard-mutate.mjs`: exit codes, refusals, one outcome per change, the second answer, isolation of the runs, the stored result |
+| `guard-mutate-stdout.test.mjs` | The whole output is written before the command ends, also when its reader is slow |
+| `guard-mutate-witness-config.test.mjs` | A helper of the witness stays out when a configuration has its name only as text |
+| `guard-mutate-witness-layout.test.mjs` | Helpers that only the witness reads stay out in every layout |
+| `guard-mutation-state.test.mjs` | `mutation-results.mjs`: `complete`, `open` and `not run` in the guards section and the build's report, and that no outcome or Status depends on them |
+| `guard-mutation-record-drift-repro.test.mjs` | The section's `mutation` line notices an edit of the model during the recording |
+| `mutation-review.test.mjs` | `--review`: the refusals before the call, one call per result, the stored words and answer, and which answer settles a change |
+| `mutation-review-copy.test.mjs` | The cited line has to be copied with the same blanks, and an id without its last part names every change that begins with it |
+| `mutation-review-evidence-repro.test.mjs` | Thin or contradictory evidence leaves the change open |
+| `mutation-review-non-evidence-repro.test.mjs` | A `HARMLESS` line needs a reason and a citation that is there |
+| `mutation-review-profile-fallback-repro.test.mjs` | The reviewer cannot fall back to full access after the check before the call |
+| `mutation-review-read-only-repro.test.mjs` | A failed check of the read-only profile starts no reviewer |
+| `mutation-review-resume-state-repro.test.mjs` | A review leaves the repo's own last Codex task alone |
+| `mutation-review-verdict-boundary-repro.test.mjs` | Only one clear verdict with evidence settles a change |
+| `mutation-connected.test.mjs` | The stored results of KI-14 and KI-20: `complete` for this tree, a part judged again, and the comparison of logged lines with calls of the tracker |
+| `mutation-claims-readme-repro.test.mjs` | The example of the claims file in the tracker README is valid JSON with a file, a change and a reason |
+| `mutation-instructions.test.mjs` | The guard texts, the spec-ralph and spec-flow skills on small wrong changes, and the MIT notice beside the rules |
 
 For the Orca companion plugin:
 
@@ -185,7 +230,7 @@ For the Orca companion plugin:
 node --test orca-plugin/test/*.test.mjs
 ```
 
-No suite makes a paid model call or requires Docker. The tests that judge replays need the pinned `tla2tools-1.7.4.jar` (`TLA2TOOLS_JAR`, else the one in `~/.cache/tlc/`) and Java 11 or newer, and fail without them. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs`, `test/helpers/plan-review.mjs`, `test/helpers/replay-guard.mjs` and `test/helpers/replay-connected.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
+No suite makes a paid model call or requires Docker. The tests that judge replays or changed models need the pinned `tla2tools-1.7.4.jar` (`TLA2TOOLS_JAR`, else the one in `~/.cache/tlc/`) and Java 11 or newer, and fail without them. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs`, `test/helpers/plan-review.mjs`, `test/helpers/replay-guard.mjs`, `test/helpers/mutation-guard.mjs` and `test/helpers/replay-connected.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
 
 ### Platform
 
