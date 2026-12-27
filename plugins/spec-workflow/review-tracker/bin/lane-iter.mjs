@@ -912,13 +912,13 @@ export const REPRO_REPORTS = { nodeReport: true, vitestReport: true };
 
 /**
  * The row of a check that has to pass a reviewer's test, refused for `reason`: no test of it is counted. A run that did not come
- * about keeps its own reason and count.
+ * about keeps its own reason and count, and one that ran no test (`non_run`) its own reason.
  */
 export function refuseUnproven(row, reason) {
   if (!reason) return row;
   const didNotRun = row.git_absent || row.property?.binding.ok === false || ["infrastructure_failure", "did_not_run"].includes(row.execution_status);
   if (didNotRun) return { ...row, acceptance_valid: false, acceptance_reason: row.acceptance_reason ?? reason };
-  return { ...row, executed_count: 0, acceptance_valid: false, acceptance_reason: reason };
+  return { ...row, executed_count: 0, acceptance_valid: false, acceptance_reason: (row.non_run && row.acceptance_reason) || reason };
 }
 
 // Did a test FAIL, or could the command not run one? A run that exits non-zero is a failing test unless: it timed out, the

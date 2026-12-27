@@ -11,7 +11,7 @@ const testPath = process.env.PATH;
 after(() => { process.env.PATH = testPath; T.cleanup(); });
 
 const { tools } = await import("../server/review-tracker.mjs");
-const { REPRO_REPORTS, runCheck, unprovenBody } = await import("../bin/lane-iter.mjs");
+const { REPRO_REPORTS, reproVerdict, runCheck, unprovenBody } = await import("../bin/lane-iter.mjs");
 const { runMergeList } = await import("../bin/wave-merge.mjs");
 const D = drivers(tools);
 
@@ -29,11 +29,13 @@ import { pathToFileURL } from "node:url";
 const args = process.argv.slice(2);
 const named = args.map((arg) => path.join(${JSON.stringify(ANSWERS)}, arg.replaceAll("/", "__"))).find((file) => fs.existsSync(file));
 if (!named) process.exit(1);
-const { status, stdout, vitestFiles } = JSON.parse(fs.readFileSync(named, "utf8").replaceAll("<checkout>", process.cwd()));
+const { status, stdout, vitestFiles, cutOff } = JSON.parse(fs.readFileSync(named, "utf8").replaceAll("<checkout>", process.cwd()));
 const reporter = args.find((arg) => arg.startsWith("--reporter=/"))?.slice("--reporter=".length);
 if (vitestFiles && reporter) {
   const { default: Reporter } = await import(pathToFileURL(reporter));
   new Reporter().onTestRunEnd(vitestFiles.map((task) => ({ task })));
+  const report = path.join(path.dirname(reporter), "vitest.jsonl");
+  if (cutOff) fs.writeFileSync(report, fs.readFileSync(report, "utf8").replace('{"end":true}\\n', ""));
 }
 process.stdout.write(stdout);
 process.exitCode = status;
@@ -62,6 +64,7 @@ function vitest(file, state, hooks = {}) {
   };
 }
 const withoutReport = ({ vitestFiles, ...answer }) => answer;
+const VITEST_FINDS_NO_FILES = { status: 0, stdout: "No test files found, exiting with code 0\n" };
 
 const PYTEST_PASSES = { status: 0, stdout: "1 passed in 0.03s\n" };
 const PYTEST_BODY_FAILS = { status: 1, stdout: recorded("pytest-long.txt") };
@@ -135,6 +138,7 @@ const TESTS = {
     pairTest("two"),
     jestTest("recorded-pass", "npm test -- test/recorded-pass.test.js", [MOCHA_FAILS, JEST_PASSES, MOCHA_PASSES, JEST_PASSES]),
     vitestTest("damaged", (file) => [vitest(file, "fail"), vitest(file, "pass"), vitest(file, "pass"), vitest(file, "pass")]),
+    vitestTest("no-files", (file) => [vitest(file, "fail"), VITEST_FINDS_NO_FILES, vitest(file, "pass"), vitest(file, "pass")]),
   ],
 };
 const TASKS = Object.keys(TESTS);
@@ -361,6 +365,69 @@ test("P-2.3 a Vitest test without the tracker's report is neither kept nor credi
   assertRejected("vitest-tap", /Vitest report is missing/);
   assertVerified("vitest-unreported");
   assertPassRefused("vitest-unreported", /Vitest report is missing/);
+});
+
+test("P-2.3 a row that ran no test keeps its own reason when the proof is missing too", () => {
+  assertVerified("no-files");
+  const row = rowAtTry(firstTry, "no-files");
+  assert.deepEqual([row.exit, row.acceptance_valid, row.executed_count], [0, false, 0], JSON.stringify(row));
+  assert.match(row.non_run, /^no test files found/);
+  assert.equal(row.acceptance_reason, `exits without running a test: ${row.non_run}`);
+});
+
+const BUG = "test/bug.test.ts";
+const VITEST = `npx vitest run ${BUG}`;
+let checkouts = 0;
+/** Runs a reviewer's test on the host, in a checkout of its own. `reason`: why a failing run does not confirm it, or a passing one does not credit it. */
+async function judgeOnHost(cmd, answer, source = VITEST_SOURCE) {
+  const root = path.join(T.root, `checkout-${++checkouts}`);
+  const log = `${root}.log`;
+  write(path.join(root, BUG), source);
+  writeAnswers(ANSWERS, [{ file: BUG, answers: [answer] }], 0);
+  const ran = await runCheck(cmd, { cwd: root, pathEnv: process.env.PATH, timeoutSec: 60, log, ...REPRO_REPORTS });
+  assert.deepEqual([ran.exit, fs.readFileSync(log, "utf8").includes(answer.stdout)], [answer.status, true]);
+  const reviewed = { id: "R-1", file: BUG, source };
+  const reason = ran.exit === 0 ? unprovenBody(ran, { cmd, root, test: reviewed, phase: "fix" }) : reproVerdict(ran, log, root, cmd, [], reviewed).reason;
+  return { reason: reason ?? null, vitestReport: ran.vitestReport };
+}
+
+test("P-2.1 a failed Vitest run confirms nothing on the host when the failure can lie outside the body of the reviewer's test", async () => {
+  const failingBody = (...head) => lines(...head, 'test("body", () => {', "  expect(1).toBe(2);", "});");
+  const fails = vitest(BUG, "fail");
+  const failsBesideIt = { ...fails, vitestFiles: [...vitest(`other/${BUG}`, "fail").vitestFiles, ...vitest(BUG, "pass").vitestFiles] };
+  const nestedTap = { status: 1, stdout: lines("TAP version 13", "1..1", `not ok 1 - ${BUG} # time=3.00ms {`, "    1..1", "    not ok 1 - body # time=2.00ms", "}") };
+  assert.equal((await judgeOnHost(VITEST, fails)).reason, null);
+  for (const [cmd, answer, source, expected] of [
+    [VITEST, fails, failingBody('import { expect, test as base } from "vitest";', "const test = base.extend({ db: 1 });"), /source uses \.extend/],
+    [VITEST, fails, failingBody('import { aroundEach, expect, test } from "vitest";', "aroundEach(async (run) => { await run(); });"), /source uses aroundEach/],
+    [VITEST, fails, failingBody('import { expect } from "vitest";', 'import { test } from "./fixtures";'), /in the body of a test that Vitest's own test or it registers/],
+    [VITEST, failsBesideIt, VITEST_SOURCE, /Vitest report has no failed test/],
+    [`npm test -- ${BUG}`, nestedTap, VITEST_SOURCE, /Vitest report is missing/],
+  ]) assert.match(String((await judgeOnHost(cmd, answer, source)).reason), expected);
+});
+
+test("P-2.3 a Vitest run without the tracker's complete report proves nothing on the host, failing and passing", async () => {
+  const json = (failed) => ({
+    status: failed,
+    stdout: `${JSON.stringify({ numTotalTests: 1, numPassedTests: 1 - failed, numFailedTests: failed, success: !failed, testResults: [] })}\n`,
+  });
+  for (const state of ["fail", "pass"]) {
+    const complete = vitest(BUG, state);
+    const printsJson = json(complete.status);
+    for (const [cmd, answer] of [
+      [`npm test -- ${BUG}`, complete],
+      [`${VITEST} --reporter=json`, printsJson],
+      [`npm --silent test -- ${BUG}`, printsJson],
+      [VITEST, withoutReport(complete)],
+    ]) {
+      const { reason, vitestReport } = await judgeOnHost(cmd, answer);
+      assert.equal(vitestReport, null);
+      assert.match(String(reason), /Vitest report is missing or not complete/);
+    }
+    const { reason, vitestReport } = await judgeOnHost(VITEST, { ...complete, cutOff: true });
+    assert.equal(JSON.parse(vitestReport).state, state);
+    assert.match(String(reason), /Vitest report is missing or not complete/);
+  }
 });
 
 test("P-3.1 a proposed unittest case whose setUp raises under pytest is rejected", () => {
