@@ -26,5 +26,5 @@ test("P-9.4 an id without its last part names every change that begins with it",
   assert.deepEqual(outcomesAfter(both), ["harmless, reviewed", "harmless, reviewed"]);
   for (const line of [`${FILE}:number@9:12 AFFECTS the limit after all`, "I am no longer sure about number@9:12."])
     assert.deepEqual(outcomesAfter(`${both}\n${line}`), ["open", "open"], line);
-  assert.deepEqual(outcomesAfter(`${both}\nnumber@9:1 is another place.`), ["harmless, reviewed", "harmless, reviewed"]);
+  assert.deepEqual(outcomesAfter(`${both}\nCHANGE ${FILE}:number@9:1: NOT SURE — another place`), ["harmless, reviewed", "harmless, reviewed"]);
 });

@@ -213,8 +213,10 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `guard-mutation-state.test.mjs` | `mutation-results.mjs`: `complete`, `open` and `not run` in the guards section and the build's report, and that no outcome or Status depends on them |
 | `guard-mutation-record-drift-repro.test.mjs` | The section's `mutation` line notices an edit of the model during the recording |
 | `mutation-review.test.mjs` | `--review`: the refusals before the call, one call per result, the stored words and answer, and which answer settles a change |
+| `mutation-review-code-block-repro.test.mjs` | A verdict in an indented or fenced code block leaves the change open |
 | `mutation-review-copy.test.mjs` | The cited line has to be copied with the same blanks, and an id without its last part names every change that begins with it |
 | `mutation-review-evidence-repro.test.mjs` | Thin or contradictory evidence leaves the change open |
+| `mutation-review-plain-answer.test.mjs` | An answer with a line that is no verdict, or with a comment in one, settles nothing |
 | `mutation-review-non-evidence-repro.test.mjs` | A `HARMLESS` line needs a reason and a citation that is there |
 | `mutation-review-profile-fallback-repro.test.mjs` | The reviewer cannot fall back to full access after the check before the call |
 | `mutation-review-read-only-repro.test.mjs` | A failed check of the read-only profile starts no reviewer |

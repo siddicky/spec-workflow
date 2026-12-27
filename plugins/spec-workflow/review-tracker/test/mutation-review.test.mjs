@@ -98,7 +98,7 @@ test("P-9.4 one HARMLESS line that copies a line of the model, a configuration o
     `src/spend.mjs:2: if (amount > account.left) return false; BECAUSE ${REASON}`,
     `${request.repo}/src/spend.mjs:3: account.left -= amount; BECAUSE ${REASON}`,
     "Budget.tla:9: Amounts == 1..3 BECAUSE nothing reads it again",
-  ]) assert.deepEqual(await outcomeAfter(`What I found:\nCHANGE ${keyOf(first)}: HARMLESS — ${evidence}\n`), CLOSED, evidence);
+  ]) assert.deepEqual(await outcomeAfter(`CHANGE ${keyOf(first)}: HARMLESS — ${evidence}\n`), CLOSED, evidence);
 });
 
 test("P-9.4 a HARMLESS line without a true copy of the line it cites, or without a reason, leaves the change open", async () => {
@@ -265,6 +265,39 @@ test("P-9.5 a failed call and an answer without a CHANGE line leave every change
     assert.deepEqual([JSON.parse(text).answer, JSON.parse(text).go], [stored, GO]);
     await assertRefused(id, /has a review already; a new mutation run is needed before another review/);
     assert.equal(read(reviewFileOf(id)), text);
+  }
+});
+
+test("P-9.4 an answer with a line that is no verdict settles nothing, and the message names the first such line, cut short", async () => {
+  const verdict = `CHANGE ${keyOf(first)}: HARMLESS — ${PROOF}`;
+  const long = `I take that back ${"and ".repeat(200)}TAIL`;
+  const commented = `CHANGE ${keyOf(caught)}: AFFECTS — <!-- the rest is hidden`;
+  for (const [answer, named] of [
+    [`${verdict}\n${long}\nA second stray line.`, "I take that back"],
+    [`${verdict}\n${commented}`, commented.slice(0, 30)],
+  ]) {
+    const { changes, problem } = await review(storeResult(), answer);
+    assert.ok(problem.includes(named), problem);
+    assert.doesNotMatch(problem, /TAIL|second stray|no CHANGE line/);
+    assert.equal(changes[1].outcome, "open");
+  }
+});
+
+test("P-9.4 a verdict line that Markdown can make an example or hide settles nothing, and the copied text of the line may have the same signs", () => {
+  const open = [{ file: "Budget.tla", id: "number@9:12.1", outcome: "open" }];
+  const outcomeOf = (answer, copied = "Amounts == 1..3") =>
+    withReview(open, { answer, cited: { "Budget.tla:9": copied } })[0].outcome;
+  const verdict = (copied = "Amounts == 1..3", reason = REASON) =>
+    `CHANGE ${keyOf(open[0])}: HARMLESS — Budget.tla:9: ${copied} BECAUSE ${reason}`;
+
+  for (const start of ["", "   ", "- ", "+   ", "1) ", "  12.  **"])
+    assert.equal(outcomeOf(`${start}${verdict()}`), "harmless, reviewed", JSON.stringify(start));
+  for (const start of ["-\t", "-     ", "`", "- `"])
+    assert.equal(outcomeOf(`${start}${verdict()}`), "open", JSON.stringify(start));
+  for (const sign of ["```", "~~~", "<br>", "</p>", "<!x", "<?x", "![x](y)"]) {
+    assert.equal(outcomeOf(verdict(undefined, `${REASON} ${sign}`)), "open", sign);
+    const copied = `Note == "the text ${sign} stays"`;
+    assert.equal(outcomeOf(verdict(copied), copied), "harmless, reviewed", sign);
   }
 });
 
