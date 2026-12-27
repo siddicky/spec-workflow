@@ -15,6 +15,10 @@ export function installMerge(C) {
   const { tools, H } = C;
   // ---------- wave merge ----------
 
+  // lanes the recorded assignment merges that are done no more (their task was resolved, or they were reset)
+  C.assignedNotDone = (s, wave) => (wave.merge_assigned?.lanes ?? []).map((id) => s.lanes.find((l) => l.id === id)).filter((l) => l && l.status !== "done");
+  const reassign = (s) => [{ tool: "assign_wave_merge", args: { run_id: s.run_id } }];
+
   tools.assign_wave_merge = {
     description:
       "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the acceptance checks that must hold now run on the merged head: those a done task holds (its own and the ones handed to it when resolve_task closed a task in its favour) and those the run holds (a task resolved on_base). An open task's checks wait for its lane; a waived task's are gone (impl_status.waived_checks). Manifest rows are {task_id: the task the check came from, held_by?: the task holding it now, or run, ac, cmd}. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is still open (a task closed in favour of another hands its ACs to that task), or is done but its branch is held back. The merge records the change number it was assigned at: something changed later (impl_status.unverified) is not covered by it. Refuses while any wave lane is not terminal (done/returned/superseded). A verified reproduction (task.repros) that passed on a lane that merges now, or merged in an earlier wave, is added to the merge checks as {ac: null, cmd, repro: '<task>/<id>', lane}: a merge check of this wave and a regression check of every later one; a lane that did not merge adds none (record_wave_merge ignores the row of a lane that conflicted or failed to merge).",
@@ -422,7 +426,7 @@ export function installMerge(C) {
       };
       refuseLiveRepaired(pre);
       const preMergeProblem = mergeAssignmentProblem(pre, initialWave);
-      if (preMergeProblem) refuse("record_wave_merge.assignment_broken", preMergeProblem);
+      if (preMergeProblem) refuse("record_wave_merge.assignment_broken", preMergeProblem, reassign(pre));
 
       const executeRecord = async (onProgress) => {
       const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
@@ -464,7 +468,7 @@ export function installMerge(C) {
       H.requireOpen(s);
       refuseLiveRepaired(s);
       const postMergeProblem = mergeAssignmentProblem(s, wave);
-      if (postMergeProblem) refuse("record_wave_merge.assignment_broken_after_checks", postMergeProblem);
+      if (postMergeProblem) refuse("record_wave_merge.assignment_broken_after_checks", postMergeProblem, reassign(s));
       const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);

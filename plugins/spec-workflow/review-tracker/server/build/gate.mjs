@@ -80,6 +80,12 @@ export function installGate(C) {
     return snapshot && snapshot !== wave.merge.head_sha ? `cycle ${gs.cycle} of the gate run judges ${snapshot}, not wave ${wave.n}'s merged head ${wave.merge.head_sha}` : null;
   };
   const gateLanesOut = (gs) => Object.values(gs?.lanes ?? {}).some((l) => l.status === "assigned" || l.aux_tasks?.length);
+  const gateBusy = (gs) => {
+    const out = Object.entries(gs.lanes).filter(([, l]) => l.status === "assigned" || l.aux_tasks?.length).map(([name]) => name);
+    if (out.length) return `lanes still in flight: ${out.join(", ")}`;
+    const unread = GM.reviewIssues(gs).length;
+    return unread ? `${unread} returned review finding(s) await reconciliation` : null;
+  };
   // A merge whose verification retry is due is about to be judged again: a gate now would judge a head whose checks failed.
   const retryFirst = (s) => {
     const gs = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
@@ -505,6 +511,8 @@ export function installGate(C) {
       // this wave's cycle: the current one when it is new and judges this head (a call cut short after next_cycle), else the next
       const ours = gs.cycle >= expected && (gs.snapshots?.[String(gs.cycle)] ?? head) === head;
       if (!ours && gs.cycle >= expected - 1 && gs.cycle > 0) {
+        const busy = gateBusy(gs);
+        if (busy) refuse("open_wave_gate.reviews_in_flight", `${busy}: record them on gate run ${s.gate_run_id} first, then open_wave_gate`, [{ tool: "next_action", args: { run_id: s.gate_run_id } }, { tool: "open_wave_gate", args: { run_id: s.run_id } }]);
         if (gs.cycle + 1 > gs.cycle_cap && s.review_contract_version !== 0) { gs.cycle_cap = gs.cycle + 1; H.saveRun(gs); }
         await tools.next_cycle.run({ run_id: s.gate_run_id, snapshot: head });
         gs = H.loadRun(s.gate_run_id);
@@ -981,5 +989,5 @@ export function installGate(C) {
     },
   };
 
-  Object.assign(C, { gateOutdated, gateLanesOut });
+  Object.assign(C, { gateOutdated, gateLanesOut, gateBusy });
 }

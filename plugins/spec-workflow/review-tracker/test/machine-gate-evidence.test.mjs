@@ -50,6 +50,17 @@ test("a second merge worker is not assigned while the first is alive", async () 
   const gone = new Promise((r) => worker.on("exit", r));
   worker.kill("SIGKILL");
   await gone;
+});
+
+test("a merge assignment whose lane was resolved meanwhile is assigned again", async () => {
+  const a = await D.assignMerge(run);
+  assert.ok(a);
+  const saved = fs.readFileSync(run.state_file, "utf8");
+  edit((s) => { s.lanes[0].status = "superseded"; s.tasks[0].status = "skipped"; });
+  assert.match((await next())[0], /^assign_wave_merge again .*L-1, now superseded/);
+  await refused(() => D.call("record_wave_merge", id), "record_wave_merge.assignment_broken", "assign_wave_merge");
+  assert.deepEqual((await D.call("assign_wave_merge", id)).lanes ?? [], []);
+  fs.writeFileSync(run.state_file, saved);
   merged = await D.merge(run);
   assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
 });
@@ -77,6 +88,18 @@ test("a run whose gate was opened before its retry is told to finish the reviewe
   await refused(() => D.call("record_wave_gate", id), "record_wave_gate.retry_due", "next_action");
   await refused(() => D.call("retry_wave_verification", id), "retry_wave_verification.reviews_in_flight", "next_action");
   editGate((g) => { g.lanes[lane].status = "unassigned"; });
+  fs.writeFileSync(run.state_file, saved);
+});
+
+test("a reviewer left over from an earlier cycle is named before a new cycle opens", async () => {
+  const saved = fs.readFileSync(run.state_file, "utf8");
+  const gate = fs.readFileSync(gateFile(), "utf8");
+  editGate((g) => { g.lanes[Object.keys(g.lanes)[0]].status = "assigned"; });
+  edit((s, w) => { w.retry_gate_cycle_floor = w.gate_cycle; delete w.gate; delete w.gate_cycle; delete w.gate_scope; });
+  assert.match((await next())[0], /^next_action .*lanes still in flight/);
+  await refused(() => D.call("open_wave_gate", id), "open_wave_gate.reviews_in_flight", "next_action");
+  fs.writeFileSync(gateFile(), gate);
+  assert.equal((await next())[0], "open_wave_gate");
   fs.writeFileSync(run.state_file, saved);
 });
 
