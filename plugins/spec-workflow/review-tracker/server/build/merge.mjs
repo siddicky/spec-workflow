@@ -7,8 +7,8 @@ import { create, fire } from "../../machine/machine.mjs";
 import { refuse } from "../../machine/guards.mjs";
 import {
   LANE_TERMINAL, OPEN_TASK, canonicalRepoPath, checkRepo, deliversAcs, failureSignatureList,
-  groupVerificationFailures, headsSnapshot, infrastructureFailure, liveAcs, observationOf, splitMergeChecks,
-  splitVerificationObligations, taskNum, unlanded, withRepo,
+  groupVerificationFailures, headsSnapshot, infrastructureFailure, liveAcs, observationOf, readRec, recAlive,
+  splitMergeChecks, splitVerificationObligations, taskNum, unlanded, withRepo,
 } from "./base.mjs";
 
 export function installMerge(C) {
@@ -57,6 +57,9 @@ export function installMerge(C) {
       }
       const lanes = C.mergeOrder(s, C.mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(C.multi(s) ? { repo: C.laneRepo(s, l) } : {}) }));
       const dir = wave.verification_attempts?.length ? C.od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : C.od(s, "waves", `w${wave.n}`);
+      // the worker of an earlier assignment writes the same worktree and the same result file
+      const worker = readRec(path.join(dir, "merge.pid"));
+      if (recAlive(worker)) refuse("assign_wave_merge.worker_running", `wave ${wave.n}'s merge worker of the earlier assignment is still running (pid ${worker.pid}): record_wave_merge when it exits, or stop it (kill ${worker.pid}) and assign_wave_merge again`, [{ tool: "record_wave_merge", args: { run_id: s.run_id }, needs: `the merge worker (pid ${worker.pid}) to exit` }]);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
       // expected to fail, and a failing merge check becomes a "Fix failing check" task an executor
@@ -147,6 +150,17 @@ export function installMerge(C) {
     return crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex");
   }
 
+  // Two retries for failures. Verifying a passed merge again, because its head or environment moved, spends none of them:
+  // with none left the run could only be aborted.
+  const failedAttempts = (wave) => (wave.verification_attempts ?? []).filter((a) => a.merge?.all_checks_passed !== true).length;
+  C.retriesSpent = (wave) => wave.merge?.all_checks_passed !== true && failedAttempts(wave) >= 2;
+  const retryDue = (s, wave) => {
+    if (wave.verification_retry || !wave.merge.all_checks_passed) return true;
+    if (C.staleReceipts(s, wave).length) return true;
+    if (!s.runtime || !Object.keys(wave.merge.runtime_evidence ?? {}).length) return false;
+    try { C.requireRuntimeClaims(s, C.implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence)); return false; } catch { return true; }
+  };
+
   tools.retry_wave_verification = {
     description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task. A retry that reruns the same head and fails with the same failure lines (same checks, exits and recognised failure lines) is deterministic: record_wave_merge then opens the repair task at once instead of asking for the second retry. Failures that show service-connection or infrastructure errors (a test database that died) never count as deterministic: both retries stay.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
@@ -154,11 +168,12 @@ export function installMerge(C) {
       const s = C.loadImpl(params.run_id); H.requireOpen(s); C.noAbort(s); C.noPause(s);
       const wave = C.needWave(s);
       if (!wave.merge) refuse("retry_wave_verification.not_merged", "record the current merge first");
-      if ((wave.verification_attempts?.length ?? 0) >= 2) refuse("retry_wave_verification.budget", "verification retry budget exhausted");
+      if (!retryDue(s, wave)) refuse("retry_wave_verification.not_due", `wave ${wave.n}'s merge passed its checks and its receipts are current: there is nothing to verify again`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
+      if (C.retriesSpent(wave)) refuse("retry_wave_verification.budget", "verification retry budget exhausted");
       if (wave.merge.deterministic_failure) refuse("retry_wave_verification.deterministic", "the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
       if (s.gate_run_id && wave.gate_cycle) {
         const gate = H.loadRun(s.gate_run_id);
-        if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) refuse("retry_wave_verification.reviews_in_flight", "gate reviews are in flight; finish recording them before verification retry");
+        if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) refuse("retry_wave_verification.reviews_in_flight", "gate reviews are in flight; finish recording them before verification retry", [{ tool: "next_action", args: { run_id: s.gate_run_id } }]);
         if (gate.cycle_cap < s.wave_cap * 3) { gate.cycle_cap = s.wave_cap * 3; H.saveRun(gate); }
       }
       (wave.verification_attempts ??= []).push({ merge: wave.merge, assignment: wave.merge_assigned, gate: wave.gate ?? null, gate_cycle: wave.gate_cycle ?? null, gate_scope: wave.gate_scope ?? null, at: H.nowIso() });
@@ -585,7 +600,7 @@ export function installMerge(C) {
       const mergedHead = C.multi(s) ? headsSnapshot(heads) : r.head_sha;
       const deterministic = Boolean(failureSignature && priorMerge?.failure_signature === failureSignature && priorMerge.head_sha === mergedHead);
       if (deterministic) H.pushEvent(s, `wave ${wave.n} verification failed again on ${String(mergedHead).slice(0, 12)} with the same failure lines: repair task now, no further retry`);
-      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2 && !deterministic;
+      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && failedAttempts(wave) < 2 && !deterministic;
       const unownedFailures = failing.filter(({ kind, cmd }) => kind !== "container" && !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
       for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
