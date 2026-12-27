@@ -90,7 +90,7 @@ const OPEN = { outcome: "open", isComplete: false };
 test("P-9.4 one HARMLESS line that copies a line of the model, a configuration or the code and gives a reason closes the change", async () => {
   for (const evidence of [
     PROOF,
-    `Budget.tla:11:   Overdrawn  ==\tleft < 0   BECAUSE ${REASON}`,
+    `Budget.tla:11:   Overdrawn == left < 0   BECAUSE ${REASON}`,
     `Budget.tla:9: \`Amounts == 1..3\` BECAUSE ${REASON}`,
     `Budget.tla:10: left <= 1 THEN "low" BECAUSE ${REASON}`,
     `Rules.tla:4: NeverOverdrawn == ~Overdrawn BECAUSE ${REASON}`,
@@ -105,6 +105,7 @@ test("P-9.4 a HARMLESS line without a true copy of the line it cites, or without
   for (const [what, evidence] of [
     ["a copy that differs in one sign", `Budget.tla:9: Amounts == 1..4 BECAUSE ${REASON}`],
     ["a copy without the underscore of the line", `Budget.tla:31: Spec == Init /\\ [][Next]vars BECAUSE ${REASON}`],
+    ["a copy with other blanks inside the line", `Budget.tla:11:   Overdrawn  ==\tleft < 0   BECAUSE ${REASON}`],
     ["a copy in other letters", `Budget.tla:9: amounts == 1..3 BECAUSE ${REASON}`],
     ["a copy of another line", `Budget.tla:11: Amounts == 1..3 BECAUSE ${REASON}`],
     ["a copy with more behind it", `Budget.tla:9: Amounts == 1..3 and more BECAUSE ${REASON}`],
@@ -343,7 +344,7 @@ test("P-9.5 a run with open changes calls no model, and the command asks Codex o
 
   const open = JSON.parse(read(path.join(folder, `${id}.json`))).changes.filter(({ outcome }) => outcome === "open");
   const answer = open.map((change) => `CHANGE ${keyOf(change)}: HARMLESS — ${PROOF}`).join("\n");
-  const ofLane = { SPEC_LANE_META: path.join(env.root, "lane.json"), SPEC_RALPH_CHILD_PIDFILE: path.join(env.root, "pidfile"), SPEC_APPROVED_MODEL: "another" };
+  const ofLane = { SPEC_LANE_META: path.join(env.root, "lane.json"), SPEC_LANE_CONFIG: path.join(env.root, "lane-config.json"), SPEC_RALPH_CHILD_PIDFILE: path.join(env.root, "pidfile"), SPEC_APPROVED_MODEL: "another" };
   const reviewed = await runCommand("guard-mutate.mjs", [...asked, "--go", GO], { STAND_IN_ANSWER: answer, ...ofLane });
   assert.equal(reviewed.exit, 0, reviewed.stdout + reviewed.stderr);
   assert.match(reviewed.lines.at(-1), new RegExp(`^complete: \\d+ caught, 0 equivalent, ${open.length} harmless by review, .* 0 open$`));
