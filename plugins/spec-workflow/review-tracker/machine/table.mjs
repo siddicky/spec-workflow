@@ -9,6 +9,7 @@
 //   guard      what decides between this edge and its siblings (plain words)
 //   suspect    the code permits the edge from (some of) these states, but it looks wrong; kept so a live build does not break
 //   unchecked  evidence the edge should need and no code checks today
+//   rules      evidence it deliberately leaves to another call (RULES)
 
 export const LOAD = "(load)";
 
@@ -97,7 +98,12 @@ export const EVIDENCE = {
   merge_receipt: { meaning: "the worker's result is of this wave, has a head per repo, and every assigned lane is still done", code: "tools.record_wave_merge (mergeAssignmentProblem)" },
   same_assignment: { meaning: "the wave still has the merge assignment the record started with", code: "tools.record_wave_merge" },
   merge_landed_branch: { meaning: "the merge result lists the lane's branch as merged or already contained", code: "tools.record_wave_merge" },
-  retry_budget: { meaning: "fewer than two verification retries on this wave, the last one not deterministic", code: "tools.retry_wave_verification" },
+  retry_budget: { meaning: "fewer than two verification retries after a failure on this wave, the last one not deterministic; a passed merge whose receipts went stale spends none", code: "tools.retry_wave_verification" },
+  retry_due: { meaning: "a verification retry is due: the merge failed a check, its receipts are stale (head or environment moved), or its container receipts no longer count", code: "tools.retry_wave_verification (retryDue)" },
+  no_retry_due: { meaning: "the wave's failed checks are not waiting for a verification retry", code: "tools.open_wave_gate, tools.record_wave_gate", test: (o, { wave }) => (wave ?? o).verification_retry !== true },
+  earlier_worker_stopped: { meaning: "no merge worker of an earlier assignment is alive in this wave's out dir (merge.pid)", code: "tools.assign_wave_merge" },
+  gate_outdated: { meaning: "the cycle opened for this wave does not judge its merged head: the gate run moved to another cycle or snapshot, or something to review came up in a wave found to have nothing", code: "gateOutdated" },
+  gate_judges_merged_head: { meaning: "the snapshot of the gate run's cycle is the head this wave's merge left, or (nothing to review) holds the same content", code: "gateOutdated, tools.record_wave_gate" },
   gate_reviews_idle: { meaning: "no lane of the gate run is assigned", code: "tools.retry_wave_verification" },
   gate_cycle_matches: { meaning: "the gate run is at the cycle this wave expects (and, when the gate is opened, open)", code: "tools.open_wave_gate, tools.record_wave_gate" },
   nothing_to_review: { meaning: "the wave landed nothing, no finding awaits its FIXED attestation and no discovery is pending", code: "tools.open_wave_gate" },
@@ -133,16 +139,13 @@ export const UNCHECKED = {
   operator_decision_ref: { meaning: "where the operator gave the ruling: accepted and waived take free text from any caller, attended or not", at: "tools.resolve_task" },
   receiver_landed: { meaning: "the task named by landed_by is done, but its branch may not have merged", at: "tools.resolve_task" },
   on_base_shown: { meaning: "for a task with neither a check nor a finding, nothing ever tests that its step is on the base", at: "tools.resolve_task, closeTask" },
-  earlier_worker_stopped: { meaning: "the earlier assignment's worker is no longer running in the same _merge worktree", at: "tools.assign_wave_merge" },
-  retry_due: { meaning: "a verification retry is due; a wave that passed and is gated OPEN can be retried too", at: "tools.retry_wave_verification" },
-  no_retry_due: { meaning: "wave.verification_retry is false; a wave whose retry is due can be gated", at: "tools.open_wave_gate, tools.record_wave_gate" },
-  gate_snapshot_is_merged_head: { meaning: "the snapshot the gate judged is the head this wave's merge left (gate_status can move a cycle's snapshot)", at: "tools.record_wave_gate" },
-  merge_checks_passed: { meaning: "the wave's merge passed its checks without conflict or error; only close_impl_run complete asks", at: "tools.record_wave_gate" },
-  nothing_to_review_still: { meaning: "nothing_to_review holds at the record too; it is asked at open_wave_gate only", at: "tools.record_wave_gate" },
   remote_attribution: { meaning: "external_movement and acknowledged_publication take the evidence text as it is", at: "tools.resolve_remote_hold" },
   binding_restored: { meaning: "the bound files match the plan again; the next record pauses again when they do not", at: "tools.unpause_impl_run" },
-  lane_state_after_kill: { meaning: "the lane is still running or interrupted after the wait for its workers to die", at: "tools.reset_lane" },
-  run_open_after_kill: { meaning: "the run is still open after the wait for its workers to die", at: "tools.close_impl_run" },
+};
+
+// Evidence an edge deliberately does not ask for, and what asks instead (transition.rules names these ids).
+export const RULES = {
+  merge_checks_at_close: { rule: "a wave can be gated OPEN although its merge failed a check or conflicted: the gate judges the code, and the failure is a repair task of a later wave. The close holds it: completeBlockers refuses complete until the latest merge passed everything", at: "completeBlockers, tools.close_impl_run" },
 };
 
 // ---------- transitions ----------
@@ -160,7 +163,6 @@ export const TRANSITIONS = [
   T("run", "completed", "open", "closed", ["close_impl_run"], ["completion_unblocked"], { note: "outcome complete" }),
   T("run", "capped", "open", "closed", ["close_impl_run"], ["wave_cap_reached"], { note: "outcome wave_cap; open tasks are listed as unresolved. The latest wave may be unmerged or ungated" }),
   T("run", "aborted", "open", "closed", ["close_impl_run"], [], { note: "outcome aborted: always legal; kills running lanes first. A held lane stays held on the closed run", unchecked: ["abort_reason_given"] }),
-  T("run", "aborted", "closed", "closed", ["close_impl_run"], [], { key: "aborted_again", suspect: true, note: "the abort waits for the killed workers, then reloads the run and writes: a close that finished in that window is overwritten", unchecked: ["run_open_after_kill"] }),
   T("run", "recovered", "closed", "open", ["resume_remote_held_run"], ["legacy_remote_abort", "attribution_evidence", "no_conflicting_build"], { note: "the only reopen; outcome back to null" }),
 
   // ----- task -----
@@ -200,17 +202,14 @@ export const TRANSITIONS = [
   T("lane", "hold_returned", "held", "returned", ANSWERED_BY, ["hold_answer"], { guard: "return_task, back_to_plan at the cap, or accept_deviation where the verdict would have returned" }),
   T("lane", "hold_closed", "held", "done", ANSWERED_BY, ["hold_answer", "hold_would_close"]),
   T("lane", "hold_closed_by_rule", "held", "done", HOLD_POLICY_TOOLS, ["hold_answer", "hold_fails_closed"]),
-  T("lane", "reset", ["running", "interrupted"], "interrupted", ["reset_lane"], ["no_usable_result"], { note: "its workers are killed; the iteration does not count" }),
-  T("lane", "reset", ["checking", "attesting", "held", "done", "returned", "superseded"], "interrupted", ["reset_lane"], [], { key: "reset_raced", suspect: true, note: "reset_lane waits for the kill, reloads the run and writes without reading the status again: a result recorded in that window is overwritten, and a returned or done task keeps a live lane", unchecked: ["lane_state_after_kill"] }),
+  T("lane", "reset", ["running", "interrupted"], "interrupted", ["reset_lane"], ["no_usable_result"], { note: "its workers are killed; the iteration does not count. A lane or run that moved while they died refuses" }),
   T("lane", "reset_idle", ["checking", "attesting"], "returned", ["reset_lane"], []),
   T("lane", "unlanded", "done", "returned", ["reset_lane"], ["stale_lane_evidence", "branch_never_merged"], { note: "an assigned, unrecorded merge of the wave is dropped with it (wave_merge.unassigned)" }),
-  T("lane", "accepted", ["returned", "interrupted"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration"], { unchecked: ["operator_decision_ref"] }),
-  T("lane", "accepted", ["done", "superseded"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration"], { key: "accepted_again", suspect: true, note: "a task the gate reopened keeps last_branch, so its latest lane can be one that already landed (done, merged) or was superseded: accepting it closes the task and nothing lands, against the gate's verdict" }),
+  T("lane", "accepted", ["returned", "interrupted", "done"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration", "branch_never_merged"], { unchecked: ["operator_decision_ref"] }),
   T("lane", "retired_with_task", "interrupted", "returned", ["resolve_task"], ["operator_reason"]),
   T("lane", "retired_branch", "done", "superseded", ["resolve_task", "route_wave", LOAD], ["branch_never_merged"]),
   T("lane", "retired_branch", "superseded", "superseded", [LOAD], [], { key: "retired_branch_legacy", note: "a tracker from before the hand-over model" }),
-  T("lane", "landed_by_repair", "done", "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"]),
-  T("lane", "landed_by_repair", ALL_LANE.filter((x) => x !== "done"), "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"], { key: "landed_by_repair_unread", suspect: true, note: "the assignment check skips a branch with a merge-conflict task, so its lane's status is never read; from superseded it changes nothing" }),
+  T("lane", "landed_by_repair", ["done", "returned", "interrupted"], "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"]),
   T("lane", "run_closed", ["running", "checking", "attesting"], "interrupted", ["close_impl_run"], []),
 
   // ----- lane_landing (lane.merged) -----
@@ -222,26 +221,26 @@ export const TRANSITIONS = [
 
   // ----- wave_merge -----
   T("wave_merge", "routed", null, "routed", ["route_wave"], [...HANDS_OUT, "no_open_contract_change", "previous_wave_gated", "under_wave_cap", "wave_has_work"]),
-  T("wave_merge", "assigned", ["routed", "assigned"], "assigned", ["assign_wave_merge", "retry_wave_verification"], [...HANDS_OUT, "no_open_contract_change", "wave_lanes_terminal", "merging_heads_recorded"], { note: "from assigned: the earlier assignment and its result are dropped", unchecked: ["earlier_worker_stopped"] }),
+  T("wave_merge", "assigned", ["routed", "assigned"], "assigned", ["assign_wave_merge", "retry_wave_verification"], [...HANDS_OUT, "no_open_contract_change", "wave_lanes_terminal", "merging_heads_recorded", "earlier_worker_stopped"], { note: "from assigned: the earlier assignment and its result are dropped" }),
   T("wave_merge", "unassigned", "assigned", "routed", ["reset_lane"], ["stale_lane_evidence"]),
   T("wave_merge", "recorded", "assigned", "merged", ["record_wave_merge"], ["merge_receipt", "same_assignment"], { note: "green or not: failing checks become repair tasks, or set wave.verification_retry" }),
-  T("wave_merge", "retried", "merged", "routed", ["retry_wave_verification"], [...HANDS_OUT, "retry_budget", "gate_reviews_idle"], { note: "drops the wave's gate too (its wave_gate reads none again), then assigns in the same call; saved in between, so a refused assignment leaves the wave routed", unchecked: ["retry_due"] }),
+  T("wave_merge", "retried", "merged", "routed", ["retry_wave_verification"], [...HANDS_OUT, "retry_due", "retry_budget", "gate_reviews_idle"], { note: "drops the wave's gate too (its wave_gate reads none again), then assigns in the same call; saved in between, so a refused assignment leaves the wave routed" }),
 
   // ----- wave_gate -----
   T("wave_gate", "unopened", null, "none", ["route_wave"], []),
-  T("wave_gate", "opened", "none", "open", ["open_wave_gate"], [...HANDS_OUT, "gate_cycle_matches"], { unchecked: ["no_retry_due"] }),
-  T("wave_gate", "found_empty", "none", "no_review", ["open_wave_gate"], [...HANDS_OUT, "nothing_to_review"]),
-  T("wave_gate", "recorded_open", ["open", "no_review", "OPEN", "HELD"], "OPEN", ["record_wave_gate"], ["run_open", "gate_cycle_matches", "gate_verdict_open", "merge_receipts_current"], { note: "recording again on the same cycle is legal: the gate run may have moved on", unchecked: ["gate_snapshot_is_merged_head", "merge_checks_passed", "no_retry_due"] }),
-  T("wave_gate", "recorded_held", ["open", "no_review", "OPEN", "HELD"], "HELD", ["record_wave_gate"], ["run_open", "gate_cycle_matches", "gate_verdict_held", "merge_receipts_current"], { unchecked: ["gate_snapshot_is_merged_head"] }),
-  T("wave_gate", "recorded_without_review", ["no_review", "OPEN"], "OPEN", ["record_wave_gate"], ["run_open", "no_gate_run"], { unchecked: ["nothing_to_review_still", "merge_checks_passed", "no_retry_due"] }),
+  T("wave_gate", "opened", "none", "open", ["open_wave_gate"], [...HANDS_OUT, "no_retry_due", "gate_cycle_matches"]),
+  T("wave_gate", "found_empty", "none", "no_review", ["open_wave_gate"], [...HANDS_OUT, "no_retry_due", "nothing_to_review"]),
+  T("wave_gate", "recorded_open", ["open", "no_review", "OPEN", "HELD"], "OPEN", ["record_wave_gate"], ["run_open", "no_retry_due", "gate_cycle_matches", "gate_judges_merged_head", "gate_verdict_open", "merge_receipts_current"], { note: "recording again on the same cycle is legal: the gate run may have moved on", rules: ["merge_checks_at_close"] }),
+  T("wave_gate", "recorded_held", ["open", "no_review", "OPEN", "HELD"], "HELD", ["record_wave_gate"], ["run_open", "no_retry_due", "gate_cycle_matches", "gate_judges_merged_head", "gate_verdict_held", "merge_receipts_current"]),
+  T("wave_gate", "recorded_without_review", ["no_review", "OPEN"], "OPEN", ["record_wave_gate"], ["run_open", "no_retry_due", "no_gate_run", "nothing_to_review"], { rules: ["merge_checks_at_close"] }),
   T("wave_gate", "dropped", ["none", "open", "no_review", "OPEN", "HELD"], "none", ["retry_wave_verification"], ["retry_budget", "gate_reviews_idle"], { note: "with wave_merge.retried" }),
+
+  T("wave_gate", "outdated", ["open", "no_review", "OPEN", "HELD"], "none", ["open_wave_gate"], [...HANDS_OUT, "gate_outdated"], { note: "the same call then opens a new cycle, or finds nothing to review" }),
 
   // ----- repro (task.repros[]) -----
   T("repro", "stored", null, "proposed", ["record_lane_attest"], ["repro_block_valid"], { guard: "a PARTIAL or NOT-FIXED verdict" }),
-  T("repro", "verified_on_host", ["proposed", "verified"], "verified", ["record_lane_iteration"], ["iteration_receipt", "repro_fails_before_fix"], { note: "from verified: the runner verifies proposed ones only, so only a hand-made result does it" }),
-  T("repro", "verified_on_host", "unresolved", "verified", ["record_lane_iteration"], ["iteration_receipt"], { key: "verified_unasked", suspect: true, note: "an unresolved reproduction is never handed to the runner; the record would take a result that names it anyway" }),
-  T("repro", "rejected_on_host", ["proposed", "verified"], "rejected", ["record_lane_iteration"], ["iteration_receipt", "repro_refuted"], { note: "from verified: as for verified_on_host" }),
-  T("repro", "rejected_on_host", "unresolved", "rejected", ["record_lane_iteration"], ["iteration_receipt"], { key: "rejected_unasked", suspect: true, note: "as for verified_unasked" }),
+  T("repro", "verified_on_host", "proposed", "verified", ["record_lane_iteration"], ["iteration_receipt", "repro_fails_before_fix"], { note: "an outcome for a reproduction the runner was not handed is ignored, with an event" }),
+  T("repro", "rejected_on_host", "proposed", "rejected", ["record_lane_iteration"], ["iteration_receipt", "repro_refuted"]),
   T("repro", "confirmed", "proposed", "verified", ["record_lane_attest"], ["repro_fails_before_fix"], { guard: "container-judged runs" }),
   T("repro", "refuted", "proposed", "rejected", ["record_lane_attest"], ["repro_refuted"], { guard: "container-judged runs" }),
   T("repro", "unclassified", "proposed", "unresolved", ["record_lane_attest"], ["repro_unclassified"], { guard: "container-judged runs", note: "no tool moves an unresolved reproduction on (disposition_repro takes proposed and verified ones only)" }),
@@ -275,6 +274,7 @@ export const TRANSITIONS = [
 
   // ----- gate_run -----
   T("gate_run", "reopened", "closed", "open", ["resume_remote_held_run"], ["legacy_remote_abort"], { note: "only when this build's own close closed it" }),
+  T("gate_run", "reopened_for_build", "closed", "open", ["open_wave_gate"], ["run_open"], { note: "closed on its own while its build is open: the build could never gate a wave again" }),
 
   // ----- merge_job -----
   T("merge_job", "started", null, "running", ["record_wave_merge"], []),

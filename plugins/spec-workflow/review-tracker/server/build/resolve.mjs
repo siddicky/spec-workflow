@@ -24,6 +24,7 @@ export function installResolve(C) {
     const lane = acceptedLane(s, task);
     const row = lane?.history.findLast((h) => h.head_sha) ?? null;
     if (!lane || !row) refuse("accept.no_iteration", `${task.id} has no lane iteration to accept (accepted needs a returned task, or an active one whose lane is interrupted, with a recorded iteration)`);
+    if (lane.status === "superseded" || lane.merged) refuse("accept.lane_landed", `${task.id}'s latest lane ${lane.id} ${lane.merged ? "already landed" : "was superseded"}, so accepting it would land nothing: route_wave ${task.id} for a new lane (or resolve_task it another way)`, [{ tool: "route_wave", args: { run_id: s.run_id, candidates: [task.id] } }]);
     if (row.head_sha !== lane.last_head_sha) refuse("accept.head_mismatch", `lane ${lane.id}: the recorded iteration's head ${row.head_sha} is not the lane's last head ${lane.last_head_sha}`);
     let result;
     try { result = JSON.parse(fs.readFileSync(row.result_path, "utf8")); }

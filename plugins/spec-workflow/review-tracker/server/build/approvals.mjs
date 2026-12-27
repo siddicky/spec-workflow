@@ -165,7 +165,7 @@ export function installApprovals(C) {
       if (findingFailedInMerge) {
         delete wave.merge.deterministic_failure;
         delete wave.merge.failure_signature;
-        if ((wave.verification_attempts?.length ?? 0) < 2 && !wave.merge.conflicts?.length && !(wave.merge.errors ?? []).length) {
+        if (!C.retriesSpent(wave) && !wave.merge.conflicts?.length && !(wave.merge.errors ?? []).length) {
           wave.verification_retry = s.review_contract_version !== 0 && wave.merge.check_contract_version === 1;
         }
       }
