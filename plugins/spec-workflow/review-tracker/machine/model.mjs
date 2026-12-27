@@ -87,7 +87,7 @@ const put = (k, v) => { const i = V[k].indexOf(v); if (i < 0) throw new Error(`m
 const encLane = (l) => (l ? put("lst", l.st) + T[l.it] + put("res", l.res) + l.green + put("att", l.att) + l.miss + put("would", l.would) + put("by", l.by) + l.cur + l.merged + l.inHead + l.moved + l.acc : "-");
 const names = (list, at) => list.map((i) => T[at[i]]).sort().join("");
 const encTask = (t, at) => put("tst", t.st) + put("src", t.src) + t.ac + t.fo + (t.conf === null ? "-" : T[at[t.conf]]) + names(t.deps, at) + ":" + encLane(t.lane);
-const encWave = (w, at) => (w ? `${names(w.picks, at)}/${w.asg ? names(w.asg.lanes, at) + "=" + put("out", w.asg.out) + names(w.asg.confs, at) + "!" + w.asg.err + w.asg.def : "-"}/${w.mg ? `${w.mg.ok}${w.mg.conf}${w.mg.err}${w.mg.def}${w.mg.same}` : "-"}/${w.retry}${w.att}${put("sc", w.sc)}${put("gate", w.gate)}${w.stale}${w.landed}` : "-");
+const encWave = (w, at) => (w ? `${names(w.picks, at)}/${w.asg ? names(w.asg.lanes, at) + "=" + put("out", w.asg.out) + names(w.asg.confs, at) + "!" + w.asg.err + w.asg.def + w.asg.gone : "-"}/${w.mg ? `${w.mg.ok}${w.mg.conf}${w.mg.err}${w.mg.def}${w.mg.same}` : "-"}/${w.retry}${w.att}${put("sc", w.sc)}${put("gate", w.gate)}${w.stale}${w.landed}` : "-");
 const encTop = (s) => put("run", s.run) + s.pause + s.hold + s.remote + s.change + s.spec + s.docker + T[s.wave] + T[s.cap] + s.raises + s.bad + s.dirty + s.runChecks + put("unowned", s.unowned) + put("review", s.review);
 function encWith(s, order) {
   const at = []; order.forEach((i, k) => { at[i] = k; });
@@ -219,7 +219,7 @@ function assignMerge(s) {
   const lanes = mergeable(s);
   need(!lanes.some((i) => s.tasks[i].lane.moved), "a lane branch moved since its recorded head");
   const def = s.tasks.some((t, i) => t.ac && (isOpen(t) || (t.st === "done" && heldBack(s, i)))) ? 1 : 0;
-  w.asg = { lanes, out: null, confs: [], err: 0, def };
+  w.asg = { lanes, out: null, confs: [], err: 0, def, gone: 0 };
   s.dirty = 0;
 }
 
@@ -246,6 +246,8 @@ function closeTask(s, i, kind, by) {
       if (kind === "on_base" && t.ac) s.runChecks = 1;
       if (t.fo) s.unowned = kind;
     }
+    const a = s.w?.asg;
+    if (a?.lanes.includes(g)) { a.gone = 1; a.lanes = a.lanes.filter((x) => x !== g); a.confs = a.confs.filter((x) => x !== g); }
     Object.assign(t, { st: "skipped", ac: 0, fo: 0, conf: null, deps: [], lane: null });
   }
   s.dirty = 1;
@@ -362,6 +364,7 @@ const CALLS = {
     need(a, "assign_wave_merge first");
     need(a.out, "there is no result yet");
     need(a.out !== "crash", "the merge runner failed: assign_wave_merge again");
+    need(!a.gone, "the assignment includes a lane that was closed since: assign_wave_merge again");
     const partial = a.confs.length || a.err;
     let failing = a.out !== "ok";
     if (!failing && !partial && claimsDue(s)) {
