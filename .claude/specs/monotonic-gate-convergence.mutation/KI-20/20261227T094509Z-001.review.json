@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27T09:46:34.182Z",
+  "go": "Go (Recommended). Starts the build as described. It allows one paid Codex call for KI-14 and one for KI-20 in step 12, only for changes that stay open. Your Go also has to allow the paid Codex calls of step 12: one for guard KI-14 and one for guard KI-20, only for changes that stay open, and no second call for either.",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "c53f84b45197cb4bab521387437cd7ffa0ef216ad0283ecebead5650b52d459c",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the first disjunct true regardless of the changed comparison. Broken.cfg still violates the invariant on a second unanswered FIXED attempt when reviewRule is FALSE.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the first disjunct true regardless of the changed connective. Broken.cfg still violates the invariant on a second unanswered FIXED attempt when reviewRule is FALSE.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

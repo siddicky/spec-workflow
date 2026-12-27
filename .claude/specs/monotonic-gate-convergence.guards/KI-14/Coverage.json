@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "dc1376126a532a60d4e5e5492e2b9d2a092dd402"
+      "synced": "05f1050566acf267f1ba986904c46835e3984836"
     }
   },
   "items": [
@@ -12,8 +12,8 @@
       "symbol": "closeTask reproductions handed over",
       "definition": "^      if \\(by && \\(g\\.repros \\?\\? \\[\\]\\)\\.length\\) \\{$",
       "lines": [
-        4838,
-        4850
+        4848,
+        4860
       ]
     },
     {
@@ -22,8 +22,8 @@
       "symbol": "laneBehindMergeTest",
       "definition": "^  const laneBehindMergeTest = \\(s, rep, landing\\) => \\{$",
       "lines": [
-        4900,
-        4904
+        4910,
+        4914
       ]
     },
     {
@@ -32,8 +32,8 @@
       "symbol": "openTests",
       "definition": "^  const isActiveRepro = \\(rep\\) => ",
       "lines": [
-        4906,
-        4908
+        4916,
+        4918
       ]
     },
     {
@@ -42,8 +42,8 @@
       "symbol": "whyTestsWouldNotRun",
       "definition": "^  function whyTestsWouldNotRun\\(s, task, by\\) \\{$",
       "lines": [
-        4910,
-        4938
+        4920,
+        4948
       ]
     },
     {
@@ -52,8 +52,8 @@
       "symbol": "testsLostByHandOver",
       "definition": "^  function testsLostByHandOver\\(s, handOver\\) \\{$",
       "lines": [
-        4940,
-        4947
+        4950,
+        4957
       ]
     },
     {
@@ -62,8 +62,8 @@
       "symbol": "isConvergeableUnconfirmed",
       "definition": "^  const isConvergeableUnconfirmed = \\(rep\\) =>",
       "lines": [
-        7296,
-        7297
+        7316,
+        7317
       ]
     },
     {
@@ -72,8 +72,8 @@
       "symbol": "creditOnHead",
       "definition": "^  const creditOnHead = \\(s, lane, task\\) => \\{$",
       "lines": [
-        7298,
-        7302
+        7318,
+        7322
       ]
     },
     {
@@ -82,8 +82,8 @@
       "symbol": "priorVerifiedPass",
       "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$",
       "lines": [
-        7303,
-        7307
+        7323,
+        7327
       ]
     },
     {
@@ -92,8 +92,8 @@
       "symbol": "carriedConvergeable",
       "definition": "^  const carriedConvergeable = \\(task, fresh\\) =>$",
       "lines": [
-        7316,
-        7318
+        7336,
+        7338
       ]
     },
     {
@@ -102,8 +102,8 @@
       "symbol": "record_lane_iteration fix runs",
       "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(",
       "lines": [
-        8550,
-        8550
+        8582,
+        8582
       ]
     },
     {
@@ -112,8 +112,8 @@
       "symbol": "record_lane_iteration reproduction failures",
       "definition": "^      const reproFailures = \\[\\];$",
       "lines": [
-        8661,
-        8672
+        8693,
+        8704
       ]
     },
     {
@@ -122,8 +122,8 @@
       "symbol": "record_lane_iteration lane status",
       "definition": "^      if \\(allPassed && !failing\\.length && emptyDiff\\) \\{$",
       "lines": [
-        8725,
-        8761
+        8758,
+        8794
       ]
     },
     {
@@ -132,8 +132,8 @@
       "symbol": "record_lane_attest container FIXED demotion",
       "definition": "^      if \\(s\\.repro_container\\?\\.on && stance === \"FIXED\"\\) \\{$",
       "lines": [
-        9272,
-        9283
+        9351,
+        9362
       ]
     },
     {
@@ -142,8 +142,8 @@
       "symbol": "record_lane_attest convergence inputs",
       "definition": "^        const monotonicContainer = s\\.monotonic_gate === true && Boolean\\(s\\.repro_container\\?\\.on\\);$",
       "lines": [
-        9352,
-        9363
+        9437,
+        9448
       ]
     },
     {
@@ -152,8 +152,8 @@
       "symbol": "record_lane_attest unconfirmedPartial",
       "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer",
       "lines": [
-        9372,
-        9374
+        9457,
+        9459
       ]
     },
     {
@@ -162,8 +162,8 @@
       "symbol": "record_lane_attest closure",
       "definition": "^        \\} else if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$",
       "lines": [
-        9417,
-        9436
+        9502,
+        9521
       ]
     },
     {
@@ -172,8 +172,8 @@
       "symbol": "record_lane_attest stored reproductions",
       "definition": "^      const ro = reproOn\\(s\\) \\? storeRepros\\(",
       "lines": [
-        9468,
-        9492
+        9554,
+        9578
       ]
     },
     {
@@ -182,8 +182,8 @@
       "symbol": "resolve_task hand-over refusal",
       "definition": "^      const lost = testsLostByHandOver\\(s, ",
       "lines": [
-        12884,
-        12889
+        12975,
+        12980
       ]
     },
     {

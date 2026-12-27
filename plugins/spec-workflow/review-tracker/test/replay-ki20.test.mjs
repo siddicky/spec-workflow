@@ -58,6 +58,7 @@ function readState(text) {
       misses: lane?.attest?.flag_misses ?? 0,
       lastUnanswered: (attestations.at(-1)?.unanswered_flags ?? []).length > 0,
       reviewRule: task.review_rule !== undefined,
+      repeatMiss: attestations.some(({ unanswered_flags: unanswered = [] }) => unanswered.length > 0),
     },
   };
 }
@@ -78,11 +79,15 @@ function readReview(call, stateFile) {
 }
 
 function readAttestation(call, stateFile) {
-  const { v, a, before, hasReproduction, answersEveryFinding, isFiled } = readReview(call, stateFile);
+  const { answer, error } = call;
+  const { lane, view } = readState(call.before(stateFile));
+  if (error) return { review: { error, head: lane.last_head_sha, before: view } };
+  const { v, a, before, after: { view: state }, hasReproduction, answersEveryFinding, isFiled } = readReview(call, stateFile);
   const isFirstMiss = before.view.flagged && a === "NONE" && before.view.misses === 0;
+  assert.equal(answer.needs_reattest === true, isFirstMiss, "the tracker asks again after the first miss on a head, and only then");
   assert.equal(isFiled, hasReproduction && !isFirstMiss, "the reproduction block of a recorded answer is filed as a note");
-  if (isFirstMiss) return { action: "FirstMiss", inputs: { v } };
-  return { action: "Record", inputs: { v, a, converges: answersEveryFinding && (hasReproduction || before.findings.length > 0) } };
+  const converges = answersEveryFinding && (hasReproduction || before.findings.length > 0);
+  return { review: { answer, before: view, state, inputs: { v, a, converges } } };
 }
 
 const stateFileOf = (calls) => calls.find(({ tool }) => tool === "create_impl_run").answer.state_file;
@@ -96,14 +101,13 @@ function readSteps(calls) {
     if (error) assert.equal(error.name, "ToolError", error.message);
     if (NO_STEP.includes(tool)) continue;
     if (tool === "assign_lane_iteration" && !error && calls[n + 1]?.tool === "record_lane_iteration") continue;
-    const read = {
-      assign_lane_iteration: () => ({ action: "Iterate", inputs: {} }),
-      record_lane_iteration: () => ({ action: "Iterate", inputs: {} }),
-      assign_lane_attest: () => ({ action: "AssignAttest", inputs: {} }),
-      record_lane_attest: () => readAttestation(call, stateFile),
-    }[tool];
-    assert.ok(read, `${tool} is no step of the model`);
-    steps.push({ ...read(), state: readState(call.after(stateFile)).view, refused: error !== undefined });
+    if (tool === "record_lane_attest") {
+      steps.push(readAttestation(call, stateFile));
+      continue;
+    }
+    const action = { assign_lane_iteration: "Iterate", record_lane_iteration: "Iterate", assign_lane_attest: "AssignAttest" }[tool];
+    assert.ok(action, `${tool} is no step of the model`);
+    steps.push({ action, inputs: {}, state: readState(call.after(stateFile)).view, refused: error !== undefined });
   }
   return steps;
 }
@@ -118,6 +122,8 @@ test("P-8.1 the replay of KI-20 on this tree agrees, and its result has refused 
   assert.ok(facts.runs >= 105, `${facts.runs} runs`);
   assert.ok(facts.actions.Iterate.refused > 0);
   assert.ok(facts.actions.AssignAttest.refused > 0);
+  assert.ok(facts.actions.Record.refused > 0);
+  assert.ok(facts.actions.FirstMiss.refused > 0);
 });
 
 test("P-8.1 the replay disagrees on a tracker that does not lower an unanswered FIXED", () => {
@@ -135,7 +141,7 @@ test("P-8.1 without the guard a second unanswered FIXED closes the task, and wit
   const closings = edited.runs.flatMap((lines, n) => {
     const { accepted, line } = verdicts[n];
     if (accepted || !isUnansweredFixed(lines[line - 1])) return [];
-    return lines.slice(0, line - 1).some(({ action }) => action === "FirstMiss") ? [{ n, line }] : [];
+    return lines.slice(0, line - 1).some(({ action, refused }) => action === "FirstMiss" && !refused) ? [{ n, line }] : [];
   });
   assert.ok(closings.length > 0, "no run is rejected at the second miss");
   for (const { n, line } of closings) {
@@ -200,12 +206,12 @@ test("P-8.1 a later PARTIAL without a block closes the task only when it answers
 test("P-8.5 every line the driver logs is a call of the tracker with that outcome and those values", () => {
   assert.ok(replayed.recordings.length > 0, replayed.lastLine);
   assert.ok(replayed.recordings[0].runs.length >= 105, replayed.lastLine);
-  for (const recording of replayed.recordings) assertLinesAreCalls(recording, readSteps);
+  for (const recording of replayed.recordings) assertLinesAreCalls(recording, readSteps, ID);
 });
 
 test("P-8.5 a refusal that the tracker did not give is found", () => {
   const [recording] = falselyRefused.recordings;
   assert.equal(recording.runs.length, 2);
   assert.equal(recording.runs[1].at(-1).refused, true);
-  assert.throws(() => assertLinesAreCalls(recording, readSteps), /run 2 logs other steps than the calls it made/);
+  assert.throws(() => assertLinesAreCalls(recording, readSteps, ID), /run 2 logs other steps than the calls it made/);
 });
