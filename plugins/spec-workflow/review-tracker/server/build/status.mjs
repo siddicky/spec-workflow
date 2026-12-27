@@ -86,6 +86,12 @@ export function installStatus(C) {
     if (s.status !== "open") return [];
     if (s.capture_status?.status === "degraded") out.push(`retry_experiment_capture ${JSON.stringify({ run_id: s.run_id })}`);
     if (C.openRemoteHolds(s).length) return C.openRemoteHolds(s).map((h) => `resolve_remote_hold ${JSON.stringify({ run_id: s.run_id, incident_id: h.id, resolution: "external_movement", evidence: "<attribution evidence>" })}`);
+    // the review run of the gate, when this wave has one: a lane out there is recorded before the merge is retried or gated again
+    const gate = w?.merge && s.gate_run_id ? (() => { try { return H.loadRun(s.gate_run_id); } catch { return null; } })() : null;
+    const lanesOut = w?.gate_cycle && C.gateLanesOut(gate) ? [`next_action ${JSON.stringify({ run_id: s.gate_run_id })} (record the gate lanes still out first)`] : null;
+    // what keeps a new cycle from opening: a reviewer still out, also one of an earlier wave's cycle, or a returned finding not yet reconciled
+    const gateBusy = gate?.status === "open" && C.gateBusy(gate) ? [`next_action ${JSON.stringify({ run_id: s.gate_run_id })} (the gate run opens no new cycle before this: ${C.gateBusy(gate)})`] : null;
+    if (w?.verification_retry && lanesOut) return lanesOut;
     if (w?.verification_retry) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })} (same revision, independent verification budget)`];
     if (s.abort_reason) return [`close_impl_run outcome=aborted (${s.abort_reason})`];
     const verifyHint = (ew) => `${C.mergeOnlyCall(s)} opens a verification wave: no task is open and ${ew.verify}, so its merge runs Verification, the merge checks and the acceptance checks of done and resolved tasks, and its gate is recorded like any wave's`;
@@ -144,8 +150,7 @@ export function installStatus(C) {
       }
     }
     if (out.length) return out;
-    if (w.merge?.check_contract_version === 1 && w.gate && C.completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2 && !w.merge.deterministic_failure) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
-    if (w.merge?.check_contract_version === 1 && w.gate && C.completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
+    if (w.merge?.check_contract_version === 1 && w.gate && C.completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && !C.retriesSpent(w) && !w.merge.deterministic_failure) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
     if (!w.merge) {
       const staleMerge = C.mergeable(s)
         .map((l) => ({ l, issue: C.divergentLaneIssue(s, l, { checkAttest: !l.accepted && Boolean(l.attest) }) }))
@@ -166,6 +171,9 @@ export function installStatus(C) {
       return [why.length ? `assign_wave_merge (${why.join("; ")})` : "assign_wave_merge"];
     }
     if (!w.merge) {
+      // a lane of the assignment that is no longer done (its task was resolved, or it was reset): the record refuses it
+      const gone = C.assignedNotDone(s, w);
+      if (gone.length) return [`assign_wave_merge again (its assignment includes ${gone.map((l) => `${l.id}, now ${l.status}`).join("; ")}), run its command, then record_wave_merge`];
       // a wave-merge run that failed as a whole left a result record_wave_merge refuses: assigning again is the way on
       let failed = null;
       try {
@@ -174,7 +182,9 @@ export function installStatus(C) {
       return [failed ? `assign_wave_merge again (the last wave-merge run failed: ${String(failed).slice(0, 200)}; fix the cause first), run its command, then record_wave_merge` : "run the wave-merge command (if not already run), then record_wave_merge"];
     }
     const noReview = w.gate_scope?.scope === "none";
-    if (!w.gate_cycle && !noReview) return ["open_wave_gate"];
+    if (!w.gate_cycle && !noReview) return gateBusy ?? ["open_wave_gate"];
+    const outdated = !w.gate || w.gate.status === "HELD" ? C.gateOutdated(s, w, gate) ?? (gate?.status === "closed" ? "the gate run was closed on its own" : null) : null;
+    if (outdated && (!w.gate || !C.openTasks(s).length)) return gateBusy ?? [`open_wave_gate (${outdated})`];
     if (!w.gate) return [noReview ? `record_wave_gate (nothing to review: ${w.gate_scope.why}; no gate lanes to run)` : "land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
     const blockers = C.completeBlockers(s);
     const retry = C.mergeable(s);

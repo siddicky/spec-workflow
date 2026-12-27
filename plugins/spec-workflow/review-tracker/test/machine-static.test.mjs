@@ -88,13 +88,14 @@ test("fire refuses an edge the table lacks and leaves the object as it was", () 
   const wave = {};
   assert.throws(() => fire("wave_merge", wave, "recorded", { write() { wave.merge = {}; } }), MachineError);
   assert.deepEqual(wave, {});
+  wave.merge_assigned = {};
   const seen = [];
   const off = onFire((f) => seen.push(`${f.transition.id} ${f.from}>${f.to}`));
-  fire("wave_merge", wave, "assigned", { write() { wave.merge_assigned = {}; } });
-  const l = { status: create("lane", "created") };
-  fire("lane", l, "dispatched");
+  fire("wave_merge", wave, "unassigned", { issue: { reason: "stale" }, write() { delete wave.merge_assigned; } });
+  const l = { status: "checking" };
+  fire("lane", l, "reset_idle");
   off();
-  assert.deepEqual(seen, ["wave_merge.assigned routed>assigned", "lane.created null>interrupted", "lane.dispatched interrupted>running"]);
+  assert.deepEqual(seen, ["wave_merge.unassigned assigned>routed", "lane.reset_idle checking>returned"]);
 });
 
 test("the evidence fire can see is checked", () => {

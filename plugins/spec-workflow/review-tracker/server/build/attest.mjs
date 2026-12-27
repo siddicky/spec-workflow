@@ -489,9 +489,11 @@ export function installAttest(C) {
           break;
         }
       }
+      // the receipts a closing verdict rests on (container_claims_verified)
+      const closing = { claims: s.runtime ? C.recordedRowClaims(s, lane, task) : [], receipts: null };
       if (s.runtime && stance === "FIXED") {
-        const claims = C.recordedRowClaims(s, lane, task);
-        if (claims.length) C.requireRuntimeClaims(s, C.implRuntimeTarget(s, lane.id), claims);
+        const { claims } = closing;
+        if (claims.length) closing.receipts = C.requireRuntimeClaims(s, C.implRuntimeTarget(s, lane.id), claims);
       }
       // what a later prompt or the replan signal needs from this verdict (the history keeps no full text): the iteration it
       // reviewed, the verdict line, the output file, when the file was written, and the PRIOR lines it answered
@@ -569,8 +571,8 @@ export function installAttest(C) {
           (!monotonicContainer || (lane.attest.stance === "PARTIAL" && allVerifiedPass && runtimeReady && carriedReady && !blockedConvergence.length &&
             (priorHist.earlier_count === 0 || priorHist.all_fixed)));
         if (notesOnly && s.runtime && !monotonicContainer) {
-          const claims = C.recordedRowClaims(s, lane, task);
-          if (claims.length) C.requireRuntimeClaims(s, C.implRuntimeTarget(s, lane.id), claims);
+          const { claims } = closing;
+          if (claims.length) closing.receipts = C.requireRuntimeClaims(s, C.implRuntimeTarget(s, lane.id), claims);
         }
         const { fileNote, fileRepro } = C.convergedNoteFiler(lane, task, H.nowIso());
         const carriedRepros = () => (task.repros ?? []).filter((rep) => !fresh.has(rep) && !rep.converged_note_id && C.isConvergeableUnconfirmed(rep) && rep.status === "unresolved");
@@ -622,8 +624,10 @@ export function installAttest(C) {
             next = autoAnswer.next;
           }
         } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
-          fire("lane", lane, "attested_done", { closes: true });
-          fire("task", task, "attested_done", { lane, closes: true });
+          if (runtimeReady && !closing.receipts && closing.claims.length) closing.receipts = C.requireRuntimeClaims(s, C.implRuntimeTarget(s, lane.id), closing.claims);
+          const facts = { s, lane, task, ...closing, closes: notesOnly ? "notes_only" : unconfirmedPartial ? "unconfirmed_partial" : "fixed" };
+          fire("lane", lane, "attested_done", facts);
+          fire("task", task, "attested_done", facts);
           C.note(task, s.wave, notesOnly
             ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
             : unconfirmedPartial
@@ -683,13 +687,13 @@ export function installAttest(C) {
           C.appendReproRun(rep, run);
           const reason = C.reproCredit(s, task, rep, target, "validate", attempt, false);
           if (!reason && run.class === "confirmed") {
-            fire("repro", rep, "confirmed");
+            fire("repro", rep, "confirmed", { outcome: run.class });
             rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id };
           } else if (!reason && run.class === "refuted") {
-            fire("repro", rep, "refuted");
+            fire("repro", rep, "refuted", { outcome: run.class });
             rep.reject_reason = "reproduction passed on the reviewed head";
           } else {
-            fire("repro", rep, "unclassified");
+            fire("repro", rep, "unclassified", { outcome: reason ? "uncredited" : String(run.class) });
             rep.unresolved_reason = reason ?? run.reason ?? "the reproduction could not be classified";
             if (s.monotonic_gate === true) rep.unresolved_kind = reason ? "infra" : run.unresolved_kind ?? "infra";
           }

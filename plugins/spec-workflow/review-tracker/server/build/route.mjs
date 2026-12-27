@@ -196,9 +196,8 @@ export function installRoute(C) {
     if (key !== null) memo.env.set(key, value);
     return value;
   };
-  const mainCompleteBlockers = (s, contractLine = C.contractBlocker(s)) => {
-    const w = C.curWave(s);
-    const open = openTasks(s);
+  // What moved under the latest merge's checks since they ran: its integration head, or the environment of a check.
+  const staleReceipts = (s, w) => {
     const out = [];
     const currentHeads = Object.fromEntries(C.repoIds(s).map((id) => [id, C.git(C.repoPath(s, id), ["rev-parse", C.repoOf(s, id).integration_branch], { allowFail: true })]));
     const currentRevision = C.multi(s) ? headsSnapshot(currentHeads) : Object.values(currentHeads)[0];
@@ -207,6 +206,13 @@ export function installRoute(C) {
       const env = C.envOf(s, c);
       if (env && environmentReceipt && env.fingerprint !== environmentReceiptOnce(s, c.cwd, C.multi(s) && !checkRepo(c.cmd) ? C.repoIds(s).flatMap((id) => C.repoOf(s, id).setup_cmds ?? []) : C.repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
+    return out;
+  };
+  const mainCompleteBlockers = (s, contractLine = C.contractBlocker(s)) => {
+    const w = C.curWave(s);
+    const open = openTasks(s);
+    const out = [];
+    out.push(...staleReceipts(s, w));
     out.push(...obligationBlockers(s));
     if (contractLine) out.push(contractLine);
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
@@ -248,7 +254,7 @@ export function installRoute(C) {
     s.wave = waveN;
     s.cycle = waveN;
     const retrying = retry.map((l) => ({ lane_id: l.id, task_id: l.task_id, branch: l.branch, last_error: lastMergeError(s, l) }));
-    create("wave_merge", "routed", { s });
+    create("wave_merge", "routed", { s, retry, verify });
     create("wave_gate", "unopened");
     s.waves.push({
       n: waveN,
@@ -547,7 +553,7 @@ export function installRoute(C) {
         // an open gate-finding task the bundle fully covers is closed in its favour: its findings, their checks (the
         // bundle runs them and, once FIXED, keeps them as regression checks) and its dependents are handed over
         for (const old of p.supersedes) {
-          C.closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 });
+          C.closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1, covers: n.covers_findings });
           C.note(old, s.wave + 1, `superseded by ${t.id}, which covers its finding(s)`);
         }
         // every finding it names is the proposal's from here on: taken from a done owner, picked up unowned, or
@@ -624,7 +630,7 @@ export function installRoute(C) {
         gate: null,
         started_at: H.nowIso(),
       };
-      create("wave_merge", "routed", { s });
+      create("wave_merge", "routed", { s, picked });
       create("wave_gate", "unopened");
       s.waves.push(wave);
       H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ")}`);
@@ -645,6 +651,7 @@ export function installRoute(C) {
   };
 
   Object.assign(C, {
+    staleReceipts,
     heldBranches, mergeOrder, mergeable, mergeOnlyCall, laneList, acceptedLanding, openTasks, unverifiedWhy,
     emptyWave, blockersOf, routeCall, completeBlockers,
   });

@@ -110,6 +110,7 @@ export function fire(entity, obj, event, ctx = {}) {
 // The first state of a new object, for its literal: { status: create("task", "created"), ... }.
 export function create(entity, event, ctx = {}) {
   const t = edgeFor(entity, event, null, ctx.to);
+  requireEvidence(t, null, ctx);
   notify(t, null, t.to, null, ctx);
   return t.to;
 }

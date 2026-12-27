@@ -9,6 +9,7 @@
 //   guard      what decides between this edge and its siblings (plain words)
 //   suspect    the code permits the edge from (some of) these states, but it looks wrong; kept so a live build does not break
 //   unchecked  evidence the edge should need and no code checks today
+//   rules      evidence it deliberately leaves to another call (RULES)
 
 export const LOAD = "(load)";
 
@@ -48,83 +49,93 @@ export const STATES = {
 };
 
 // ---------- evidence ----------
-// meaning: what must be true; code: the function of the server that checks it today; test(obj, ctx): the part fire can
-// check again from what the caller passes (undefined: cannot tell from this ctx).
+// meaning: what must be true; code: the function of the server that checks it today; test(obj, ctx): what fire
+// checks again from the object and the facts the call passes.
 
-const known = (v, f) => (v === undefined ? undefined : f(v));
 const attestOf = (o, ctx) => (ctx.lane ?? o)?.attest;
 
+// Each test reads the object and the facts its call passes to fire(); a fact that was not passed counts as missing, so an edge
+// taken without its evidence throws. The guards named in `code` refuse first, in the user's words.
+const text = (v) => typeof v === "string" && v.trim().length > 0;
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const sameJson = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const vendorOf = (lane) => String(lane ?? "").split("-")[0];
 export const EVIDENCE = {
-  plan_qualified: { meaning: "the plan parses, lints and passes the build preflight, and its bytes are the ones checked", code: "checkBuild" },
-  run_open: { meaning: "the run is open", code: "H.requireOpen", test: (_, { s }) => known(s, (r) => r.status === "open") },
-  not_held_back: { meaning: "no unresolved remote incident, no abort reason, not paused", code: "noAbort, noPause", test: (_, { s }) => known(s, (r) => !r.pause && !r.abort_reason) },
-  no_open_contract_change: { meaning: "no contract change is blocked or held", code: "requireNoOpenContractChanges" },
-  previous_wave_gated: { meaning: "the previous wave has its merge and its gate recorded", code: "tools.route_wave" },
-  under_wave_cap: { meaning: "run.wave < run.wave_cap", code: "tools.route_wave" },
-  wave_has_work: { meaning: "a ready candidate was picked, or (no candidates) a done branch waits to merge or the run is unverified with no open task", code: "selectWave, emptyWave" },
-  task_picked_in_wave: { meaning: "the current wave picked the task and is not merged", code: "tools.assign_lane_iteration", test: (o, { wave, task }) => known(wave, (w) => !w.merge && w.task_ids.includes((task ?? o).id)) },
-  under_iter_cap: { meaning: "lane.iterations < run.lane_iter_cap", code: "tools.assign_lane_iteration" },
-  executor_available: { meaning: "a companion of the lane's executor (or the test command) exists", code: "tools.assign_lane_iteration" },
-  iteration_receipt: { meaning: "result.json is of this lane's current iteration and attempt, names a head, and that head descends from the wave base", code: "validateIterationReceipt" },
-  host_checks_passed: { meaning: "every check of the iteration passed on the lane head, with no tamper stop, no dropped counterexample and no executor failure", code: "tools.record_lane_iteration", test: (_, { failing }) => known(failing, (f) => f.length === 0) },
-  container_claims_verified: { meaning: "on a runtime run, a verified receipt for every claim of the lane, on the lane head and in the approved environment", code: "laneRuntimeVerdict, requireRuntimeClaims" },
-  repros_credited: { meaning: "every verified reproduction of the task passed on the lane head (in the container when the run judges them there)", code: "reproCredit, applyReproResults" },
-  empty_diff: { meaning: "nothing was committed and the lane's whole diff against the wave base is empty", code: "tools.record_lane_iteration" },
-  repro_not_startable: { meaning: "a reproduction row could not start on the host", code: "tools.record_lane_iteration" },
-  at_iter_cap: { meaning: "lane.iterations >= run.lane_iter_cap", code: "tools.record_lane_iteration, tools.record_lane_attest, applyPlanHoldAnswer", test: (o, { s, lane }) => known(s, (r) => (lane ?? o).iterations >= r.lane_iter_cap) },
-  attestation_on_head: { meaning: "the recorded attestation was assigned on the lane's last head", code: "tools.record_lane_attest", test: (o, ctx) => known(attestOf(o, ctx) ?? undefined, (a) => a.snapshot === (ctx.lane ?? o).last_head_sha) },
-  other_vendor_attester: { meaning: "the attester's vendor is not the executor's", code: "tools.assign_lane_attest, tools.record_lane_attest" },
-  attestation_not_fixed: { meaning: "the verdict is PARTIAL or NOT-FIXED and none of the closing rules applies", code: "tools.record_lane_attest", test: (o, ctx) => known(attestOf(o, ctx)?.stance ?? undefined, (x) => x !== "FIXED") },
-  attestation_closes: { meaning: "the verdict is FIXED after the FLAG, reproduction and receipt checks; or a PARTIAL / NOT-FIXED one that names no requirement the lane fails (every reproduction filed as a note); or (monotonic gate, container-judged) a PARTIAL with nothing confirmed and every earlier finding answered FIXED", code: "tools.record_lane_attest (stance, notesOnly, unconfirmedPartial)", test: (_, { closes }) => known(closes, Boolean) },
-  plan_deviation: { meaning: "a PLAN: DEVIATES line, or no PLAN line on two attestations of one head", code: "tools.record_lane_attest (holdReason)", test: (_, { hold }) => known(hold, (h) => Boolean(h?.reason)) },
-  hold_answer: { meaning: "the operator's answer with reason and decision_ref; or the timeout ran out under ask_timeout; or a rule of the saved hold_policy", code: "tools.answer_plan_hold, answerTimedOutHold, answerHoldByPolicy" },
-  hold_would_close: { meaning: "the verdict before the hold would have closed the task (plan_hold.would is done)", code: "applyPlanHoldAnswer", test: (_, { hold }) => known(hold, (h) => h.would === "done") },
-  hold_fails_closed: { meaning: "last iteration, the attester rated the deviation FAILS-CLOSED and nothing the tracker measured contradicts it (hold_policy rule 2)", code: "holdRuleFor, unsafeHold", test: (_, { rule }) => known(rule, (r) => r === 2) },
-  operator_reason: { meaning: "a reason in words was given with the call", code: "H.requireString" },
-  accepted_iteration: { meaning: "the lane's recorded result matches its sha256, its head is the branch tip, no acceptance check failed, no tamper stop, and (runtime run) its claims have verified receipts", code: "acceptTask" },
-  receiver_holds_all: { meaning: "the receiving task is done (landed_by) or not closed (superseded_by), is in the same repo and creates no dependency cycle", code: "tools.resolve_task, closeTask" },
-  no_lane_in_flight: { meaning: "the task has no running, checking, attesting or held lane", code: "tools.resolve_task, coversCheck, acceptTask" },
-  bundle_covers_owner: { meaning: "the proposal's covers_findings names every finding the open gate-finding task holds", code: "coversCheck" },
-  gate_fixed_on_head: { meaning: "every finding of the task is ADOPTED and has a live FIXED attestation on this cycle's snapshot", code: "gateLiveFixed, tools.record_wave_gate" },
-  gate_contradicts_fix: { meaning: "the gate lists the finding unresolved and holds a live PARTIAL / NOT-FIXED attestation or a report later than its fix", code: "tools.record_wave_gate" },
-  repair_closed: { meaning: "the merge-conflict task that repairs the done task's never-merged branch is being closed", code: "closeTask (group)" },
+  plan_qualified: { meaning: "the plan parses, lints and passes the build preflight, and its bytes are the ones checked", code: "checkBuild", test: (_, { qualified, plan_sha256 }) => text(plan_sha256) && qualified === plan_sha256 },
+  run_open: { meaning: "the run is open", code: "H.requireOpen", test: (_, { s }) => s?.status === "open" },
+  not_held_back: { meaning: "no unresolved remote incident, no abort reason, not paused", code: "noAbort, noPause", test: (_, { s }) => Boolean(s) && !s.pause && !s.abort_reason && (s.remote_incidents ?? []).every((r) => r.resolution || r.classification === "external_movement") },
+  no_open_contract_change: { meaning: "no contract change is blocked or held", code: "requireNoOpenContractChanges", test: (_, { s }) => Boolean(s) && (s.contract_changes ?? []).every((c) => c.status !== "blocked" && c.status !== "held") },
+  previous_wave_gated: { meaning: "the previous wave has its merge and its gate recorded", code: "tools.route_wave", test: (_, { s }) => { const w = s?.waves?.at(-1); return Boolean(s) && (!w || Boolean(w.merge && w.gate)); } },
+  under_wave_cap: { meaning: "run.wave < run.wave_cap", code: "tools.route_wave", test: (_, { s }) => s?.wave <= s?.wave_cap },
+  wave_has_work: { meaning: "a ready candidate was picked, or (no candidates) a done branch waits to merge or the run is unverified with no open task", code: "selectWave, emptyWave", test: (_, { picked, retry, verify }) => picked?.length > 0 || retry?.length > 0 || Boolean(verify) },
+  task_picked_in_wave: { meaning: "the current wave picked the task and is not merged", code: "tools.assign_lane_iteration", test: (o, { wave, task }) => Boolean(wave) && !wave.merge && wave.task_ids.includes((task ?? o).id) },
+  under_iter_cap: { meaning: "lane.iterations < run.lane_iter_cap", code: "tools.assign_lane_iteration", test: (o, { s }) => o.iterations < s?.lane_iter_cap },
+  executor_available: { meaning: "a companion of the lane's executor (or the test command) exists", code: "tools.assign_lane_iteration", test: (_, { executor }) => Boolean(executor) },
+  iteration_receipt: { meaning: "result.json is of this lane's current iteration and attempt, names a head, and that head descends from the wave base", code: "validateIterationReceipt", test: (o, { r, lane = o }) => Boolean(r) && r.iter === lane.current_iter && text(r.head_sha) && r.head_sha === lane.last_head_sha },
+  host_checks_passed: { meaning: "every check of the iteration passed on the lane head, with no tamper stop, no dropped counterexample and no executor failure", code: "tools.record_lane_iteration", test: (_, { failing }) => failing?.length === 0 },
+  container_claims_verified: { meaning: "on a runtime run, a verified receipt for every claim of the lane, on the lane head and in the approved environment", code: "laneRuntimeVerdict, requireRuntimeClaims", test: (_, { s, claims, receipts }) => Boolean(s) && (!s.runtime || claims?.length === 0 || (Boolean(claims) && isObject(receipts))) },
+  repros_credited: { meaning: "every verified reproduction of the task passed on the lane head (in the container when the run judges them there); one handed over from another task meanwhile runs at the merge instead", code: "reproCredit, applyReproResults", test: (o, { s, task = o, lane = o }) => Boolean(s) && isObject(task) && (task.repros ?? []).filter((x) => x.status === "verified").every((x) => x.passed?.head_sha === lane.last_head_sha || (s.repro_container?.on ? Boolean(x.moved_from) : x.last_run?.head_sha !== lane.last_head_sha)) },
+  empty_diff: { meaning: "nothing was committed and the lane's whole diff against the wave base is empty", code: "tools.record_lane_iteration", test: (_, { r, changed }) => r?.committed === false && changed?.length === 0 },
+  repro_not_startable: { meaning: "a reproduction row could not start on the host", code: "tools.record_lane_iteration", test: (_, { blocked }) => blocked?.length > 0 },
+  at_iter_cap: { meaning: "lane.iterations >= run.lane_iter_cap", code: "tools.record_lane_iteration, tools.record_lane_attest, applyPlanHoldAnswer", test: (o, { s, lane }) => (lane ?? o).iterations >= s?.lane_iter_cap },
+  attestation_on_head: { meaning: "the recorded attestation was assigned on the lane's last head", code: "tools.record_lane_attest", test: (o, ctx) => { const a = attestOf(o, ctx); return text(a?.snapshot) && a.snapshot === (ctx.lane ?? o).last_head_sha; } },
+  other_vendor_attester: { meaning: "the attester's vendor is not the executor's", code: "tools.assign_lane_attest, tools.record_lane_attest", test: (o, ctx) => { const a = attestOf(o, ctx); return text(a?.lane) && vendorOf(a.lane) !== vendorOf((ctx.lane ?? o).executor); } },
+  attestation_not_fixed: { meaning: "the verdict is PARTIAL or NOT-FIXED and none of the closing rules applies", code: "tools.record_lane_attest", test: (o, ctx) => ["PARTIAL", "NOT-FIXED"].includes(attestOf(o, ctx)?.stance) },
+  attestation_closes: { meaning: "the verdict is FIXED after the FLAG, reproduction and receipt checks; or a PARTIAL / NOT-FIXED one that names no requirement the lane fails (every reproduction filed as a note); or (monotonic gate, container-judged) a PARTIAL with nothing confirmed and every earlier finding answered FIXED", code: "tools.record_lane_attest (stance, notesOnly, unconfirmedPartial)", test: (o, ctx) => { const a = attestOf(o, ctx); return a?.stance === "FIXED" || (ctx.closes === "notes_only" && a?.repros?.filed?.length > 0 && !a.repros.stored?.length) || (ctx.closes === "unconfirmed_partial" && a?.stance === "PARTIAL"); } },
+  plan_deviation: { meaning: "a PLAN: DEVIATES line, or no PLAN line on two attestations of one head", code: "tools.record_lane_attest (holdReason)", test: (_, { hold }) => text(hold?.reason) },
+  hold_answer: { meaning: "the operator's answer with reason and decision_ref; or the timeout ran out under ask_timeout; or a rule of the saved hold_policy", code: "tools.answer_plan_hold, answerTimedOutHold, answerHoldByPolicy", test: (_, { decision }) => text(decision?.reason) && text(decision?.decision_ref) },
+  hold_would_close: { meaning: "the verdict before the hold would have closed the task (plan_hold.would is done)", code: "applyPlanHoldAnswer", test: (_, { hold }) => hold?.would === "done" },
+  hold_fails_closed: { meaning: "last iteration, the attester rated the deviation FAILS-CLOSED and nothing the tracker measured contradicts it (hold_policy rule 2)", code: "holdRuleFor, unsafeHold", test: (_, { rule }) => rule === 2 },
+  operator_reason: { meaning: "a reason in words was given with the call", code: "H.requireString", test: (_, { reason }) => text(reason) },
+  accepted_iteration: { meaning: "the lane's recorded result matches its sha256, its head is the branch tip, no acceptance check failed, no tamper stop, and (runtime run) its claims have verified receipts", code: "acceptTask", test: (o, { lane = o, row, tip, result_sha256 }) => text(tip) && tip === lane.last_head_sha && row?.head_sha === tip && text(result_sha256) && row.result_sha256 === result_sha256 },
+  receiver_holds_all: { meaning: "the receiving task is done (landed_by) or not closed (superseded_by), is in the same repo and creates no dependency cycle", code: "tools.resolve_task, closeTask", test: (o, { by, kind }) => Boolean(by) && by !== o && (kind === "landed_by" ? by.status === "done" : by.status !== "skipped") },
+  no_lane_in_flight: { meaning: "the task has no running, checking, attesting or held lane", code: "tools.resolve_task, coversCheck, acceptTask", test: (o, { s }) => Boolean(s) && !s.lanes.some((l) => l.task_id === o.id && ["running", "checking", "attesting", "held"].includes(l.status)) },
+  bundle_covers_owner: { meaning: "the proposal's covers_findings names every finding the open gate-finding task holds", code: "coversCheck", test: (_, { covers, findings }) => findings?.length > 0 && findings.every((id) => covers?.includes(id)) },
+  gate_fixed_on_head: { meaning: "every finding of the task is ADOPTED and has a live FIXED attestation on this cycle's snapshot", code: "gateLiveFixed, tools.record_wave_gate", test: (_, { fixed }) => fixed?.length > 0 && fixed.every((f) => f.adopted && f.live) },
+  gate_contradicts_fix: { meaning: "the gate lists the finding unresolved and holds a live PARTIAL / NOT-FIXED attestation or a report later than its fix", code: "tools.record_wave_gate", test: (_, { attestation, reported_again }) => ["PARTIAL", "NOT-FIXED"].includes(attestation?.stance) || Boolean(reported_again) },
+  repair_closed: { meaning: "the merge-conflict task that repairs the done task's never-merged branch is being closed", code: "closeTask (group)", test: (o, { s, group }) => Boolean(s && group) && s.lanes.some((l) => l.task_id === o.id && l.status === "superseded" && group.some((g) => g !== o && g.conflict_branch === l.branch)) },
   branch_never_merged: { meaning: "the done lane's branch has not merged", code: "closeTask (retire), tools.reset_lane", test: (o) => o.merged !== true },
-  repair_carries_branch: { meaning: "the merge found the branch already contained, and a merge-conflict task was made for it", code: "tools.record_wave_merge" },
-  stale_lane_evidence: { meaning: "the unmerged done lane's facts or attestation were taken against another merge base, or its head no longer descends from the wave base", code: "divergentLaneIssue" },
-  no_usable_result: { meaning: "the current iteration has no result, or one record_lane_iteration would refuse", code: "resultUnusable" },
-  wave_lanes_terminal: { meaning: "every lane of the wave is done, returned or superseded and every picked task had a lane or was resolved", code: "tools.assign_wave_merge" },
-  merging_heads_recorded: { meaning: "each branch to merge is still at its recorded (or operator-accepted) head and was judged against the right merge base", code: "tools.assign_wave_merge" },
-  merge_receipt: { meaning: "the worker's result is of this wave, has a head per repo, and every assigned lane is still done", code: "tools.record_wave_merge (mergeAssignmentProblem)" },
-  same_assignment: { meaning: "the wave still has the merge assignment the record started with", code: "tools.record_wave_merge" },
-  merge_landed_branch: { meaning: "the merge result lists the lane's branch as merged or already contained", code: "tools.record_wave_merge" },
-  retry_budget: { meaning: "fewer than two verification retries on this wave, the last one not deterministic", code: "tools.retry_wave_verification" },
-  gate_reviews_idle: { meaning: "no lane of the gate run is assigned", code: "tools.retry_wave_verification" },
-  gate_cycle_matches: { meaning: "the gate run is at the cycle this wave expects (and, when the gate is opened, open)", code: "tools.open_wave_gate, tools.record_wave_gate" },
-  nothing_to_review: { meaning: "the wave landed nothing, no finding awaits its FIXED attestation and no discovery is pending", code: "tools.open_wave_gate" },
-  no_gate_run: { meaning: "no gate cycle has ever run on this build, so there is no finding", code: "tools.record_wave_gate", test: (_, { s }) => known(s, (r) => !r.gate_run_id) },
-  gate_verdict_open: { meaning: "computeGate of the gate run says OPEN", code: "H.computeGate", test: (_, { verdict }) => known(verdict, (v) => v === "OPEN") },
-  gate_verdict_held: { meaning: "computeGate of the gate run says HELD", code: "H.computeGate", test: (_, { verdict }) => known(verdict, (v) => v === "HELD") },
-  merge_receipts_current: { meaning: "on a runtime run whose merge passed, the merge's receipts still match the merged head", code: "tools.record_wave_gate" },
-  completion_unblocked: { meaning: "completeBlockers is empty: merged and gated OPEN on the current head, no open task, no lane in flight, every obligation verified or waived", code: "completeBlockers", test: (_, { blockers }) => known(blockers, (b) => b.length === 0) },
-  wave_cap_reached: { meaning: "run.wave >= run.wave_cap and no lane is in flight", code: "tools.close_impl_run", test: (o) => o.wave >= o.wave_cap },
-  legacy_remote_abort: { meaning: "the run was closed as aborted only because remote refs moved, by an older server", code: "tools.resume_remote_held_run" },
-  attribution_evidence: { meaning: "words that say who moved the remote refs (required, not verified)", code: "H.requireString" },
-  no_conflicting_build: { meaning: "no other open build holds one of the run's repositories", code: "tools.resume_remote_held_run" },
-  remote_refs_moved: { meaning: "the remote's refs differ from the last snapshot, or cannot be read", code: "observeRemoteRefs" },
-  remote_restored: { meaning: "for verification_restored: the remote is readable again and matches the snapshot from before", code: "tools.resolve_remote_hold" },
-  repro_block_valid: { meaning: "a well-formed REPRO block: a new test file on a test path, a command that runs it, its citation holds", code: "storeRepros" },
-  repro_fails_before_fix: { meaning: "the reproduction failed as a test on the lane's start commit (host), or was confirmed on the reviewed head (container)", code: "applyReproResults, reproCredit" },
-  repro_refuted: { meaning: "the reproduction did not fail as a test where it had to", code: "applyReproResults, reproCredit" },
-  repro_unclassified: { meaning: "the container run neither confirmed nor refuted the reproduction, or its receipt does not count", code: "reproCredit" },
-  decision_on_revision: { meaning: "reason and decision_ref, on the revision the operator saw, with no worker on the task", code: "decisionTask" },
-  successor_same_defect: { meaning: "the successor was verified on the same original source and its stored file matches its digest", code: "reproSuccessorProblem, tools.disposition_repro" },
-  lane_acceptance: { meaning: "the operator accepted the lane while this reproduction had no passing evidence", code: "acceptTask" },
-  acceptance_undone: { meaning: "the accepted lane is reset, and this reproduction was retired by that acceptance", code: "tools.reset_lane" },
-  spec_differs: { meaning: "the spec file's contract (or assumptions) differs from the stored snapshot, or cannot be read", code: "syncContractDrift" },
-  spec_matches_again: { meaning: "the blocked difference is no longer in the spec file", code: "syncContractDrift" },
-  operator_approval: { meaning: "reason and decision_ref, never under auto", code: "tools.approve_contract_change" },
-  binding_broken: { meaning: "a bound property file differs from the approved plan", code: "pauseOnBinding" },
-  hold_pause_moot: { meaning: "the pause was taken for a plan hold the new hold_policy answers", code: "tools.set_hold_policy" },
+  repair_carries_branch: { meaning: "the merge found the branch already contained, and a merge-conflict task was made for it", code: "tools.record_wave_merge", test: (o, { s, r }) => Boolean(s) && s.tasks.some((x) => x.conflict_branch === o.branch) && Boolean(r?.already?.some((a) => a.branch === o.branch)) },
+  stale_lane_evidence: { meaning: "the unmerged done lane's facts or attestation were taken against another merge base, or its head no longer descends from the wave base", code: "divergentLaneIssue", test: (_, { issue }) => text(issue?.reason) },
+  no_usable_result: { meaning: "the current iteration has no result, or one record_lane_iteration would refuse", code: "resultUnusable", test: (_, { usable }) => usable === false },
+  wave_lanes_terminal: { meaning: "every lane of the wave is done, returned or superseded and every picked task had a lane or was resolved", code: "tools.assign_wave_merge", test: (o, { s }) => Boolean(s) && s.lanes.filter((l) => o.lanes.includes(l.id)).every((l) => ["done", "returned", "superseded"].includes(l.status)) && o.task_ids.every((id) => s.lanes.some((l) => l.task_id === id && l.wave === o.n) || ["done", "skipped"].includes(s.tasks.find((x) => x.id === id)?.status)) },
+  merging_heads_recorded: { meaning: "each branch to merge is still at its recorded (or operator-accepted) head and was judged against the right merge base", code: "tools.assign_wave_merge", test: (_, { off_head }) => off_head?.length === 0 },
+  merge_receipt: { meaning: "the worker's result is of this wave, has a head per repo, and every assigned lane is still done", code: "tools.record_wave_merge (mergeAssignmentProblem)", test: (o, { r, wave = o }) => Boolean(r) && r.wave === wave.n && (text(r.head_sha) || (isObject(r.repos) && Object.values(r.repos).every((x) => text(x?.head_sha)))) },
+  same_assignment: { meaning: "the wave still has the merge assignment the record started with", code: "tools.record_wave_merge", test: (o, { assignment }) => Boolean(assignment && o.merge_assigned) && (assignment.attempt_id ?? null) === (o.merge_assigned.attempt_id ?? null) },
+  merge_landed_branch: { meaning: "the merge result lists the lane's branch as merged or already contained", code: "tools.record_wave_merge", test: (o, { r }) => [...(r?.merged ?? []), ...(r?.already ?? [])].some((m) => m.branch === o.branch) },
+  retry_budget: { meaning: "fewer than two verification retries after a failure on this wave, the last one not deterministic; a passed merge whose receipts went stale spends none", code: "tools.retry_wave_verification", test: (o, { attempt }) => Boolean(attempt?.merge) && !attempt.merge.deterministic_failure && (attempt.merge.all_checks_passed === true || o.verification_attempts.filter((a) => a !== attempt && a.merge?.all_checks_passed !== true).length < 2) },
+  retry_due: { meaning: "a verification retry is due: the merge failed a check, its receipts are stale (head or environment moved), or its container receipts no longer count", code: "tools.retry_wave_verification (retryDue)", test: (_, { due }) => text(due) },
+  no_retry_due: { meaning: "the wave's failed checks are not waiting for a verification retry", code: "tools.open_wave_gate, tools.record_wave_gate", test: (o) => o.verification_retry !== true },
+  earlier_worker_stopped: { meaning: "no merge worker of an earlier assignment is alive in this wave's out dir (merge.pid)", code: "tools.assign_wave_merge", test: (_, { worker_alive }) => worker_alive === false },
+  gate_outdated: { meaning: "the cycle opened for this wave does not judge its merged head: the gate run moved to another cycle or snapshot, or something to review came up in a wave found to have nothing", code: "gateOutdated", test: (_, { outdated }) => text(outdated) },
+  gate_judges_merged_head: { meaning: "the snapshot of the gate run's cycle is the head this wave's merge left, or (nothing to review) holds the same content", code: "gateOutdated, tools.record_wave_gate", test: (_, { outdated }) => outdated === null },
+  gate_reviews_idle: { meaning: "no lane of the gate run is assigned", code: "tools.retry_wave_verification", test: (_, { gate }) => gate === null || (Boolean(gate) && Object.values(gate.lanes ?? {}).every((l) => l.status !== "assigned" && !l.aux_tasks?.length)) },
+  gate_cycle_matches: { meaning: "the gate run is at the cycle this wave expects (and, when the gate is opened, open)", code: "tools.open_wave_gate, tools.record_wave_gate", test: (o, { gs, expected }) => Boolean(gs) && (o.gate_cycle ? gs.cycle === o.gate_cycle : o.gate_scope?.scope === "none" || (gs.status === "open" && gs.cycle >= expected)) },
+  nothing_to_review: { meaning: "the wave landed nothing, no finding awaits its FIXED attestation and no discovery is pending", code: "tools.open_wave_gate", test: (_, { nothing_to_review }) => nothing_to_review === true },
+  no_gate_run: { meaning: "no gate cycle has ever run on this build, so there is no finding", code: "tools.record_wave_gate", test: (_, { s }) => Boolean(s) && !s.gate_run_id },
+  gate_verdict_open: { meaning: "computeGate of the gate run says OPEN", code: "H.computeGate", test: (_, { verdict }) => verdict === "OPEN" },
+  gate_verdict_held: { meaning: "computeGate of the gate run says HELD", code: "H.computeGate", test: (_, { verdict }) => verdict === "HELD" },
+  merge_receipts_current: { meaning: "on a runtime run whose merge passed, the merge's receipts still match the merged head", code: "tools.record_wave_gate", test: (o, { s, receipts }) => Boolean(s) && (!s.runtime || !o.merge.all_checks_passed || !Object.keys(o.merge.runtime_evidence ?? {}).length || isObject(receipts)) },
+  completion_unblocked: { meaning: "completeBlockers is empty: merged and gated OPEN on the current head, no open task, no lane in flight, every obligation verified or waived", code: "completeBlockers", test: (_, { blockers }) => blockers?.length === 0 },
+  wave_cap_reached: { meaning: "run.wave >= run.wave_cap and no lane is in flight", code: "tools.close_impl_run", test: (o) => o.wave >= o.wave_cap && !o.lanes.some((l) => ["running", "checking", "attesting", "held"].includes(l.status)) },
+  legacy_remote_abort: { meaning: "the run was closed as aborted only because remote refs moved, by an older server", code: "tools.resume_remote_held_run", test: (_, { incidents }) => incidents?.length > 0 && incidents.every((r) => text(r.legacy_abort_reason)) },
+  attribution_evidence: { meaning: "words that say who moved the remote refs (required, not verified)", code: "H.requireString", test: (_, { attribution }) => text(attribution) },
+  no_conflicting_build: { meaning: "no other open build holds one of the run's repositories", code: "tools.resume_remote_held_run", test: (_, { conflicting }) => conflicting?.length === 0 },
+  remote_refs_moved: { meaning: "the remote's refs differ from the last snapshot, or cannot be read", code: "observeRemoteRefs", test: (_, { refs }) => Boolean(refs) && (refs.now === null || refs.was !== refs.now) },
+  remote_restored: { meaning: "for verification_restored: the remote is readable again and matches the snapshot from before", code: "tools.resolve_remote_hold", test: (_, { kind, restored }) => text(kind) && (kind !== "verification_restored" || Boolean(restored)) },
+  repro_block_valid: { meaning: "a well-formed REPRO block: a new test file on a test path, a command that runs it, its citation holds", code: "storeRepros", test: (_, { block }) => Boolean(block) && !block.problem && text(block.file) && text(block.cmd) },
+  repro_fails_before_fix: { meaning: "the reproduction failed as a test on the lane's start commit (host), or was confirmed on the reviewed head (container)", code: "applyReproResults, reproCredit", test: (_, { outcome }) => outcome === "verified" || outcome === "confirmed" },
+  repro_refuted: { meaning: "the reproduction did not fail as a test where it had to", code: "applyReproResults, reproCredit", test: (_, { outcome }) => outcome === "rejected" || outcome === "refuted" },
+  repro_unclassified: { meaning: "the container run neither confirmed nor refuted the reproduction, or its receipt does not count", code: "reproCredit", test: (_, { outcome }) => typeof outcome === "string" && !["confirmed", "refuted"].includes(outcome) },
+  decision_on_revision: { meaning: "reason and decision_ref, on the revision the operator saw, with no worker on the task", code: "decisionTask", test: (_, { s, decision }) => text(decision?.reason) && text(decision?.decision_ref) && s?.revision === decision.expected_revision },
+  successor_same_defect: { meaning: "the successor was verified on the same original source and its stored file matches its digest", code: "reproSuccessorProblem, tools.disposition_repro", test: (o, { successor }) => successor?.status === "verified" && successor.id !== o.id && text(o.reviewed_sha) && successor.verified_on?.sha === o.reviewed_sha },
+  lane_acceptance: { meaning: "the operator accepted the lane while this reproduction had no passing evidence", code: "acceptTask", test: (_, { lane }) => lane?.accepted === true },
+  acceptance_undone: { meaning: "the accepted lane is reset, and this reproduction was retired by that acceptance", code: "tools.reset_lane", test: (o) => o.retirement?.decision_ref === "resolve_task accepted" },
+  spec_differs: { meaning: "the spec file's contract (or assumptions) differs from the stored snapshot, or cannot be read", code: "syncContractDrift", test: (_, { change }) => text(change?.kind) },
+  spec_matches_again: { meaning: "the blocked difference is no longer in the spec file", code: "syncContractDrift", test: (o, { found }) => Array.isArray(found) && !found.some((d) => ["ac", "assumption", "clause", "kind", "before", "after"].every((k) => sameJson(d[k], o[k]))) },
+  operator_approval: { meaning: "reason and decision_ref, never under auto", code: "tools.approve_contract_change", test: (_, { decision }) => text(decision?.reason) && text(decision?.decision_ref) && decision.auto !== true },
+  binding_broken: { meaning: "a bound property file differs from the approved plan", code: "pauseOnBinding", test: (_, { broken }) => broken?.length > 0 },
+  hold_pause_moot: { meaning: "the pause was taken for a plan hold the new hold_policy answers", code: "tools.set_hold_policy", test: (_, { hold_lane }) => text(hold_lane) },
 };
 
 // Evidence some edge should need and no code checks where the edge is taken (transition.unchecked names these ids).
@@ -133,14 +144,13 @@ export const UNCHECKED = {
   operator_decision_ref: { meaning: "where the operator gave the ruling: accepted and waived take free text from any caller, attended or not", at: "tools.resolve_task" },
   receiver_landed: { meaning: "the task named by landed_by is done, but its branch may not have merged", at: "tools.resolve_task" },
   on_base_shown: { meaning: "for a task with neither a check nor a finding, nothing ever tests that its step is on the base", at: "tools.resolve_task, closeTask" },
-  earlier_worker_stopped: { meaning: "the earlier assignment's worker is no longer running in the same _merge worktree", at: "tools.assign_wave_merge" },
-  retry_due: { meaning: "a verification retry is due; a wave that passed and is gated OPEN can be retried too", at: "tools.retry_wave_verification" },
-  no_retry_due: { meaning: "wave.verification_retry is false; a wave whose retry is due can be gated", at: "tools.open_wave_gate, tools.record_wave_gate" },
-  gate_snapshot_is_merged_head: { meaning: "the snapshot the gate judged is the head this wave's merge left (gate_status can move a cycle's snapshot)", at: "tools.record_wave_gate" },
-  merge_checks_passed: { meaning: "the wave's merge passed its checks without conflict or error; only close_impl_run complete asks", at: "tools.record_wave_gate" },
-  nothing_to_review_still: { meaning: "nothing_to_review holds at the record too; it is asked at open_wave_gate only", at: "tools.record_wave_gate" },
   remote_attribution: { meaning: "external_movement and acknowledged_publication take the evidence text as it is", at: "tools.resolve_remote_hold" },
   binding_restored: { meaning: "the bound files match the plan again; the next record pauses again when they do not", at: "tools.unpause_impl_run" },
+};
+
+// Evidence an edge deliberately does not ask for, and what asks instead (transition.rules names these ids).
+export const RULES = {
+  merge_checks_at_close: { rule: "a wave can be gated OPEN although its merge failed a check or conflicted: the gate judges the code, and the failure is a repair task of a later wave. The close holds it: completeBlockers refuses complete until the latest merge passed everything", at: "completeBlockers, tools.close_impl_run" },
 };
 
 // ---------- transitions ----------
@@ -216,19 +226,21 @@ export const TRANSITIONS = [
 
   // ----- wave_merge -----
   T("wave_merge", "routed", null, "routed", ["route_wave"], [...HANDS_OUT, "no_open_contract_change", "previous_wave_gated", "under_wave_cap", "wave_has_work"]),
-  T("wave_merge", "assigned", ["routed", "assigned"], "assigned", ["assign_wave_merge", "retry_wave_verification"], [...HANDS_OUT, "no_open_contract_change", "wave_lanes_terminal", "merging_heads_recorded"], { note: "from assigned: the earlier assignment and its result are dropped", unchecked: ["earlier_worker_stopped"] }),
+  T("wave_merge", "assigned", ["routed", "assigned"], "assigned", ["assign_wave_merge", "retry_wave_verification"], [...HANDS_OUT, "no_open_contract_change", "wave_lanes_terminal", "merging_heads_recorded", "earlier_worker_stopped"], { note: "from assigned: the earlier assignment and its result are dropped" }),
   T("wave_merge", "unassigned", "assigned", "routed", ["reset_lane"], ["stale_lane_evidence"]),
   T("wave_merge", "recorded", "assigned", "merged", ["record_wave_merge"], ["merge_receipt", "same_assignment"], { note: "green or not: failing checks become repair tasks, or set wave.verification_retry" }),
-  T("wave_merge", "retried", "merged", "routed", ["retry_wave_verification"], [...HANDS_OUT, "retry_budget", "gate_reviews_idle"], { note: "drops the wave's gate too (its wave_gate reads none again), then assigns in the same call; saved in between, so a refused assignment leaves the wave routed", unchecked: ["retry_due"] }),
+  T("wave_merge", "retried", "merged", "routed", ["retry_wave_verification"], [...HANDS_OUT, "retry_due", "retry_budget", "gate_reviews_idle"], { note: "drops the wave's gate too (its wave_gate reads none again), then assigns in the same call; saved in between, so a refused assignment leaves the wave routed" }),
 
   // ----- wave_gate -----
   T("wave_gate", "unopened", null, "none", ["route_wave"], []),
-  T("wave_gate", "opened", "none", "open", ["open_wave_gate"], [...HANDS_OUT, "gate_cycle_matches"], { unchecked: ["no_retry_due"] }),
-  T("wave_gate", "found_empty", "none", "no_review", ["open_wave_gate"], [...HANDS_OUT, "nothing_to_review"]),
-  T("wave_gate", "recorded_open", ["open", "no_review", "OPEN", "HELD"], "OPEN", ["record_wave_gate"], ["run_open", "gate_cycle_matches", "gate_verdict_open", "merge_receipts_current"], { note: "recording again on the same cycle is legal: the gate run may have moved on", unchecked: ["gate_snapshot_is_merged_head", "merge_checks_passed", "no_retry_due"] }),
-  T("wave_gate", "recorded_held", ["open", "no_review", "OPEN", "HELD"], "HELD", ["record_wave_gate"], ["run_open", "gate_cycle_matches", "gate_verdict_held", "merge_receipts_current"], { unchecked: ["gate_snapshot_is_merged_head"] }),
-  T("wave_gate", "recorded_without_review", ["no_review", "OPEN"], "OPEN", ["record_wave_gate"], ["run_open", "no_gate_run"], { unchecked: ["nothing_to_review_still", "merge_checks_passed", "no_retry_due"] }),
+  T("wave_gate", "opened", "none", "open", ["open_wave_gate"], [...HANDS_OUT, "no_retry_due", "gate_cycle_matches"]),
+  T("wave_gate", "found_empty", "none", "no_review", ["open_wave_gate"], [...HANDS_OUT, "no_retry_due", "nothing_to_review"]),
+  T("wave_gate", "recorded_open", ["open", "no_review", "OPEN", "HELD"], "OPEN", ["record_wave_gate"], ["run_open", "no_retry_due", "gate_cycle_matches", "gate_judges_merged_head", "gate_verdict_open", "merge_receipts_current"], { note: "recording again on the same cycle is legal: the gate run may have moved on", rules: ["merge_checks_at_close"] }),
+  T("wave_gate", "recorded_held", ["open", "no_review", "OPEN", "HELD"], "HELD", ["record_wave_gate"], ["run_open", "no_retry_due", "gate_cycle_matches", "gate_judges_merged_head", "gate_verdict_held", "merge_receipts_current"]),
+  T("wave_gate", "recorded_without_review", ["no_review", "OPEN"], "OPEN", ["record_wave_gate"], ["run_open", "no_retry_due", "no_gate_run", "nothing_to_review"], { rules: ["merge_checks_at_close"] }),
   T("wave_gate", "dropped", ["none", "open", "no_review", "OPEN", "HELD"], "none", ["retry_wave_verification"], ["retry_budget", "gate_reviews_idle"], { note: "with wave_merge.retried" }),
+
+  T("wave_gate", "outdated", ["open", "no_review", "OPEN", "HELD"], "none", ["open_wave_gate"], [...HANDS_OUT, "gate_outdated"], { note: "the same call then opens a new cycle, or finds nothing to review" }),
 
   // ----- repro (task.repros[]) -----
   T("repro", "stored", null, "proposed", ["record_lane_attest"], ["repro_block_valid"], { guard: "a PARTIAL or NOT-FIXED verdict" }),
@@ -267,6 +279,7 @@ export const TRANSITIONS = [
 
   // ----- gate_run -----
   T("gate_run", "reopened", "closed", "open", ["resume_remote_held_run"], ["legacy_remote_abort"], { note: "only when this build's own close closed it" }),
+  T("gate_run", "reopened_for_build", "closed", "open", ["open_wave_gate"], ["run_open"], { note: "closed on its own while its build is open: the build could never gate a wave again" }),
 
   // ----- merge_job -----
   T("merge_job", "started", null, "running", ["record_wave_merge"], []),

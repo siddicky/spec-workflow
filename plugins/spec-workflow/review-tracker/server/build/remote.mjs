@@ -162,7 +162,7 @@ export function installRemote(C) {
         if (supersede) s.remote_incidents.splice(prior, 1);
         if (prior < 0 || supersede) {
           const capped = changes && changes.length > MAX_STORED_CHANGES;
-          create("remote_incident", classification === "external_movement" ? "observed_elsewhere" : "observed");
+          create("remote_incident", classification === "external_movement" ? "observed_elsewhere" : "observed", { refs: { was: wasSha ?? null, now: nowSha ?? null } });
           s.remote_incidents.push({
             id: key, repo: id, remote, before: asSnapRef(tf, was) ?? null, after: now ?? null,
             changes: capped ? changes.slice(0, MAX_STORED_CHANGES) : changes,
@@ -185,21 +185,23 @@ export function installRemote(C) {
       const legacy = (s.remote_incidents ?? []).filter((r) => r.legacy_abort_reason && !r.resolution);
       if (s.status !== "closed" || s.outcome !== "aborted" || !legacy.length) refuse("resume_remote_held_run.not_a_remote_abort", "only a legacy remote-ref abort can be resumed here");
       const paths = new Set(C.repoIds(s).map((id) => C.repoPath(s, id)));
+      const conflicting = [];
       for (const [id, entry] of Object.entries(H.loadIndex())) if (id !== s.run_id && entry.kind === "implement" && entry.status === "open") {
         const other = C.loadImpl(id);
-        if (C.repoIds(other).some((r) => paths.has(C.repoPath(other, r)))) refuse("resume_remote_held_run.repo_held", `open build ${id} holds this repository; resolve it before resuming`);
+        if (C.repoIds(other).some((r) => paths.has(C.repoPath(other, r)))) conflicting.push(id);
       }
+      if (conflicting.length) refuse("resume_remote_held_run.repo_held", `open build ${conflicting[0]} holds this repository; resolve it before resuming`);
       let gate = null;
       if (s.gate_run_id) {
         gate = H.loadRun(s.gate_run_id);
         if (gate.status === "closed" && !String(gate.close_reason ?? "").startsWith(`implementation run ${s.run_id} closed:`)) refuse("resume_remote_held_run.gate_closed_on_its_own", "linked gate closed independently; review recovery before resuming");
       }
       (s.closure_history ??= []).push({ outcome: s.outcome, closed_at: s.closed_at, reason: s.close_reason, recovery_evidence: params.evidence });
-      for (const incident of legacy) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() }; } });
-      fire("run", s, "recovered"); s.outcome = null; delete s.closed_at; delete s.close_reason;
+      for (const incident of legacy) fire("remote_incident", incident, "resolved", { attribution: params.evidence, kind: "external_movement", write() { incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() }; } });
+      fire("run", s, "recovered", { incidents: legacy, attribution: params.evidence, conflicting }); s.outcome = null; delete s.closed_at; delete s.close_reason;
       if (gate?.status === "closed") {
         (gate.closure_history ??= []).push({ closed_at: gate.closed_at, reason: gate.close_reason });
-        fire("gate_run", gate, "reopened"); delete gate.closed_at; delete gate.close_reason; H.saveRun(gate);
+        fire("gate_run", gate, "reopened", { incidents: legacy }); delete gate.closed_at; delete gate.close_reason; H.saveRun(gate);
       }
       H.pushEvent(s, "legacy remote-ref abort recovered with attribution evidence"); H.saveRun(s); C.syncWorkspace(s);
       return { run_id: s.run_id, recovered: true, next: C.nextHints(s) };
@@ -226,7 +228,7 @@ export function installRemote(C) {
         incident.restored_snapshot = snapshot;
       }
       if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) refuse("resolve_remote_hold.already_resolved", "incident resolution is immutable");
-      if (!incident.resolution) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" }; } });
+      if (!incident.resolution) fire("remote_incident", incident, "resolved", { attribution: params.evidence, kind: params.resolution, restored: incident.restored_snapshot, write() { incident.resolution = { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" }; } });
       H.pushEvent(s, `remote incident ${incident.id} resolved ${params.resolution}`); H.saveRun(s);
       return { incident, next: C.nextHints(s) };
     },
