@@ -71,6 +71,7 @@ const laneOf = (run, lane) => read(run.state_file).lanes.find(({ id }) => id ===
 const claimsFileOf = (lane) => path.join(path.dirname(lane.qa_dir), "mutation", "claims.json");
 const promptOf = ({ prompt_file }) => fs.readFileSync(prompt_file, "utf8");
 const survivorsSection = (lane) => promptOf(lane).split(/^(?=## )/m).find((part) => part.startsWith("## Changes no test noticed\n")) ?? "";
+const itemOf = (lane, id) => survivorsSection(lane).split(/^(?=\d+\. )/m).find((item) => item.split("\n")[0].includes(`\`${id}\``)) ?? "";
 const entriesOf = (rec) => rec.failing.map(({ ac }) => ac);
 
 /** One iteration up to its result file; the executor writes `files` in the worktree and `claims` in the lane's claims file. */
@@ -338,7 +339,40 @@ test("P-4.5 a claim with an empty reason and one that is not new do not stand in
   const rec = await record(run, lane);
   assert.deepEqual(entriesOf(rec), ["mutation"]);
   assert.match(rec.failing[0].reason, /number@2:34\.2.*its claim has no reason/);
-  assert.deepEqual(entriesOf(await record(run, await iterate(run))), ["mutation", "executor"]);
+  const next = await iterate(run);
+  const item = itemOf(next, EQUIVALENT.change);
+  assert.match(item, /the claim stays in the claims file/);
+  assert.ok(item.includes(REASON), item);
+  assert.deepEqual(entriesOf(await record(run, next)), ["mutation", "executor"]);
+});
+
+test("P-4.5 on a new lane, an iteration with claims and no commit is judged by the last iteration of the lane before it", async () => {
+  const claim = { ...EQUIVALENT, reason: REASON };
+  const twoSurvivors = { ...ONE_EQUIVALENT, "test/value.test.mjs": testFile([20, 10], [10.5, 10]) };
+  const runs = [];
+  for (let i = 0; i < 3; i++) runs.push(await startBuild({ lane_iter_cap: 1 }));
+  const onNewLane = async (run, first, claims) => {
+    const firstLane = await iterate(run, first);
+    const returned = await record(run, firstLane);
+    assert.deepEqual([returned.lane_status, entriesOf(returned)], ["returned", ["mutation"]]);
+    const lane = await iterate(run, { claims });
+    assert.notEqual(lane.lane_id, firstLane.lane_id);
+    assert.deepEqual([lane.result.committed, lane.result.head_sha], [false, firstLane.result.head_sha]);
+    return { lane, answer: await record(run, lane) };
+  };
+  const [claimed, blank, claimedAgain] = await Promise.all([
+    onNewLane(runs[0], { files: ONE_EQUIVALENT }, [claim]),
+    onNewLane(runs[1], { files: ONE_EQUIVALENT }, [{ ...claim, reason: " " }]),
+    onNewLane(runs[2], { files: twoSurvivors, claims: [claim] }, [claim]),
+  ]);
+  assert.deepEqual([claimed.answer.lane_status, entriesOf(claimed.answer)], ["attesting", []]);
+  assert.deepEqual(entriesOf(blank.answer), ["mutation", "executor"]);
+  assert.deepEqual(entriesOf(claimedAgain.answer), ["mutation"]);
+  assert.match(claimedAgain.answer.failing[0].reason, /number@2:34\.2/);
+  const item = itemOf(claimedAgain.lane, EQUIVALENT.change);
+  assert.match(item, /Still to do/);
+  assert.ok(item.includes(REASON), item);
+  assert.ok(survivorsSection(claimedAgain.lane).includes(claimsFileOf(claimedAgain.lane)));
 });
 
 const claimedRows = (count, judged) => rowsWith({ survived: count, caught: judged - count, "did not load": 5 })

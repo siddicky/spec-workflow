@@ -7231,7 +7231,7 @@ export function registerImplTools(tools, H) {
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
       }
     }
-    if (s.mutation === true) out.push(...MU.mutationSections({ lane, dir: mutationDir(s, lane) }));
+    if (s.mutation === true) out.push(...MU.mutationSections({ lanes: s.lanes, lane, dir: mutationDir(s, lane) }));
     out.push(...counterexampleSection(s, task));
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
       out.push("");
@@ -8841,7 +8841,7 @@ export function registerImplTools(tools, H) {
   const executorRunFailure = (s, r, lane) => {
     const noCommit = r.committed === false && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
     if (!noCommit || TW.twinsAloneWereCorrected({ lane, owed: TW.owedTwins(s, taskOf(s, lane.task_id)), dir: twinsDir(s, lane) })) return null;
-    if (s.mutation === true && MU.claimWasAdded({ lane, dir: mutationDir(s, lane) })) return null;
+    if (s.mutation === true && MU.claimWasAdded({ lanes: s.lanes, lane, dir: mutationDir(s, lane) })) return null;
     const exit = Number.isInteger(r.executor_exit) ? `, executor exit ${r.executor_exit}` : "";
     return { reason: `the executor made no new commit (head ${String(r.head_sha).slice(0, 12)} unchanged${exit})` };
   };
