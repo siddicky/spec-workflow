@@ -5856,6 +5856,7 @@ const SERVER_CAPABILITIES = Object.freeze([
   "acceptance_contracts",
   "evidence_ledger",
   "reference_oracles",
+  "mutation",
 ]);
 
 tools.list_runs = {
