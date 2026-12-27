@@ -395,6 +395,14 @@ test("P-3.3 a failing body is confirmed under pytest and PHPUnit, alone and besi
   }
 });
 
+test("P-3.3 a failing PHPUnit body after a heredoc that holds PHP code is confirmed", () => {
+  const source = lines("<?php", "final class HTest extends PHPUnit\\Framework\\TestCase", "{", "    public function testBody(): void", "    {", "        $empty = <<<EOT", "EOT;",
+    "        $code = <<<'EOT'", "// it's generated", "function setUp() {", "EOT;", "        self::assertSame($empty, $code);", "    }", "}");
+  const text = lines("There was 1 failure:", "", "1) HTest::testBody", "Failed asserting that two strings are identical.", "--- Expected", "+++ Actual", "@@ @@", "-''",
+    "+'// it's generated", "+function setUp() {'", "", "/t/HTest.php:12", "", "FAILURES!", "Tests: 1, Assertions: 1, Failures: 1.");
+  assertConfirmed({ cmd: "vendor/bin/phpunit HTest.php", file: "/t/HTest.php", source, text }, 1);
+});
+
 test("P-3.3 a failing body with parameters or a data set is confirmed", () => {
   const pytest = lines("=================================== FAILURES ===================================",
     "________________________________ test_p[a b.c-2] ________________________________", "test_x.py:6: in test_p", "    assert a == 1", "E   assert 2 == 1",

@@ -274,10 +274,15 @@ function mostRelativeParts(cmd, file) {
 const indentation = (line) => /^\s*/.exec(line)[0].length;
 const PYTHON_HEAD = /^\s*(?:async\s+)?def\s+(\w+)/;
 const PYTHON_HEAD_WITHOUT_BODY = /[:(,]\s*(?:#.*)?$/;
-const PHP_HEAD = /\bfunction\s+&?\s*([^\s(]+)\s*\(/g;
-const PHP_HEAD_WITHOUT_BODY = /^[^{]*\{?\s*$/;
 
-function pythonFunctionAt(lines, at) {
+/**
+ * The function whose body a line of a Python source belongs to. Null for a line that is only the head of a function: Hypothesis reports
+ * there a call that never entered the body.
+ */
+function pythonFunctionAt(source, number) {
+  const lines = source.split(/\r?\n/);
+  if (number < 1 || number > lines.length) return null;
+  const at = number - 1;
   const own = PYTHON_HEAD.exec(lines[at]);
   if (own) return PYTHON_HEAD_WITHOUT_BODY.test(lines[at]) ? null : own[1];
   let depth = indentation(lines[at]);
@@ -291,20 +296,40 @@ function pythonFunctionAt(lines, at) {
   return null;
 }
 
-function phpFunctionAt(lines, at) {
-  const headAt = lines.findLastIndex((line, i) => i <= at && line.search(PHP_HEAD) >= 0);
-  const head = [...(lines[headAt] ?? "").matchAll(PHP_HEAD)].at(-1);
-  if (!head || (headAt === at && PHP_HEAD_WITHOUT_BODY.test(lines[at].slice(head.index)))) return null;
-  return head[1];
+// `#[` starts an attribute. Since PHP 7.3 the closing name of a heredoc can be indented, and code can follow it on its line.
+const PHP_LITERAL_OR_COMMENT = new RegExp([
+  String.raw`<<<[ \t]*(["']?)([A-Za-z_\x80-\uffff][\w\x80-\uffff]*)\1\r?\n(?:[^]*?\n)??[ \t]*\2(?![\w\x80-\uffff])`,
+  String.raw`"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'`,
+  "`(?:\\\\[^]|[^`\\\\])*`",
+  String.raw`(?:\/\/|#(?!\[))[^\n]*|\/\*[^]*?\*\/`,
+].join("|"), "g");
+const PHP_DECLARATION = /(?<![\w$>:\\])function\b\s*&?\s*([\w\x80-\uffff]+)\s*\(/gi;
+
+/** Every named function of a PHP source with the braces of its body, if it has one. Null for a source whose brackets do not match. */
+function phpFunctionsIn(code) {
+  const pairs = bracketPairs(code);
+  const pairAt = new Map(pairs?.map((pair) => [pair.open, pair]));
+  return pairs && [...code.matchAll(PHP_DECLARATION)].map(({ 0: head, 1: name, index }) => {
+    const afterParameters = pairAt.get(index + head.length - 1).close + 1;
+    const [returnType] = /^\s*(?::[^{};]*)?/.exec(code.slice(afterParameters));
+    return { name: name.toLowerCase(), body: pairAt.get(afterParameters + returnType.length) };
+  });
 }
 
 /**
- * The function whose body the line `number` of a Python or PHP source belongs to. Null for a line that is only the head of a function:
- * Hypothesis and PHP report there a call that never entered the body.
+ * Whether a line of a PHP source lies without doubt in the body of the function `name`: the source declares that name once, and no other
+ * function's body has a part of the line, apart from those inside this body.
  */
-function functionAt({ lines, file }, number) {
-  if (number < 1 || number > lines.length) return null;
-  return (file.endsWith(".py") ? pythonFunctionAt : phpFunctionAt)(lines, number - 1);
+function isInPhpFunction(source, name, number) {
+  const code = source.replace(PHP_LITERAL_OR_COMMENT, blank);
+  const functions = phpFunctionsIn(code) ?? [];
+  const [own, ...namesakes] = functions.filter((declared) => declared.name === name?.toLowerCase());
+  if (!own?.body || namesakes.length) return false;
+  const lineOf = (offset) => code.slice(0, offset).split("\n").length;
+  const { open, close } = own.body;
+  const firstStatement = open + 1 + code.slice(open + 1).search(/\S/);
+  if (number < lineOf(firstStatement) || number > lineOf(close)) return false;
+  return functions.every(({ body }) => !body || (open <= body.open && body.close <= close) || number < lineOf(body.open) || number > lineOf(body.close));
 }
 
 /**
@@ -345,12 +370,11 @@ function frameProblem({ cmd, text, source, file }) {
     const parts = pathParts(path);
     return parts.length <= mostRelativeParts(cmd, file) && isEndOf(parts, file);
   };
-  const script = { lines: String(source ?? "").split(/\r?\n/), file };
-  const isOfTest = ({ path, number }, title) => isOfFile(path) && functionAt(script, number) === title;
-  const isInBody = file?.endsWith(".py") ? ({ title, frames }) => frames.some((frame) => frame.code === title && isOfTest(frame, title))
+  const isInBody = file?.endsWith(".py")
+    ? ({ title, frames }) => frames.some(({ path, number, code }) => code === title && isOfFile(path) && pythonFunctionAt(source, number) === title)
     : ({ title, frames }) => {
       const outermost = frames.findLast(({ path }) => !path.startsWith(COMPOSER_LAUNCHER));
-      return Boolean(outermost) && isOfTest(outermost, title);
+      return Boolean(outermost) && isOfFile(outermost.path) && isInPhpFunction(source, title, outermost.number);
     };
   if (source && file && reportedFailures(text).some(isInBody)) return null;
   return `no failed test has a printed frame in its own function in ${file ?? "the reviewer's file"}: it failed before or after its body, as in setUp or a cleanup, or the output shows no frames, ${NOTHING_PROVES_IT}`;
