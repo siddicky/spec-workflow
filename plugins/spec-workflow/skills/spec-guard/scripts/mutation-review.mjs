@@ -21,7 +21,6 @@ const CODEX_FAMILY = "gpt";
 const MOST_PROMPT_BYTES = 120_000;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const MOST_FAILURE_CHARACTERS = 600;
-const PROFILE_CHECK_MS = 15_000;
 const DEFAULT_EFFORT = "high";
 
 /** With these the companion takes the pane, the pid file and the approved settings of the build lane that started this command. */
@@ -82,7 +81,10 @@ CHANGE <file>:<id>: HARMLESS — <evidence>
 CHANGE <file>:<id>: AFFECTS — <case>
 CHANGE <file>:<id>: NOT SURE — <why>
 
-<file>:<id> is the text of "change". HARMLESS counts only with evidence on the same line: the reason in words, together with a line of the model as <file>:<line>, a configuration by its file name, or a line of the covered code as <file>:<line>. Write every <file> exactly as it is given above, with the whole path of a code file. Say NOT SURE when you cannot show it. A change with no line stays open, and so does one that a second line of your answer names.`;
+<file>:<id> is the text of "change". HARMLESS counts only with evidence on the same line, and evidence is two things together:
+- A place that shows it: a line of the model as <file>:<line>, a configuration by its file name, or a line of the covered code as <file>:<line>. Write every <file> exactly as it is given above, with the whole path of a code file. Inside backticks or quotation marks write the place alone.
+- The reason in a full sentence: what the model or the code does there, and why the change therefore cannot matter. A place alone, or a few words beside it, is no reason; fewer than four words that carry meaning never count.
+A line that says that evidence is missing leaves the change open, for example with "no evidence", "no proof", "not shown", "not checked", "unknown", "unclear", "unsure", "not certain", "cannot tell" or "cannot verify". Say NOT SURE when you cannot show it. A change with no line stays open, and so does one that a second line of your answer names.`;
 }
 
 function envOfReviewer() {
@@ -92,26 +94,20 @@ function envOfReviewer() {
 }
 
 /**
- * Why the installed Codex cannot be held to reading in `repo`, or null. It is asked as the companion asks it, without a model call;
- * the companion would start a lane with full access then, and a review is not made.
+ * Refuses when the installed Codex does not take the read-only profile in `repo`, so that this does not use up the one call.
+ * The companion decides it again where it starts Codex.
  */
-async function whyNotReadOnly(repo) {
-  const { READ_ONLY_PROFILE_CONFIGS } = await import(COMPANION);
-  const settings = READ_ONLY_PROFILE_CONFIGS.flatMap((setting) => ["-c", setting]);
-  const run = spawnSync(process.env.CODEX_BIN || "codex", ["sandbox", ...settings, "--", "true"],
-    { cwd: repo, env: envOfReviewer(), encoding: "utf8", timeout: PROFILE_CHECK_MS, stdio: ["ignore", "ignore", "pipe"] });
-  if (run.status === 0 && !run.error) return null;
-  const why = run.error?.message ?? (oneLine(run.stderr).slice(0, MOST_FAILURE_CHARACTERS) || run.signal || `exit ${run.status}`);
-  return `the installed Codex does not take the read-only profile: ${why}`;
+async function checkReadOnly(repo) {
+  const { whyNoReadOnlyProfile } = await import(COMPANION);
+  const why = whyNoReadOnlyProfile({ cwd: repo, env: envOfReviewer() });
+  if (why !== null) refuse(`the installed Codex does not take the read-only profile: ${oneLine(why).slice(0, MOST_FAILURE_CHARACTERS)}`);
 }
 
 /** Asks Codex once through its companion, read-only or not at all. Resolves to `{answer}`, or to `{failure}` when there is none. */
 export async function askCodex({ prompt, model, effort, repo, onStart = () => {} }) {
-  const args = [fileURLToPath(COMPANION), "task", "--read-only", "--fresh", "--model", model, ...(effort ? ["--effort", effort] : []), "-c", "daybreak=false", prompt];
+  const args = [fileURLToPath(COMPANION), "task", "--read-only", "--require-read-only", "--fresh", "--model", model, ...(effort ? ["--effort", effort] : []), "-c", "daybreak=false", prompt];
   const printed = { stdout: "", stderr: "" };
   try {
-    const notReadOnly = await whyNotReadOnly(repo);
-    if (notReadOnly !== null) return { failure: notReadOnly };
     const child = spawn(process.execPath, args, { cwd: repo, env: envOfReviewer(), stdio: ["ignore", "pipe", "pipe"] });
     onStart(child);
     for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", (text) => { printed[name] += text; });
@@ -160,8 +156,7 @@ export async function reviewChanges({ folder, id, author, go, request, modelDir,
   const bytes = Buffer.byteLength(prompt);
   if (bytes > MOST_PROMPT_BYTES) refuse(`the question has ${bytes} bytes, and one call takes at most ${MOST_PROMPT_BYTES}`);
 
-  const notReadOnly = await whyNotReadOnly(repo);
-  if (notReadOnly !== null) refuse(notReadOnly);
+  await checkReadOnly(repo);
 
   /** Of the text that this command hands to the companion. The companion's own fixed closing rule is not part of it. */
   const prompt_sha256 = crypto.createHash("sha256").update(prompt).digest("hex");

@@ -17,7 +17,7 @@ const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
 const RESULT_ID = /^\d{8}T\d{6}Z-\d{3,}$/;
 
 /** A line in one of the forms that the reviewer is asked for, also with a bullet, bold or backticks around its parts. */
-const VERDICT_LINE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?[*_`]*CHANGE[*_`]*\s+[*`]*([^\s:*`]+:[a-z]+@\d+:\d+(?:\.\d+)?)[*_`]*:[*_`]*\s*[*_`]*(HARMLESS|AFFECTS|NOT SURE)[*_`]*\s*[—–-][*_`]*\s*(.*\p{L}.*)$/u;
+const VERDICT_LINE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?[*_`]*CHANGE[*_`]*\s+[*`]*([^\s:*`]+:[a-z]+@\d+:\d+(?:\.\d+)?)[*_`]*:[*_`]*\s*[*_`]*(HARMLESS|AFFECTS|NOT SURE)[*_`]*\s*[—–-](?:[*_`]+(?=\s))?\s*(.*\p{L}.*)$/u;
 const SECOND_VERDICT = /@\d+:\d+(?:\.\d+)?\W+(?:HARMLESS|AFFECTS|NOT SURE)\b/;
 const OTHER_ANSWER = /\b(?:AFFECTS|NOT SURE)\b/;
 /** The id of a change anywhere in a line, with what stands before its colon. */
@@ -28,9 +28,31 @@ const SPECIAL_IN_PATTERNS = /[\\^$.*+?()[\]{}|]/g;
 /** What may stand directly before and after a place that evidence names: nothing that makes it another path or another number. */
 const BEFORE_PLACE = "(?<=(?:^|[\\s,;—–])[(\\[{<\"'`*“‘«]*)";
 const AFTER_PLACE = "(?![\\p{L}\\p{N}_@/\\\\#%+=~$-]|[.:][\\p{L}\\p{N}_]|–\\p{N})";
-/** Words that only point to a place or join two of them. */
-const POINTING_WORDS = new Set(["see", "and", "or", "also", "cf", "line", "lines"]);
-const LEAST_WORDS_OF_REASON = 2;
+/** What one pair of backticks or quotation marks holds is one name. An apostrophe inside a word or at its end opens none. */
+const QUOTED = /(`+).+?\1|"[^"]*"|“[^”]*”|‘.*?’(?![\p{L}\p{N}])|«[^»]*»|(?<![\p{L}\p{N}])'.*?'(?![\p{L}\p{N}])/gu;
+const QUOTATION_MARKS = /^[`"'“‘«\s]+|[`"'”’»\s]+$/gu;
+
+const wordsIn = (text) => text.trim().split(/\s+/);
+/** The words that give no reason: they join, stand for something else or only point to a place. */
+const WORDS_WITHOUT_MEANING = new Set([
+  "a an the",
+  "about above across after against along alongside amid among around at before behind below beneath beside besides between beyond by despite down during except for from in inside into like near of off on onto out outside over past per since through throughout till to toward towards under underneath until up upon via with within without",
+  "and or but nor so yet as because if than that though although unless when whenever where whereas wherever whether while once either neither both",
+  "i me my mine myself you your yours yourself he him his himself she her hers herself it its itself we us our ours ourselves they them their theirs themselves this these those who whom whose which what one ones another other others each any some all none something anything nothing everything someone anyone everyone nobody everybody",
+  "be am is are was were been being",
+  "see look cf also here there line lines model models module modules configuration configurations config configs cfg file files",
+].flatMap(wordsIn));
+const SHORT_FORM = /['’](?:s|re|m|d|ll|ve)$/;
+const LEAST_WORDS_OF_REASON = 4;
+
+/** What a line says when evidence is missing, without its Markdown. */
+const EVIDENCE_IS_MISSING = [
+  /\b(?:no|without|lacks?|lacking|missing|insufficient|unavailable)\s+(?:\p{L}+\s+){0,2}(?:evidence|proof)\b/iu,
+  /\b(?:evidence|proof)[\s:,—–-]+(?:\p{L}+\s+){0,3}(?:none|unavailable|missing|lacking|absent|insufficient|inconclusive|not\s+(?:available|found|given|provided))\b/iu,
+  /\b(?:not|\p{L}+n['’]t)\s+(?:(?:be|been|yet|\p{L}+ly)\s+)*(?:shown|checked|verified|confirmed|proven|proved|know|known|certain|sure|clear)\b/iu,
+  /\b(?:unknown|unclear|unsure|uncertain|unverified|unconfirmed|unproven)\b/iu,
+  /\b(?:cannot|can\s+not|can['’]t|could\s+not|couldn['’]t|unable\s+to)\s+(?:(?:be|yet|\p{L}+ly)\s+)*(?:say|said|tell|told|show|shown|verify|verified|confirm|confirmed)\b/iu,
+];
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
 const OUTCOME_NAMES = new Map([
@@ -130,20 +152,37 @@ function namesChange(text, { file, id }) {
   });
 }
 
+/** The text without each match of `pattern` that `isThere` takes and that stands in no quoted name, or is the whole of one. */
+function withoutPlace(text, pattern, isThere) {
+  const names = [...text.matchAll(QUOTED)].map(({ 0: quoted, index }) =>
+    ({ start: index, end: index + quoted.length, name: quoted.replace(QUOTATION_MARKS, "") }));
+  return text.replace(pattern, (place, line, start) => {
+    const around = names.find((quoted) => quoted.start < start && start < quoted.end);
+    return isThere(line) && (around === undefined || around.name === place) ? " " : place;
+  });
+}
+
 /** The evidence without the places in it that are there: a line of a file in `lines`, the first one of a range, or a configuration. */
 function withoutPlaces(evidence, { configurations, lines }) {
   const pattern = (file, line) => new RegExp(`${BEFORE_PLACE}${file.replace(SPECIAL_IN_PATTERNS, "\\$&")}${line}${AFTER_PLACE}`, "gu");
   const withoutLines = Object.entries(lines).reduce((text, [file, count]) =>
-    text.replace(pattern(file, ":(\\d+)(?:[-–]\\d+)?"), (place, line) => (line >= 1 && line <= count ? " " : place)), evidence);
-  return configurations.reduce((text, file) => text.replace(pattern(file, ""), " "), withoutLines);
+    withoutPlace(text, pattern(file, ":(\\d+)(?:[-–]\\d+)?"), (line) => line >= 1 && line <= count), evidence);
+  return configurations.reduce((text, file) => withoutPlace(text, pattern(file, "()"), () => true), withoutLines);
 }
 
-/** Whether a text is a reason together with a place that is there. */
+/** The words of a text that carry meaning. A quoted name of several words is none of them. */
+function wordsWithMeaning(text) {
+  return text.replace(QUOTED, (quoted) => (/\s/.test(quoted) ? " " : quoted)).split(/[\s—–,;()]+/)
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replace(SHORT_FORM, ""))
+    .filter((word) => /^\p{L}[\p{L}\p{N}_'’-]*$/u.test(word) && !WORDS_WITHOUT_MEANING.has(word.toLowerCase()));
+}
+
+/** Whether a text has the form of evidence: a place that is there and a reason, and nothing that says that evidence is missing. */
 function isEvidence(text, places) {
-  const rest = withoutPlaces(text, places);
-  const words = rest.split(/[\s—–,;()]+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""))
-    .filter((word) => /^\p{L}[\p{L}\p{N}_'’-]*$/u.test(word) && !POINTING_WORDS.has(word.toLowerCase()));
-  return rest !== text && words.length >= LEAST_WORDS_OF_REASON;
+  const plain = text.replace(/[*_`\\]/g, "");
+  if (EVIDENCE_IS_MISSING.some((pattern) => pattern.test(plain))) return false;
+  const reason = withoutPlaces(text, places);
+  return reason !== text && wordsWithMeaning(reason).length >= LEAST_WORDS_OF_REASON;
 }
 
 /**
