@@ -372,6 +372,7 @@ export async function auditLive(raw, ctx) {
   let bad = 0;
   for (const name of [board, "next_action", ...(build ? [] : ["get_run"])]) {
     const r = await call(name, { run_id: runId });
+    if (!r.ok && build && name === "next_action" && /use the spec-ralph tools/.test(r.message)) continue; // older servers answered it for reviews only
     if (!r.ok) { bad++; add(failed("hints", name, r)); continue; }
     if (name !== "next_action") continue;
     for (const h of [...list(r.value.next_actions), ...list(r.value.now)]) {
@@ -563,6 +564,7 @@ export function reconstructCalls(s, { spill = [] } = {}) {
       push("record_result", { lane: m[1], exit_code: Number(m[3]) || 0, ...(forced ? { verdict, must_fix: r.must_fix, force: true } : {}), ...(m[2] === "dead" && !Number(m[3]) ? { dead: true } : {}) }, { expect: { status: m[2], verdict } })
         .output = { file: r.output_file, raw: r.raw_output, verdict: r.parsed_verdict ?? (forced ? null : verdict), must_fix: r.parsed_must_fix ?? r.must_fix, review: r.review_reconciliation?.error ? null : r.review_reconciliation, status: m[2] };
     }) ||
+    on(/^wave \d+: light gate .*sitting out (.*)$/, (m) => { for (const lane of m[1].split(/,\s*/)) { push("abandon_lane", { lane }); calls.at(-1).standIn = "a lane the build left out of a light gate is abandoned instead"; } }) ||
     on(/^lane (\S+) abandoned in-session/, (m) => push("abandon_lane", { lane: m[1] })) ||
     on(/^lane (\S+) (attest|propose) task (?:(A-\d+) )?assigned \(cycle \d+\): (.*)$/, (m) => push("assign_task", { lane: m[1], kind: m[2], finding_ids: m[4].split(/,\s*/), ...take("assign") }, { value: { task_id: m[3] } })) ||
     on(/^lane (\S+) (attest|propose) returned: exit=(-?\d+)/, (m) => {
@@ -628,7 +630,7 @@ export function reconstructCalls(s, { spill = [] } = {}) {
 // rebuilt from the saved state and put in by time.
 export function withBuildCalls(calls, s) {
   if (!isGateRun(s) || calls.some((c) => c.tool === "create_run")) return calls;
-  const made = reconstructCalls(s).calls.filter((c) => ["create_run", "next_cycle", "gate_status", "close_run"].includes(c.tool) && !calls.some((x) => x.tool === c.tool));
+  const made = reconstructCalls(s).calls.filter((c) => ["create_run", "next_cycle", "gate_status", "close_run"].includes(c.tool) && !calls.some((x) => x.tool === c.tool) || c.standIn);
   return [...made, ...calls].sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
 }
 export const isGateRun = (s) => Boolean(s?.gate_for) || String(s?.name ?? "").startsWith("spec-ralph-gate-");
@@ -804,7 +806,7 @@ export async function replayReview(job, ctx) {
     const was = { ...(isObj(c.result.value) ? c.result.value : {}), ...(c.result.expect ?? {}) };
     const gateNow = v.gate ?? v.gate_at_close?.gate, gateWas = was.gate ?? was.gate_at_close?.gate;
     if (gateWas && gateNow && gateWas !== gateNow) {
-      if (isGateRun(saved)) return ["undecidable", "gate_run_of_a_build", "a gate run is judged with its build, and only the build's last state is on record"];
+      if (isGateRun(saved)) return ["undecidable", "gate_run_of_a_build", `recorded ${gateWas}, now ${gateNow}: ${list(v.reasons ?? v.gate_at_close?.reasons).join("; ") || "no reason"}. A gate run is judged with its build, and only the build's last state is on record`];
       if (gateNow === "OPEN") return ["mismatch", "gate_opens_where_it_held", list(was.reasons ?? was.gate_at_close?.reasons).join("; ") || "recorded HELD"];
       return ["refused", "gate_holds_where_it_opened", list(v.reasons ?? v.gate_at_close?.reasons).join("; ")];
     }
@@ -877,7 +879,7 @@ export async function replayReview(job, ctx) {
 
 const eventShape = (e) => String(e.what).replace(/ \(.*$/, "").replace(/: .*$/, "").replace(/\b(?:[0-9a-f]{12,64}|A-\d+)\b/g, "#").replace(/ on snapshot .*$/, "");
 function sameLog(a, b) {
-  const count = (s) => { const m = {}; for (const e of list(s.events)) if (!/^closed \d+ Rex|^jev_/.test(e.what)) m[eventShape(e)] = (m[eventShape(e)] ?? 0) + 1; return m; };
+  const count = (s) => { const m = {}; for (const e of list(s.events)) if (!/^closed \d+ Rex|^jev_|^wave \d+: light gate/.test(e.what)) m[eventShape(e)] = (m[eventShape(e)] ?? 0) + 1; return m; };
   const x = count(a), y = count(b);
   return Object.keys(x).every((k) => (y[k] ?? 0) >= x[k]);
 }

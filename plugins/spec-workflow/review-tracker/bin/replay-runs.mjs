@@ -103,7 +103,8 @@ async function worker(jobFile) {
   const [table, reviewTable, abstract] = [await load("table.mjs"), await load("review-table.mjs"), await load("abstract.mjs")];
   const index = R.tableIndex(...[table, reviewTable].filter(Boolean));
   const server = await import(pathToFileURL(path.join(job.tracker_root, "server", "review-tracker.mjs")).href);
-  const { validateArgs } = await import(pathToFileURL(path.join(job.tracker_root, "server", "schema.mjs")).href);
+  const schema = path.join(job.tracker_root, "server", "schema.mjs");
+  const { validateArgs } = fs.existsSync(schema) ? await import(pathToFileURL(schema).href) : { validateArgs: () => [] }; // older servers checked no schema
   const { tools, ToolError, TRACKER_FORMAT = 1 } = server;
   const stateDir = process.env.REVIEW_TRACKER_STATE_DIR;
   const items = [], coverage = {}, notes = [];
@@ -319,7 +320,7 @@ function parseArgs(argv) {
   else for (const d of o.stateDirs) if (d && !fs.existsSync(d)) bad.push(`no such dir: ${d}`);
   for (const d of [...o.transcripts, ...o.scan]) if (d && !fs.existsSync(d)) bad.push(`no such dir: ${d}`);
   o.tracker ??= ROOT;
-  if (!fs.existsSync(path.join(o.tracker, "server", "schema.mjs"))) bad.push(`${o.tracker} is not a review-tracker dir with server/schema.mjs`);
+  if (!fs.existsSync(path.join(o.tracker, "server", "review-tracker.mjs"))) bad.push(`${o.tracker} is not a review-tracker dir`);
   if (o.noTranscripts) o.transcripts = [];
   else if (!o.transcripts.length) o.transcripts = [path.join(home, ".claude", "projects"), path.join(home, ".codex", "sessions"), path.join(home, ".codex", "archived_sessions")].filter((d) => fs.existsSync(d));
   for (const k of ["stateDirs", "transcripts", "scan"]) o[k] = [...new Set(o[k].map(real))];

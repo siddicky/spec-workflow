@@ -12,7 +12,7 @@ after(env.cleanup);
 const { tools } = await import("../server/review-tracker.mjs");
 const { parseTranscript, groupCalls, reconstructCalls, walkEvents, tableIndex, edgeKind, redactor, messagePieces } = await import("../machine/replay.mjs");
 const { gitVerb } = await import("../bin/replay-runs.mjs");
-const table = tableIndex(await import("../machine/table.mjs"));
+const table = tableIndex(await import("../machine/table.mjs"), await import("../machine/review-table.mjs"));
 
 const CLI = path.join(TRACKER_ROOT, "bin", "replay-runs.mjs");
 const VERSIONS = [["1.8.0", "e310b113", []], ["1.21.0", "0ad3868e", ["contract"]]];
@@ -99,7 +99,9 @@ describe("the command", () => {
     assert.equal(cov.refused_as_recorded, 1);
     assert.equal(cov.stand_in_inputs, 0);
     assert.ok(codes(rv, "pass").includes("complete_under_new_rules"));
-    assert.ok(codes(rv, "pass").includes("opens_as_saved"));
+    assert.ok(codes(rv, "pass").includes("opens_as_saved") && codes(rv, "pass").includes("log_follows_table"));
+    assert.equal(rv.coverage.replay_from_transcript.changes_checked_with_table, cov.accepted);
+    assert.equal(rv.verdict, "pass");
     const im = r.run(build.run_id);
     assert.deepEqual([...codes(im, "mismatch"), ...codes(im, "refused")], []);
     assert.ok(codes(im, "pass").includes("log_follows_table"));
@@ -135,9 +137,11 @@ describe("the command", () => {
       [plant(B, (s) => { s.lanes[0].status = "returned"; }), "saved_state_not_in_log"],
       [plant(B, (s) => { s.events = s.events.filter((e) => !/iteration \d+ recorded/.test(e.what)); }), "edge_not_in_table"],
       [plant(B, (s) => { s.events.push({ ...s.events.at(-1), what: s.events.find((e) => /merge assigned/.test(e.what)).what }); }), "change_after_close"],
-      [plant(B, (s) => { s.tasks[0].status = "returned"; }), "complete_without_evidence"],
+      [plant(B, (s) => { s.tasks[0].status = "returned"; }), "complete_with_open_tasks"],
       [plant(R, (s) => { for (const l of Object.values(s.lanes)) l.results = []; }), "gate_open_without_review"],
       [plant(R, (s) => { s.findings[0].disposition = null; }), "gate_open_with_unadjudicated"],
+      [plant(R, (s) => { s.findings[0].disposition = "STALE"; }), "saved_state_not_in_log"],
+      [plant(R, (s) => { s.events = s.events.filter((e) => !/^lane claude assigned/.test(e.what)); }), "edge_not_in_table"],
       [plant(R, (s) => { s.gate_at_close = { cycle: 2, gate: "HELD", reasons: ["held"] }; }), "held_gate_now_opens"],
       [plant(R, (s) => { s.cycle_cap = 2; for (const l of Object.values(s.lanes)) l.results.at(-1).target = l.results[0].target; }), "completed_run_is_stuck"],
       [plant(R, (s) => { s.lanes = 7; s.lanes = { claude: null }; }), "tool_crashes"],
@@ -191,6 +195,11 @@ describe("the command", () => {
       assert.equal(rv.coverage.replay_from_transcript.run, rv.coverage.replay_from_transcript.calls);
       const im = r.run(made.build.run_id);
       assert.ok(codes(im, "pass").includes("log_follows_table") && codes(im, "pass").includes("complete_has_evidence"), version);
+      if (version === "1.21.0") { // the same runs on the server that made them: nothing is new
+        const own = replay(["--state-dir", state, "--transcripts", sess, "--tracker", tracker, "--run", made.review.run_id]);
+        assert.deepEqual([...codes(own.run(made.review.run_id), "refused"), ...codes(own.run(made.review.run_id), "mismatch")], [], own.stdout);
+        assert.ok(codes(own.run(made.review.run_id), "pass").includes("opens_as_saved"));
+      }
       if (version === "1.8.0") assert.ok(codes(rv, "refused").includes("refused_now_accepted_then"), "1.8.0 took an adoption without evidence");
       if (version === "1.8.0") assert.ok(codes(rv, "undecidable").includes("record_predates_rule"), "1.8.0 kept no target of a review");
     }
