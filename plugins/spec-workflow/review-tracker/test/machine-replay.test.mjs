@@ -153,6 +153,26 @@ describe("the command", () => {
     for (const [id, code] of expected) assert.ok(codes(r.run(id), "mismatch").includes(code), `${code} is not reported: ${JSON.stringify(r.run(id).items.filter((x) => x.verdict !== "pass"))}`);
   });
 
+  test("spilled events and experiment snapshots are read too", () => {
+    const state = read(build.state_file);
+    const spill = state.events.slice(0, 5).map((e) => ({ run_id: state.run_id, ...e }));
+    const cut = { ...state, events: state.events.slice(4) }; // one event is in both
+    const whole = walkEvents(state, { table });
+    assert.deepEqual(walkEvents(cut, { table, spill: [...spill, { run_id: "i-other", ts: "x", what: "nonsense" }] }).items, whole.items);
+    assert.deepEqual(whole.items.map((x) => x.code), ["log_follows_table"]);
+    assert.ok(walkEvents(cut, { table }).items.some((x) => x.code === "log_starts_late"));
+    // a run whose tracker file is gone and whose enrolment kept every save
+    const dir = path.join(env.root, "enrolled"), id = state.run_id;
+    write(path.join(dir, "runs-index.json"), { [id]: { state_path: path.join(dir, "gone.json"), status: "closed" } });
+    const save = (rev, change) => write(path.join(dir, "experiments", "study", "episode", "runs", id, `${rev}-abc.json`), { schema_version: 1, state: { ...structuredClone(state), revision: rev, ...change } });
+    save(2, { status: "open", outcome: null, tasks: state.tasks.map((t) => ({ ...t, status: "skipped" })) });
+    save(10, {});
+    const r = replay(["--state-dir", dir, "--no-transcripts"], { status: 1 });
+    const bad = r.run(id).items.filter((x) => x.check === "snapshots");
+    assert.deepEqual(bad.map((x) => [x.verdict, x.code, x.from, x.to]), [["mismatch", "edge_not_in_table", "skipped", "done"]]);
+    assert.ok(codes(r.run(id), "pass").includes("complete_has_evidence"));
+  });
+
   test("a transcript that disagrees with the tracker: refused, mismatch, lost and incomplete records", () => {
     const at = (rows, name, n = 0) => rows.filter((r) => r.tool === name)[n];
     const sessionOf = (name, change) => { const rows = structuredClone(reviewRows); const kept = change(rows) ?? rows; const d = path.join(env.root, name); write(path.join(d, "s.jsonl"), claudeSession(kept)); return d; };

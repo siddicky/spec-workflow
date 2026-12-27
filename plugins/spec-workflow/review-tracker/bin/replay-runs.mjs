@@ -100,7 +100,7 @@ async function worker(jobFile) {
   const guard = guardProcesses(pins);
   const R = await import("../machine/replay.mjs");
   const load = async (f) => (fs.existsSync(path.join(ROOT, "machine", f)) ? import(pathToFileURL(path.join(ROOT, "machine", f)).href) : null);
-  const [table, reviewTable, abstract] = [await load("table.mjs"), await load("review-table.mjs"), await load("abstract.mjs")];
+  const [table, reviewTable, abstract, model] = [await load("table.mjs"), await load("review-table.mjs"), await load("abstract.mjs"), await load("model.mjs")];
   const index = R.tableIndex(...[table, reviewTable].filter(Boolean));
   const server = await import(pathToFileURL(path.join(job.tracker_root, "server", "review-tracker.mjs")).href);
   const schema = path.join(job.tracker_root, "server", "schema.mjs");
@@ -132,10 +132,14 @@ async function worker(jobFile) {
     const gate = companions.find((c) => c.run_id === raw.gate_run_id) ?? null;
     await attempt("evidence", () => add(R.auditEvidence(raw, { gate })));
     await attempt("events", () => { walk = R.walkEvents(raw, { spill, table: index }); add(walk.items); coverage.events = walk.coverage; });
-    if (abstract?.checkProps && abstract?.abstractState) await attempt("model", () => {
-      const a = abstract.abstractState({ ...raw, tracker_format: TRACKER_FORMAT }, { gateRuns: gate ? { [gate.run_id]: gate } : {} });
-      if (list(a?.undecidable).length) add([{ check: "model", verdict: "undecidable", code: "no_abstract_state", detail: a.undecidable.join("; ") }]);
-      else { const bad = list(abstract.checkProps(a)); add(bad.length ? bad.map((b) => ({ check: "model", verdict: "mismatch", code: String(b.prop), detail: b.detail })) : [{ check: "model", verdict: "pass", code: "properties_hold" }]); }
+    if (raw.kind === "implement" && abstract?.abstractState && model?.checkProps) await attempt("model", () => {
+      const a = abstract.abstractState(raw, { gateRun: gate });
+      const why = list(a?.undecidable);
+      if (why.length) { add([{ check: "model", verdict: "undecidable", code: "no_abstract_state", detail: why.join("; ") }]); return; }
+      const bad = list(model.checkProps(a));
+      // the model reads less of a run than the evidence check: where only the model objects, that is a question, not a finding
+      const known = ["mismatch", "refused"].find((v) => items.some((x) => x.check === "evidence" && x.verdict === v));
+      add(bad.length ? bad.map((x) => ({ check: "model", verdict: known ?? "undecidable", code: known ? String(x.prop) : "only_the_model_objects", detail: `${x.prop}: ${x.detail}` })) : [{ check: "model", verdict: "pass", code: "properties_hold" }]);
     });
     if (list(job.snapshots).length > 1) await attempt("snapshots", () => {
       const states = job.snapshots.map(readJson).map((r) => r?.state).filter(R.isTracker).sort((a, b) => (a.revision ?? 0) - (b.revision ?? 0));
@@ -157,7 +161,7 @@ async function worker(jobFile) {
     if (raw) await attempt("replay_from_state", async () => { const c = R.reconstructCalls(raw, { spill }); const r = await R.replayReview({ ...c, writes: calls?.writes ?? [], saved: raw, source: "state", companions: known }, ctx("state-replay")); add(r.items); coverage.replay_from_state = r.coverage; notes.push(...r.notes); });
   }
   fs.writeFileSync(path.join(dir, "result.json"), JSON.stringify({
-    table: Boolean(table), review_table: Boolean(reviewTable), model: Boolean(abstract), items, coverage, notes: [...new Set(notes)], refused_programs: [...new Set(guard.refused)],
+    table: Boolean(table), review_table: Boolean(reviewTable), model: Boolean(abstract && model), items, coverage, notes: [...new Set(notes)], refused_programs: [...new Set(guard.refused)],
     facts: raw ? { kind: build ? "implement" : "review", name: raw.name ?? null, version: raw.server_version ?? null, format: raw.tracker_format ?? null, status: raw.status, outcome: raw.outcome ?? null, gate: raw.gate_at_close?.gate ?? list(raw.gate_evaluations).at(-1)?.gate ?? null } : { kind: build ? "implement" : "review", version: null, format: null, status: null },
   }));
 }

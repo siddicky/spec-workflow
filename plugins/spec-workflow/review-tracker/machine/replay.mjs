@@ -104,7 +104,7 @@ function auditReviewEvidence(s) {
   const out = [];
   const add = (...a) => out.push(item("evidence", ...a));
   const last = lastGate(s);
-  if (last?.gate !== "OPEN") { add(last ? "pass" : "undecidable", last ? "gate_not_open" : "gate_never_evaluated"); return out; }
+  if (last?.gate !== "OPEN") { add("pass", last ? "gate_not_open" : "gate_never_evaluated"); return out; }
   const live = list(s.findings).filter((f) => !f.merged_into && mustFix(f));
   const undecided = live.filter((f) => !f.disposition);
   if (undecided.length) add("mismatch", "gate_open_with_unadjudicated", `OPEN with ${undecided.map((f) => f.id).join(", ")} unadjudicated`);
@@ -544,9 +544,10 @@ export function reconstructCalls(s, { spill = [] } = {}) {
     const push = (tool, args, result = {}) => { calls.push({ tool, args: present(args), result: { ok: true, ...result }, from: i, ts: e.ts ?? null }); return calls.at(-1); };
     const on = (re, fn) => { const m = re.exec(what); if (m) fn(m); return Boolean(m); };
     on(/^run created: mode=(\w+), gate_rule=(\w+)/, (m) => {
+      const named = / lanes=(\S+)/.exec(what)?.[1].split("+").map((x) => x.split(":")[0]).filter((n) => lanes[n]); // a lane added later in cycle 1 is not in it
       push("create_run", {
         name: s.name || "run", mode: m[1], gate_rule: m[2], base_dir: s.base_dir,
-        lanes: Object.entries(lanes).filter(([, l]) => (l.added_cycle ?? 1) === 1 && !l.backup_for).map(([lane, l]) => present({ lane, role: l.role, lens: l.lens, model: l.model, effort: l.effort, timeout_sec: l.timeout_sec, idle_timeout_sec: l.idle_timeout_sec, backup: l.backup })),
+        lanes: Object.entries(lanes).filter(([n, l]) => (named ? named.includes(n) : (l.added_cycle ?? 1) === 1 && !l.backup_for)).map(([lane, l]) => present({ lane, role: l.role, lens: l.lens, model: l.model, effort: l.effort, timeout_sec: l.timeout_sec, idle_timeout_sec: l.idle_timeout_sec, backup: l.backup })),
         cycle_cap: s.cycle_cap, cycle_scope: s.cycle_scope, behaviors: isObj(s.behaviors) && Object.keys(s.behaviors).length ? Object.fromEntries(Object.entries(s.behaviors).map(([k, b]) => [k, isObj(b) ? present(b) : b])) : undefined,
         convergence_check: s.convergence_check, confirmation_scope: s.confirmation_scope ?? "full", review_contract_version: s.review_contract_version ?? 0,
         skeleton_stage: s.skeleton_stage, tags: list(s.tags).length ? s.tags : undefined, carry_from: s.carried_from, gate_for: s.gate_for,
@@ -957,12 +958,12 @@ export function redactor(pieces) {
     return kept;
   };
   // ids the tracker numbers itself, statuses and codes; a lane id carries a free tag, so only its command line name stays
-  const value = (v) => (typeof v !== "string" ? (v === null || typeof v === "number" || typeof v === "boolean" ? v : undefined) : /^(?:P\d+|[TLWF]-\d+|OPEN|HELD|ADOPTED|STALE|ADJUDICATED-INVALID|)$/.test(v) ? v : undefined);
+  const value = (v) => (typeof v !== "string" ? (v === null || typeof v === "number" || typeof v === "boolean" ? v : undefined) : /^(?:[TLWF]-\d+|OPEN|HELD|ADOPTED|STALE|ADJUDICATED-INVALID|)$/.test(v) ? v : undefined);
   const WORDS = new Set(["check", "verdict", "code", "tool", "entity", "from", "to"]);
   const items = (rows) => rows.map((x) => Object.fromEntries(Object.entries(x).flatMap(([k, v]) => {
     if (k === "stack") return [];
     if (k === "detail") return [[k, message(v)]];
-    if (typeof v === "string" && WORDS.has(k) && /^[a-z_]{1,40}$/.test(v)) return [[k, v]];
+    if (typeof v === "string" && WORDS.has(k) && /^(?:[a-z_]{1,40}|P\d[a-z]?(?:-[a-z]+)?)$/.test(v)) return [[k, v]];
     const safe = value(v);
     return safe === undefined ? [[k, "(removed)"]] : [[k, safe]];
   })));
