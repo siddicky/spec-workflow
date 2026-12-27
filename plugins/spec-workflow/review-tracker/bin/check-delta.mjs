@@ -1372,13 +1372,28 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
 const JSON_LINE = /^\s*(?:["{]|\[\s*\{)/;
 const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
-const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:\[[^\]]*\]|(?![^\s|]*[:=]\d+[ \t]*\|)[^\s|]+[ \t]*\||${TIME_STAMP}(?!\S))[ \t]+)*`);
-const RUNNER_FAILURE_SUMMARY = /^(?:(?:#|ℹ) fail [1-9]\d*\s*$|FAILED \(.*(?:failures|errors)=[1-9])/;
+const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
+const TESTS = String.raw`(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)`;
+const END_OF_SCRIPT_NAME = String.raw`(?<![\s:]${OUTCOME}):`;
+const WRAPPER_NAMES = [
+  String.raw`\[[^\]]*\]:?`,
+  String.raw`(?![^\s|]*[:=]\d+[ \t]*\|)[^\s|]+[ \t]*\|`,
+  String.raw`${TIME_STAMP}(?!\S)`,
+  String.raw`(?://|[@\p{L}][^\s:|]*)(?::[\p{L}_][^\s:|]*)+${END_OF_SCRIPT_NAME}`,
+  String.raw`(?:\.|[\p{L}._@][^\s:|/]*/[^\s:|]*) [\p{L}_][^\s|]*${END_OF_SCRIPT_NAME}`,
+  String.raw`@[^\s:|/]+/[^\s:|]+:`,
+  String.raw`[^\s:=|]+(?: [^\s:=|]+)?${END_OF_SCRIPT_NAME}(?=(?:[ \t]{2,}|[ \t]=+[ \t]+)\d+ (?:failing|failed)(?![ \t]*[:=]))`,
+  String.raw`#\d+ \d+\.\d+`,
+  String.raw`[^\t]+\t[^\t]+(?=\t${TIME_STAMP}(?!\S))`,
+];
+const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:${WRAPPER_NAMES.join("|")})[ \t]+)*`, "iu");
+const VITEST_FAILURE_ROW = /(?<![\p{L}\p{N}_])(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))/u;
+const RUNNER_FAILURE_SUMMARY = /^(?:(?:#|ℹ) fail +[1-9]\d*\s*$|FAILED \((?:[^()]*,\s*)?(?:failures|errors)=0*[1-9]\d*\s*[,)])/;
 const PHPUNIT_COUNTS = /Tests:\s*\d+,\s*Assertions:\s*\d+/;
 
-const FAILURE_WORD = /^(?:failed|failing|failures?)(?:\(s\))?$/i;
-const OUTCOME_WORD = /^(?:failed|failing|failures?|errors?|ok|passed|passing|succeeded|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)(?:\(s\))?$/i;
-const TESTS_WORD = /^(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)(?:\(s\))?$/i;
+const FAILURE_WORD = /^(?:fail|failed|failing|failures?)(?:\(s\))?$/i;
+const OUTCOME_WORD = new RegExp(String.raw`^${OUTCOME}(?:\(s\))?$`, "i");
+const TESTS_WORD = new RegExp(String.raw`^${TESTS}(?:\(s\))?$`, "i");
 const FEATURES_WORD = /^features?$/i;
 const EXPECTED_FAILURE = /^expected (?:fail|failures?)$/i;
 
@@ -1386,20 +1401,23 @@ const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*(?:[.\-][\p{L}\p{N}_]+)*(?:\(s\))?
 const NUMBER = String.raw`(?<![\p{L}\p{N}_.\-])\d+(?![\p{L}\p{N}_%]|[.\-:][\p{L}\p{N}_])`;
 const OUT_OF = String.raw`(?:/\d+|\s+of\s+\d+)?`;
 const TIME_UNIT = String.raw`(?:[mnuµμ]?s|m|h|secs?|seconds?|mins?|minutes?|hours?)(?![\p{L}\p{N}_-])`;
+const KIND_OF_TESTS = String.raw`(?:(?:unit|integration|functional|acceptance|regression|smoke|e2e|end-to-end)[ \t]+(?=(?:tests?|specs?|scenarios?|checks?)(?![\p{L}\p{N}_])))?`;
+const LABEL_WORD = String.raw`(?:${TESTS}|${OUTCOME}|suites?|cases?|run)(?:\(s\))?(?![\p{L}\p{N}_.\-])`;
+const TEST_LABEL = String.raw`${KIND_OF_TESTS}(?:Test[ \t]+Files|expected[ \t]+(?:fail|failures?)|${LABEL_WORD}(?:[ \t]+${LABEL_WORD}){0,2})`;
+const IS_TEST_LABEL = new RegExp(`^${TEST_LABEL}$`, "iu");
 const COUNT_LINE_PART = new RegExp([
   String.raw`(?<![\p{L}\p{N}_.\-])(?:(?:\d+(?:\.\d+)?\s?${TIME_UNIT}\s?)+|\d+(?::\d\d)+(?:\.\d+)?)`,
   String.raw`(?:in|after|took)(?=\s+(?:\d+(?:\.\d+)?\s?${TIME_UNIT}|\d+:\d\d))`,
   String.raw`\(\s*\d+(?:\.\d+)?\s?%\s*\)`,
   String.raw`(?<field>${NAME})\s*=\s*(?<fieldNumber>${NUMBER})`,
-  String.raw`(?<label>${NAME}(?: ${NAME}){0,2}?)\s*:\s*(?<labelNumber>${NUMBER})${OUT_OF}`,
+  String.raw`(?<label>${TEST_LABEL}|${NAME})\s*:\s*(?<labelNumber>${NUMBER})${OUT_OF}`,
   String.raw`(?<number>${NUMBER})${OUT_OF}`,
   String.raw`(?<text>${NAME}(?:\s*=\s*\S+)?)`,
 ].join("|"), "giu");
-const KIND_OF_TESTS = String.raw`(?:(?:unit|integration|functional|acceptance|regression|smoke|e2e|end-to-end) (?=(?:tests?|specs?|scenarios?|checks?)(?![\p{L}\p{N}_])))?`;
-const WORDS_BEHIND = new RegExp(String.raw`(?<first>\s+${KIND_OF_TESTS}(?<firstWord>${NAME}))(?: (?<secondWord>${NAME}))?`, "iuy");
-const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?<unit>\s+\p{L}+(?!\p{L}|\s*[:=]))?)?/uy;
+const WORDS_BEHIND = new RegExp(String.raw`(?<first>\s+${KIND_OF_TESTS}(?<firstWord>${NAME}))(?<second>[ \t]+(?<secondWord>${NAME}))?`, "iuy");
+const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?:\s+(?<unit>\p{L}+)(?!\p{L}|\s*[:=]))?)?/uy;
 
-const ROW_NAME = /^[^\p{L}\p{N}]*(?:(?:Test Files|Test Suites|Tests|Suites|FAIL|FAILED)(?=\s)|\p{L}[\p{L}\p{N} ._-]{0,40}:(?=\s+\d)|(?:Tests?|Test results?|Results?|Summary|Totals?):(?=\s))/u;
+const ROW_NAME = /^[^\p{L}\p{N}]*(?:(?:Test Files|Test Suites|Tests|Suites|FAIL|FAILED)(?=\s)|(?:Tests?|Test Files|Test Suites|Suites|Test results?|Results?|Summary|Totals?|Finished|FAIL|FAILED|Failed|Error):(?=\s))/u;
 const CLOSING_REMARK = /\((?!\s*\d)[^()]*\)\s*$/;
 const CONNECTING_WORDS = /(?<!\p{L})(?:and|with|in|of)(?!\p{L})/gu;
 const NAMES_BEFORE_NUMBERS = new RegExp(String.raw`^(?:${NAME}\s+${NUMBER}(?:\s*[,;|]\s*|\s+|$)){2,}$`, "iu");
@@ -1412,20 +1430,22 @@ const execAt = (pattern, line, at) => {
 function unitBehind(line, at) {
   const words = execAt(WORDS_BEHIND, line, at);
   if (!words) return null;
-  const { first, firstWord, secondWord } = words;
+  const { first, firstWord, second, secondWord } = words;
   const firstEnd = at + first.length;
   const single = { owner: [firstWord], end: firstEnd, next: execAt(NUMBER_BEHIND, line, firstEnd) };
   if (!secondWord) return single;
-  const pairEnd = firstEnd + 1 + secondWord.length;
+  const pairEnd = firstEnd + second.length;
   const testsWithOutcome = ((TESTS_WORD.test(firstWord) || FEATURES_WORD.test(firstWord)) && OUTCOME_WORD.test(secondWord)) || (OUTCOME_WORD.test(firstWord) && TESTS_WORD.test(secondWord));
   const isPair = (testsWithOutcome || EXPECTED_FAILURE.test(`${firstWord} ${secondWord}`)) && !execAt(NUMBER_BEHIND, line, pairEnd)?.number;
   return isPair ? { ...single, owner: [firstWord, secondWord], end: pairEnd } : single;
 }
 
+const labelsNextNumber = ({ next }) => Boolean(next) && (next.separator === "=" || (Boolean(next.number) && !OUTCOME_WORD.test(next.unit ?? "")));
+
 function ownsLabelledNumber(unit, label, isField) {
   if (!unit || !OUTCOME_WORD.test(unit.owner[0]) || OUTCOME_WORD.test(label)) return false;
   if (isField) return TESTS_WORD.test(label) && !unit.next;
-  return !unit.next?.number || Boolean(unit.next.unit);
+  return !labelsNextNumber(unit);
 }
 
 function namesWhatIsCounted(unit, line) {
@@ -1441,16 +1461,17 @@ function readCounts(line) {
     at = part.index + part[0].length;
     const unit = unitBehind(line, at);
     if (field ?? label) {
-      let owner = field ? [field] : label.split(" ");
+      let owner = field ? [field] : label.split(/[ \t]+/);
       const labelEndsSentence = owner.length > 1 && /[\p{L}\p{N}_]\s$/u.test(line.slice(Math.max(0, part.index - 2), part.index));
       if (labelEndsSentence) text += owner.splice(0, owner.length - 1).join(" ");
       if (ownsLabelledNumber(unit, owner.at(-1), Boolean(field))) {
+        if (label && !IS_TEST_LABEL.test(label)) text += label;
         owner = unit.owner;
         at = unit.end;
       } else if (label && OUTCOME_WORD.test(owner.at(-1)) && namesWhatIsCounted(unit, line)) at = unit.end;
       counts.push({ owner, isField: Boolean(field), positive: Number(fieldNumber ?? labelNumber) > 0 });
     } else if (number) {
-      const owned = unit && unit.next?.separator !== "=";
+      const owned = unit && !labelsNextNumber(unit);
       counts.push({ owner: owned ? unit.owner : [], isField: false, positive: Number(number) > 0 });
       if (owned) at = unit.end;
     }
@@ -1461,22 +1482,25 @@ function readCounts(line) {
 
 const countsFailures = ({ owner, positive }) => positive && owner.some((word) => FAILURE_WORD.test(word)) && !EXPECTED_FAILURE.test(owner.join(" "));
 
+const withLabelledNumbers = (line) => (NAMES_BEFORE_NUMBERS.test(line) ? line.replace(/\s+(?=\d)/g, ": ") : line);
+
+function isFailureSummary({ counts, onlyCounts }) {
+  if (!onlyCounts || !counts.some(countsFailures)) return false;
+  return counts.some(({ isField }) => !isField) || counts.filter(({ owner }) => OUTCOME_WORD.test(owner.at(-1))).length > 1;
+}
+
 function reportsFailureCount(outputLine) {
   if (!/fail/i.test(outputLine) || JSON_LINE.test(outputLine)) return false;
   const withoutPrefix = outputLine.replace(LINE_PREFIX, "");
   if (JSON_LINE.test(withoutPrefix)) return false;
-  if (RUNNER_FAILURE_SUMMARY.test(withoutPrefix)) return true;
-  const line = NAMES_BEFORE_NUMBERS.test(withoutPrefix) ? withoutPrefix.replace(/\s+(?=\d)/g, ": ") : withoutPrefix;
+  if (VITEST_FAILURE_ROW.test(outputLine) || RUNNER_FAILURE_SUMMARY.test(withoutPrefix)) return true;
+  const line = withLabelledNumbers(withoutPrefix);
   const hasPhpunitCounts = PHPUNIT_COUNTS.test(line);
   const { counts, onlyCounts } = readCounts(line);
-  if (!onlyCounts && !hasPhpunitCounts && ROW_NAME.test(line)) {
-    const row = readCounts(line.replace(ROW_NAME, ""));
-    if (row.onlyCounts && row.counts.some(countsFailures)) return true;
-  }
+  if (isFailureSummary({ counts, onlyCounts })) return true;
+  if (!onlyCounts && !hasPhpunitCounts && ROW_NAME.test(line) && isFailureSummary(readCounts(withLabelledNumbers(line.replace(ROW_NAME, "").trim())))) return true;
   const failures = counts.filter(countsFailures);
   if (!failures.length) return false;
-  const outcomes = counts.filter(({ owner }) => OUTCOME_WORD.test(owner.at(-1) ?? ""));
-  if (onlyCounts && (outcomes.length > 1 || counts.some(({ isField }) => !isField))) return true;
   const isPhpunitQuotation = hasPhpunitCounts && failures.every(({ owner }) => owner[0] === "Failures");
   return !isPhpunitQuotation && counts.some(({ owner }) => owner.some((word) => TESTS_WORD.test(word)));
 }
@@ -1490,6 +1514,8 @@ function reportsFailureCount(outputLine) {
  * failure, "emails_run claimed=1 failures=1" is a script's own text.
  * A count is "label=N", "label: N" or "N unit", and every number has one owner. A label owns its number ("passed=205
  * failed=0" has no failure), unless an outcome stands directly behind it: "Tests: 2 failed: 0 skipped" has two failures.
+ * Text in front of a count stays text ("Email dispatch failed: 1", "emails_run: 1 failure"), unless it is a heading or label
+ * made of test words ("Test Suites: 1 failed", "Failed tests: 1") or the prefix of a wrapper ("api:test:   3 failing").
  * A name is read whole: "mail.delivery.failed=1" is a script's own field. A line of only "label=N" counts is a summary
  * when two labels are outcomes: "ok=5 failed=1", but not "restored=1 failed=1".
  */
