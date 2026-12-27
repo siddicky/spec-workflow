@@ -9,6 +9,9 @@ const JUDGED = new Set(["caught", "survived", "timed out", "unproven"]);
 const OUTCOMES = new Set([...JUDGED, "did not load"]);
 const ALWAYS_ALLOWED_TIMEOUTS = 2;
 const LINE_CUT = 2000;
+const LEAST_WORDS_OF_REASON = 4;
+const MARKDOWN = /[*_`\\]/g;
+const PLACEHOLDERS = { EQUIVALENT: "why no input tells them apart", DIFFERENT: "an input that does", "NOT SURE": "why" };
 
 const timeoutLimit = (judged) => Math.max(ALWAYS_ALLOWED_TIMEOUTS, Math.floor(judged / 10));
 const claimLimit = (judged) => Math.floor(judged / 5);
@@ -156,12 +159,18 @@ const bothLines = (row) => [
   ...(row.kind === "condition" ? ["   - New line: none, the old one is left out"] : fenced("New line", row.after)),
 ];
 
-const isReason = (text) => isText(text) && /[\p{L}\p{N}]/u.test(text) && !/^<.*>$/.test(text);
-const isConfirmation = ({ answer, reason }) => answer === "EQUIVALENT" && isReason(reason);
+const wordsOf = (text) => (text ?? "").replace(MARKDOWN, "").split(/\s+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
 
-function answerText({ answer, reason }) {
-  if (!answer) return "was left unanswered";
-  return `was answered ${answer}${isReason(reason) ? ` — ${onOneLine(reason)}` : " without a reason"}`;
+function hasReason({ answer, reason }) {
+  const words = wordsOf(reason);
+  return words.length >= (answer === "EQUIVALENT" ? LEAST_WORDS_OF_REASON : 1) && !Object.values(PLACEHOLDERS).includes(words.join(" ").toLowerCase());
+}
+
+const isConfirmation = (said) => said.answer === "EQUIVALENT" && hasReason(said);
+
+function answerText(said) {
+  if (!said.answer) return "was left unanswered";
+  return `was answered ${said.answer}${hasReason(said) ? ` — ${onOneLine(said.reason)}` : " without a reason"}`;
 }
 
 /** The claims of the lane's last iteration that nobody has confirmed, numbered as the attester's prompt shows them. */
@@ -188,9 +197,8 @@ export function claimsSection({ claims, unanswered = [] }) {
     ]),
     "Look for an input for which the two behave differently: read the code and its callers, and do not take the reason on trust.",
     `For each of ${claims.map(({ n }) => n).join(", ")}, write one line before the ATTEST line, outside any code block or REPRO block:`,
-    "- `CLAIM <n>: EQUIVALENT — <why no input tells them apart>`",
-    "- `CLAIM <n>: DIFFERENT — <an input that does>`",
-    "- `CLAIM <n>: NOT SURE — <why>`",
+    ...Object.entries(PLACEHOLDERS).map(([answer, placeholder]) => `- \`CLAIM <n>: ${answer} — <${placeholder}>\``),
+    "EQUIVALENT needs a reason of at least four words, in your own words; anything less counts as no reason.",
     "A claim that is not EQUIVALENT, or that has no reason, means the task is not FIXED.",
     ...(unanswered.length ? [`Your previous attestation of this head left claim ${unanswered.join(", ")} without an answer: answer every claim this time.`] : []),
     "",
