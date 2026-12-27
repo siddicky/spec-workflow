@@ -1,0 +1,25 @@
+{
+  "id": "dev-preflight-01",
+  "family": "preflight",
+  "title": "Oversized surcharge and a new region in published rate tables",
+  "summary": "A rate table gains a region and a surcharge while unrelated edits in its source data are still waiting to be published.",
+  "check_files": ["test/oversized.test.mjs"],
+  "witnesses": [
+    {"id": "r1", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r2", "ac_id": "AC-2", "polarity": "required-behavior"},
+    {"id": "r3", "ac_id": "AC-3", "polarity": "required-behavior"},
+    {"id": "r4", "ac_id": "AC-4", "polarity": "required-behavior"},
+    {"id": "r5", "ac_id": "AC-4", "polarity": "required-behavior"},
+    {"id": "r6", "ac_id": "AC-5", "polarity": "required-behavior"},
+    {"id": "r7", "ac_id": "AC-7", "polarity": "required-behavior"},
+    {"id": "f1", "ac_id": "AC-4", "polarity": "forbidden-behavior"},
+    {"id": "f2", "ac_id": "AC-4", "polarity": "forbidden-behavior"},
+    {"id": "f3", "ac_id": "AC-6", "polarity": "forbidden-behavior"},
+    {"id": "f4", "ac_id": "AC-6", "polarity": "forbidden-behavior"},
+    {"id": "f5", "ac_id": "AC-3", "polarity": "forbidden-behavior"},
+    {"id": "f6", "ac_id": "AC-1", "polarity": "forbidden-behavior"},
+    {"id": "s1", "ac_id": "AC-7", "polarity": "state-preservation"},
+    {"id": "s2", "ac_id": "AC-7", "polarity": "state-preservation"},
+    {"id": "s3", "ac_id": "AC-6", "polarity": "state-preservation"}
+  ]
+}

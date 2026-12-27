@@ -1,0 +1,1 @@
+{ "name": "logrot", "version": "0.9.4", "private": true, "type": "module", "main": "src/index.mjs", "bin": { "logrot": "bin/logrot.mjs" }, "scripts": { "test": "node --test" } }
