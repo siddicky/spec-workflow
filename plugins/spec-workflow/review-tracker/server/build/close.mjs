@@ -276,8 +276,19 @@ export function installClose(C) {
         if (inFlight.length) refuse("close_impl_run.lanes_in_flight", `wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
       }
       let killed = 0;
-      if (params.outcome === "aborted") killed = await killRecs(s0.lanes.filter((l) => l.status === "running").flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
-      const s = C.loadImpl(params.run_id);
+      let s = s0;
+      if (params.outcome === "aborted") {
+        // the run may move while the workers die: stop those of a lane started meanwhile too, and never close a closed run
+        const stopped = new Set();
+        const running = () => s.lanes.filter((l) => l.status === "running" && !stopped.has(`${l.id} ${l.attempt_id}`));
+        do {
+          const lanes = running();
+          for (const l of lanes) stopped.add(`${l.id} ${l.attempt_id}`);
+          killed += await killRecs(lanes.flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
+          s = C.loadImpl(params.run_id);
+          if (s.status !== "open") refuse("close_impl_run.closed_meanwhile", `run ${s.run_id} was closed (${s.outcome}) while its workers were being stopped; that close stands`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
+        } while (running().length);
+      } else s = C.loadImpl(params.run_id);
       for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") fire("lane", l, "run_closed");
       if (s.gate_run_id) {
         try {

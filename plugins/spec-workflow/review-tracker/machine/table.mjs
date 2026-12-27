@@ -141,8 +141,6 @@ export const UNCHECKED = {
   nothing_to_review_still: { meaning: "nothing_to_review holds at the record too; it is asked at open_wave_gate only", at: "tools.record_wave_gate" },
   remote_attribution: { meaning: "external_movement and acknowledged_publication take the evidence text as it is", at: "tools.resolve_remote_hold" },
   binding_restored: { meaning: "the bound files match the plan again; the next record pauses again when they do not", at: "tools.unpause_impl_run" },
-  lane_state_after_kill: { meaning: "the lane is still running or interrupted after the wait for its workers to die", at: "tools.reset_lane" },
-  run_open_after_kill: { meaning: "the run is still open after the wait for its workers to die", at: "tools.close_impl_run" },
 };
 
 // ---------- transitions ----------
@@ -160,7 +158,6 @@ export const TRANSITIONS = [
   T("run", "completed", "open", "closed", ["close_impl_run"], ["completion_unblocked"], { note: "outcome complete" }),
   T("run", "capped", "open", "closed", ["close_impl_run"], ["wave_cap_reached"], { note: "outcome wave_cap; open tasks are listed as unresolved. The latest wave may be unmerged or ungated" }),
   T("run", "aborted", "open", "closed", ["close_impl_run"], [], { note: "outcome aborted: always legal; kills running lanes first. A held lane stays held on the closed run", unchecked: ["abort_reason_given"] }),
-  T("run", "aborted", "closed", "closed", ["close_impl_run"], [], { key: "aborted_again", suspect: true, note: "the abort waits for the killed workers, then reloads the run and writes: a close that finished in that window is overwritten", unchecked: ["run_open_after_kill"] }),
   T("run", "recovered", "closed", "open", ["resume_remote_held_run"], ["legacy_remote_abort", "attribution_evidence", "no_conflicting_build"], { note: "the only reopen; outcome back to null" }),
 
   // ----- task -----
@@ -200,17 +197,14 @@ export const TRANSITIONS = [
   T("lane", "hold_returned", "held", "returned", ANSWERED_BY, ["hold_answer"], { guard: "return_task, back_to_plan at the cap, or accept_deviation where the verdict would have returned" }),
   T("lane", "hold_closed", "held", "done", ANSWERED_BY, ["hold_answer", "hold_would_close"]),
   T("lane", "hold_closed_by_rule", "held", "done", HOLD_POLICY_TOOLS, ["hold_answer", "hold_fails_closed"]),
-  T("lane", "reset", ["running", "interrupted"], "interrupted", ["reset_lane"], ["no_usable_result"], { note: "its workers are killed; the iteration does not count" }),
-  T("lane", "reset", ["checking", "attesting", "held", "done", "returned", "superseded"], "interrupted", ["reset_lane"], [], { key: "reset_raced", suspect: true, note: "reset_lane waits for the kill, reloads the run and writes without reading the status again: a result recorded in that window is overwritten, and a returned or done task keeps a live lane", unchecked: ["lane_state_after_kill"] }),
+  T("lane", "reset", ["running", "interrupted"], "interrupted", ["reset_lane"], ["no_usable_result"], { note: "its workers are killed; the iteration does not count. A lane or run that moved while they died refuses" }),
   T("lane", "reset_idle", ["checking", "attesting"], "returned", ["reset_lane"], []),
   T("lane", "unlanded", "done", "returned", ["reset_lane"], ["stale_lane_evidence", "branch_never_merged"], { note: "an assigned, unrecorded merge of the wave is dropped with it (wave_merge.unassigned)" }),
-  T("lane", "accepted", ["returned", "interrupted"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration"], { unchecked: ["operator_decision_ref"] }),
-  T("lane", "accepted", ["done", "superseded"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration"], { key: "accepted_again", suspect: true, note: "a task the gate reopened keeps last_branch, so its latest lane can be one that already landed (done, merged) or was superseded: accepting it closes the task and nothing lands, against the gate's verdict" }),
+  T("lane", "accepted", ["returned", "interrupted", "done"], "done", ["resolve_task"], ["operator_reason", "accepted_iteration", "branch_never_merged"], { unchecked: ["operator_decision_ref"] }),
   T("lane", "retired_with_task", "interrupted", "returned", ["resolve_task"], ["operator_reason"]),
   T("lane", "retired_branch", "done", "superseded", ["resolve_task", "route_wave", LOAD], ["branch_never_merged"]),
   T("lane", "retired_branch", "superseded", "superseded", [LOAD], [], { key: "retired_branch_legacy", note: "a tracker from before the hand-over model" }),
-  T("lane", "landed_by_repair", "done", "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"]),
-  T("lane", "landed_by_repair", ALL_LANE.filter((x) => x !== "done"), "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"], { key: "landed_by_repair_unread", suspect: true, note: "the assignment check skips a branch with a merge-conflict task, so its lane's status is never read; from superseded it changes nothing" }),
+  T("lane", "landed_by_repair", ["done", "returned", "interrupted"], "superseded", ["record_wave_merge"], ["merge_receipt", "repair_carries_branch"]),
   T("lane", "run_closed", ["running", "checking", "attesting"], "interrupted", ["close_impl_run"], []),
 
   // ----- lane_landing (lane.merged) -----
@@ -238,10 +232,8 @@ export const TRANSITIONS = [
 
   // ----- repro (task.repros[]) -----
   T("repro", "stored", null, "proposed", ["record_lane_attest"], ["repro_block_valid"], { guard: "a PARTIAL or NOT-FIXED verdict" }),
-  T("repro", "verified_on_host", ["proposed", "verified"], "verified", ["record_lane_iteration"], ["iteration_receipt", "repro_fails_before_fix"], { note: "from verified: the runner verifies proposed ones only, so only a hand-made result does it" }),
-  T("repro", "verified_on_host", "unresolved", "verified", ["record_lane_iteration"], ["iteration_receipt"], { key: "verified_unasked", suspect: true, note: "an unresolved reproduction is never handed to the runner; the record would take a result that names it anyway" }),
-  T("repro", "rejected_on_host", ["proposed", "verified"], "rejected", ["record_lane_iteration"], ["iteration_receipt", "repro_refuted"], { note: "from verified: as for verified_on_host" }),
-  T("repro", "rejected_on_host", "unresolved", "rejected", ["record_lane_iteration"], ["iteration_receipt"], { key: "rejected_unasked", suspect: true, note: "as for verified_unasked" }),
+  T("repro", "verified_on_host", "proposed", "verified", ["record_lane_iteration"], ["iteration_receipt", "repro_fails_before_fix"], { note: "an outcome for a reproduction the runner was not handed is ignored, with an event" }),
+  T("repro", "rejected_on_host", "proposed", "rejected", ["record_lane_iteration"], ["iteration_receipt", "repro_refuted"]),
   T("repro", "confirmed", "proposed", "verified", ["record_lane_attest"], ["repro_fails_before_fix"], { guard: "container-judged runs" }),
   T("repro", "refuted", "proposed", "rejected", ["record_lane_attest"], ["repro_refuted"], { guard: "container-judged runs" }),
   T("repro", "unclassified", "proposed", "unresolved", ["record_lane_attest"], ["repro_unclassified"], { guard: "container-judged runs", note: "no tool moves an unresolved reproduction on (disposition_repro takes proposed and verified ones only)" }),

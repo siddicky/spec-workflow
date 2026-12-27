@@ -338,4 +338,9 @@ export const IMPL_GUARDS = {
   "close_impl_run.blocked": { tool: "close_impl_run", class: "evidence", why: "complete means merged, gated OPEN and verified, with nothing left open" },
   "close_impl_run.cap_not_reached": { tool: "close_impl_run", class: "protocol", why: "the cap only ends a build that has used all its waves" },
   "close_impl_run.lanes_in_flight": { tool: "close_impl_run", class: "protocol", why: "a live lane may still finish" },
+  "reset_lane.lane_moved": { tool: "reset_lane", class: "protocol", why: "another call moved the lane or closed the run while its workers were being stopped" },
+  "reset_lane.result_landed": { tool: "reset_lane", class: "protocol", why: "the iteration finished while its workers were being stopped" },
+  "close_impl_run.closed_meanwhile": { tool: "close_impl_run", class: "protocol", why: "a closed run is final" },
+  "accept.lane_landed": { tool: "resolve_task", class: "protocol", why: "the lane has nothing left to land" },
+  "record_wave_merge.repaired_lane_live": { tool: "record_wave_merge", class: "protocol", why: "a lane at work or waiting for an answer is not retired" },
 };
