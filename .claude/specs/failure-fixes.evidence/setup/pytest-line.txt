@@ -1,0 +1,16 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0
+rootdir: /private/tmp/claude-501/s/523655832053/scratchpad/pt
+collected 2 items
+
+test_x.py FF                                                             [100%]
+
+=================================== FAILURES ===================================
+E   RuntimeError: db down
+/private/tmp/claude-501/s/523655832053/scratchpad/pt/test_x.py:4: RuntimeError: db down
+E   AssertionError: 1 != 2
+/Users/siddicky/.local/share/uv/python/cpython-3.15.2-macos-aarch64-none/lib/python3.15/unittest/case.py:942: AssertionError: 1 != 2
+=========================== short test summary info ============================
+FAILED test_x.py::A::test_a - RuntimeError: db down
+FAILED test_x.py::B::test_b - AssertionError: 1 != 2
+============================== 2 failed in 0.01s ===============================

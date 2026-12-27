@@ -1,0 +1,55 @@
+8c8
+< A reviewer can attach a failing test (a reproduction) to a rejected task. The build must see it fail once before it counts, and later see it pass. A build judges these tests in a container (`classifyRun`, `server/repro-evidence.mjs:398-446`) or, in every workspace build, on the host (`startRepros` and `finishRepros`, `bin/lane-iter.mjs:904-986`, `:1165-1204`, and the runs of the merged head, `bin/wave-merge.mjs:532`, `:722`). Paths below are relative to `plugins/spec-workflow/review-tracker/`.
+---
+> A reviewer can attach a failing test (a reproduction) to a rejected task. The build must see it fail once before it counts, and later see it pass. A build judges these tests in a container (`classifyRun`, `server/repro-evidence.mjs:399-447`) or, in every workspace build, on the host (`startRepros` and `finishRepros`, `bin/lane-iter.mjs:907-989`, `:1168-1207`, and the runs of the merged head, `bin/wave-merge.mjs:532`, `:722`). Paths below are relative to `plugins/spec-workflow/review-tracker/`.
+11c11
+< - The host has no Jest rule. `isJestRun` is used by `classifyRun` only (`repro-evidence.mjs:362`, `:404`); `reproVerdict` accepts any run that prints a failure (`lane-iter.mjs:868-901`).
+---
+> - The host has no Jest rule. `isJestRun` is used by `classifyRun` only (`repro-evidence.mjs:363`, `:405`); `reproVerdict` accepts any run that prints a failure (`lane-iter.mjs:871-904`).
+15c15
+< - A verified test is put back only when no file is at its path; other bytes there are run as if they were the test (`lane-iter.mjs:953-968`). The hand-over moves tests without looking at paths (`server/impl.mjs:4835-4850`).
+---
+> - A verified test is put back only when no file is at its path; other bytes there are run as if they were the test (`lane-iter.mjs:956-971`). The hand-over moves tests without looking at paths (`server/impl.mjs:4845-4860`).
+21c21
+< - **The failing-count rule changes in one place,** `reportedTestFailure`, which the host and the container share (`check-delta.mjs:1503`, `server/orbstack.mjs:1799`, `repro-evidence.mjs:420`).
+---
+> - **The failing-count rule changes in one place,** `reportedTestFailure`, which the host and the container share (`check-delta.mjs:1503`, `server/orbstack.mjs:1799`, `repro-evidence.mjs:421`).
+25c25
+< - Spec C (pdd-mutation) lands before the build. It changes `lane-iter.mjs`, `repro-evidence.mjs` and `impl.mjs`; every line cited here is checked again on the new base before the build's Go, and the plan's edits to these files are re-read against it.
+---
+> - Spec C (pdd-mutation) has landed (`86e9c5de`, `4cede399`). It changed `lane-iter.mjs`, `repro-evidence.mjs` and `impl.mjs`; every line cited here was checked again on the new base.
+31c31
+< | repo | `feat/pdd-guards` (local, not pushed; the build starts from it once Spec C has landed) | `851f316427e896f394f8dd2f86dd83ca7f456910` |
+---
+> | repo | `feat/pdd-guards` | `4cede399a95c26a6bdc1321ac9cfe962c99d5410` |
+95c95
+< Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (nodeReportEnv, runCheck, reproVerdict, startRepros, finishRepros), `plugins/spec-workflow/review-tracker/bin/wave-merge.mjs` (withCommandOracle, runCheckRow and the two runAll of the merged head), `plugins/spec-workflow/review-tracker/server/impl.mjs` (reproMergeRows :7562-7589), `plugins/spec-workflow/review-tracker/server/body-proof.mjs`, `plugins/spec-workflow/review-tracker/server/vitest-reporter.mjs`
+---
+> Builds on: `plugins/spec-workflow/review-tracker/bin/lane-iter.mjs` (nodeReportEnv, runCheck, reproVerdict, startRepros, finishRepros), `plugins/spec-workflow/review-tracker/bin/wave-merge.mjs` (withCommandOracle, runCheckRow and the two runAll of the merged head), `plugins/spec-workflow/review-tracker/server/impl.mjs` (reproMergeRows :7582-7609), `plugins/spec-workflow/review-tracker/server/body-proof.mjs`, `plugins/spec-workflow/review-tracker/server/vitest-reporter.mjs`
+98c98
+< - `reproVerdict` asks `bodyProof` before it answers `ok`, with the stored source. A reason rejects the proposed test, and the reason reaches the next builder in "Defects a reviewer described that could not be kept as a check" (`lane-iter.mjs:1006-1011`), as for every other rejected test.
+---
+> - `reproVerdict` asks `bodyProof` before it answers `ok`, with the stored source. A reason rejects the proposed test, and the reason reaches the next builder in "Defects a reviewer described that could not be kept as a check" (`lane-iter.mjs:1009-1014`), as for every other rejected test.
+113a114
+> - The stored replay and mutation results of KI-14 and KI-20 belong to the old content of `server/impl.mjs` and of KI-14's driver. They are made again once, after the build has closed (receipt R-4), not by a step. Until then `mutation-connected.test.mjs` fails with `not run on this version`; that is expected and no defect of a step.
+120,121c121,122
+< Files: `plugins/spec-workflow/review-tracker/README.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`, `plugins/spec-workflow/README.md`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `.claude/specs/handover-fixes.known-issues.md`
+< Builds on: `plugins/spec-workflow/review-tracker/README.md` (the texts on reproductions, :129-131), `plugins/spec-workflow/skills/spec-ralph/SKILL.md` (:104-106, :210), `plugins/spec-workflow/README.md`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `.claude/specs/handover-fixes.known-issues.md`
+---
+> Files: `plugins/spec-workflow/review-tracker/README.md`, `plugins/spec-workflow/skills/spec-ralph/SKILL.md`, `plugins/spec-workflow/README.md`, `.claude/specs/handover-fixes.known-issues.md`, `docs/development.md`, `.claude-plugin/marketplace.json`, `plugins/spec-workflow/plugin.json`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `plugins/spec-workflow/.codex-plugin/plugin.json`, `plugins/spec-workflow/.antigravity-plugin/plugin.json`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs`, `plugins/spec-workflow/review-tracker/server/package.json`, `plugins/spec-workflow/review-tracker/server/package-lock.json`, `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
+> Builds on: `plugins/spec-workflow/review-tracker/README.md` (the texts on reproductions, :138-140), `plugins/spec-workflow/skills/spec-ralph/SKILL.md` (:105-107, :212), `plugins/spec-workflow/README.md`, `plugins/spec-workflow/.claude-plugin/plugin.json`, `.claude/specs/handover-fixes.known-issues.md`, `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (SERVER_VERSION :112), `plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs` (P-7.3 :105-118), `docs/development.md` (the table of test files)
+123c124
+< The two texts on reproductions say which runs prove a body (Node, Vitest with the reporter, pytest and PHPUnit with frames), that Jest never does, on the host too, and that a hand-over is refused for two tests at one path. The release notes name the changed count rule with one line that no longer counts. The version goes up by one minor step from the one that Spec C leaves. KI-5, KI-6, KI-7, KI-13 and KI-15 of handover-fixes get the status `fixed by test-result-fixes on <date>`. No criterion of its own: the gate reads the texts against the code.
+---
+> The two texts on reproductions say which runs prove a body (Node, Vitest with the reporter, pytest and PHPUnit with frames), that Jest never does, on the host too, and that a hand-over is refused for two tests at one path. The release notes name the changed count rule with one line that no longer counts. The plugin goes from 0.47.0 to 0.48.0 and the tracker from 1.46.0 to 1.47.0 in every place that names one; P-7.3 of `plan-citation-docs.test.mjs` expects both and the new first release heading. In `review-tracker.mjs` only `SERVER_VERSION` changes. `docs/development.md` gets a row per new test file. KI-5, KI-6, KI-7, KI-13 and KI-15 of handover-fixes get the status `fixed by test-result-fixes on <date>`. No criterion of its own: the gate reads the texts against the code.
+189a191
+> - [regression_check] `REVIEW_TRACKER_REX=0 node --test plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs`
+195c197
+< - R-4: before the build's Go, after Spec C has landed: it is settled how the stored replay and mutation results of KI-14 and KI-20 are made again. They are tied to the content of `server/impl.mjs` and of KI-14's driver, which this plan changes.
+---
+> - R-4: after the build has closed, on its last commit and before it is merged: `guard-replay.mjs` and then `guard-mutate.mjs` for KI-14 and KI-20, and the new result files committed. KI-20 had two changes that only a review settles, so it needs one paid Codex call (`--review`); KI-14 had none. Then `mutation-connected.test.mjs` passes. Recording the guards again is the operator's decision and no part of this.
+202c204,205
+< - After approval only this record and the status line were added.
+---
+> - After approval this record and the status line were added.
+> - After Spec C landed (2026-12-27), unreviewed: cited lines and research base moved to `4cede399`; step 5 and R-4 say when the stored replay and mutation results are made again; step 6 lists every file that names a version, because P-7.3 of `plan-citation-docs.test.mjs` compares them all, and that test is a regression check now. No pin and no criterion changed.

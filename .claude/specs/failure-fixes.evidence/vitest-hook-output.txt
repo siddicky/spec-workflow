@@ -1,0 +1,55 @@
+== v2 exit 1
+      Tests  3 failed | 1 skipped (4)
+{"upd":"fail","hooks":{"beforeAll":"pass","afterAll":"pass"}}
+{"upd":"fail","hooks":{"beforeAll":"pass","afterAll":"pass"}}
+{"upd":"fail","hooks":{"beforeEach":"run","afterEach":"pass"}}
+{"upd":"fail","hooks":{"beforeAll":"run","afterAll":"pass"}}
+{"upd":"fail","hooks":{"beforeAll":"pass","afterAll":"pass"}}
+{"upd":"fail","hooks":{"beforeEach":"pass","afterEach":"pass"}}
+{"upd":"fail","hooks":{"beforeAll":"pass","afterAll":"pass"}}
+{"upd":"fail","hooks":{"beforeEach":"pass","afterEach":"run"}}
+== v3 exit 1
+      Tests  3 failed | 1 skipped (4)
+{"hs":"beforeEach","e":"hooked"}
+{"res":"hooked","state":"failed","hooks":{"beforeEach":"run"}}
+{"hs":"beforeAll","e":"all"}
+{"res":"allhooked","state":"skipped"}
+{"hs":"beforeEach","e":"body"}
+{"he":"beforeEach","e":"body"}
+{"res":"body","state":"failed","hooks":{"beforeEach":"pass"}}
+{"hs":"afterEach","e":"passes"}
+{"res":"passes","state":"failed","hooks":{"afterEach":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"run"}}
+{"upd":"fail","hooks":{"beforeAll":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"pass"}}
+{"upd":"fail","hooks":{"afterEach":"run"}}
+== v4 exit 1
+      Tests  3 failed | 1 skipped (4)
+{"hs":"beforeEach","e":"hooked"}
+{"res":"hooked","state":"failed","hooks":{"beforeEach":"run"}}
+{"hs":"beforeAll","e":"all"}
+{"res":"allhooked","state":"skipped"}
+{"hs":"beforeEach","e":"body"}
+{"he":"beforeEach","e":"body"}
+{"res":"body","state":"failed","hooks":{"beforeEach":"pass"}}
+{"hs":"afterEach","e":"passes"}
+{"res":"passes","state":"failed","hooks":{"afterEach":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"run"}}
+{"upd":"fail","hooks":{"beforeAll":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"pass"}}
+{"upd":"fail","hooks":{"afterEach":"run"}}
+== v5 exit 1
+      Tests  3 failed | 1 skipped (4)
+{"hs":"beforeEach","e":"hooked"}
+{"res":"hooked","state":"failed","hooks":{"beforeEach":"run"}}
+{"hs":"beforeAll","e":"all"}
+{"res":"allhooked","state":"skipped"}
+{"hs":"beforeEach","e":"body"}
+{"he":"beforeEach","e":"body"}
+{"res":"body","state":"failed","hooks":{"beforeEach":"pass"}}
+{"hs":"afterEach","e":"passes"}
+{"res":"passes","state":"failed","hooks":{"afterEach":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"run"}}
+{"upd":"fail","hooks":{"beforeAll":"run"}}
+{"upd":"fail","hooks":{"beforeEach":"pass"}}
+{"upd":"fail","hooks":{"afterEach":"run"}}

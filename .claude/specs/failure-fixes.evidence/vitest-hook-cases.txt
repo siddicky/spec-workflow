@@ -1,0 +1,5 @@
+import {test,expect,beforeEach,beforeAll,afterEach,describe} from "vitest";
+describe("h",()=>{beforeEach(()=>{throw new Error("db down")});test("hooked",()=>expect(1).toBe(2));});
+describe("all",()=>{beforeAll(()=>{throw new Error("no db")});test("allhooked",()=>expect(1).toBe(2));});
+describe("ok",()=>{beforeEach(()=>{});test("body",()=>expect(1).toBe(2));});
+describe("after",()=>{afterEach(()=>{throw new Error("late")});test("passes",()=>expect(1).toBe(1));});
