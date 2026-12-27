@@ -1,10 +1,10 @@
 export const PROGRESS = [
-  ["Transition table in the tracker", "Working", "98 state changes in one table; the 10,000-line function is now 21 modules; every refusal has an id. Six suspect changes and the gaps in evidence checks are being closed."],
-  ["Whole-build model", "First version", "One-task builds fully checked. Larger plans, step-by-step comparison with the real tracker and a TLA+ check come next."],
-  ["Plan-review machine", "Under way", "The same treatment for the review gate and its next-step advice."],
-  ["Build simulator", "First version", "Whole builds run with faults: 21 of 24 completed on the old code, the other three traced to the simulator itself. The faults are still too mild, so this is not an abort rate."],
-  ["Replay of your recorded runs", "Under way", "The command you will run on your computer."],
+  ["Transition table in the tracker", "Working", "All state changes in one table; the 10,000-line function is 21 modules; every edge checks its evidence, and a test removes each piece from each edge."],
+  ["Whole-build model", "Working", "One-task builds fully checked and compared with the real tracker. Larger plans and the TLA+ check are next."],
+  ["Plan-review machine", "Under way", "Table and fixes are in; the deep call generator is running."],
+  ["Build simulator", "First version", "Whole builds run with faults. Its faults were too mild and are being hardened, so there is no abort rate from it yet."],
+  ["Replay of your recorded runs", "Ready to run", "Tried on states from three older versions; it has not seen your runs."],
   ["Adversarial tests", "Under way", "Written by a separate agent from the 33 itemised failures; the builders do not see them."],
-  ["Old test suite", "Under way", "The suite removed on 24 December is being made runnable as a regression net."],
-  ["Lean proof", "Under way", "One property of the review gate, as a fixed-size trial."],
+  ["Old test suite", "Working", "Runs as a regression net; 47 of its behaviours are now small permanent tests."],
+  ["Lean proof", "Done", "The review gate never opens on an unresolved must-fix finding, apart from the exceptions the code makes on purpose. Not worth extending to the whole tracker."],
 ];

@@ -32,7 +32,7 @@ const ACTIVE = new Set(["running", "interrupted", "checking", "attesting"]);
 const TERMINAL = new Set(["done", "returned", "superseded"]);
 const RECORDABLE = new Set(["pass", "fail", "empty"]);
 
-// `fix` lists changes of impl.mjs the model assumes are in; `drop` lists guards a broken variant leaves out (to show that
+// `fix` lists changes of the tracker the model assumes are in (`fix: []` is the tracker before them); `drop` lists guards a broken variant leaves out (to show that
 // the checks can fail).
 export const DEFAULTS = {
   tasks: [[]], extra: 2, iters: 2, cap: null, capRaises: 0, maxLanes: 2, clash: [],
@@ -40,20 +40,34 @@ export const DEFAULTS = {
   gate: ["ship", "finding", "notfixed", "none"], mergeCrash: true,
   resolve: ["waived", "on_base", "superseded_by", "accepted"],
   pause: false, remote: false, contract: false, docker: false, move: false, drift: false, propose: true, planAdherence: false,
+  races: false, // reset_lane and close_impl_run aborted wait for the killed workers, and other calls are served meanwhile
   stragglers: false, // offer an iteration for a lane while the merge of its wave already runs (the tracker accepts it)
  
-  fix: [], drop: [],
+  fix: ["merge-container", "retry-first", "retry-due", "gate-current", "accept-landed", "reset-race", "abort-race"], drop: [],
 };
+// Changes of the tracker made because of this model or beside it. All are in; config({ ..., fix: [...] }) without one shows the
+// tracker before it (and is how the checks are shown to be able to fail).
 export const FIXES = {
   "merge-container": "record_wave_merge records a container check that ran and failed on the merged head as a failing check, instead of refusing for ever",
+  "retry-first": "open_wave_gate and record_wave_gate refuse while the wave's verification retry is due",
+  "retry-due": "retry_wave_verification refuses a passed, current merge, and verifying a passed merge again after the head moved spends no retry",
+  "gate-current": "a wave found to have nothing to review is reviewed after all when that no longer holds",
+  "accept-landed": "resolve_task accepted refuses a lane that already landed",
+  "reset-race": "reset_lane reads the lane again after it waited for the killed workers",
+  "abort-race": "close_impl_run aborted reads the run again after it waited for the killed workers",
 };
+const CORE = { tasks: [[]], extra: 1, lane: ["pass", "fail", "crash"], resolve: ["waived", "on_base"], mergeCrash: false };
 export const configs = {
-  tiny: { tasks: [[]], extra: 1, lane: ["pass", "fail", "crash"], resolve: ["waived", "on_base"], mergeCrash: false },
-  small: { tasks: [[]], extra: 1, pause: true, docker: true, planAdherence: true, move: true, drift: true, attest: ["fixed", "partial", "junk", "deviates", "noplan"] },
-  faults: { tasks: [[]], extra: 1, remote: true, contract: true, move: true, resolve: ["waived", "accepted"] },
-  capped: { tasks: [[], [0]], extra: 1, cap: 3, capRaises: 1, resolve: ["waived"] },
-  medium: { tasks: [[], []], extra: 1, resolve: ["waived", "on_base", "superseded_by"], move: true },
-  large: { tasks: [[], [], [0]], extra: 1, iters: 1, maxLanes: 3, lane: ["pass", "fail"], resolve: ["waived"], mergeCrash: false, propose: false },
+  tiny: CORE, // the configuration TLC checks too
+  small: { ...CORE, lane: ["pass", "fail", "empty", "crash"], resolve: ["waived", "on_base", "superseded_by", "accepted"], mergeCrash: true },
+  holds: { ...CORE, planAdherence: true, attest: ["fixed", "partial", "junk", "deviates", "noplan"], propose: false },
+  faults: { ...CORE, docker: true, move: true, drift: true, propose: false },
+  outside: { ...CORE, lane: ["pass", "fail"], checks: ["ok", "bad"], pause: true, remote: true, contract: true, propose: false },
+  stragglers: { ...CORE, stragglers: true, checks: ["ok", "bad"], propose: false },
+  capped: { ...CORE, tasks: [[], [0]], lane: ["pass", "fail"], attest: ["fixed"], checks: ["ok", "bad"], resolve: ["waived"], cap: 3, capRaises: 1, propose: false },
+  medium: { ...CORE, tasks: [[], []], lane: ["pass", "fail"], attest: ["fixed"], checks: ["ok", "bad"], propose: false },
+  races: { ...CORE, races: true, lane: ["pass", "fail"], checks: ["ok"], propose: false },
+  large: { ...CORE, tasks: [[], [], [0]], iters: 1, maxLanes: 3, lane: ["pass"], checks: ["ok", "bad"], merge: ["clean", "conflict"], resolve: ["waived"], propose: false },
 };
 export function config(c) {
   if (typeof c === "string" && !configs[c]) throw new Error(`unknown configuration ${c} (${Object.keys(configs).join(", ")})`);
@@ -65,7 +79,7 @@ export function config(c) {
 const newLane = (id) => ({ id, st: "running", it: 0, res: null, green: 0, att: null, miss: 0, would: null, by: null, cur: 1, merged: 0, inHead: 0, moved: 0, acc: 0 });
 export function initial(cfg) {
   return {
-    run: "open", pause: 0, hold: 0, remote: 0, change: 0, spec: 0, docker: 1,
+    run: "open", wait: 0, pause: 0, hold: 0, remote: 0, change: 0, spec: 0, docker: 1,
     wave: 0, cap: cfg.cap ?? 0, raises: cfg.cap ? cfg.capRaises : 0,
     tasks: cfg.tasks.map((deps, i) => ({ id: `T-${i + 1}`, st: "pending", src: "plan", deps: [...deps], conf: null, ac: 1, fo: 0, lane: null })),
     bad: 0, dirty: 0, runChecks: 0, unowned: 0, review: null, w: null,
@@ -87,11 +101,11 @@ const put = (k, v) => { const i = V[k].indexOf(v); if (i < 0) throw new Error(`m
 const encLane = (l) => (l ? put("lst", l.st) + T[l.it] + put("res", l.res) + l.green + put("att", l.att) + l.miss + put("would", l.would) + put("by", l.by) + l.cur + l.merged + l.inHead + l.moved + l.acc : "-");
 const names = (list, at) => list.map((i) => T[at[i]]).sort().join("");
 const encTask = (t, at) => put("tst", t.st) + put("src", t.src) + t.ac + t.fo + (t.conf === null ? "-" : T[at[t.conf]]) + names(t.deps, at) + ":" + encLane(t.lane);
-const encWave = (w, at) => (w ? `${names(w.picks, at)}/${w.asg ? names(w.asg.lanes, at) + "=" + put("out", w.asg.out) + names(w.asg.confs, at) + "!" + w.asg.err + w.asg.def : "-"}/${w.mg ? `${w.mg.ok}${w.mg.conf}${w.mg.err}${w.mg.def}${w.mg.same}` : "-"}/${w.retry}${w.att}${put("sc", w.sc)}${put("gate", w.gate)}${w.stale}${w.landed}` : "-");
+const encWave = (w, at) => (w ? `${names(w.picks, at)}/${w.asg ? names(w.asg.lanes, at) + "=" + put("out", w.asg.out) + names(w.asg.confs, at) + "!" + w.asg.err + w.asg.def + w.asg.gone : "-"}/${w.mg ? `${w.mg.ok}${w.mg.conf}${w.mg.err}${w.mg.def}${w.mg.same}` : "-"}/${w.retry}${w.att}${put("sc", w.sc)}${put("gate", w.gate)}${w.stale}${w.landed}${w.last}` : "-");
 const encTop = (s) => put("run", s.run) + s.pause + s.hold + s.remote + s.change + s.spec + s.docker + T[s.wave] + T[s.cap] + s.raises + s.bad + s.dirty + s.runChecks + put("unowned", s.unowned) + put("review", s.review);
 function encWith(s, order) {
   const at = []; order.forEach((i, k) => { at[i] = k; });
-  return `${encTop(s)}|${order.map((i) => encTask(s.tasks[i], at)).join(",")}|${encWave(s.w, at)}`;
+  return `${s.wait ? `~${s.wait === "close" ? s.wait : T[at[s.tasks.findIndex((t) => t.lane?.id === s.wait)]] ?? "gone"}` : ""}${encTop(s)}|${order.map((i) => encTask(s.tasks[i], at)).join(",")}|${encWave(s.w, at)}`;
 }
 export const encode = (s) => s.run === "aborted" || s.run === "wave_cap" ? s.run : encWith(s, s.tasks.map((_, i) => i));
 
@@ -134,6 +148,8 @@ export const emptyWave = (s) => { const retry = mergeable(s).length > 0, verify 
 const inFlight = (s) => s.tasks.some((t) => t.lane && ["running", "checking", "attesting", "held"].includes(t.lane.st));
 const capped = (s) => s.cap > 0 && s.wave >= s.cap;
 const carried = (s) => s.unowned === "on_base" || s.tasks.some((t) => t.fo && t.st === "done"); // carriedFindings()
+// gateOutdated(): the wave was found to have nothing to review, and that no longer holds
+const outdated = (s, cfg) => cfg.fix.includes("gate-current") && s.w?.sc === "none" && (s.w.landed === 1 || carried(s));
 const findingOpen = (s) => s.unowned !== 0 || s.tasks.some((t) => t.fo);
 // mergeRuntimeProof(): the merge needs container receipts when an acceptance check it ran is due
 const claimsDue = (s) => s.runChecks === 1 || s.tasks.some((t, i) => t.ac && t.st === "done" && !heldBack(s, i));
@@ -174,7 +190,7 @@ const addTask = (s, src, more = {}) => { s.tasks.push({ id: `T-${++s.seq.task}`,
 
 // Forget what nothing reads any more, so that builds that differ only in their past are one state. A task outside the plan that
 // is finished for good is dropped; plan tasks stay.
-function tidy(s, cfg) {
+export function tidy(s, cfg) {
   for (const t of s.tasks) if (t.deps.length) t.deps = t.deps.filter((d) => !landed(s.tasks[d]));
   for (let i = s.tasks.length - 1; i >= cfg.tasks.length; i--) {
     const t = s.tasks[i];
@@ -207,7 +223,7 @@ function tidy(s, cfg) {
 function openWave(s, picks) {
   for (const t of s.tasks) if (t.lane) t.lane.cur = 0;
   if (s.cap) s.wave++;
-  s.w = { picks, asg: null, mg: null, retry: 0, att: 0, sc: null, gate: null, stale: 0, landed: 0 };
+  s.w = { picks, asg: null, mg: null, retry: 0, att: 0, sc: null, gate: null, stale: 0, landed: 0, last: 0 };
 }
 
 // assign_wave_merge, also the second half of retry_wave_verification
@@ -219,7 +235,7 @@ function assignMerge(s) {
   const lanes = mergeable(s);
   need(!lanes.some((i) => s.tasks[i].lane.moved), "a lane branch moved since its recorded head");
   const def = s.tasks.some((t, i) => t.ac && (isOpen(t) || (t.st === "done" && heldBack(s, i)))) ? 1 : 0;
-  w.asg = { lanes, out: null, confs: [], err: 0, def };
+  w.asg = { lanes, out: null, confs: [], err: 0, def, gone: 0 };
   s.dirty = 0;
 }
 
@@ -246,6 +262,8 @@ function closeTask(s, i, kind, by) {
       if (kind === "on_base" && t.ac) s.runChecks = 1;
       if (t.fo) s.unowned = kind;
     }
+    const a = s.w?.asg;
+    if (a?.lanes.includes(g)) { a.gone = 1; a.lanes = a.lanes.filter((x) => x !== g); a.confs = a.confs.filter((x) => x !== g); }
     Object.assign(t, { st: "skipped", ac: 0, fo: 0, conf: null, deps: [], lane: null });
   }
   s.dirty = 1;
@@ -335,13 +353,16 @@ const CALLS = {
     l.by = null;
     if (answer === "return_task" || l.it >= cfg.iters) { l.st = "returned"; t.st = "returned"; } else l.st = "checking";
   },
-  resolve_task(s, { t: i, kind, by }) {
+  resolve_task(s, { t: i, kind, by }, cfg) {
     const t = s.tasks[i], l = t.lane;
     need(l?.st !== "held", "the lane is held for the operator: answer_plan_hold");
     need(isOpen(t), `the task is already ${t.st}`);
     if (kind === "accepted") {
       need(!l || !["running", "checking", "attesting"].includes(l.st), "a lane is in flight: reset_lane first");
-      need(l && (l.st === "returned" || l.st === "interrupted") && l.green, "there is no passing iteration to accept");
+      // acceptedLane() takes the task's last lane whatever its status, so a task the gate reopened can be accepted on a lane
+      // that already landed (table edge lane.accepted_again)
+      need(l && (l.st === "interrupted" || t.st === "returned") && (l.green || l.merged), "there is no passing iteration to accept");
+      if (cfg.fix.includes("accept-landed")) need(!l.merged, "the lane already landed");
       need(!l.moved, "the lane branch moved");
       Object.assign(l, { st: "done", acc: 1, by: "operator" }); t.st = "done"; s.dirty = 1;
       return;
@@ -362,6 +383,7 @@ const CALLS = {
     need(a, "assign_wave_merge first");
     need(a.out, "there is no result yet");
     need(a.out !== "crash", "the merge runner failed: assign_wave_merge again");
+    need(!a.gone, "the assignment includes a lane that was closed since: assign_wave_merge again");
     const partial = a.confs.length || a.err;
     let failing = a.out !== "ok";
     if (!failing && !partial && claimsDue(s)) {
@@ -376,22 +398,27 @@ const CALLS = {
     w.mg = { ok: failing ? 0 : 1, conf: a.confs.length ? 1 : 0, err: a.err, def: a.def || s.tasks.some((t) => t.ac && t.st === "done" && !landed(t)) ? 1 : 0, same };
     if (s.remote) { s.hold = 1; s.remote = 0; }
   },
-  retry_wave_verification(s) {
+  retry_wave_verification(s, _a, cfg) {
     noAbort(s); noPause(s);
     const w = s.w;
     need(w, "no wave yet"); need(w.mg, "record the current merge first");
-    need(w.att < 2, "the verification retry budget is exhausted");
+    const due = cfg.fix.includes("retry-due");
+    if (due) need(!w.mg.ok || w.stale, "the merge passed and its receipts are current");
+    need(w.att < 2 || (due && w.mg.ok), "the verification retry budget is exhausted");
     need(!w.mg.same, "the last retry failed with the same failure lines");
     need(!(w.sc === "cycle" && s.review === "busy"), "gate reviews are in flight");
     if (w.stale) w.landed = 1;
-    Object.assign(w, { att: w.att + 1, mg: null, asg: null, gate: null, sc: null, retry: 0, stale: 0 });
+    // last: the attempt before failed on this same head, so failing the same way again would settle it
+    Object.assign(w, { att: due && w.mg.ok ? w.att : w.att + 1, last: !w.mg.ok && !w.stale ? 1 : 0, mg: null, asg: null, gate: null, sc: null, retry: 0, stale: 0 });
     noChange(s);
     assignMerge(s);
   },
-  open_wave_gate(s) {
+  open_wave_gate(s, _a, cfg) {
     noAbort(s); noPause(s);
     const w = s.w;
     need(w, "no wave yet"); need(w.mg, "record_wave_merge first");
+    if (cfg.fix.includes("retry-first")) need(!w.retry, "the wave's failed checks are due for a verification retry: retry_wave_verification first");
+    if (outdated(s, cfg)) { w.sc = null; w.gate = null; }
     if (w.sc) return;
     if (!w.landed && !carried(s)) { w.sc = "none"; return; }
     need(s.review !== "busy", "a gate review of the last cycle is in flight");
@@ -399,8 +426,11 @@ const CALLS = {
   },
   record_wave_gate(s, _a, cfg) {
     const w = s.w;
-    need(w, "no wave yet"); need(w.sc, "open_wave_gate first");
+    need(w, "no wave yet");
+    if (cfg.fix.includes("retry-first")) need(!w.retry, "the wave's failed checks are due for a verification retry: retry_wave_verification first");
+    need(w.sc, "open_wave_gate first");
     need(!(w.stale && w.mg.ok && claimsDue(s)), "the receipts are not for the current head");
+    need(!outdated(s, cfg), "there is something to review now: open_wave_gate opens a cycle");
     if (w.sc === "none" && s.review === null) { w.gate = "OPEN"; return; } // nothing was ever reviewed: nothing to hold it
     if (s.review === "ship") { for (const t of s.tasks) if (t.st === "done") t.fo = 0; if (s.unowned === "on_base") s.unowned = 0; }
     w.gate = cfg.drop.includes("gate-verdict") || (s.review === "ship" && !findingOpen(s)) ? "OPEN" : "HELD";
@@ -443,12 +473,26 @@ const EVENTS = {
   docker_stops(s) { s.docker = 0; },
   docker_starts(s) { s.docker = 1; },
 };
+// The two calls that wait in the middle (cfg.races): the first half ends at the wait, the second reloads the run and writes.
+const RACES = {
+  reset_waits(s, { t: i }) { const l = s.tasks[i].lane; need(l && ["running", "interrupted"].includes(l.st) && !RECORDABLE.has(l.res), "no kill to wait for"); need(!s.wait, "one wait at a time"); s.wait = l.id; },
+  reset_writes(s, _a, cfg) {
+    const t = s.tasks.find((x) => x.lane?.id === s.wait);
+    s.wait = 0;
+    need(t, "the lane is gone");
+    if (cfg.fix.includes("reset-race")) need(["running", "interrupted"].includes(t.lane.st) && !RECORDABLE.has(t.lane.res), `the lane is ${t.lane.st} now`);
+    t.lane.st = "interrupted"; t.lane.res = null;
+  },
+  close_waits(s) { need(!s.wait, "one wait at a time"); s.wait = "close"; },
+  close_writes(s, _a, cfg) { s.wait = 0; if (cfg.fix.includes("abort-race")) need(s.run === "open", "the run was closed meanwhile"); s.run = "aborted"; },
+};
 export const TOOLS = Object.keys(CALLS);
 const SAVES_FIRST = new Set(["route_wave", "propose_task", "assign_wave_merge", "retry_wave_verification", "close_impl_run"]);
 
-export function step(s, a, cfg) {
-  if (s.run !== "open") return { state: s, ok: false, why: "the run is closed" };
-  const fn = CALLS[a.do] ?? EVENTS[a.do];
+// raw: leave out tidy() (machine/edges.mjs reads which entities a step moves)
+export function step(s, a, cfg, { raw = false } = {}) {
+  if (s.run !== "open" && a.do !== "close_writes") return { state: s, ok: false, why: "the run is closed" };
+  const fn = CALLS[a.do] ?? EVENTS[a.do] ?? RACES[a.do];
   if (!fn) throw new Error(`unknown action ${a.do}`);
   const next = clone(s);
   try { fn(next, a, cfg); } catch (e) {
@@ -458,7 +502,7 @@ export function step(s, a, cfg) {
     if (a.do === "retry_wave_verification" && s.w?.mg && !next.w.mg) return { state: tidy(next, cfg), ok: false, why: e.message };
     return { state: next.change === s.change ? s : { ...clone(s), change: next.change }, ok: false, why: e.message };
   }
-  return { state: tidy(next, cfg), ok: true };
+  return { state: raw ? next : tidy(next, cfg), ok: true };
 }
 
 // ---------- actions on offer
@@ -486,6 +530,10 @@ export function calls(s, cfg) {
     }
   }
   for (const d of ["assign_wave_merge", "record_wave_merge", "retry_wave_verification", "open_wave_gate", "record_wave_gate"]) tool(d);
+  if (cfg.races) {
+    if (!s.wait) { for (const [i, t] of s.tasks.entries()) if (t.lane && t.st === "active") tool("reset_waits", { t: i }); tool("close_waits"); }
+    else tool(s.wait === "close" ? "close_writes" : "reset_writes");
+  }
   if (cfg.pause) op(s.pause ? "unpause_impl_run" : "pause_impl_run");
   if (cfg.contract) op("approve_contract_change");
   if (cfg.remote) op("resolve_remote_hold");
@@ -536,7 +584,7 @@ function mergeOutcomes(s, cfg) {
     const repairs = o.confs.filter((i) => !s.tasks.some((r) => r.conf === i && r.st !== "skipped")).length;
     const lands = lanes.some((i) => !s.tasks[i].lane.inHead && s.tasks[i].lane.green !== 2 && !o.confs.includes(i) && !o.errs.includes(i));
     const bads = lands ? [0, ...(cfg.checks.includes("bad") ? [1] : []), ...(cfg.checks.includes("badc") ? [2] : [])] : [s.bad];
-    for (const bad of bads) for (const checks of [...(bad === 1 ? ["flake"] : cfg.checks.includes("flake") ? ["ok", "flake"] : ["ok"]), ...(s.w.att && bad === 1 ? ["same"] : [])]) {
+    for (const bad of bads) for (const checks of [...(bad === 1 ? ["flake"] : cfg.checks.includes("flake") ? ["ok", "flake"] : ["ok"]), ...(s.w.last && bad === 1 ? ["same"] : [])]) {
       const failing = checks !== "ok" || bad === 2, retry = failing && !o.confs.length && !o.errs.length && s.w.att < 2 && checks !== "same";
       const fresh = repairs + (failing && !retry && !s.tasks.some((t) => t.src === "verification" && isOpen(t)) ? 1 : 0);
       if (fresh <= room(s, cfg)) out.push({ ...o, checks, bad });
@@ -555,14 +603,15 @@ const DROPPED_BY_CHANGE = new Set(["route_wave", "assign_wave_merge", "close_imp
 const DROPPED_BY_PAUSE = new Set(["assign_lane_iteration", "assign_lane_attest", "assign_wave_merge", "retry_wave_verification", "open_wave_gate", "route_wave", "propose_task"]);
 export function hints(s, cfg) {
   if (s.run !== "open") return [];
-  let hs = baseHints(s);
+  let hs = baseHints(s, cfg);
   if (s.change) hs = [...(s.change & 2 ? [{ say: "a contract change blocks the build: restore the spec" }] : []), ...(s.change & 1 ? [{ who: "op", do: "approve_contract_change" }] : []), ...hs.filter((h) => !DROPPED_BY_CHANGE.has(h.do))];
   if (s.pause) hs = [{ who: "op", do: "unpause_impl_run" }, ...hs.filter((h) => !DROPPED_BY_PAUSE.has(h.do))];
   return hs;
 }
-function baseHints(s) {
+function baseHints(s, cfg) {
   const w = s.w, tool = (d, x = {}) => ({ who: "tool", do: d, ...x });
   if (s.hold) return [{ who: "op", do: "resolve_remote_hold" }];
+  if (w?.retry && cfg.fix.includes("retry-first") && w.sc === "cycle" && s.review === "busy") return [{ wait: "the gate reviews" }];
   if (w?.retry) return [tool("retry_wave_verification")];
   const rd = ready(s), route = rd.length ? tool("route_wave", { tasks: rd }) : null, merge = tool("route_wave", { tasks: [] });
   const noStart = () => { const i = s.tasks.findIndex((t) => t.st === "pending" || t.st === "returned"); return i < 0 ? { say: "no open task can start" } : { who: "op", do: "resolve_task", t: i, kind: "waived" }; };
@@ -579,12 +628,12 @@ function baseHints(s) {
   }
   if (out.length) return out;
   if (w.mg && w.gate && w.stale && !unverified(s) && !s.change) {
-    if (w.att >= 2) return [tool("close_impl_run", { outcome: "aborted" })];
-    if (!w.mg.same) return [tool("retry_wave_verification")];
+    if (w.att >= 2 && !cfg.fix.includes("retry-due")) return [tool("close_impl_run", { outcome: "aborted" })];
+    if (!w.mg.same && (w.att < 2 || w.mg.ok)) return [tool("retry_wave_verification")];
   }
   if (!w.asg && !w.mg) return [tool("assign_wave_merge")];
   if (!w.mg) return [w.asg.out === "crash" ? tool("assign_wave_merge") : w.asg.out ? tool("record_wave_merge") : { wait: "the merge runner" }];
-  if (!w.sc) return [tool("open_wave_gate")];
+  if (!w.sc || (outdated(s, cfg) && (!w.gate || (w.gate === "HELD" && !openTasks(s).length)))) return [tool("open_wave_gate")];
   if (!w.gate) return [w.sc === "cycle" && ["open", "busy"].includes(s.review) ? { wait: "the gate reviews" } : tool("record_wave_gate")];
   const b = blockers(s), retry = mergeable(s).length > 0;
   if (!b.length && !retry) return [tool("close_impl_run", { outcome: "complete" })];
@@ -597,12 +646,32 @@ function baseHints(s) {
   return [...(w.gate !== "OPEN" ? [["open", "busy", "none"].includes(s.review) ? { wait: "the gate reviews" } : tool("record_wave_gate")] : []), ...(!clean || w.gate === "OPEN" ? [{ who: "op", do: "propose_task" }] : [])];
 }
 
+// ---------- what a saved run shows
+
+// The part of a state that the run's own JSON holds: what workers and the world did but nobody recorded is left out. Two builds
+// with the same picture are the same to every tool that does not look at the disk. machine/abstract.mjs makes the same picture
+// from a real run; conform.mjs compares the two after every step.
+export function observe(s) {
+  const name = (i) => s.tasks[i].id, w = s.w;
+  return {
+    run: s.run, pause: s.pause, hold: s.hold, change: s.change, ...(s.cap ? { wave: s.wave, cap: s.cap } : {}), dirty: s.dirty, unowned: s.unowned,
+    tasks: Object.fromEntries(s.tasks.filter((t) => t.st !== "skipped").map((t) => {
+      const l = t.lane, live = l && !TERMINAL.has(l.st);
+      return [t.id, {
+        st: t.st, src: t.src, deps: t.deps.map(name).sort(), ac: t.ac, fo: t.fo, ...(t.conf === null ? {} : { conf: name(t.conf) }),
+        lane: l && { id: l.id, st: l.st, merged: l.merged, ...(live ? { cur: l.cur, it: l.it } : {}), ...(l.st === "attesting" ? { att: l.att === null || l.att === "again" ? l.att : "assigned" } : {}), ...(l.st === "held" ? { would: l.would } : {}), ...(l.st === "done" ? { by: l.by } : {}) },
+      }];
+    })),
+    w: w && { picks: w.picks.filter((i) => isOpen(s.tasks[i])).map(name).sort(), asg: w.asg && { lanes: [...w.asg.lanes.map(name)].sort(), def: w.asg.def }, mg: w.mg && { ok: w.mg.ok, conf: w.mg.conf, err: w.mg.err, def: w.mg.def, same: w.mg.same }, retry: w.retry, att: w.att, sc: w.sc, gate: w.gate },
+  };
+}
+
 // ---------- properties of one state (P2). P1 (progress) and P1b (hint truth) need the graph: check.mjs
 
 export const props = [
   { id: "P2-gate", says: "an OPEN gate rests on a review that shipped, or nothing was ever there to review", check: (s) => s.w?.gate !== "OPEN" || s.review === "ship" || s.review === null },
   { id: "P2-finding", says: "no gate is OPEN while a finding has no fix", check: (s) => s.w?.gate !== "OPEN" || (s.unowned !== "waived" && !s.tasks.some((t) => t.fo && isOpen(t))) },
-  { id: "P2-done", says: "a done task was attested FIXED or accepted by the operator", check: (s) => s.tasks.every((t) => t.st !== "done" || Boolean(t.lane?.by)) },
+  { id: "P2-done", says: "a done task was attested FIXED, accepted by the operator, or its finding was attested FIXED at the gate", check: (s) => s.tasks.every((t) => t.st !== "done" || Boolean(t.lane?.by || t.byGate)) },
   { id: "P2-complete", says: "a complete build has a passing merge of the current head, an OPEN gate, every task landed or closed, and no defect on its head that a check of the build looks for", check: (s) => s.run !== "complete" || (s.w?.mg?.ok === 1 && !s.w.stale && !s.dirty && s.w.gate === "OPEN" && s.tasks.every(landed) && (s.bad === 0 || (s.bad === 2 && !claimsDue(s)))) },
 ];
 export const checkProps = (s) => props.filter((p) => !p.check(s)).map((p) => ({ prop: p.id, detail: `not true here: ${p.says}` }));

@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (x) => String(x).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 let name = "tiny", acts = [], s, cfg;
-const makeCfg = () => M.config({ ...M.configs[name], fix: $("fix").checked ? Object.keys(M.FIXES) : [] });
+const makeCfg = () => M.config({ ...M.configs[name], ...($("fix").checked ? { fix: [] } : {}) });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const id = (i) => s.tasks[i]?.id ?? `task ${i + 1}`;
 const ids = (xs) => xs.map(id).join(" and ");
@@ -159,7 +159,8 @@ $("random").onclick = () => {
 const pick = (f) => (en) => en.find(f);
 const PRESETS = [
   ["Clean build", "tiny", false, []],
-  ["Stuck after merge", "tiny", false, [pick((a) => a.do === "merge_finishes" && a.bad === 2 && a.checks === "ok" && !a.confs.length && !a.errs.length)], (a) => a.do === "record_wave_merge"],
+  ["Stuck after merge, before the fix", "tiny", true, [pick((a) => a.do === "merge_finishes" && a.bad === 2 && a.checks === "ok" && !a.confs.length && !a.errs.length)], (a) => a.do === "record_wave_merge"],
+  ["The same build now", "tiny", false, [pick((a) => a.do === "merge_finishes" && a.bad === 2 && a.checks === "ok" && !a.confs.length && !a.errs.length)], (a) => a.do === "record_wave_merge"],
   ["Failed check, repaired", "tiny", false, [pick((a) => a.do === "lane_finishes" && a.out === "fail"), pick((a) => a.do === "attester_answers" && a.out === "partial")]],
   ["Merge conflict", "medium", false, [pick((a) => a.do === "merge_finishes" && a.confs.length === 1 && a.checks === "ok" && !a.bad && !a.errs.length)]],
   ["Reviewer finds a must-fix", "tiny", false, [pick((a) => a.do === "gate_reviewed" && a.out === "finding")]],
@@ -180,6 +181,8 @@ $("presets").innerHTML = PRESETS.map((p, i) => `<button data-p="${i}">${esc(p[0]
 $("presets").onclick = (e) => { const b = e.target.closest("button"); if (b) play(PRESETS[+b.dataset.p]); };
 
 document.querySelector("#prog tbody").innerHTML = PROGRESS.map(([a, b, c]) => `<tr><td><b>${esc(a)}</b></td><td class="tag">${esc(b)}</td><td>${esc(c)}</td></tr>`).join("");
+
+document.querySelectorAll(".copy").forEach((b) => { b.onclick = async () => { try { await navigator.clipboard.writeText($(b.dataset.c).textContent); b.textContent = "Copied"; } catch { b.textContent = "Select the text and copy it"; } }; });
 
 const start = (d) => {
   if (d?.name && M.configs[d.name] && Array.isArray(d.acts)) { name = d.name; $("cfg").value = name; $("fix").checked = Boolean(d.fix); acts = d.acts; try { render(); return; } catch { acts = []; } }
