@@ -210,11 +210,57 @@ async function handOverConfirmedTests(run) {
   return next;
 }
 
+/** T-1 passes its test when it takes over the same one from T-2, which nobody has confirmed. Returns the next try of T-1. */
+async function handOverUnconfirmedTest(run) {
+  await tryAll(run, { "T-1": {}, "T-2": {} }, "attesting");
+  await attest(run, "T-1", "PARTIAL", [ONE, reviewersTest("test/test_elsewhere.py", "two")]);
+  await attest(run, "T-2", "PARTIAL", [ONE]);
+  await reset(run, "T-2");
+  await tryAll(run, { "T-1": { "src/one.txt": "1\n" } }, "checking");
+  await resolve(run, "T-2", "superseded_by", "T-1");
+  const { "T-1": next } = await tryAll(run, { "T-1": { "src/two.txt": "2\n", "src/f2.txt": "2\n" } }, "attesting");
+  return next;
+}
+
+const FINDINGS = ["F-001", "F-002"];
+/** The gate adopts two findings, whose open tasks take T-2 and T-3 over with their different tests at one path. Returns these tasks. */
+async function giveTestsToFindings(run) {
+  await tryAll(run, { "T-1": {}, "T-2": {}, "T-3": {} }, "attesting");
+  await attest(run, "T-1", "FIXED");
+  for (const [task, reviewed] of [["T-2", ONE], ["T-3", TWO]]) {
+    await attest(run, task, "PARTIAL", [reviewed]);
+    await reset(run, task);
+  }
+  await D.merge(run);
+  const { gate_run_id, gate_lanes, snapshot } = await D.call("open_wave_gate", { run_id: run.run_id });
+  for (const { lane, role, prompt_skeleton } of gate_lanes) {
+    const prompt_file = path.join(T.root, `gate-${lane}.md`);
+    write(prompt_file, prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
+    const { output_file } = await D.call("assign_task", { run_id: gate_run_id, lane, prompt_file });
+    write(output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: snapshot, findings: [] })}\n${role === "attack" ? "" : "VERDICT: SHIP\n"}`);
+    await D.call("record_result", { run_id: gate_run_id, lane, exit_code: 0 });
+  }
+  const { deployment_id } = await D.call("start_deployment", { run_id: gate_run_id });
+  const { argv, expected, observation } = checkFor("R-1");
+  for (const claim of FINDINGS) {
+    await D.call("ledger_add", {
+      run_id: gate_run_id, lane: gate_lanes[0].lane, severity: "MAJOR", scope_kind: "requirement", scope_ref: "AC-1",
+      trigger: "routine input", consequence: "wrong output", evidence: "src/f1.txt:1", description: `defect ${claim}`, ref: "api/src/f1.txt:1",
+    });
+    const { evidence_id } = await D.call("run_claim_check", { run_id: gate_run_id, deployment_id, claim, verdict: "verified", service: "web-api", argv, expected, observation });
+    await D.call("adjudicate", { run_id: gate_run_id, finding_id: claim, disposition: "ADOPTED", evidence: evidence_id });
+  }
+  const { new_tasks } = await D.call("record_wave_gate", { run_id: run.run_id });
+  for (const [i, task] of ["T-2", "T-3"].entries()) await resolve(run, task, "superseded_by", new_tasks[i]);
+  return new_tasks;
+}
+
 const EDITED = { "T-1": reviewersTest("test/test_edited.py", "one"), "T-2": reviewersTest("test/test_older.py", "two"), "T-3": reviewersTest("test/test_lost.py", "three") };
 const SWAPPED = { "T-1": reviewersTest("test/test_swapped.py", "one"), "T-2": reviewersTest("test/test_older_swapped.py", "two") };
+const AT_BOTH = reviewersTest("test/test_both.py", "one");
 const [FIRST_OF_PAIR, SECOND_OF_PAIR] = ["first", "second"].map((name) => reviewersTest(`test/pair/test_${name}.py`, "one", PAIR));
-const TESTS = { "T-1": [EDITED["T-1"], SWAPPED["T-1"], FIRST_OF_PAIR, SECOND_OF_PAIR], "T-2": [EDITED["T-2"], SWAPPED["T-2"]], "T-3": [EDITED["T-3"]] };
-const REPAIRS = { "T-1": { "src/one.txt": "1\n" }, "T-2": { "src/two.txt": "2\n" }, "T-3": { "src/three.txt": "3\n" } };
+const TESTS = { "T-1": [EDITED["T-1"], SWAPPED["T-1"], FIRST_OF_PAIR, SECOND_OF_PAIR, AT_BOTH], "T-2": [EDITED["T-2"], SWAPPED["T-2"], AT_BOTH], "T-3": [EDITED["T-3"]] };
+const REPAIRS = { "T-1": { "src/one.txt": "1\n" }, "T-2": { "src/one.txt": "1\n", "src/two.txt": "2\n" }, "T-3": { "src/three.txt": "3\n" } };
 const [STRANGE, STRANGE_AGAIN, STRANGE_IN_PAIR, STRANGE_AT_MERGE] = ["strange", "strange_again", "strange_in_pair", "strange_at_merge"].map(passing);
 
 /** Makes the state what the tracker before this change wrote: an edit has no digest. */
@@ -260,7 +306,7 @@ async function changeTestFiles(run) {
   await recordPassedMerge(run);
   D.gateOpen(run);
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-4"] });
-  await tryAll(run, { "T-4": { [SECOND_OF_PAIR.file]: STRANGE_IN_PAIR, [SWAPPED["T-1"].file]: STRANGE_AT_MERGE, [EDITED["T-2"].file]: STRANGE_AT_MERGE } }, "attesting");
+  await tryAll(run, { "T-4": { [SECOND_OF_PAIR.file]: STRANGE_IN_PAIR, [SWAPPED["T-1"].file]: STRANGE_AT_MERGE, [EDITED["T-2"].file]: STRANGE_AT_MERGE, [AT_BOTH.file]: STRANGE_AT_MERGE } }, "attesting");
   await attest(run, "T-4", "FIXED");
   const { merge_worktree, result_path } = await D.assignMerge(run);
   const secondMerge = read(result_path);
@@ -270,10 +316,12 @@ async function changeTestFiles(run) {
 }
 
 const handOvers = await startBuild({ steps: 4 });
+const bundled = await startBuild({ steps: 3 });
+const unconfirmed = await startBuild({ steps: 3 });
 const equalTests = await startBuild({ steps: 3 });
 const run = await startBuild({ steps: 4, verification: [PAIR], files: { "test/pair/test_base.py": passing("base") } });
-const [{ toOpenTask, toDoneTask, replacedByOther, editByOther }, afterHandOver, changed] =
-  await Promise.all([offerHandOvers(handOvers), handOverConfirmedTests(equalTests), changeTestFiles(run)]);
+const [{ toOpenTask, toDoneTask, replacedByOther, editByOther }, afterHandOver, changed, tasksOfFindings, afterUnconfirmed] =
+  await Promise.all([offerHandOvers(handOvers), handOverConfirmedTests(equalTests), changeTestFiles(run), giveTestsToFindings(bundled), handOverUnconfirmedTest(unconfirmed)]);
 const { recordedEdit, nextTry, swappedFile, swappedEdit, lastTry, mergeWithoutOutcome, firstMerge, secondMerge, mergedFile } = changed;
 const ran = ranTexts();
 
@@ -293,6 +341,21 @@ test("P-5.1 a task and its repair with different tests at one path are handed ov
   const { handed } = await resolve(handOvers, repair, "superseded_by", "T-4");
   assert.deepEqual(handed.closed_with_it, ["T-3"]);
   assert.deepEqual(taskOf(handOvers, "T-4").repros.filter(({ status }) => status === "verified").map(({ moved_from }) => moved_from), ["T-3/R-1"]);
+});
+
+test("P-5.1 a bundle that would take over different tests at one path is refused, and routed once one test is retired", async () => {
+  const route = () => D.call("route_wave", {
+    run_id: bundled.run_id, candidates: [{ new: { title: "Fix both defects", rationale: "one cause", ac_refs: ["AC-1"], repo: "api", covers_findings: FINDINGS } }],
+  });
+  const before = fs.readFileSync(bundled.state_file, "utf8");
+  const message = await refused(route());
+  assertNames({ message, wrote: fs.readFileSync(bundled.state_file, "utf8") !== before }, tasksOfFindings.map((task) => `${task}/R-1`));
+
+  await D.call("disposition_repro", {
+    run_id: bundled.run_id, task_id: tasksOfFindings[0], repro_id: "R-1", expected_revision: stateOf(bundled).revision, reason: "the other test shows the defect", decision_ref: "D-1",
+  });
+  const { picked: [bundle] } = await route();
+  assert.deepEqual(taskOf(bundled, bundle).repros.filter(({ status }) => status === "proposed").map(({ moved_from }) => moved_from), [`${tasksOfFindings[1]}/R-1`]);
 });
 
 test("P-5.2 another reviewer's test that a try puts at the path is no edit of the test, and its pass is not counted", () => {
@@ -349,7 +412,21 @@ test("P-5.2 a merge row that two tests share is refused when the file of one is 
   assert.deepEqual([verification.cmd, verification.exit], [`SR_REPO=api ${PAIR}`, 0]);
 });
 
+test("P-5.2 a merge row that two tests at one path share is refused when the file is neither", () => {
+  const shared = mergeRowOf(firstMerge, "T-1/R-5");
+  assert.deepEqual(shared.repros.map(({ id }) => id), ["T-1/R-5", "T-2/R-3"]);
+  assertCredited(shared);
+  assertRefused(mergeRowOf(secondMerge, "T-1/R-5"), /^test\/test_both\.py does not hold the test T-1\/R-5$/);
+});
+
 test("P-5.3 tests with the same content or another path are handed over, and the receiver's next try runs them", () => {
   assert.deepEqual(taskOf(equalTests, "T-1").repros.map(({ moved_from }) => moved_from), [undefined, "T-2/R-1", "T-3/R-1"]);
   for (const id of ["R-1", "R-2", "R-3"]) assertCredited(rowOf(afterHandOver, id));
+});
+
+test("P-5.3 a test handed over unconfirmed is run in the file that holds it already, and its rejection leaves the file to the other test", () => {
+  const { moved_from, status, reject_reason } = reproOf(unconfirmed, "T-1/R-3");
+  assert.deepEqual([moved_from, status], ["T-2/R-1", "rejected"]);
+  assert.match(reject_reason, /it passes on this commit/);
+  assertCredited(rowOf(afterUnconfirmed, "R-1"));
 });

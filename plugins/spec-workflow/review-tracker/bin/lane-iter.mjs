@@ -803,6 +803,7 @@ function baselineSection(baseChecks) {
 // at the same path), unread_edit (an edit whose digest is not known any more)}]}.
 //   proposed  written into the worktree and run on the lane's current commit. Kept only when the run exits non-zero because
 //             a test failed (reproVerdict); anything else removes the file again and the reason goes back in result.json.
+//             A file that is there already with the test's own bytes is run as it is and never removed; other bytes reject it.
 //   verified  (an earlier iteration, maybe another lane) put back from content_file when the worktree lacks it, never
 //             overwritten when it is there (the executor may have fixed an import), and run now, so the prompt can say what
 //             it does today. A file that is neither the test nor a recorded edit of it (holdsTest) is left alone and not run.
@@ -880,6 +881,11 @@ function removeNew(abs, created) {
       break;
     }
   }
+}
+
+function headHasOtherBytes(wt, rel) {
+  const head = git(wt, ["rev-parse", "-q", "--verify", `HEAD:${rel}`], null);
+  return head.status === 0 && head.out !== git(wt, ["hash-object", "--no-filters", "--", rel]).out;
 }
 
 const readContent = (r) => {
@@ -1007,7 +1013,9 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     }
     const exists = () => fs.existsSync(target.abs);
     if (r.status === "proposed") {
-      if (exists() || gitOk(wt, ["cat-file", "-e", `HEAD:${r.file}`])) {
+      const there = readTestFile(target.abs);
+      const ownFileIsThere = there !== null && there.digest === r.content_sha256 && !headHasOtherBytes(wt, r.file);
+      if (!ownFileIsThere && (exists() || gitOk(wt, ["cat-file", "-e", `HEAD:${r.file}`]))) {
         reject(`${r.file} already exists on ${baseSha.slice(0, 10)}: a reproduction must be a new file`);
         continue;
       }
@@ -1016,9 +1024,9 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(content.problem);
         continue;
       }
-      let created;
+      let created = null;
       try {
-        created = writeNew(wt, target.abs, content.buf);
+        if (!ownFileIsThere) created = writeNew(wt, target.abs, content.buf);
       } catch (e) {
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
@@ -1028,7 +1036,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       const source = content.buf.toString("utf8");
       const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, { id: r.id, file: r.file, source });
       if (!verdict.ok) {
-        removeNew(target.abs, created);
+        if (created) removeNew(target.abs, created);
         reject(verdict.reason);
         continue;
       }

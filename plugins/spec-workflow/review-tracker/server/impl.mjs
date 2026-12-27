@@ -4956,17 +4956,20 @@ export function registerImplTools(tools, H) {
     return tests.length ? { ...refusal, tests } : null;
   }
 
-  function testsSharingAPathAfterHandOver(s, handOver) {
+  function testsSharingAPathAfterHandOver(s, handOver, receiversTests = handOver.by?.repros ?? []) {
     const { by } = handOver;
     if (!by) return [];
     const { after } = handOverOnCopy(s, handOver);
-    const own = new Set((by.repros ?? []).map(({ id }) => id));
+    const own = new Set(receiversTests.map(({ id }) => id));
     const tests = (taskOf(after, by.id).repros ?? []).filter(isActiveRepro)
       .map(({ id, moved_from, file, content_sha256 }) => ({ name: own.has(id) ? `${by.id}/${id}` : moved_from, file, content_sha256 }));
     return tests.flatMap((one, i) => tests.slice(i + 1)
       .filter((other) => other.file === one.file && other.content_sha256 !== one.content_sha256)
       .map((other) => ({ file: one.file, names: [one.name, other.name] })));
   }
+
+  const differentTestsAtOnePath = (shared, call) =>
+    `${shared.map(({ file, names }) => `${names.join(" and ")} are different tests at the same path ${file}`).join("; ")}, and one run would settle both. Instead: retire one of them with disposition_repro, then ${call}`;
 
   // A tracker written before the hand-over model keeps a closed task's obligations on the closed task and expects
   // readers to follow resolution.by_task. It is brought to the model once, here, with closeTask: each closed task
@@ -6967,7 +6970,10 @@ export function registerImplTools(tools, H) {
         // an open gate-finding task the bundle fully covers is closed in its favour: its findings, their checks (the
         // bundle runs them and, once FIXED, keeps them as regression checks) and its dependents are handed over
         for (const old of p.supersedes) {
-          closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 });
+          const how = { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 };
+          const shared = testsSharingAPathAfterHandOver(s, { task: old, ...how }, []);
+          if (shared.length) throw new ToolError(`"${n.title}" cannot cover ${n.covers_findings.join(", ")} now: ${differentTestsAtOnePath(shared, "route_wave")}`);
+          closeTask(s, old, how);
           note(old, s.wave + 1, `superseded by ${t.id}, which covers its finding(s)`);
         }
         // every finding it names is the proposal's from here on: taken from a done owner, picked up unowned, or
@@ -7542,6 +7548,28 @@ export function registerImplTools(tools, H) {
     return { content_sha256: rep.content_sha256, file_sha256: digests, other_sha256: others, ...(unread_edit ? { unread_edit } : {}) };
   }
 
+  // What the file that a try left at a test's path is to the test, by the digests known now.
+  function fileAfterTry(s, rep, { start_sha256, final_sha256 }) {
+    const { file_sha256, other_sha256 } = testFileDigests(s, rep);
+    const isEditOfTest = file_sha256.includes(start_sha256) && !other_sha256.includes(final_sha256);
+    return { isEditOfTest, isTest: isEditOfTest || file_sha256.includes(final_sha256) };
+  }
+
+  // The runner compared each file with the digests known at assignment, and a review can have stored another test at the path
+  // since. A green row whose file is not the test (fileAfterTry) is refused here, before any row is judged.
+  function withoutRunsOfOtherTests(s, task, r) {
+    const ranOtherTest = (row) => {
+      const rep = (task.repros ?? []).find(({ id }) => id === row.repro);
+      const outcome = (r.repros ?? []).find(({ id }) => id === row.repro);
+      return rep && isActiveRepro(rep) && outcome?.final_sha256 && checkOk(row) && !fileAfterTry(s, rep, outcome).isTest ? rep : null;
+    };
+    const checks = r.checks.map((row) => {
+      const rep = row.repro && ranOtherTest(row);
+      return rep ? { ...row, acceptance_valid: false, acceptance_reason: `${rep.file} does not hold the test ${task.id}/${rep.id}` } : row;
+    });
+    return checks.every((row, i) => row === r.checks[i]) ? r : { ...r, all_passed: false, checks };
+  }
+
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
   // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
   function writeReprosFile(s, task, lane, outDir) {
@@ -7609,10 +7637,8 @@ export function registerImplTools(tools, H) {
       }
       if (x.deleted || x.changed) {
         const kind = x.deleted ? "repro_deleted" : "repro_edited";
-        const { file_sha256, other_sha256 } = testFileDigests(s, rep);
-        const isEditOfTest = x.changed && file_sha256.includes(x.start_sha256) && !other_sha256.includes(x.final_sha256);
         (rep.edits ??= []).push({ lane: lane.id, iter: r.iter, kind, key: `${lane.id}:${r.iter}:${kind}`, answered: false,
-          ...(x.changed ? { final_sha256: isEditOfTest ? x.final_sha256 : null } : {}) });
+          ...(x.changed ? { final_sha256: fileAfterTry(s, rep, x).isEditOfTest ? x.final_sha256 : null } : {}) });
         (x.deleted ? out.deleted : out.edited).push(rep.id);
         H.pushEvent(s, `repro ${tag} ${x.deleted ? "deleted" : "edited"} in ${lane.id} iteration ${r.iter} after it was verified: the next attester is asked`);
       }
@@ -8613,13 +8639,14 @@ export function registerImplTools(tools, H) {
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       if (preLane.checks_rerun?.pending) foldChecksRerun(pre, preLane);
-      const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
-      const receipt = validateIterationReceipt(pre, preLane, r);
+      const result = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
+      const receipt = validateIterationReceipt(pre, preLane, result);
       if (!receipt.ok) throw new ToolError(receipt.recordReason ?? receipt.reason);
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
       const preTask = taskOf(pre, preLane.task_id);
+      let r = withoutRunsOfOtherTests(pre, preTask, result);
       const preLr = laneRepo(pre, preLane);
       const preRepo = repoPath(pre, preLr);
       const anc = receipt.anc;
@@ -8676,6 +8703,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      r = withoutRunsOfOtherTests(s, task, result);
       // The task may have retired a reproduction while deployment or review was in flight.
       const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
@@ -8695,7 +8723,7 @@ export function registerImplTools(tools, H) {
         ...(assignedAttempt?.execution ? { execution: assignedAttempt.execution } : {}),
         ...(assignedAttempt?.verification ? { verification: assignedAttempt.verification } : {}),
         result_path: path.join(lane.out_dir, "result.json"),
-        result_sha256: sha256(JSON.stringify(r)),
+        result_sha256: sha256(JSON.stringify(result)),
         executor_timeout_sec: lane.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800,
         executor_timeout_reason: lane.executor_timeout_reason ?? null,
         // when the runner wrote result.json: what follows until this record is the orchestrator's time (ready-time.mjs)
@@ -13039,7 +13067,7 @@ export function registerImplTools(tools, H) {
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
       const shared = testsSharingAPathAfterHandOver(s, { task, by, lane, kind, reason });
       if (shared.length)
-        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${shared.map(({ file, names }) => `${names.join(" and ")} are different tests at the same path ${file}`).join("; ")}, and one run would settle both. Instead: retire one of them with disposition_repro, then resolve_task`);
+        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${differentTestsAtOnePath(shared, "resolve_task")}`);
       const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
       const lost = testsLostByHandOver(s, { task, by, lane, kind, reason });
       const refusals = [
