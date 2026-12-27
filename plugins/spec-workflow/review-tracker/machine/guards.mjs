@@ -45,3 +45,5 @@ export function guardError(id, message, nextAction) {
 export function refuse(id, message, nextAction) {
   throw guardError(id, message, nextAction);
 }
+// The refusal for code that is handed an error class and throws it itself (`new Err(message)`).
+export const guardClass = (id) => function (message, nextAction) { return guardError(id, message, nextAction); };

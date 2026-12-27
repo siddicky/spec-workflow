@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Tracker state machine</title>
+<meta name="claude:search" content="A working model of the review-tracker's build logic. Step a build through route, executor, attester, merge, gate and close, inject faults, and see at every step whether the build can still finish. Below it: what has been checked, defects found, what is needed from the owner, and progress. Deep green board like a transit line map. Also called a build simulator or state explorer.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1514);--ink:light-dark(#10201d,#e9f2ef);--dim:light-dark(#4d5f5b,#a3b8b2);--rule:light-dark(#cfdad6,#2b3d39);--deep:#00463c;--deeper:#00362e;--lime:#e6f5c8;--coral:#ff6f59;--soft:light-dark(#eef5f1,#13211e);--warn:light-dark(#b3331f,#ff8f7d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;font-weight:700;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,4.4vw,46px)}h2{font-size:clamp(24px,3vw,32px)}h3{font-size:18px;line-height:1.3}
+p{margin:0;max-width:68ch}a{color:inherit}
+.band{padding-block:clamp(26px,3.6vw,52px);padding-inline:max(16px,calc((100vw - 1240px)/2),4vw)}
+.deep{background:var(--deep);color:#fff}
+.deep p{color:#d5e6e0}
+.top{display:grid;gap:12px;margin-bottom:24px}
+button,select{font:500 16px/1.25 Inter,system-ui,sans-serif;min-height:44px;border-radius:6px;border:1px solid transparent;padding:9px 14px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+.deep button,.deep select{background:var(--deeper);color:#fff;border-color:#3b7a6d}
+.deep button:hover{border-color:var(--lime)}
+.deep button.go{background:var(--lime);color:#06352d;border-color:var(--lime);font-weight:600}
+.deep button:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row label{display:inline-flex;gap:8px;align-items:center;min-height:44px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--lime)}
+#board{background:var(--deeper);border-radius:10px;padding:18px clamp(12px,2vw,26px) 20px;margin:16px 0}
+.line{display:grid;grid-template-columns:64px repeat(5,minmax(0,1fr));align-items:start;padding-block:9px}
+.line>b{font-weight:600;padding-top:1px}
+.st{position:relative;text-align:center;padding-top:30px;font-size:14px;line-height:1.3;color:#a9c9c0}
+.st::before{content:"";position:absolute;top:10px;left:-50%;width:100%;height:5px;background:#2b6458}
+.st:nth-child(2)::before{display:none}
+.st::after{content:"";z-index:1;position:absolute;top:3px;left:calc(50% - 9px);width:19px;height:19px;border-radius:50%;background:var(--deeper);border:4px solid #2b6458}
+.st.past::before,.st.at::before{background:var(--lime)}.st.past::after{border-color:var(--lime);background:var(--lime)}
+.st.at::after{border-color:var(--lime);background:#fff;box-shadow:0 0 0 6px #e6f5c833}
+.st.bad::after{border-color:var(--coral);background:var(--coral);box-shadow:0 0 0 6px #ff6f5944}.st.bad::before{background:var(--coral)}
+.st.at,.st.bad{color:#fff;font-weight:600}
+.wave{border-top:1px solid #2b6458;margin-top:6px;padding-top:12px}
+#verdict{border-radius:8px;padding:14px 16px;background:var(--lime);color:#06352d;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+#verdict.stuck{background:var(--coral);color:#2b0700}#verdict p{color:inherit;font-weight:500;flex:1 1 320px}
+#verdict button{background:#06352d;color:#fff}
+.cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:28px;margin-top:22px}
+.grp{margin-top:14px}.grp h3{margin-bottom:8px;font-size:16px}
+.grp .row button{text-align:left;font-size:15px}.grp small{display:block;font:13px/1.3 ui-monospace,Menlo,monospace;color:#a9c9c0;margin-top:3px;overflow-wrap:anywhere}
+button.hint{border-color:var(--lime)!important;box-shadow:inset 0 0 0 1px var(--lime)}
+#log{margin:8px 0 0;padding-left:26px;max-height:420px;overflow:auto;font-size:15px}#log li{padding:3px 0}#log .no{color:#ffb3a6}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;margin-top:24px;border-top:2px solid var(--ink);padding-top:16px}
+.figs b{display:block;font:700 clamp(26px,3.4vw,40px)/1.05 "Inter Tight",Inter,sans-serif}.figs span{color:var(--dim);font-size:15px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:36px}
+.soft{background:var(--soft)}
+table{border-collapse:collapse;width:100%;margin-top:16px;font-size:15px}td,th{text-align:left;vertical-align:top;padding:10px 14px 10px 0;border-bottom:1px solid var(--rule)}th{font-weight:600}
+.tag{font-weight:600;white-space:nowrap}.tag.bad{color:var(--warn)}
+ol.need{padding-left:22px;margin:16px 0 0;display:grid;gap:14px}ol.need p{color:var(--dim)}
+pre{background:var(--soft);padding:12px;border-radius:6px;font-size:14px;overflow-x:auto}
+@media(max-width:820px){.cols,.two{grid-template-columns:minmax(0,1fr)}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.line{grid-template-columns:40px repeat(5,minmax(0,1fr))}.st{font-size:13px}}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{border:0;padding:3px 0}}
+</style></head><body>
+<header class="band deep">
+<div class="top"><h1>Can this build still finish?</h1>
+<p>This is the tracker's build logic as an explicit state machine, running in your browser. Take a build through it, make things go wrong, and the bar under the board says whether the build can still complete or only abort.</p></div>
+<div class="row" id="presets" aria-label="Example builds"></div>
+<div id="board" aria-live="polite"></div>
+<div id="verdict" role="status"><p id="vtext"></p><button id="way">Take the way out</button></div>
+<div class="cols"><section>
+<div class="row"><button class="go" id="follow">Do what the tracker says next</button><button id="undo">Undo</button><button id="restart">Restart</button><button id="random">Play a random build</button></div>
+<div class="row" style="margin-top:8px"><label for="cfg">Plan</label><select id="cfg"><option value="tiny">One task</option><option value="small">One task, with holds, pause and Docker faults</option><option value="faults">One task, with remote pushes and spec edits</option><option value="medium">Two tasks</option><option value="large">Three tasks, one waiting on another</option></select>
+<label><input type="checkbox" id="fix"> With the merge fix</label></div>
+<div id="moves"></div></section>
+<section><h3>What happened</h3><ol id="log"></ol></section></div>
+</header>
+<main>
+<section class="band"><h2 id="found">The first stuck state is real, and may be behind some of your aborts</h2>
+<p style="margin-top:14px">A container check that passes in the lane and fails after the merge can never be recorded. <code>record_wave_merge</code> refuses every time, every other call waits for that record, and only abort is left. It was found by the model and then reproduced on the real tracker. The example “Stuck after merge” above walks you there; tick “With the merge fix” to see the way out it adds.</p>
+<div class="figs"><div><b>183,255</b><span>states of a one-task build, all visited</span></div><div><b>1,034,978</b><span>transitions between them</span></div><div><b>0</b><span>states where a gate opens or a task closes without its evidence</span></div><div><b>2</b><span>rules broken: progress, and “next step” advice the tracker then refuses</span></div></div></section>
+<section class="band soft"><div class="two"><div><h2>What I need from you</h2>
+<ol class="need"><li><h3>Your 111 recorded runs</h3><p>They are on your computer and I cannot reach it from here. I am writing one command for you to run there; it only reads, and it can strip names, paths and code before you share the result. Nothing to do yet: the command will appear here.</p></li>
+<li><h3>Nothing else is blocking</h3><p>Rule changes that would relax something your docs promise will be listed here for your decision, not made.</p></li></ol></div>
+<div><h2>How far to trust this version</h2><p style="margin-top:14px">The model was written from the code by hand and has not yet been compared with the real tracker step by step, apart from the stuck state above. It covers single-repo builds and leaves out file contents, reproductions and routing. The larger plans are still being checked. The real abort rate can only be measured on your builds: 16 of 29 is still the last real figure.</p></div></div></section>
+<section class="band"><h2>Progress</h2><table class="stack" id="prog"><thead><tr><th>Part</th><th>State</th><th>Now</th></tr></thead><tbody></tbody></table>
+<p style="margin-top:16px;color:var(--dim)" id="stamp">Updated 27 December 2026. Work is on branch claude/exciting-turing-kkb5ag; nothing is merged.</p></section>
+</main>
+<script type="module" src="app.js"></script></body></html>

@@ -18,7 +18,8 @@ plugins/spec-workflow/
   review-tracker/
     server/                           the MCP server (Node ESM, no build step)
       review-tracker.mjs              entry point, plan-review tools, gate
-      impl.mjs                        build tools: plan parsing, routing, lanes, merges, gates
+      impl.mjs                        build tools: installs the modules of build/ and keeps their exports
+      build/                          one module per phase (create, route, lanes, attest, merge, gate, holds, resolve, close, ...); base.mjs: plan parsing and shared facts
       environment.mjs                 the environment recipe: load, validate, hash, approval record, union of Compose models
       env-preflight.mjs               the preflight's end-to-end check of an approved recipe
       workspace.mjs                   workspace discovery, state.json, file locks
@@ -102,7 +103,7 @@ The suites use Node 22+ built-in `node:test` and `node:assert/strict` with no te
 ## Conventions
 
 - **The lifecycle lives in code.** Routing, merging, gating and every refusal are decided by the server, so they are testable without a model. Keep it that way: a new rule belongs in `impl.mjs` or a runner, with a focused test in the matching subsystem file, not in skill prose alone.
-- **No pushes, ever.** Never put `git push` or `gh` in `impl.mjs`, `lane-iter.mjs` or `wave-merge.mjs`; `schema-and-protocol.test.mjs` checks for it.
+- **No pushes, ever.** Never put `git push` or `gh` in `impl.mjs`, `build/`, `lane-iter.mjs` or `wave-merge.mjs`; `schema-and-protocol.test.mjs` checks for it.
 - **Skills and server move together.** A skill passes `min_server_version`, and the server refuses when it is older. Bump `SERVER_VERSION` in `server/review-tracker.mjs` when a skill starts depending on new server behaviour.
 - **Release notes** go in `plugins/spec-workflow/README.md`, newest first. Known gaps go in `review-tracker/KNOWN-ISSUES.md`, each with the fix it needs.
 
