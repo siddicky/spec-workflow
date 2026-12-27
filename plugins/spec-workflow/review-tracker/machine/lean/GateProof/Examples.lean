@@ -18,14 +18,23 @@ example : gateOpen (run (fixed ++ [.nextCycle (some 2) false] ++ review 1 ++ rev
 /-- Reported again after that: held again. -/
 example : gateOpen (run (fixed ++ [.nextCycle (some 2) false] ++ review 1 ++ review 2 ++ [.rereport 1 2 .critical false {}])).st = false := by decide
 
-/-- The campaign-mode hole (`cycle_scope=variant`), the last exemption of the theorem. Finding 1 was reported and
-dismissed under variant 1. Variant 2 is under review, a lane reports the same defect as CRITICAL in it, nobody
-answers, and the gate of variant 2 is OPEN: the re-report sits on a root that belongs to variant 1. -/
+/-- Campaign mode (`cycle_scope=variant`). Finding 1 was reported and dismissed under variant 1. Variant 2 is under
+review, a lane reports the same defect as CRITICAL in it, nobody answers: the gate of variant 2 is held, though the
+re-report sits on a root that belongs to variant 1. Before the re-report the older finding does not hold it. -/
 def campaign : List Event :=
   [.createRun { diff := false, variantScope := true } lanes false none, .newVariant 1 none] ++ review 1 ++ review 2 ++
   [.report (some 1) .critical false {} 1, .adjudicate 1 .invalid none, .newVariant 2 none] ++ review 1 ++ review 2
-example : gateOpen (run (campaign ++ [.rereport 1 2 .critical false {}])).st = true := by decide
+example : gateOpen (run campaign).st = true := by decide
+example : gateOpen (run (campaign ++ [.rereport 1 2 .critical false {}])).st = false := by decide
 /-- The same report as a finding of its own holds the gate, as it should. -/
 example : gateOpen (run (campaign ++ [.report (some 2) .critical false {} 2])).st = false := by decide
+
+/-- A CRITICAL fixed in cycle 2 and attested on revision 2, while revision 3 is gated: held whatever cycle the caller says
+the fix landed in, open once it is attested on revision 3. -/
+def late (cycleFixed : Int) : List Event := start full ++ [.report (some 1) .critical false {} 1, .nextCycle (some 2) false,
+  .adjudicate 1 .adopted (some cycleFixed), .attest 1 2 .fixed (some 2)] ++ review 1 ++ review 2 ++ [.gateSnapshot 3 false]
+example : gateOpen (run (late 2)).st = false := by decide
+example : gateOpen (run (late 1)).st = false := by decide
+example : gateOpen (run (late 1 ++ [.attest 1 2 .fixed (some 3)])).st = true := by decide
 
 end Gate

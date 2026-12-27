@@ -62,16 +62,16 @@ def Finding.carry (dc ds : Int) (f : Finding) : Finding :=
     rereports := f.rereports.map (·.carry dc ds)
     adjudicatedSeq := f.adjudicatedSeq - ds
     mergedSeq := f.mergedSeq - ds
-    fixLog := f.fixLog.map fun x => { seq := x.seq - ds, cycle := x.cycle.map (· - dc) }
+    fixLog := f.fixLog.map fun x => { seq := x.seq - ds, cycle := x.cycle.map (· - dc), recorded := x.recorded.map (· - dc) }
     atts := f.atts.map fun a => { a with cycle := a.cycle - dc, seq := a.seq - ds }
     proposedBy := if f.hasProposal then f.proposedBy else none }
 
 def Entry.carry (ds : Int) (e : Entry) : Entry := { e with seq := e.seq - ds, target := e.target.map (· - ds) }
 
-/-- Mark the first attestation of `lane` in `cycle` as superseded (as `applyAttestation` does). -/
+/-- Mark the standing attestation of `lane` in `cycle` as superseded (as `applyAttestation` does). -/
 def supersede (lane : Nat) (cycle : Int) : List Att → List Att
   | [] => []
-  | a :: rest => if a.lane == lane && a.cycle == cycle then { a with superseded := true } :: rest else a :: supersede lane cycle rest
+  | a :: rest => if a.lane == lane && a.cycle == cycle && !a.superseded then { a with superseded := true } :: rest else a :: supersede lane cycle rest
 
 /-- CONFIRM/REFUTE attestations a merge copies onto the surviving finding. -/
 def copyAtts (owner : Option Nat) (from_ : List Att) (onto : List Att) : List Att :=
@@ -118,7 +118,7 @@ def step (r : Run) (ev : Event) : Run :=
     match liveRoot s target with
     | none => r
     | some f =>
-      let rep : Report := { lane := some lane, sev, outsideTag := outside, cycle := s.cycle, seq := n + 1, kinds }
+      let rep : Report := { lane := some lane, sev, outsideTag := outside, cycle := s.cycle, seq := n + 1, kinds, variant := s.variant }
       { st := { s with eventSeq := n + 1, findings := upd s.findings f.id fun f => { f with rereports := f.rereports ++ [rep] } }
         log := r.log ++ [{ seq := n + 1, ev, on := f.id }] }
   | .merge target into =>
@@ -135,7 +135,7 @@ def step (r : Run) (ev : Event) : Run :=
     | some f =>
       { st := { s with eventSeq := n + 2
                        findings := upd s.findings f.id fun f =>
-                         { f with disposition := some d, adjudicatedSeq := n + 1, fixLog := f.fixLog ++ [{ seq := n + 2, cycle := cycleFixed }] } }
+                         { f with disposition := some d, adjudicatedSeq := n + 1, fixLog := f.fixLog ++ [{ seq := n + 2, cycle := cycleFixed, recorded := some s.cycle }] } }
         log := r.log ++ [{ seq := n + 2, ev, on := f.id }] }
   | .attest target lane st snapshot =>
     match liveRoot s target with

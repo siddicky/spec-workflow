@@ -47,8 +47,8 @@ const voting = (role) => ["verify", "discover", "adversary"].includes(role);
 const key = (k) => { const [cycle, lane, seq, severity] = k.split(":"); return { cycle: Number(cycle), lane: lane === "null" ? null : laneN(lane), seq: Number(seq), severity }; };
 const toLean = (s) => ({
   cfg: cfgOf(s), cycle: s.cycle, variant_round: s.variant_round, variant: varN(s.current_variant), event_seq: s.event_seq, finding_seq: s.finding_seq,
-  findings: s.findings.map((f) => ({ id: fid(f.id), variant: varN(f.variant_id), own: report(f, f.cycle_added), rereports: f.independent_reports.filter((r) => !r.from_finding).map((r) => report(r, r.cycle)),
-    disposition: f.disposition, adjudicated_seq: fin(f.adjudicated_seq), fix_log: f.fix_log, atts: f.attestations.map((a) => ({ ...a, lane: laneN(a.lane), snapshot: snap(a.snapshot), superseded: a.superseded === true })),
+  findings: s.findings.map((f) => ({ id: fid(f.id), variant: varN(f.variant_id), own: report(f, f.cycle_added), rereports: f.independent_reports.filter((r) => !r.from_finding).map((r) => ({ ...report(r, r.cycle), variant: varN(r.variant_id) })),
+    disposition: f.disposition, adjudicated_seq: fin(f.adjudicated_seq), fix_log: f.fix_log.map((e) => ({ ...e, recorded: e.recorded ?? e.cycle })), atts: f.attestations.map((a) => ({ ...a, lane: laneN(a.lane), snapshot: snap(a.snapshot), superseded: a.superseded === true })),
     merged_into: fid(f.merged_into), merged_seq: fin(f.merged_seq), proposed_by: laneN(f.proposed_by), has_proposal: Boolean(f.proposal),
     settled: f.capped_settled ? { cycle: f.capped_settled.cycle, reason: f.capped_settled.reason, keys: f.capped_settled.settled_report_keys.map(key) } : null })),
   lanes: Object.entries(s.lanes).map(([name, l]) => ({ name: laneN(name), voting: voting(l.role), status: l.status, task: fin(l.task?.target?.seq),
@@ -98,8 +98,8 @@ function randomState() {
   const ids = Array.from({ length: n }, (_, i) => `F-${String(i + 1).padStart(3, "0")}`);
   const findings = ids.map((id) => {
     const disposition = maybe(tidy ? 0.97 : 0.75, () => pick(DISP));
-    const f = { id, ...rep({ cycle_added: cyc() }), independent_reports: Array.from({ length: pick([0, 0, 1, 2]) }, () => ({ ...rep({ cycle: cyc() }), ...(p(0.15) ? { from_finding: "F-001" } : {}) })),
-      disposition, ...(disposition ? { adjudicated_seq: at(4, 5) } : {}), cycle_fixed: null, fix_log: disposition ? Array.from({ length: int(1, 3) }, () => ({ seq: at(5, 6), cycle: maybe(tidy ? 0.95 : 0.7, cyc) })) : [],
+    const f = { id, ...rep({ cycle_added: cyc() }), independent_reports: Array.from({ length: pick([0, 0, 1, 2]) }, () => ({ ...rep({ cycle: cyc() }), ...(p(0.6) ? { variant_id: pick(["v1", "v2"]) } : {}), ...(p(0.15) ? { from_finding: "F-001" } : {}) })),
+      disposition, ...(disposition ? { adjudicated_seq: at(4, 5) } : {}), cycle_fixed: null, fix_log: disposition ? Array.from({ length: int(1, 3) }, () => ({ seq: at(5, 6), cycle: maybe(tidy ? 0.95 : 0.7, cyc), ...(p(0.6) ? { recorded: cyc() } : {}) })) : [],
       attestations: Array.from({ length: int(tidy ? 1 : 0, 3) }, () => ({ lane: pick([...L, "operator"]), stance: tidy && p(0.7) ? "FIXED" : pick(STANCE), seq: at(7, 9), cycle: cyc(), snapshot: maybe(0.8, () => pick(S)), superseded: p(0.15) })),
       merged_into: maybe(0.35, () => pick([...ids, "F-009"])), proposed_by: maybe(0.2, () => pick(L)), proposal: null, variant_id: maybe(0.8, () => pick(["v1", "v2"])), description: id, reopens: [] };
     if (f.merged_into) f.merged_seq = seq();

@@ -38,11 +38,11 @@ def kindsOf (j : Json) : Kinds :=
   { gateDefect := flag j "gate_defect", coverage := flag j "coverage", testHardening := flag j "test_hardening", stakes := flag j "stakes" }
 def reportOf (j : Json) : E Report := do
   pure { lane := ← opt Json.getNat? j "lane", sev := ← sevOf (← str j "severity"), outsideTag := flag j "outside"
-         cycle := ← int j "cycle", seq := ← int j "seq", kinds := kindsOf j }
+         cycle := ← int j "cycle", seq := ← int j "seq", kinds := kindsOf j, variant := ← opt Json.getNat? j "variant" }
 def attOf (j : Json) : E Att := do
   pure { lane := ← nat j "lane", stance := ← stanceOf (← str j "stance"), seq := ← int j "seq", cycle := ← int j "cycle"
          snapshot := ← opt Json.getNat? j "snapshot", superseded := flag j "superseded" }
-def fixOf (j : Json) : E FixEv := do pure { seq := ← int j "seq", cycle := ← opt Json.getInt? j "cycle" }
+def fixOf (j : Json) : E FixEv := do pure { seq := ← int j "seq", cycle := ← opt Json.getInt? j "cycle", recorded := ← opt Json.getInt? j "recorded" }
 def keyOf (j : Json) : E ReportKey := do
   pure (← int j "cycle", ← opt Json.getNat? j "lane", ← int j "seq", ← sevOf (← str j "severity"))
 def settledOf (j : Json) : E Settlement := do
