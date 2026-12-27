@@ -68,7 +68,7 @@ function claimOf(row, claims, confirmed) {
   return claim && { reason: claim.reason };
 }
 
-async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, env, runDir, checkTimeoutSec, onStep }) {
+async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, checkTimeoutSec, onStep }) {
   const originals = new Map();
   const originalOf = (file) => {
     if (!originals.has(file)) originals.set(file, Buffer.from(blobAt(lane, headSha, file), "latin1"));
@@ -84,7 +84,8 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
   const whyNoPassOf = (check, run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
   const runCheck = async (check, { logs, kind, timeoutSec, change }) => {
-    fs.mkdirSync(logs, { recursive: true });
+    const qaDir = path.join(logs, `${kind}-qa`);
+    fs.mkdirSync(qaDir, { recursive: true });
     await tree.ready();
     onStep(change ? "apply" : "control");
     if (change) {
@@ -92,7 +93,7 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
       onStep("check");
     }
     const startedAt = performance.now();
-    const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec, timeoutsFail: true });
+    const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir }, timeoutSec, timeoutsFail: true });
     return { ...run, took_sec: (performance.now() - startedAt) / 1000 };
   };
 
@@ -189,7 +190,8 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
 
 /**
  * Runs the lane's tests on small changes of the lines `<base>..<headSha>` added or changed, in `<worktree>-mutation`, and removes
- * that worktree again. It never throws: when nothing could be judged the result says why.
+ * that worktree again. It never throws: when nothing could be judged the result says why. Each run of a check gets an empty
+ * SPEC_RALPH_QA_DIR of its own beside its log; `mutation-runs/qa` is the one of setup.
  * @param {object} o
  * @param {string} o.repo the main checkout, which holds the secret files
  * @param {string} o.worktree the lane's worktree (never written)
@@ -220,18 +222,18 @@ export async function runMutations({ repo, worktree, base, headSha, checks, clai
   if (conflict) return none("the lane resolves a merge conflict");
   const lane = path.resolve(worktree);
   const runDir = path.join(path.resolve(outDir), "mutation-runs");
-  const qaDir = path.join(runDir, "qa");
-  const env = { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir };
+  const setupQaDir = path.join(runDir, "qa");
   try {
     const tests = checksToRun(checks);
     if (!tests.length) return none("no acceptance check is a test with a report that names its tests");
     const candidates = candidateChanges({ worktree: lane, base, head: headSha, checks, setup, testGlobs });
     if (!candidates.length) return none("no line that the step added or changed can be changed");
     fs.rmSync(runDir, { recursive: true, force: true });
-    fs.mkdirSync(qaDir, { recursive: true });
-    const treeOptions = { repo, worktree: lane, suffix: "mutation", holds: "changed code", headSha, setup, secretFiles, pathEnv, extraEnv: env, setupTimeoutSec, runDir, onStep };
+    fs.mkdirSync(setupQaDir, { recursive: true });
+    const treeOptions = { repo, worktree: lane, suffix: "mutation", holds: "changed code", headSha, setup, secretFiles, pathEnv,
+      extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: setupQaDir }, setupTimeoutSec, runDir, onStep };
     return await withThrowawayWorktree(treeOptions, (tree) =>
-      judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, env, runDir, checkTimeoutSec, onStep }));
+      judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, checkTimeoutSec, onStep }));
   } catch (e) {
     return none(e.message);
   }
