@@ -12,6 +12,7 @@ after(() => { process.env.PATH = testPath; T.cleanup(); });
 
 const { tools } = await import("../server/review-tracker.mjs");
 const { REPRO_REPORTS, runCheck, unprovenBody } = await import("../bin/lane-iter.mjs");
+const { runMergeList } = await import("../bin/wave-merge.mjs");
 const D = drivers(tools);
 
 const RECORDED = new URL("../../../../.claude/specs/failure-fixes.evidence/setup/", import.meta.url);
@@ -129,7 +130,12 @@ const TESTS = {
     pytestTest("pytest-disagrees", [beside("web | 1 passed in 0.03s", PYTEST_BODY_FAILS)]),
     phpunitTest("phpunit-disagrees", (file) => [beside("[2/2] OK (1 test, 1 assertion)", phpunitFails(file, "testBody"))]),
   ],
-  "T-4": [pairTest("one"), pairTest("two")],
+  "T-4": [
+    pairTest("one"),
+    pairTest("two"),
+    jestTest("recorded-pass", "npm test -- test/recorded-pass.test.js", [MOCHA_FAILS, JEST_PASSES, MOCHA_PASSES, JEST_PASSES]),
+    vitestTest("damaged", (file) => [vitest(file, "fail"), vitest(file, "pass"), vitest(file, "pass"), vitest(file, "pass")]),
+  ],
 };
 const TASKS = Object.keys(TESTS);
 
@@ -141,7 +147,7 @@ function writeAnswers(dir, tests, stage) {
 const VERIFICATION = "npx vitest run test/vitest-body.test.ts";
 const steps = TASKS.length;
 const claims = [...claimsOf({ steps }), commandClaim(`SR_REPO=api ${VERIFICATION}`)];
-installFakeDocker(T.root, { model: { services: { "web-api": { build: { context: "." } } } }, exec: execRules([...claims, "R-1", "R-2", "R-3", "R-5"]) });
+installFakeDocker(T.root, { model: { services: { "web-api": { build: { context: "." } } } }, exec: execRules([...claims, "R-1", "R-2", "R-3", "R-4", "R-5"]) });
 const runtime = runtimeFor(claims);
 for (const check of Object.values(runtime.checks)) check.service = "web-api";
 
@@ -165,19 +171,19 @@ async function proveInContainer(task, lane_id) {
   }
 }
 
-/** A try of every task, side by side. Once an executor has left its work, the runners answer for `stage`. */
-async function tryAll(stage) {
+/** A try of each of `tasks`, side by side. Once an executor has left its work, the runners answer for `stage`. */
+async function tryAll(stage, tasks = TASKS) {
   const lanes = {};
-  for (const task of TASKS) lanes[task] = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
-  await Promise.all(TASKS.map((task) => {
+  for (const task of tasks) lanes[task] = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
+  await Promise.all(tasks.map((task) => {
     const work = path.join(T.root, `work-${task}-${stage}`);
-    write(path.join(work, "files", "src", `f${task.slice(2)}.txt`), `${stage}\n`);
+    write(path.join(work, "files", "src", `f${task.slice(2)}.txt`), `${lanes[task].out_dir}\n`);
     if (stage >= FIRST_TRY) write(path.join(work, "files", "src", "repair.txt"), "repaired\n");
     writeAnswers(path.join(work, "answers"), TESTS[task], stage);
     return D.runShellAsync(lanes[task].command, { SPEC_RALPH_EXECUTOR_CMD: `cp -R ${work}/files/. . && cp -R ${work}/answers/. ${ANSWERS}` });
   }));
   const tried = {};
-  for (const task of TASKS) {
+  for (const task of tasks) {
     const { lane_id, out_dir } = lanes[task];
     if (stage === LATER_TRY) await proveInContainer(task, lane_id);
     const { lane_status } = await D.call("record_lane_iteration", { run_id: run.run_id, lane_id });
@@ -198,23 +204,40 @@ async function attestAll(tried, verdict, testsOf = () => []) {
   }
 }
 
-const allTests = Object.values(TESTS).flat();
-await attestAll(await tryAll(PROPOSED), "PARTIAL", (task) => TESTS[task]);
-writeAnswers(ANSWERS, allTests, PROPOSED);
-const firstTry = await tryAll(FIRST_TRY);
-const laterTry = await tryAll(LATER_TRY);
-await attestAll(laterTry, "FIXED");
-writeAnswers(ANSWERS, allTests, MERGED);
-const { command, result_path } = await D.call("assign_wave_merge", { run_id: run.run_id });
-await D.runShellAsync(command);
-const merge = read(result_path);
-await D.call("record_wave_merge", { run_id: run.run_id });
-
 const placeOf = (name) => {
   const task = TASKS.find((id) => TESTS[id].some((entry) => entry.name === name));
   return { task, id: `R-${TESTS[task].findIndex((entry) => entry.name === name) + 1}` };
 };
 const reproOf = (name) => { const { task, id } = placeOf(name); return taskOf(task).repros.find((rep) => rep.id === id); };
+
+/** Records the last run of a test as a tracker does that asks for no proof: its command exited 0, so it passed. */
+function recordPass(name) {
+  const { task, id } = placeOf(name);
+  const state = read(run.state_file);
+  const rep = state.tasks.find((entry) => entry.id === task).repros.find((entry) => entry.id === id);
+  const { lane, iter, head_sha } = rep.last_run;
+  Object.assign(rep, { last_run: { ...rep.last_run, passed: true }, passed: { lane, iter, head_sha }, ever_passed: { lane, iter } });
+  write(run.state_file, state);
+}
+
+const allTests = Object.values(TESTS).flat();
+await attestAll(await tryAll(PROPOSED), "PARTIAL", (task) => TESTS[task]);
+writeAnswers(ANSWERS, allTests, PROPOSED);
+const firstTry = await tryAll(FIRST_TRY);
+recordPass("recorded-pass");
+const recordedPass = reproOf("recorded-pass").last_run;
+const { content_file: damagedFile } = reproOf("damaged");
+const storedSource = fs.readFileSync(damagedFile, "utf8");
+fs.writeFileSync(damagedFile, storedSource.slice(0, -1));
+const laterTry = await tryAll(LATER_TRY);
+fs.writeFileSync(damagedFile, storedSource);
+const lastTry = { ...laterTry, ...await tryAll(LATER_TRY, ["T-4"]) };
+await attestAll(lastTry, "FIXED");
+writeAnswers(ANSWERS, allTests, MERGED);
+const { command, result_path } = await D.call("assign_wave_merge", { run_id: run.run_id });
+await D.runShellAsync(command);
+const merge = read(result_path);
+await D.call("record_wave_merge", { run_id: run.run_id });
 
 function assertRejected(name, reason) {
   const { task, id } = placeOf(name);
@@ -240,10 +263,17 @@ function assertCredited(row) {
   assert.deepEqual([row.exit, row.acceptance_valid], [0, true], JSON.stringify(row));
 }
 
-/** The command exits 0 at the first try and at the merge, and neither row is accepted. */
+/** What the prompt of a try says about a confirmed test after "now: ". */
+function nowInPrompt(tried, name) {
+  const { task, id } = placeOf(name);
+  const [, entry] = tried[task].prompt.split(`- ${id}: ${name} is wrong\n`);
+  return /^  now: (.*)$/m.exec(entry)[1];
+}
+
+/** The command exits 0 at the first try and at the merge, and neither row is accepted or counts a test. */
 function assertPassRefused(name, reason) {
   for (const row of [rowAtTry(firstTry, name), rowAtMerge(name)]) {
-    assert.deepEqual([row.exit, row.acceptance_valid], [0, false], JSON.stringify(row));
+    assert.deepEqual([row.exit, row.acceptance_valid, row.executed_count], [0, false, 0], JSON.stringify(row));
     assert.match(row.acceptance_reason, reason);
   }
   assert.equal(firstTry[placeOf(name).task].lane_status, "checking");
@@ -257,7 +287,13 @@ test("P-1.1 a proposed Jest test whose hook throws is rejected, and the prompt n
 test("P-1.2 a confirmed test that runs with Jest is refused at a try and at the merge, although its command passes", () => {
   assertVerified("moved");
   assertPassRefused("moved", /runs with Jest is not credited/);
-  assert.match(laterTry["T-1"].prompt, /now: not credited \(a test that runs with Jest/);
+  assert.match(nowInPrompt(laterTry, "moved"), /^not credited \(a test that runs with Jest/);
+});
+
+test("P-1.2 the prompt does not repeat a pass with Jest that an older tracker recorded on the same commit", () => {
+  const { base_sha } = laterTry["T-4"].repros.find(({ id }) => id === placeOf("recorded-pass").id);
+  assert.deepEqual([recordedPass.passed, recordedPass.head_sha], [true, base_sha]);
+  assert.match(nowInPrompt(laterTry, "recorded-pass"), /^not credited \(a test that runs with Jest/);
 });
 
 test("P-1.3 a Node test with a failing body is verified, and credited after the repair, whatever other runner's summary it prints", () => {
@@ -296,6 +332,18 @@ test("P-2.2 a Vitest pass is proven in a checkout behind a link, whose files Vit
   writeAnswers(ANSWERS, [{ file, answers: [vitest(file, "pass")] }], 0);
   const ran = await runCheck(cmd, { cwd: root, pathEnv: process.env.PATH, timeoutSec: 60, log: path.join(T.root, "linked.log"), ...REPRO_REPORTS });
   assert.equal(unprovenBody(ran, { cmd, root, test: { id: "R-1", file, source: text }, phase: "fix" }), null);
+});
+
+test("P-2.2 the prompt judges the pass of a carried test by its stored source, not by the file in the checkout", () => {
+  assert.match(nowInPrompt(laterTry, "damaged"), /^not credited \(the stored source of R-4 is not known/);
+  assert.equal(nowInPrompt(lastTry, "damaged"), "passes");
+});
+
+test("P-2.2 neither the merge's result nor the tracker's state holds a test's source, also for a row that only the container judges", async () => {
+  const named = { id: "T-1/R-1", lane: "L-1", file: "test/a.test.ts" };
+  const [unrun] = await runMergeList([{ cmd: "npx vitest run test/a.test.ts", container_only: true, repros: [{ ...named, source: VITEST_SOURCE }] }], async () => []);
+  assert.deepEqual(unrun.repros, [named]);
+  for (const holder of [merge, read(run.state_file)]) assert.ok(!JSON.stringify(holder).includes(JSON.stringify(VITEST_SOURCE.trimEnd()).slice(1, -1)));
 });
 
 test("P-2.2 a merge row that two tests share is refused when the run holds a passed test of only one of them", () => {

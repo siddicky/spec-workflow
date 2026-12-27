@@ -910,11 +910,15 @@ export function unprovenBody(run, { cmd, root, test, phase }) {
 }
 export const REPRO_REPORTS = { nodeReport: true, vitestReport: true };
 
-/** The row of a check that has to pass a reviewer's test, refused for `reason`. A run that did not come about keeps its own reason. */
+/**
+ * The row of a check that has to pass a reviewer's test, refused for `reason`: no test of it is counted. A run that did not come
+ * about keeps its own reason and count.
+ */
 export function refuseUnproven(row, reason) {
   if (!reason) return row;
   const didNotRun = row.git_absent || row.property?.binding.ok === false || ["infrastructure_failure", "did_not_run"].includes(row.execution_status);
-  return { ...row, acceptance_valid: false, acceptance_reason: didNotRun ? row.acceptance_reason ?? reason : reason };
+  if (didNotRun) return { ...row, acceptance_valid: false, acceptance_reason: row.acceptance_reason ?? reason };
+  return { ...row, executed_count: 0, acceptance_valid: false, acceptance_reason: reason };
 }
 
 // Did a test FAIL, or could the command not run one? A run that exits non-zero is a failing test unless: it timed out, the
@@ -956,7 +960,7 @@ export function reproVerdict(run, log, wt, cmd, testGlobs, test) {
   return { ok: true };
 }
 
-// The start of an iteration: verify the proposed reproductions, put back the verified ones, run what is not known to pass.
+// The start of an iteration: verify the proposed reproductions, put back the verified ones and run them.
 async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host" }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
@@ -1026,13 +1030,12 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       }
       restored = true;
     }
-    const present = fs.readFileSync(target.abs);
-    const start = sha256(present);
+    const start = sha256(fs.readFileSync(target.abs));
+    const source = content.buf?.toString("utf8");
     let now;
     if (judge === "container") now = { state: "container", note: "the tracker runs it in the approved environment's container after you finish" };
-    else if (r.last_run?.passed === true && r.last_run.head_sha === baseSha) now = { state: "passes", note: `it passed at its last run (iteration ${r.last_run.iter ?? "?"}) on this commit` };
     else {
-      const test = { id: r.id, file: r.file, source: present.toString("utf8") };
+      const test = { id: r.id, file: r.file, source };
       const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
       await haltIfStopping();
       if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) {
@@ -1044,7 +1047,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       }
     }
     outcomes.push({ ...base, outcome: "carried", base_sha: baseSha, restored, start_sha256: start, now: now.state });
-    kept.push({ ...base, now, restored, start_sha256: start, abs: target.abs, source: content.buf?.toString("utf8") });
+    kept.push({ ...base, now, restored, start_sha256: start, abs: target.abs, source });
   }
   return { kept, outcomes, rejected };
 }
@@ -1061,7 +1064,7 @@ function reproSection({ kept, rejected }, baseSha) {
       if (k.verified)
         lines.push(`  now: fails on ${baseSha.slice(0, 10)} (verified at the start of this iteration, exit ${k.now.exit}${k.verified.same_commit ? ", the commit the reviewer examined" : `; the reviewer examined ${String(k.reviewed_sha).slice(0, 10)}, which this lane did not start from`})`);
       else if (k.now.state === "fails") lines.push(`  now: fails (exit ${k.now.exit})${k.restored ? "; the harness put the file back, it was missing" : ""}`);
-      else if (k.now.state === "passes") lines.push(`  now: passes${k.now.note ? ` (${k.now.note})` : ""}${k.restored ? "; the harness put the file back, it was missing" : ""}`);
+      else if (k.now.state === "passes") lines.push(`  now: passes${k.restored ? "; the harness put the file back, it was missing" : ""}`);
       else if (k.now.state === "container") lines.push(`  now: judged in the container (${k.now.note}); run its command there, not on this machine${k.restored ? "; the harness put the file back, it was missing" : ""}`);
       else lines.push(`  now: ${k.now.state} (${k.now.reason})`);
       if (k.now.tail) lines.push("  output:", "```", k.now.tail, "```");

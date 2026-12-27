@@ -43,6 +43,8 @@ const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
 export { failureSignatures };
 
+const withoutSources = ({ repros, ...row }) => (repros ? { ...row, repros: repros.map(({ source, ...entry }) => entry) } : row);
+
 // The merge list without its container_only rows (a reproduction a container-judged run decides in the approved service), run
 // on the host, then put back in manifest order: each container_only row unrun, as `host_skipped`, for the tracker to credit
 // from its container receipt. The host may not have the recipe's runtime at all.
@@ -51,7 +53,7 @@ export async function runMergeList(list, run) {
   const done = await run(host);
   let i = 0;
   return (list ?? []).map((c) => c.container_only
-    ? { ...c, exit: 0, timed_out: false, log: null, host_skipped: "judged in the container", execution_status: "did_not_run" }
+    ? { ...withoutSources(c), exit: 0, timed_out: false, log: null, host_skipped: "judged in the container", execution_status: "did_not_run" }
     : done[i++]);
 }
 
@@ -140,7 +142,7 @@ function settleMerged(c, { report, vitestReport, ...row }, { cwd, revision, envi
   if (!c.repros) return result;
   const reasons = c.repros.map((test) => [test.id, unprovenBody({ ...row, report, vitestReport }, { cmd: c.cmd, root: cwd, test, phase: "merge" })]);
   const [id, reason] = reasons.find(([, unproven]) => unproven) ?? [];
-  return { ...refuseUnproven(result, reason && `${id}: ${reason}`), repros: c.repros.map(({ source, ...entry }) => entry) };
+  return withoutSources(refuseUnproven(result, reason && `${id}: ${reason}`));
 }
 
 function referenceFileList(value, what) {
